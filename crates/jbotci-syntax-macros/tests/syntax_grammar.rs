@@ -727,6 +727,77 @@ mod generated_model {
         assert!(matches!(second, ChoiceSyntax::ChoiceSecond(_)));
         assert_eq!(helper.0, Token);
         assert_eq!(pair.computed, 0);
+
+        let pair_schema = GENERATED_MODEL_FIELD_SCHEMAS
+            .iter()
+            .find(|schema| schema.constructor == "Pair" && schema.enum_constructor.is_none())
+            .expect("Pair schema exists");
+        assert_eq!(pair_schema.rule_name, "pair");
+        assert_eq!(
+            pair_schema.shape,
+            GeneratedModelConstructorShape::NamedStruct
+        );
+        assert_eq!(pair_schema.parser_step_count, 4);
+        assert_eq!(pair_schema.fields.len(), 4);
+        assert_eq!(
+            (
+                pair_schema.fields[0].name,
+                pair_schema.fields[0].model_index,
+                pair_schema.fields[0].parser_index
+            ),
+            ("head", 0, Some(0))
+        );
+        assert_eq!(
+            (
+                pair_schema.fields[1].name,
+                pair_schema.fields[1].model_index,
+                pair_schema.fields[1].parser_index,
+                pair_schema.fields[1].is_sequence
+            ),
+            ("nonempty", 1, Some(1), true)
+        );
+        // Step 2 is `assert !cmavo(Bo)`; `computed` has no parser step, and `child` gets parser step 3.
+        assert_eq!(
+            (
+                pair_schema.fields[2].name,
+                pair_schema.fields[2].model_index,
+                pair_schema.fields[2].parser_index
+            ),
+            ("computed", 2, None)
+        );
+        assert_eq!(
+            (
+                pair_schema.fields[3].name,
+                pair_schema.fields[3].model_index,
+                pair_schema.fields[3].parser_index,
+                pair_schema.fields[3].primary
+            ),
+            ("child", 3, Some(3), true)
+        );
+        let helper_schema = GENERATED_MODEL_FIELD_SCHEMAS
+            .iter()
+            .find(|schema| {
+                schema.constructor == "HelperProduct" && schema.enum_constructor.is_none()
+            })
+            .expect("1-field newtype schema exists");
+        assert_eq!(
+            helper_schema.shape,
+            GeneratedModelConstructorShape::TupleNewtype
+        );
+        assert_eq!(helper_schema.fields.len(), 1);
+        assert_eq!(helper_schema.fields[0].name, "token");
+        assert!(helper_schema.fields[0].positional);
+        let variant_schema = GENERATED_MODEL_FIELD_SCHEMAS
+            .iter()
+            .find(|schema| {
+                schema.enum_constructor == Some("Choice") && schema.constructor == "ChoiceFirst"
+            })
+            .expect("enum dispatch variant schema exists");
+        assert_eq!(
+            variant_schema.shape,
+            GeneratedModelConstructorShape::DispatchVariant
+        );
+        assert_eq!(variant_schema.target_constructor, Some("ChoiceFirst"));
     }
 }
 
@@ -844,11 +915,36 @@ mod shared_containment {
             pair: (Token, leaf.clone()),
             array: [leaf.clone(), leaf.clone()],
         };
-        let recovered = recovered::ProductSyntax::from_valid(value.clone());
-        let _: &Option<Arc<recovered::Recovered<recovered::LeafSyntax>>> = &recovered.optional;
+        let mut recovered = recovered::ProductSyntax::from_valid(value.clone());
+        let _: &recovered::RecoveredField<
+            Option<Arc<recovered::Recovered<recovered::LeafSyntax>>>,
+        > = &recovered.optional;
         let _: &Vec<Arc<recovered::Recovered<recovered::FreeModifierSyntax>>> =
-            &recovered.modified.free_modifiers;
-        assert_eq!(recovered.try_into_valid().unwrap(), value);
+            &recovered.modified.payload().free_modifiers;
+        assert_eq!(recovered.clone().try_into_valid().unwrap(), value);
+        recovered.trailing.push(recovered::RecoveryError::new(()));
+        assert!(recovered.try_into_valid().is_err());
+
+        // Single-field newtypes serialize transparently when clean, and expose
+        // their grammar field name alongside `trailing` when damaged.
+        let clean_leaf = recovered::LeafSyntax::from_valid(LeafSyntax(Token));
+        assert_eq!(
+            serde_json::to_value(&clean_leaf).unwrap(),
+            serde_json::to_value(Token).unwrap()
+        );
+        let mut damaged_leaf = clean_leaf;
+        damaged_leaf.1.push(recovered::RecoveryError::new(()));
+        assert_eq!(
+            serde_json::to_value(&damaged_leaf).unwrap(),
+            serde_json::json!({
+                "token": null,
+                "trailing": [{ "Error": null }],
+            })
+        );
+        let round_trip: recovered::LeafSyntax =
+            serde_json::from_value(serde_json::to_value(&damaged_leaf).unwrap()).unwrap();
+        assert_eq!(round_trip, damaged_leaf);
+
         let sum = SumSyntax::Leaf(leaf);
         assert_eq!(
             recovered::SumSyntax::from_valid(sum.clone())

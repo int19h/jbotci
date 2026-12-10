@@ -10,10 +10,10 @@ description = "E1: final LinkargsSyntax.first_link is Error(MissingRequiredField
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [12, 15], "source-text" = "bei", "message" = "unexpected cmavo" }]
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [12, 15], source-text = "bei", message = "unexpected cmavo" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "6ac5bfcca98e27b0fc428ac4727ddbcd87c52547bf3427c2798d7853e852e193" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [12, 15], "source-text" = "bei", "message" = "unexpected cmavo" }]
-tree = { "valid-tokens" = ["mi", "bróda", "be", "beĭ", "ko'a", "be'o"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[12, 12]] }] }
+raw = { sha256 = "c18654aab0c26dda5ca514c4434a9683d109550e2de29a58b91c3482183955c1" }
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [12, 15], source-text = "bei", message = "unexpected cmavo" }]
+tree = { valid-tokens = ["mi", "bróda", "be", "beĭ", "ko'a", "be'o"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[12, 12]] }] }

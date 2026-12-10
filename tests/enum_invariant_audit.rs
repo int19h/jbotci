@@ -1882,14 +1882,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "ZEI member expectation has no payload; complete composite membership is checked against collected typed origins",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:BlockLayoutChild::Leaf",
-        "internal borrowed layout cursor delegates validity to the referenced leaf part",
-    ),
-    (
-        "crates/jbotci-gentufa/src/lib.rs:BlockLayoutChild::Node",
-        "internal borrowed layout cursor delegates validity to the referenced block tree node",
-    ),
-    (
         "crates/jbotci-gentufa/src/lib.rs:GeneratedBlockFrame::Chain",
         "chain frame wraps a Gentufa payload accumulating link elements in source order; audited by generated_chain_link_split_keeps_suffix_after_element_for_blocks",
     ),
@@ -2994,6 +2986,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generic recovery slot wrapper delegates semantic validity to the contained recovered field state",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:RecoveredField::Clean",
+        "clean field slot delegates semantic validity to its payload T",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:RecoveredField::Prefixed",
+        "prefixed field slot delegates non-empty prefix and payload validity to PrefixedField",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:TreePathStep::FieldPrefix",
+        "field prefix indices accept every usize value; bounds are tree-relative",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:TreePathStep::NodeTrailing",
+        "node trailing indices accept every usize value; bounds are tree-relative",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:TreePathStep::SequenceIndex",
         "tree path sequence indices accept every usize value",
     ),
@@ -3012,6 +3020,42 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree-macros/src/view.rs:::Strict",
         "generated references borrow strict nodes. Their types and lifetimes constrain every value",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::Bool",
+        "forwarded Serde boolean scalar accepts both bool values",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::Bytes",
+        "forwarded Serde byte buffer accepts any byte sequence",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::Char",
+        "forwarded Serde char scalar accepts any Unicode scalar value",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::F64",
+        "forwarded Serde f64 scalar forwards raw visitor input including NaN or infinity to T::deserialize",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::I128",
+        "forwarded Serde i128 scalar accepts any 128-bit signed integer",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::I64",
+        "forwarded Serde i64 scalar accepts any 64-bit signed integer",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::U128",
+        "forwarded Serde u128 scalar accepts any 128-bit unsigned integer",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarValue::U64",
+        "forwarded Serde u64 scalar accepts any 64-bit unsigned integer",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:WireRecoveryError::Error",
+        "wire deserialization helper delegates payload constraints to E::deserialize",
     ),
     (
         "crates/jbotci-tree/src/view.rs:Sequence::Recovered",
@@ -3048,6 +3092,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Item::loop",
         "The variant can hold any instance of the test leaf.",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:DeepChain::Leaf",
+        "synthetic deep chain leaf delegates non-empty spelling validity to Word",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:DeepChain::Wrap",
+        "synthetic deep chain wrapper delegates validity to its inner DeepChain",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:SampleChoice::Inlined",
+        "synthetic inlined struct variant delegates component validity to Word",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:SampleChoice::Quote",
+        "synthetic dispatch variant delegates validity to TextQuote",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:SampleChoice::Zi",
+        "synthetic dispatch variant delegates validity to ZiBeforeZi",
     ),
     (
         "crates/jbotci-tree/tests/syntax_view.rs:Choice::Child",
@@ -3552,6 +3616,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "xtask/src/main.rs:Command::ServeWebRelease",
         "xtask command enum delegates validation to clap and option structs",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoEmissionOwner::CallerStruct",
+        "Unit variant marking an emission owned by the caller's enclosing active struct occurrence.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoEmissionOwner::InternalOffset",
+        "0-based relative index into the memoized rule's own occurrences slice; every usize offset is representable.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoEmissionOwner::None",
+        "Unit variant marking an emission without an active struct-rule owner.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticObservation::Preserved",

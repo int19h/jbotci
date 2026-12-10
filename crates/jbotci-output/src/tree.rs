@@ -30,8 +30,11 @@ use serde::Serialize;
 use crate::references::ReferenceDisplayModel;
 use crate::{GlyphStyle, Indentation, OutputError, TreeRenderOptions};
 
-#[cfg(feature = "fixture-test-support")]
+#[cfg(any(test, feature = "fixture-test-support"))]
 pub mod fixture_test_support;
+#[cfg(test)]
+mod order_oracle_tests;
+pub(crate) mod provenance;
 
 #[derive(Debug)]
 #[invariant(true)]
@@ -43,6 +46,7 @@ pub struct GeneratedReferenceDisplay<'tree> {
 #[invariant(true)]
 pub(crate) struct TreeEntry {
     field: Option<TreeField>,
+    pub(crate) provenance_item: Option<provenance::ProvenanceItemId>,
     pub(crate) value: TreeValue,
 }
 
@@ -88,6 +92,7 @@ impl TreeField {
 #[invariant(true)]
 pub(crate) struct TreeNode {
     pub(crate) constructor: &'static str,
+    pub(crate) provenance_node: Option<provenance::ProvenanceNodeId>,
     pub(crate) entries: Vec<TreeEntry>,
 }
 
@@ -126,13 +131,16 @@ pub(crate) enum TreeValue {
         phonemes: String,
         span: Option<(usize, usize)>,
         elided: bool,
+        provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
     Verbatim {
         text: String,
         span: Option<(usize, usize)>,
+        provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
     Error {
         error: RecoveryTreeError,
+        provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
     Text(String),
     Span {
@@ -380,6 +388,7 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
                     };
                     TreeEntry {
                         field: entry.field,
+                        provenance_item: entry.provenance_item,
                         value,
                     }
                 })
@@ -480,8 +489,62 @@ fn render_recovered_generated_model_tree_with_limit(
     )
 }
 
+#[cfg(any(test, feature = "fixture-test-support"))]
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+pub(crate) fn projected_generated_syntax_tree_value_with_provenance(
+    tree: &GeneratedTextSyntax,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: &mut provenance::TreeProvenanceTable,
+) -> Result<TreeValue, OutputError> {
+    let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new_with_provenance(
+        source,
+        options,
+        leaf_budget,
+        None,
+        Some(provenance),
+    );
+    tree.visit_in_order(&mut visitor);
+    let value = visitor.finish()?;
+    Ok(project_text_tree(collapse_value_with_provenance(
+        value,
+        Some(provenance),
+    )))
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn projected_recovered_generated_model_tree_value_with_provenance(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: &mut provenance::TreeProvenanceTable,
+) -> Result<TreeValue, OutputError> {
+    let mut visitor =
+        SyntaxTreeBuilder::<RecoveredSyntaxRenderModel>::new_recovered_with_provenance(
+            source,
+            options,
+            leaf_budget,
+            &recovered.errors,
+            Some(provenance),
+        );
+    recovered.parse_tree.visit_in_order(&mut visitor);
+    let mut value = visitor.finish_recovered()?;
+    if options.show_elided && !recovered.errors.is_empty() {
+        assign_recovered_elided_spans(&mut value);
+    }
+    Ok(project_text_tree(collapse_value_with_provenance(
+        value,
+        Some(provenance),
+    )))
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn projected_recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -575,6 +638,39 @@ pub(crate) fn render_tree_value_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
+    render_tree_value_with_limit_and_trace(value, options, references, limit, cancellation, None)
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+pub(crate) fn render_tree_value_with_writer_trace(
+    value: &TreeValue,
+    options: TreeRenderOptions,
+    references: Option<&ReferenceDisplayModel>,
+    writer_trace: &mut Vec<provenance::WriterTraceEvent>,
+) -> String {
+    render_tree_value_with_limit_and_trace(
+        value,
+        options,
+        references,
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        &jbotci_interrupt::CancellationToken::never(),
+        Some(writer_trace),
+    )
+    .expect("unrestricted traced tree rendering")
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+fn render_tree_value_with_limit_and_trace(
+    value: &TreeValue,
+    options: TreeRenderOptions,
+    references: Option<&ReferenceDisplayModel>,
+    limit: ByteLimit,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    writer_trace: Option<&mut Vec<provenance::WriterTraceEvent>>,
+) -> Result<String, OutputError> {
     let mut renderer = TreeRenderer {
         color: options.color,
         glyphs: options.glyphs,
@@ -583,9 +679,10 @@ pub(crate) fn render_tree_value_with_limit(
         references,
         cancellation,
         output: OutputBudget::new(limit).writer(),
+        writer_trace,
     };
     renderer
-        .render_value(value, 0)
+        .render_value(value, 0, 0)
         .map_err(|error| OutputError::from_render_io(error, limit))?;
     Ok(renderer.output.into_string().expect("tree output is UTF-8"))
 }
@@ -598,38 +695,150 @@ pub(crate) fn with_indicators_tree_value(
     options: TreeRenderOptions,
     leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
+    with_indicators_tree_value_with_provenance(word, source, options, leaf_budget, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn with_indicators_tree_value_with_provenance(
+    word: &WithIndicators<WordLike>,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: Option<(
+        &mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
+) -> Result<TreeValue, OutputError> {
     match word.as_data() {
-        data!(WithIndicators::Plain(word_like)) => {
-            morphology_tree_value(word_like, source, options, leaf_budget)
-        }
+        data!(WithIndicators::Plain(word_like)) => morphology_tree_value_with_provenance(
+            word_like,
+            source,
+            options,
+            leaf_budget,
+            provenance,
+        ),
         data!(WithIndicators::Emphasized {
             bahe,
             extra_bahe,
             word_like,
         }) => {
-            let mut entries = vec![TreeEntry {
-                field: Some(TreeField::ordinary("bahe")),
-                value: word_tree_value(bahe, source, options, leaf_budget)?,
-            }];
-            if !extra_bahe.is_empty() {
-                entries.push(TreeEntry {
-                    field: Some(TreeField::ordinary("extra_bahe")),
-                    value: TreeValue::Collection(
-                        extra_bahe
-                            .iter()
-                            .map(|bahe| word_tree_value(bahe, source, options, leaf_budget))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    ),
+            if let Some((table, enclosing_slot)) = provenance {
+                let node_id = table.push_node(
+                    Some(enclosing_slot.owner_node()),
+                    Some(enclosing_slot),
+                    new!(provenance::ProvenanceNodeKind::Lexical {
+                        constructor: "Emphasized",
+                    }),
+                );
+                let bahe_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                    owner_node: node_id,
+                    constructor: "Emphasized",
+                    field_index: 0,
+                    field_name: Some("bahe"),
+                    primary: false,
+                    sequence_index: None,
                 });
+                let bahe_item = table.push_item(bahe_slot);
+                let mut entries = vec![TreeEntry {
+                    field: Some(TreeField::ordinary("bahe")),
+                    provenance_item: Some(bahe_item),
+                    value: word_tree_value_with_provenance(
+                        bahe,
+                        source,
+                        options,
+                        leaf_budget,
+                        Some((table, bahe_slot)),
+                    )?,
+                }];
+                if !extra_bahe.is_empty() {
+                    let extra_item =
+                        table.push_item(new!(provenance::ProvenanceSlot::LexicalField {
+                            owner_node: node_id,
+                            constructor: "Emphasized",
+                            field_index: 1,
+                            field_name: Some("extra_bahe"),
+                            primary: false,
+                            sequence_index: None,
+                        }));
+                    let mut extra_values = Vec::with_capacity(extra_bahe.len());
+                    for (seq_idx, extra_word) in extra_bahe.iter().enumerate() {
+                        let seq_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                            owner_node: node_id,
+                            constructor: "Emphasized",
+                            field_index: 1,
+                            field_name: Some("extra_bahe"),
+                            primary: false,
+                            sequence_index: Some(seq_idx),
+                        });
+                        extra_values.push(word_tree_value_with_provenance(
+                            extra_word,
+                            source,
+                            options,
+                            leaf_budget,
+                            Some((table, seq_slot)),
+                        )?);
+                    }
+                    entries.push(TreeEntry {
+                        field: Some(TreeField::ordinary("extra_bahe")),
+                        provenance_item: Some(extra_item),
+                        value: TreeValue::Collection(extra_values),
+                    });
+                }
+                let word_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                    owner_node: node_id,
+                    constructor: "Emphasized",
+                    field_index: 2,
+                    field_name: None,
+                    primary: true,
+                    sequence_index: None,
+                });
+                let word_item = table.push_item(word_slot);
+                entries.push(TreeEntry {
+                    field: None,
+                    provenance_item: Some(word_item),
+                    value: morphology_tree_value_with_provenance(
+                        word_like,
+                        source,
+                        options,
+                        leaf_budget,
+                        Some((table, word_slot)),
+                    )?,
+                });
+                Ok(TreeValue::Node(TreeNode {
+                    constructor: "Emphasized",
+                    provenance_node: Some(node_id),
+                    entries,
+                }))
+            } else {
+                let mut entries = vec![TreeEntry {
+                    field: Some(TreeField::ordinary("bahe")),
+                    provenance_item: None,
+                    value: word_tree_value(bahe, source, options, leaf_budget)?,
+                }];
+                if !extra_bahe.is_empty() {
+                    entries.push(TreeEntry {
+                        field: Some(TreeField::ordinary("extra_bahe")),
+                        provenance_item: None,
+                        value: TreeValue::Collection(
+                            extra_bahe
+                                .iter()
+                                .map(|bahe| word_tree_value(bahe, source, options, leaf_budget))
+                                .collect::<Result<Vec<_>, _>>()?,
+                        ),
+                    });
+                }
+                entries.push(TreeEntry {
+                    field: None,
+                    provenance_item: None,
+                    value: morphology_tree_value(word_like, source, options, leaf_budget)?,
+                });
+                Ok(TreeValue::Node(TreeNode {
+                    constructor: "Emphasized",
+                    provenance_node: None,
+                    entries,
+                }))
             }
-            entries.push(TreeEntry {
-                field: None,
-                value: morphology_tree_value(word_like, source, options, leaf_budget)?,
-            });
-            Ok(TreeValue::Node(TreeNode {
-                constructor: "Emphasized",
-                entries,
-            }))
         }
         data!(WithIndicators::WithIndicator {
             base,
@@ -638,55 +847,242 @@ pub(crate) fn with_indicators_tree_value(
             nai_bahe,
             nai,
         }) => {
-            let mut entries = vec![
-                TreeEntry {
-                    field: None,
-                    value: with_indicators_tree_value(base, source, options, leaf_budget)?,
-                },
-                TreeEntry {
-                    field: Some(TreeField::ordinary("indicator")),
-                    value: modified_word_tree_value(
-                        indicator_bahe,
-                        indicator,
-                        source,
-                        options,
-                        leaf_budget,
-                    )?,
-                },
-            ];
-            if let Some(nai) = nai {
-                entries.push(TreeEntry {
-                    field: Some(TreeField::ordinary("nai")),
-                    value: modified_word_tree_value(nai_bahe, nai, source, options, leaf_budget)?,
+            if let Some((table, enclosing_slot)) = provenance {
+                let node_id = table.push_node(
+                    Some(enclosing_slot.owner_node()),
+                    Some(enclosing_slot),
+                    new!(provenance::ProvenanceNodeKind::Lexical {
+                        constructor: "WithIndicator",
+                    }),
+                );
+                let base_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                    owner_node: node_id,
+                    constructor: "WithIndicator",
+                    field_index: 0,
+                    field_name: None,
+                    primary: true,
+                    sequence_index: None,
                 });
+                let base_item = table.push_item(base_slot);
+                let base_value = with_indicators_tree_value_with_provenance(
+                    base,
+                    source,
+                    options,
+                    leaf_budget,
+                    Some((table, base_slot)),
+                )?;
+                let ind_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                    owner_node: node_id,
+                    constructor: "WithIndicator",
+                    field_index: 1,
+                    field_name: Some("indicator"),
+                    primary: false,
+                    sequence_index: None,
+                });
+                let ind_item = table.push_item(ind_slot);
+                let ind_value = modified_word_tree_value_with_provenance(
+                    indicator_bahe,
+                    indicator,
+                    source,
+                    options,
+                    leaf_budget,
+                    Some((table, ind_slot)),
+                )?;
+                let mut entries = vec![
+                    TreeEntry {
+                        field: None,
+                        provenance_item: Some(base_item),
+                        value: base_value,
+                    },
+                    TreeEntry {
+                        field: Some(TreeField::ordinary("indicator")),
+                        provenance_item: Some(ind_item),
+                        value: ind_value,
+                    },
+                ];
+                if let Some(nai) = nai {
+                    let nai_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                        owner_node: node_id,
+                        constructor: "WithIndicator",
+                        field_index: 2,
+                        field_name: Some("nai"),
+                        primary: false,
+                        sequence_index: None,
+                    });
+                    let nai_item = table.push_item(nai_slot);
+                    entries.push(TreeEntry {
+                        field: Some(TreeField::ordinary("nai")),
+                        provenance_item: Some(nai_item),
+                        value: modified_word_tree_value_with_provenance(
+                            nai_bahe,
+                            nai,
+                            source,
+                            options,
+                            leaf_budget,
+                            Some((table, nai_slot)),
+                        )?,
+                    });
+                }
+                Ok(TreeValue::Node(TreeNode {
+                    constructor: "WithIndicator",
+                    provenance_node: Some(node_id),
+                    entries,
+                }))
+            } else {
+                let mut entries = vec![
+                    TreeEntry {
+                        field: None,
+                        provenance_item: None,
+                        value: with_indicators_tree_value(base, source, options, leaf_budget)?,
+                    },
+                    TreeEntry {
+                        field: Some(TreeField::ordinary("indicator")),
+                        provenance_item: None,
+                        value: modified_word_tree_value_with_provenance(
+                            indicator_bahe,
+                            indicator,
+                            source,
+                            options,
+                            leaf_budget,
+                            None,
+                        )?,
+                    },
+                ];
+                if let Some(nai) = nai {
+                    entries.push(TreeEntry {
+                        field: Some(TreeField::ordinary("nai")),
+                        provenance_item: None,
+                        value: modified_word_tree_value_with_provenance(
+                            nai_bahe,
+                            nai,
+                            source,
+                            options,
+                            leaf_budget,
+                            None,
+                        )?,
+                    });
+                }
+                Ok(TreeValue::Node(TreeNode {
+                    constructor: "WithIndicator",
+                    provenance_node: None,
+                    entries,
+                }))
             }
-            Ok(TreeValue::Node(TreeNode {
-                constructor: "WithIndicator",
-                entries,
-            }))
         }
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn modified_word_tree_value(
+fn modified_word_tree_value_with_provenance(
     bahe: &[Word],
     word: &Word,
     source: &str,
     options: TreeRenderOptions,
     leaf_budget: &crate::budget::OutputBudget,
+    provenance: Option<(
+        &mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
 ) -> Result<TreeValue, OutputError> {
     if bahe.is_empty() {
-        word_tree_value(word, source, options, leaf_budget)
+        word_tree_value_with_provenance(word, source, options, leaf_budget, provenance)
+    } else if let Some((table, enclosing_slot)) = provenance {
+        let node_id = table.push_node(
+            Some(enclosing_slot.owner_node()),
+            Some(enclosing_slot),
+            new!(provenance::ProvenanceNodeKind::Lexical {
+                constructor: "Emphasized",
+            }),
+        );
+        let bahe_slot = new!(provenance::ProvenanceSlot::LexicalField {
+            owner_node: node_id,
+            constructor: "Emphasized",
+            field_index: 0,
+            field_name: Some("bahe"),
+            primary: false,
+            sequence_index: None,
+        });
+        let bahe_item = table.push_item(bahe_slot);
+        let mut entries = vec![TreeEntry {
+            field: Some(TreeField::ordinary("bahe")),
+            provenance_item: Some(bahe_item),
+            value: word_tree_value_with_provenance(
+                &bahe[0],
+                source,
+                options,
+                leaf_budget,
+                Some((table, bahe_slot)),
+            )?,
+        }];
+        if bahe.len() > 1 {
+            let extra_item = table.push_item(new!(provenance::ProvenanceSlot::LexicalField {
+                owner_node: node_id,
+                constructor: "Emphasized",
+                field_index: 1,
+                field_name: Some("extra_bahe"),
+                primary: false,
+                sequence_index: None,
+            }));
+            let mut extra_values = Vec::with_capacity(bahe.len() - 1);
+            for (seq_idx, extra_word) in bahe[1..].iter().enumerate() {
+                let seq_slot = new!(provenance::ProvenanceSlot::LexicalField {
+                    owner_node: node_id,
+                    constructor: "Emphasized",
+                    field_index: 1,
+                    field_name: Some("extra_bahe"),
+                    primary: false,
+                    sequence_index: Some(seq_idx),
+                });
+                extra_values.push(word_tree_value_with_provenance(
+                    extra_word,
+                    source,
+                    options,
+                    leaf_budget,
+                    Some((table, seq_slot)),
+                )?);
+            }
+            entries.push(TreeEntry {
+                field: Some(TreeField::ordinary("extra_bahe")),
+                provenance_item: Some(extra_item),
+                value: TreeValue::Collection(extra_values),
+            });
+        }
+        let word_slot = new!(provenance::ProvenanceSlot::LexicalField {
+            owner_node: node_id,
+            constructor: "Emphasized",
+            field_index: 2,
+            field_name: None,
+            primary: true,
+            sequence_index: None,
+        });
+        let word_item = table.push_item(word_slot);
+        entries.push(TreeEntry {
+            field: None,
+            provenance_item: Some(word_item),
+            value: word_tree_value_with_provenance(
+                word,
+                source,
+                options,
+                leaf_budget,
+                Some((table, word_slot)),
+            )?,
+        });
+        Ok(TreeValue::Node(TreeNode {
+            constructor: "Emphasized",
+            provenance_node: Some(node_id),
+            entries,
+        }))
     } else {
         let mut entries = vec![TreeEntry {
             field: Some(TreeField::ordinary("bahe")),
+            provenance_item: None,
             value: word_tree_value(&bahe[0], source, options, leaf_budget)?,
         }];
         if bahe.len() > 1 {
             entries.push(TreeEntry {
                 field: Some(TreeField::ordinary("extra_bahe")),
+                provenance_item: None,
                 value: TreeValue::Collection(
                     bahe[1..]
                         .iter()
@@ -697,10 +1093,12 @@ fn modified_word_tree_value(
         }
         entries.push(TreeEntry {
             field: None,
+            provenance_item: None,
             value: word_tree_value(word, source, options, leaf_budget)?,
         });
         Ok(TreeValue::Node(TreeNode {
             constructor: "Emphasized",
+            provenance_node: None,
             entries,
         }))
     }
@@ -714,7 +1112,28 @@ pub(crate) fn word_tree_value(
     options: TreeRenderOptions,
     leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
-    morphology_tree_value(&WordLike::bare(word.clone()), source, options, leaf_budget)
+    word_tree_value_with_provenance(word, source, options, leaf_budget, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_tree_value_with_provenance(
+    word: &Word,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: Option<(
+        &mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
+) -> Result<TreeValue, OutputError> {
+    morphology_tree_value_with_provenance(
+        &WordLike::bare(word.clone()),
+        source,
+        options,
+        leaf_budget,
+        provenance,
+    )
 }
 
 #[requires(true)]
@@ -725,7 +1144,23 @@ pub(crate) fn morphology_tree_value(
     options: TreeRenderOptions,
     leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
-    let mut visitor = MorphologyTreeBuilder::new(source, options, leaf_budget);
+    morphology_tree_value_with_provenance(word_like, source, options, leaf_budget, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn morphology_tree_value_with_provenance(
+    word_like: &WordLike,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: Option<(
+        &mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
+) -> Result<TreeValue, OutputError> {
+    let mut visitor =
+        MorphologyTreeBuilder::new_with_provenance(source, options, leaf_budget, provenance);
     word_like.visit_in_order(&mut visitor);
     visitor.finish()
 }
@@ -775,6 +1210,10 @@ trait SyntaxRenderModel {
 
     #[requires(true)]
     #[ensures(!ret.is_empty())]
+    fn raw_constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str;
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
     fn constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str;
 
     #[requires(true)]
@@ -791,6 +1230,10 @@ trait SyntaxRenderModel {
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
+        provenance: Option<(
+            &mut provenance::TreeProvenanceTable,
+            provenance::ProvenanceSlot,
+        )>,
     ) -> Result<TreeValue, OutputError>;
 
     #[requires(true)]
@@ -814,6 +1257,10 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
     type Atom<'tree> = GeneratedSyntaxAtomRef<'tree>;
     type Index<'tree> = GeneratedSyntaxIndex<'tree>;
 
+    fn raw_constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str {
+        node.constructor_name()
+    }
+
     fn constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str {
         generated_syntax_constructor_name(node.constructor_name())
     }
@@ -830,9 +1277,19 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
+        provenance: Option<(
+            &mut provenance::TreeProvenanceTable,
+            provenance::ProvenanceSlot,
+        )>,
     ) -> Result<TreeValue, OutputError> {
         let GeneratedSyntaxAtomRef::Token(word) = atom;
-        with_indicators_tree_value(word.as_indicators(), source, options, leaf_budget)
+        with_indicators_tree_value_with_provenance(
+            word.as_indicators(),
+            source,
+            options,
+            leaf_budget,
+            provenance,
+        )
     }
 
     fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents {
@@ -895,6 +1352,10 @@ impl SyntaxRenderModel for RawGeneratedSyntaxRenderModel {
     type Atom<'tree> = GeneratedSyntaxAtomRef<'tree>;
     type Index<'tree> = GeneratedSyntaxIndex<'tree>;
 
+    fn raw_constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str {
+        node.constructor_name()
+    }
+
     fn constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str {
         node.constructor_name()
     }
@@ -911,8 +1372,12 @@ impl SyntaxRenderModel for RawGeneratedSyntaxRenderModel {
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
+        provenance: Option<(
+            &mut provenance::TreeProvenanceTable,
+            provenance::ProvenanceSlot,
+        )>,
     ) -> Result<TreeValue, OutputError> {
-        GeneratedSyntaxRenderModel::atom_tree_value(atom, source, options, leaf_budget)
+        GeneratedSyntaxRenderModel::atom_tree_value(atom, source, options, leaf_budget, provenance)
     }
 
     fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents {
@@ -937,6 +1402,10 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
     type Atom<'tree> = RecoveredSyntaxAtomRef<'tree>;
     type Index<'tree> = ();
 
+    fn raw_constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str {
+        node.constructor_name()
+    }
+
     fn constructor_name<'tree>(node: Self::Node<'tree>) -> &'static str {
         generated_syntax_constructor_name(node.constructor_name())
     }
@@ -953,9 +1422,19 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
+        provenance: Option<(
+            &mut provenance::TreeProvenanceTable,
+            provenance::ProvenanceSlot,
+        )>,
     ) -> Result<TreeValue, OutputError> {
         let RecoveredSyntaxAtomRef::Token(token) = atom;
-        with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
+        with_indicators_tree_value_with_provenance(
+            token.as_indicators(),
+            source,
+            options,
+            leaf_budget,
+            provenance,
+        )
     }
 
     fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents {
@@ -992,6 +1471,27 @@ fn token_end_position(token: &Token) -> Option<usize> {
         .map(|span| span.char_end)
 }
 
+#[invariant(::Direct { value, .. } => !matches!(value, TreeValue::Collection(items) if items.is_empty()))]
+#[invariant(::Nested { entry } => entry.field.is_some())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FieldFrameItem {
+    Direct {
+        value: TreeValue,
+        provenance_item: Option<provenance::ProvenanceItemId>,
+    },
+    Nested {
+        entry: TreeEntry,
+    },
+}
+
+#[invariant(::FieldPrefix { prefix_index } => *prefix_index < (u32::MAX as usize))]
+#[invariant(::NodeTrailing { trailing_index } => *trailing_index < (u32::MAX as usize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingErrorOrigin {
+    FieldPrefix { prefix_index: usize },
+    NodeTrailing { trailing_index: usize },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(::Node => true)]
 #[invariant(::Field => true)]
@@ -999,21 +1499,25 @@ fn token_end_position(token: &Token) -> Option<usize> {
 #[invariant(::Chain => true)]
 enum SyntaxFrame {
     Node {
+        raw_constructor: &'static str,
         constructor: &'static str,
         syntax_id: Option<RawSyntaxNodeId>,
+        provenance_node: Option<provenance::ProvenanceNodeId>,
         entries: Vec<TreeEntry>,
     },
     Field {
         field: FieldRef,
+        is_free_modifiers: bool,
         contents: FieldContents,
-        values: Vec<TreeValue>,
-        nested_entries: Vec<TreeEntry>,
+        items: Vec<FieldFrameItem>,
     },
     Collection {
         items: Vec<TreeValue>,
+        next_sequence_index: usize,
     },
     Chain {
-        items: Vec<TreeValue>,
+        items: Vec<(TreeValue, Option<provenance::ProvenanceItemId>)>,
+        next_sequence_index: usize,
     },
 }
 
@@ -1047,6 +1551,8 @@ struct SyntaxTreeBuilder<'source, 'index, 'tree, M: SyntaxRenderModel> {
     leaf_budget: crate::budget::OutputBudget,
     syntax_index: Option<&'index M::Index<'tree>>,
     recovery_errors: Option<&'index [SyntaxError]>,
+    provenance: Option<&'index mut provenance::TreeProvenanceTable>,
+    pending_error_origin: Option<PendingErrorOrigin>,
     stack: Vec<SyntaxFrame>,
     last_position: Option<usize>,
     root: Option<TreeValue>,
@@ -1067,12 +1573,26 @@ where
         leaf_budget: &crate::budget::OutputBudget,
         syntax_index: Option<&'index M::Index<'tree>>,
     ) -> Self {
+        Self::new_with_provenance(source, options, leaf_budget, syntax_index, None)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.source == source)]
+    fn new_with_provenance(
+        source: &'source str,
+        options: TreeRenderOptions,
+        leaf_budget: &crate::budget::OutputBudget,
+        syntax_index: Option<&'index M::Index<'tree>>,
+        provenance: Option<&'index mut provenance::TreeProvenanceTable>,
+    ) -> Self {
         Self {
             source,
             options,
             leaf_budget: leaf_budget.clone(),
             syntax_index,
             recovery_errors: None,
+            provenance,
+            pending_error_origin: None,
             stack: Vec::new(),
             last_position: None,
             root: None,
@@ -1090,12 +1610,26 @@ where
         leaf_budget: &crate::budget::OutputBudget,
         recovery_errors: &'index [SyntaxError],
     ) -> Self {
+        Self::new_recovered_with_provenance(source, options, leaf_budget, recovery_errors, None)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.source == source)]
+    fn new_recovered_with_provenance(
+        source: &'source str,
+        options: TreeRenderOptions,
+        leaf_budget: &crate::budget::OutputBudget,
+        recovery_errors: &'index [SyntaxError],
+        provenance: Option<&'index mut provenance::TreeProvenanceTable>,
+    ) -> Self {
         Self {
             source,
             options,
             leaf_budget: leaf_budget.clone(),
             syntax_index: None,
             recovery_errors: Some(recovery_errors),
+            provenance,
+            pending_error_origin: None,
             stack: Vec::new(),
             last_position: None,
             root: None,
@@ -1134,89 +1668,395 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_value(&mut self, value: TreeValue) {
-        match self.stack.last_mut() {
-            Some(SyntaxFrame::Field { values, .. }) => values.push(value),
-            Some(SyntaxFrame::Collection { items }) => items.push(value),
-            Some(SyntaxFrame::Chain { items }) => items.push(value),
-            Some(SyntaxFrame::Node { entries, .. }) => {
-                entries.push(TreeEntry { field: None, value })
+    fn current_provenance_slot(&self, is_elided: bool) -> Option<provenance::ProvenanceSlot> {
+        self.provenance.as_ref()?;
+        if let Some(origin) = self.pending_error_origin
+            && let data!(PendingErrorOrigin::NodeTrailing { trailing_index }) = origin.as_data()
+        {
+            for frame in self.stack.iter().rev() {
+                if let SyntaxFrame::Node {
+                    raw_constructor,
+                    provenance_node: Some(owner_node),
+                    ..
+                } = frame
+                {
+                    return Some(new!(provenance::ProvenanceSlot::SyntaxNodeTrailing {
+                        owner_node: *owner_node,
+                        raw_constructor: *raw_constructor,
+                        trailing_index: *trailing_index,
+                    }));
+                }
             }
+            return None;
+        }
+
+        let mut sequence_index = None;
+        let mut iter = self.stack.iter().rev();
+        while let Some(frame) = iter.next() {
+            match frame {
+                SyntaxFrame::Collection {
+                    next_sequence_index,
+                    ..
+                }
+                | SyntaxFrame::Chain {
+                    next_sequence_index,
+                    ..
+                } => {
+                    if sequence_index.is_none() {
+                        sequence_index = Some(*next_sequence_index);
+                    }
+                }
+                SyntaxFrame::Field {
+                    field,
+                    is_free_modifiers: true,
+                    ..
+                } => {
+                    let modifier_index = sequence_index;
+                    let mut outer_sequence_index = None;
+                    let mut outer_field = None;
+                    for ancestor in iter {
+                        match ancestor {
+                            SyntaxFrame::Collection {
+                                next_sequence_index,
+                                ..
+                            }
+                            | SyntaxFrame::Chain {
+                                next_sequence_index,
+                                ..
+                            } if outer_field.is_none() && outer_sequence_index.is_none() => {
+                                outer_sequence_index = Some(next_sequence_index.saturating_sub(1));
+                            }
+                            SyntaxFrame::Field {
+                                field: candidate,
+                                is_free_modifiers: false,
+                                ..
+                            } if outer_field.is_none() => {
+                                outer_field = Some(*candidate);
+                            }
+                            SyntaxFrame::Node {
+                                raw_constructor,
+                                provenance_node: Some(owner_node),
+                                ..
+                            } => {
+                                let outer = outer_field.unwrap_or(*field);
+                                return Some(new!(
+                                    provenance::ProvenanceSlot::SyntaxFreeModifiers {
+                                        owner_node: *owner_node,
+                                        raw_constructor: *raw_constructor,
+                                        field_index: outer.index,
+                                        field_name: outer.name,
+                                        primary: outer.primary,
+                                        sequence_index: outer_sequence_index,
+                                        modifier_index,
+                                    }
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    return None;
+                }
+                SyntaxFrame::Field {
+                    field,
+                    is_free_modifiers: false,
+                    ..
+                } => {
+                    for ancestor in iter {
+                        if let SyntaxFrame::Node {
+                            raw_constructor,
+                            provenance_node: Some(owner_node),
+                            ..
+                        } = ancestor
+                        {
+                            if let Some(origin) = self.pending_error_origin
+                                && let data!(PendingErrorOrigin::FieldPrefix { prefix_index }) =
+                                    origin.as_data()
+                            {
+                                return Some(new!(provenance::ProvenanceSlot::SyntaxFieldPrefix {
+                                    owner_node: *owner_node,
+                                    raw_constructor: *raw_constructor,
+                                    field_index: field.index,
+                                    field_name: field.name,
+                                    primary: field.primary,
+                                    prefix_index: *prefix_index,
+                                }));
+                            }
+                            if is_elided {
+                                return Some(new!(provenance::ProvenanceSlot::SyntaxFieldElided {
+                                    owner_node: *owner_node,
+                                    raw_constructor: *raw_constructor,
+                                    field_index: field.index,
+                                    field_name: field.name,
+                                    primary: field.primary,
+                                }));
+                            }
+                            return Some(new!(provenance::ProvenanceSlot::SyntaxFieldPayload {
+                                owner_node: *owner_node,
+                                raw_constructor: *raw_constructor,
+                                field_index: field.index,
+                                field_name: field.name,
+                                primary: field.primary,
+                                sequence_index,
+                            }));
+                        }
+                    }
+                    return None;
+                }
+                SyntaxFrame::Node { .. } => return None,
+            }
+        }
+        None
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn allocate_item_for_slot(
+        &mut self,
+        slot: Option<provenance::ProvenanceSlot>,
+    ) -> Option<provenance::ProvenanceItemId> {
+        let slot = slot?;
+        self.provenance
+            .as_deref_mut()
+            .map(|table| table.push_item(slot))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_value_with_item(
+        &mut self,
+        value: TreeValue,
+        provenance_item: Option<provenance::ProvenanceItemId>,
+    ) {
+        if matches!(&value, TreeValue::Collection(items) if items.is_empty()) {
+            return;
+        }
+        match self.stack.last_mut() {
+            Some(SyntaxFrame::Field { items, .. }) => {
+                items.push(new!(FieldFrameItem::Direct {
+                    value,
+                    provenance_item,
+                }));
+            }
+            Some(SyntaxFrame::Collection {
+                items,
+                next_sequence_index,
+            }) => {
+                items.push(value);
+                *next_sequence_index += 1;
+            }
+            Some(SyntaxFrame::Chain {
+                items,
+                next_sequence_index,
+            }) => {
+                items.push((value, provenance_item));
+                *next_sequence_index += 1;
+            }
+            Some(SyntaxFrame::Node { entries, .. }) => entries.push(TreeEntry {
+                field: None,
+                provenance_item,
+                value,
+            }),
             None => self.root = Some(value),
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_labelled_entry_to_nearest_node(&mut self, field: TreeField, value: TreeValue) {
-        for frame in self.stack.iter_mut().rev() {
-            match frame {
-                SyntaxFrame::Field { nested_entries, .. } => {
-                    nested_entries.push(TreeEntry {
-                        field: Some(field),
-                        value,
-                    });
-                    return;
-                }
-                SyntaxFrame::Node { entries, .. } => {
-                    entries.push(TreeEntry {
-                        field: Some(field),
-                        value,
-                    });
-                    return;
-                }
-                SyntaxFrame::Collection { .. } | SyntaxFrame::Chain { .. } => {}
-            }
-        }
-        panic!("syntax tree labelled field has no containing node");
+    fn push_value(&mut self, value: TreeValue) {
+        let slot = self.current_provenance_slot(false);
+        let item = self.allocate_item_for_slot(slot);
+        self.push_value_with_item(value, item);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_values_in_order(&mut self, values: Vec<TreeValue>) {
-        for value in values {
+    fn flush_open_collections_above(&mut self, target_idx: usize) {
+        let mut idx = self.stack.len();
+        while idx > target_idx + 1 {
+            idx -= 1;
+            let flushed = match &mut self.stack[idx] {
+                SyntaxFrame::Collection { items, .. } if !items.is_empty() => {
+                    Some(TreeValue::Collection(std::mem::take(items)))
+                }
+                _ => None,
+            };
+            let Some(flushed) = flushed else {
+                continue;
+            };
+            if idx - 1 > target_idx {
+                if let SyntaxFrame::Collection { items, .. } = &mut self.stack[idx - 1] {
+                    items.push(flushed);
+                }
+            } else {
+                let slot = self.field_frame_payload_slot(target_idx);
+                let item = self.allocate_item_for_slot(slot);
+                if let SyntaxFrame::Field { items, .. } = &mut self.stack[target_idx] {
+                    items.push(new!(FieldFrameItem::Direct {
+                        value: flushed,
+                        provenance_item: item,
+                    }));
+                }
+            }
+        }
+    }
+
+    #[requires(field_idx < self.stack.len())]
+    #[ensures(true)]
+    fn field_frame_payload_slot(&self, field_idx: usize) -> Option<provenance::ProvenanceSlot> {
+        self.provenance.as_ref()?;
+        let SyntaxFrame::Field {
+            field,
+            is_free_modifiers,
+            ..
+        } = &self.stack[field_idx]
+        else {
+            return None;
+        };
+        let field = *field;
+        let is_free_modifiers = *is_free_modifiers;
+        let mut outer_field = None;
+        let mut outer_sequence_index = None;
+        for ancestor in self.stack[..field_idx].iter().rev() {
+            match ancestor {
+                SyntaxFrame::Collection {
+                    next_sequence_index,
+                    ..
+                }
+                | SyntaxFrame::Chain {
+                    next_sequence_index,
+                    ..
+                } if is_free_modifiers
+                    && outer_field.is_none()
+                    && outer_sequence_index.is_none() =>
+                {
+                    outer_sequence_index = Some(next_sequence_index.saturating_sub(1));
+                }
+                SyntaxFrame::Field {
+                    field: candidate,
+                    is_free_modifiers: false,
+                    ..
+                } if is_free_modifiers && outer_field.is_none() => {
+                    outer_field = Some(*candidate);
+                }
+                SyntaxFrame::Node {
+                    raw_constructor,
+                    provenance_node: Some(owner_node),
+                    ..
+                } => {
+                    return Some(if is_free_modifiers {
+                        let outer = outer_field.unwrap_or(field);
+                        new!(provenance::ProvenanceSlot::SyntaxFreeModifiers {
+                            owner_node: *owner_node,
+                            raw_constructor: *raw_constructor,
+                            field_index: outer.index,
+                            field_name: outer.name,
+                            primary: outer.primary,
+                            sequence_index: outer_sequence_index,
+                            modifier_index: None,
+                        })
+                    } else {
+                        new!(provenance::ProvenanceSlot::SyntaxFieldPayload {
+                            owner_node: *owner_node,
+                            raw_constructor: *raw_constructor,
+                            field_index: field.index,
+                            field_name: field.name,
+                            primary: field.primary,
+                            sequence_index: None,
+                        })
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_labelled_entry_to_nearest_node(
+        &mut self,
+        field: TreeField,
+        value: TreeValue,
+        provenance_item: Option<provenance::ProvenanceItemId>,
+    ) {
+        let Some(target_idx) = self.stack.iter().rposition(|frame| {
+            matches!(frame, SyntaxFrame::Field { .. } | SyntaxFrame::Node { .. })
+        }) else {
+            panic!("syntax tree labelled field has no containing node");
+        };
+        if matches!(self.stack[target_idx], SyntaxFrame::Field { .. }) {
+            self.flush_open_collections_above(target_idx);
+        }
+        match &mut self.stack[target_idx] {
+            SyntaxFrame::Field { items, .. } => {
+                items.push(new!(FieldFrameItem::Nested {
+                    entry: TreeEntry {
+                        field: Some(field),
+                        provenance_item,
+                        value,
+                    },
+                }));
+            }
+            SyntaxFrame::Node { entries, .. } => {
+                entries.push(TreeEntry {
+                    field: Some(field),
+                    provenance_item,
+                    value,
+                });
+            }
+            SyntaxFrame::Collection { .. } | SyntaxFrame::Chain { .. } => {
+                unreachable!("target_idx selected Field or Node")
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_values_in_order(
+        &mut self,
+        values: Vec<(TreeValue, Option<provenance::ProvenanceItemId>)>,
+    ) {
+        for (value, prov_item) in values {
             match value {
                 TreeValue::Collection(items) => {
                     for value in items {
-                        self.push_value(value);
+                        self.push_value_with_item(value, prov_item);
                     }
                 }
                 TreeValue::Syntax { syntax_ids, value } => match *value {
                     TreeValue::Collection(items) => {
                         for value in items {
-                            self.push_value(syntax_value(syntax_ids.clone(), value));
+                            self.push_value_with_item(
+                                syntax_value(syntax_ids.clone(), value),
+                                prov_item,
+                            );
                         }
                     }
-                    value => self.push_value(syntax_value(syntax_ids, value)),
+                    value => self.push_value_with_item(syntax_value(syntax_ids, value), prov_item),
                 },
-                value => self.push_value(value),
+                value => self.push_value_with_item(value, prov_item),
             }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_entries_in_order(&mut self, entries: Vec<TreeEntry>) {
-        for entry in entries {
-            match entry.field {
-                Some(field) => self.push_labelled_entry_to_nearest_node(field, entry.value),
-                None => self.push_value(entry.value),
-            }
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn push_labelled_field_value(&mut self, field: TreeField, values: Vec<TreeValue>) {
+    fn push_labelled_field_value(
+        &mut self,
+        field: TreeField,
+        values: Vec<(TreeValue, Option<provenance::ProvenanceItemId>)>,
+        fallback_item: Option<provenance::ProvenanceItemId>,
+    ) {
         if values.is_empty() {
             return;
         }
+        let first_item = values[0].1.or(fallback_item);
         let value = if values.len() == 1 {
-            values.into_iter().next().expect("length checked")
+            values.into_iter().next().expect("length checked").0
         } else {
-            TreeValue::Collection(values)
+            TreeValue::Collection(values.into_iter().map(|(val, _)| val).collect())
         };
-        self.push_labelled_entry_to_nearest_node(field, value);
+        self.push_labelled_entry_to_nearest_node(field, value, first_item);
     }
 
     // Collections keep their field's child type. A nested node or modifier
@@ -1233,6 +2073,71 @@ where
             contents.observe(child);
         }
     }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn emit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+        if self.render_error.is_some() {
+            return;
+        }
+        let Some(errors) = self.recovery_errors else {
+            return;
+        };
+        if !self.recovery_projection.include(item) {
+            return;
+        }
+        match crate::recovered::syntax_recovery_item(
+            item,
+            errors,
+            self.source,
+            &self.leaf_budget,
+            crate::recovered::LeafEncoding::JsonString,
+        ) {
+            Ok(rendered) => {
+                let slot = self.current_provenance_slot(false);
+                let origin = match self.pending_error_origin.as_ref().map(|o| o.as_data()) {
+                    Some(data!(PendingErrorOrigin::FieldPrefix { .. })) => {
+                        provenance::ProvenanceErrorOrigin::FieldPrefix
+                    }
+                    Some(data!(PendingErrorOrigin::NodeTrailing { .. })) => {
+                        provenance::ProvenanceErrorOrigin::NodeTrailing
+                    }
+                    None => provenance::ProvenanceErrorOrigin::Payload,
+                };
+                let span = Some((rendered.span.char_start, rendered.span.char_end));
+                let leaf_id =
+                    if let (Some(table), Some(slot)) = (self.provenance.as_deref_mut(), slot) {
+                        Some(table.push_leaf(
+                            slot,
+                            new!(provenance::ProvenanceLeafKind::Error {
+                                error_index: rendered.error_index,
+                                origin,
+                                text: rendered.text.clone(),
+                                intrinsic_span: span,
+                            }),
+                        ))
+                    } else {
+                        None
+                    };
+                let prov_item = self.allocate_item_for_slot(slot);
+                self.push_value_with_item(
+                    TreeValue::Error {
+                        error: new!(RecoveryTreeError {
+                            text: rendered.text.clone(),
+                            span,
+                            error_index: rendered.error_index,
+                            diagnostic_count: rendered.diagnostic_count,
+                            diagnostic_code: rendered.diagnostic_code.clone(),
+                            expected: rendered.expected.clone(),
+                        }),
+                        provenance_leaf: leaf_id,
+                    },
+                    prov_item,
+                );
+            }
+            Err(error) => self.render_error = Some(error),
+        }
+    }
 }
 
 impl<'source, 'index, 'tree, M> TreeVisitor<'tree> for SyntaxTreeBuilder<'source, 'index, 'tree, M>
@@ -1245,9 +2150,25 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn enter_node(&mut self, node: Self::Node) {
+        let raw_constructor = M::raw_constructor_name(node);
+        let constructor = syntax_constructor_name(M::constructor_name(node));
+        let enclosing_slot = self.current_provenance_slot(false);
+        let provenance_node = self.provenance.as_deref_mut().map(|table| {
+            let parent = enclosing_slot.as_ref().map(|slot| slot.owner_node());
+            table.push_node(
+                parent,
+                enclosing_slot,
+                new!(provenance::ProvenanceNodeKind::Syntax {
+                    raw_constructor,
+                    display_constructor: constructor,
+                }),
+            )
+        });
         self.stack.push(SyntaxFrame::Node {
-            constructor: syntax_constructor_name(M::constructor_name(node)),
+            raw_constructor,
+            constructor,
             syntax_id: M::syntax_id(node, self.syntax_index),
+            provenance_node,
             entries: Vec::new(),
         });
     }
@@ -1262,9 +2183,11 @@ where
     #[ensures(true)]
     fn exit_node(&mut self, _node: Self::Node) {
         let Some(SyntaxFrame::Node {
+            raw_constructor: _,
             constructor,
             syntax_id,
-            mut entries,
+            provenance_node,
+            entries,
         }) = self.stack.pop()
         else {
             panic!("syntax tree walker exited a node without entering it");
@@ -1273,11 +2196,9 @@ where
             self.push_value(TreeValue::Text(String::new()));
             return;
         }
-        if self.has_recovery_errors() {
-            sort_spanned_tree_items_by_source(&mut entries, |entry| &entry.value);
-        }
         let value = TreeValue::Node(TreeNode {
             constructor,
+            provenance_node,
             entries,
         });
         self.observe_field_child(FieldContents::Syntax);
@@ -1290,57 +2211,95 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn enter_field(&mut self, field: FieldRef) {
+        let is_free_modifiers = !matches!(self.stack.last(), Some(SyntaxFrame::Node { .. }));
         self.stack.push(SyntaxFrame::Field {
             field,
+            is_free_modifiers,
             contents: FieldContents::NoWordsOrNodes,
-            values: Vec::new(),
-            nested_entries: Vec::new(),
+            items: Vec::new(),
         });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn exit_field(&mut self, _field: FieldRef) {
+        let field_slot = self.field_frame_payload_slot(
+            self.stack
+                .len()
+                .checked_sub(1)
+                .expect("exiting entered field"),
+        );
         let Some(SyntaxFrame::Field {
             field,
+            is_free_modifiers: _,
             contents,
-            mut values,
-            mut nested_entries,
+            items,
         }) = self.stack.pop()
         else {
             panic!("syntax tree walker exited a field without entering it");
         };
-        if self.has_recovery_errors() {
-            sort_spanned_tree_items_by_source(&mut values, |value| value);
-            sort_spanned_tree_items_by_source(&mut nested_entries, |entry| &entry.value);
-        }
-        if values.is_empty() && nested_entries.is_empty() {
+        if items.is_empty() {
             return;
         }
-        if let Some(field) = TreeField::from_visit(field, contents) {
-            self.push_labelled_field_value(field, values);
-        } else {
-            self.push_values_in_order(values);
+        let label = TreeField::from_visit(field, contents);
+        let fallback_item = self.allocate_item_for_slot(field_slot);
+        let mut direct_run = Vec::new();
+        for item in items {
+            match item.into_data() {
+                data!(FieldFrameItem::Direct {
+                    value,
+                    provenance_item,
+                }) => {
+                    direct_run.push((value, provenance_item.or(fallback_item)));
+                }
+                data!(FieldFrameItem::Nested { entry }) => {
+                    if !direct_run.is_empty() {
+                        let run = std::mem::take(&mut direct_run);
+                        if let Some(tree_field) = label {
+                            self.push_labelled_field_value(tree_field, run, fallback_item);
+                        } else {
+                            self.push_values_in_order(run);
+                        }
+                    }
+                    match entry.field {
+                        Some(entry_field) => self.push_labelled_entry_to_nearest_node(
+                            entry_field,
+                            entry.value,
+                            entry.provenance_item,
+                        ),
+                        None => self.push_value_with_item(entry.value, entry.provenance_item),
+                    }
+                }
+            }
         }
-        self.push_entries_in_order(nested_entries);
+        if !direct_run.is_empty() {
+            if let Some(tree_field) = label {
+                self.push_labelled_field_value(tree_field, direct_run, fallback_item);
+            } else {
+                self.push_values_in_order(direct_run);
+            }
+        }
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn enter_sequence(&mut self) {
-        self.stack
-            .push(SyntaxFrame::Collection { items: Vec::new() });
+        self.stack.push(SyntaxFrame::Collection {
+            items: Vec::new(),
+            next_sequence_index: 0,
+        });
     }
 
     #[requires(matches!(self.stack.last(), Some(SyntaxFrame::Collection { .. })))]
     #[ensures(true)]
     fn exit_sequence(&mut self) {
-        let Some(SyntaxFrame::Collection { mut items }) = self.stack.pop() else {
+        let Some(SyntaxFrame::Collection {
+            items,
+            next_sequence_index: _,
+        }) = self.stack.pop()
+        else {
             panic!("syntax tree walker exited a collection without entering it");
         };
-        if self.has_recovery_errors() {
-            sort_spanned_tree_items_by_source(&mut items, |value| value);
-        }
         if !items.is_empty() {
             self.push_value(TreeValue::Collection(items));
         }
@@ -1349,22 +2308,39 @@ where
     #[requires(true)]
     #[ensures(matches!(self.stack.last(), Some(SyntaxFrame::Chain { .. })))]
     fn enter_chain(&mut self) {
-        self.stack.push(SyntaxFrame::Chain { items: Vec::new() });
+        self.stack.push(SyntaxFrame::Chain {
+            items: Vec::new(),
+            next_sequence_index: 0,
+        });
     }
 
     #[requires(matches!(self.stack.last(), Some(SyntaxFrame::Chain { .. })))]
     #[ensures(true)]
     fn exit_chain(&mut self) {
-        let Some(SyntaxFrame::Chain { mut items }) = self.stack.pop() else {
+        let Some(SyntaxFrame::Chain {
+            items,
+            next_sequence_index: _,
+        }) = self.stack.pop()
+        else {
             panic!("syntax tree walker exited a chain without entering it");
         };
-        if self.has_recovery_errors() {
-            sort_spanned_tree_items_by_source(&mut items, |value| value);
+        let parts = flatten_chain_tree_items::<M>(items, self.provenance.as_deref_mut());
+        if parts.is_empty() {
+            return;
         }
-        let items = flatten_chain_tree_items::<M>(items);
-        if !items.is_empty() {
-            self.observe_field_child(FieldContents::Syntax);
-            self.push_value(TreeValue::Collection(items));
+        self.observe_field_child(FieldContents::Syntax);
+        let parent_is_unlabelled_field = matches!(
+            self.stack.last(),
+            Some(SyntaxFrame::Field { field, .. }) if field.name.filter(|_| !field.primary).is_none()
+        );
+        if parent_is_unlabelled_field {
+            for (part, prov_item) in parts {
+                self.push_value_with_item(part, prov_item);
+            }
+        } else {
+            let first_item = parts[0].1;
+            let values = parts.into_iter().map(|(val, _)| val).collect();
+            self.push_value_with_item(TreeValue::Collection(values), first_item);
         }
     }
 
@@ -1378,10 +2354,22 @@ where
             self.last_position = M::atom_end_position(atom);
         }
         self.recovery_projection.separate();
-        match M::atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
+        let slot = self.current_provenance_slot(false);
+        let prov_item = self.allocate_item_for_slot(slot);
+        let atom_prov = match (self.provenance.as_deref_mut(), slot) {
+            (Some(table), Some(slot)) => Some((table, slot)),
+            _ => None,
+        };
+        match M::atom_tree_value(
+            atom,
+            self.source,
+            self.options,
+            &self.leaf_budget,
+            atom_prov,
+        ) {
             Ok(value) => {
                 self.observe_field_child(M::atom_contents(atom));
-                self.push_value(value);
+                self.push_value_with_item(value, prov_item);
             }
             Err(error) => {
                 self.render_error = Some(error);
@@ -1409,72 +2397,102 @@ where
         };
         self.recovery_projection.separate();
         self.observe_field_child(FieldContents::TerminalWords);
-        self.push_value(elided_cmavo_tree_value(cmavo, span, self.options));
+        let slot = self.current_provenance_slot(true);
+        let rendered_phonemes = elided_cmavo_text(cmavo, self.options.phonemes);
+        let leaf_id = if let (Some(table), Some(slot)) = (self.provenance.as_deref_mut(), slot) {
+            Some(table.push_leaf(
+                slot,
+                new!(provenance::ProvenanceLeafKind::Elided {
+                    cmavo,
+                    rendered_phonemes,
+                }),
+            ))
+        } else {
+            None
+        };
+        let prov_item = self.allocate_item_for_slot(slot);
+        self.push_value_with_item(
+            elided_cmavo_tree_value_with_leaf(cmavo, span, self.options, leaf_id),
+            prov_item,
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+        &mut self,
+        index: usize,
+        item: &'tree E,
+    ) {
+        self.pending_error_origin = Some(new!(PendingErrorOrigin::FieldPrefix {
+            prefix_index: index,
+        }));
+        self.emit_recovered_error(item);
+        self.pending_error_origin = None;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+        &mut self,
+        index: usize,
+        item: &'tree E,
+    ) {
+        self.pending_error_origin = Some(new!(PendingErrorOrigin::NodeTrailing {
+            trailing_index: index,
+        }));
+        self.emit_recovered_error(item);
+        self.pending_error_origin = None;
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
-        if self.render_error.is_some() {
-            return;
-        }
-        let Some(errors) = self.recovery_errors else {
-            return;
-        };
-        if !self.recovery_projection.include(item) {
-            return;
-        }
-        match crate::recovered::syntax_recovery_item(
-            item,
-            errors,
-            self.source,
-            &self.leaf_budget,
-            crate::recovered::LeafEncoding::JsonString,
-        ) {
-            Ok(item) => self.push_value(TreeValue::Error {
-                error: new!(RecoveryTreeError {
-                    text: item.text.clone(),
-                    span: Some((item.span.char_start, item.span.char_end)),
-                    error_index: item.error_index,
-                    diagnostic_count: item.diagnostic_count,
-                    diagnostic_code: item.diagnostic_code.clone(),
-                    expected: item.expected.clone(),
-                }),
-            }),
-            Err(error) => self.render_error = Some(error),
-        }
+        self.emit_recovered_error(item);
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn flatten_chain_tree_items<M>(items: Vec<TreeValue>) -> Vec<TreeValue>
+fn flatten_chain_tree_items<M>(
+    items: Vec<(TreeValue, Option<provenance::ProvenanceItemId>)>,
+    mut provenance: Option<&mut provenance::TreeProvenanceTable>,
+) -> Vec<(TreeValue, Option<provenance::ProvenanceItemId>)>
 where
     M: SyntaxRenderModel,
 {
     let mut flattened = Vec::new();
-    for item in items {
-        flattened.extend(split_chain_link_tree_value::<M>(item));
+    for (item, outer_item) in items {
+        flattened.extend(split_chain_link_tree_value_with_provenance::<M>(
+            item,
+            outer_item,
+            provenance.as_deref_mut(),
+        ));
     }
     flattened
 }
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn split_chain_link_tree_value<M>(value: TreeValue) -> Vec<TreeValue>
+fn split_chain_link_tree_value_with_provenance<M>(
+    value: TreeValue,
+    outer_item: Option<provenance::ProvenanceItemId>,
+    provenance: Option<&mut provenance::TreeProvenanceTable>,
+) -> Vec<(TreeValue, Option<provenance::ProvenanceItemId>)>
 where
     M: SyntaxRenderModel,
 {
     match value {
         TreeValue::Syntax { syntax_ids, value } => {
-            let mut parts = split_chain_link_tree_value::<M>(*value);
+            let mut parts =
+                split_chain_link_tree_value_with_provenance::<M>(*value, outer_item, provenance);
             if parts.len() == 1 {
-                let value = parts.pop().expect("length checked");
-                return vec![syntax_value(syntax_ids, value)];
+                let (value, item) = parts.pop().expect("length checked");
+                return vec![(syntax_value(syntax_ids, value), item)];
             }
-            if let Some(first) = parts.first_mut() {
-                let first_value = std::mem::replace(first, TreeValue::Collection(Vec::new()));
-                *first = syntax_value(syntax_ids, first_value);
+            if let Some((first_val, _)) = parts.first_mut() {
+                let first_value = std::mem::replace(first_val, TreeValue::Collection(Vec::new()));
+                *first_val = syntax_value(syntax_ids, first_value);
             }
             parts
         }
@@ -1484,35 +2502,58 @@ where
                     .label()
                     .is_some_and(|label| M::chain_link_element_field(node.constructor, label))
             }) {
-                return vec![TreeValue::Node(node)];
+                return vec![(TreeValue::Node(node), outer_item)];
             };
-            split_chain_link_node_tree_value(node, M::chain_link_element_field)
+            split_chain_link_node_tree_value_with_provenance(
+                node,
+                outer_item,
+                provenance,
+                M::chain_link_element_field,
+            )
         }
-        value => vec![value],
+        value => vec![(value, outer_item)],
     }
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn split_chain_link_node_tree_value(
+    node: TreeNode,
+    is_element_field: impl Fn(&'static str, &'static str) -> bool,
+) -> Vec<TreeValue> {
+    split_chain_link_node_tree_value_with_provenance(node, None, None, is_element_field)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect()
 }
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn split_chain_link_node_tree_value(
+fn split_chain_link_node_tree_value_with_provenance(
     mut node: TreeNode,
+    outer_item: Option<provenance::ProvenanceItemId>,
+    provenance: Option<&mut provenance::TreeProvenanceTable>,
     is_element_field: impl Fn(&'static str, &'static str) -> bool,
-) -> Vec<TreeValue> {
+) -> Vec<(TreeValue, Option<provenance::ProvenanceItemId>)> {
     let constructor = node.constructor;
+    let provenance_node = node.provenance_node;
     let Some(element_index) = node.entries.iter().position(|entry| {
         entry
             .label()
             .is_some_and(|label| is_element_field(constructor, label))
     }) else {
-        return vec![TreeValue::Node(node)];
+        return vec![(TreeValue::Node(node), outer_item)];
     };
 
     let mut prefix = Vec::new();
     let mut suffix = Vec::new();
     let mut element = None;
+    let mut element_item = None;
     for (index, entry) in std::mem::take(&mut node.entries).into_iter().enumerate() {
         if index == element_index {
             element = Some(entry.value);
+            element_item = entry.provenance_item;
         } else if index < element_index {
             prefix.push(entry);
         } else {
@@ -1520,35 +2561,53 @@ fn split_chain_link_node_tree_value(
         }
     }
 
+    let merged_element_item = match provenance {
+        Some(table) => table.merge_collapsed_items(outer_item, element_item),
+        None => outer_item.or(element_item),
+    };
+
     let mut parts = Vec::new();
     if !prefix.is_empty() {
-        parts.push(TreeValue::Node(TreeNode {
-            constructor,
-            entries: prefix,
-        }));
+        parts.push((
+            TreeValue::Node(TreeNode {
+                constructor,
+                provenance_node,
+                entries: prefix,
+            }),
+            outer_item,
+        ));
     }
-    parts.push(element.expect("element index came from the entries"));
+    parts.push((
+        element.expect("element index came from the entries"),
+        merged_element_item,
+    ));
     if !suffix.is_empty() {
-        parts.push(TreeValue::Node(TreeNode {
-            constructor,
-            entries: suffix,
-        }));
+        parts.push((
+            TreeValue::Node(TreeNode {
+                constructor,
+                provenance_node,
+                entries: suffix,
+            }),
+            outer_item,
+        ));
     }
     parts
 }
 
 #[requires(span.is_none_or(|(start, end)| start == end))]
 #[ensures(matches!(ret, TreeValue::Word { span: assigned, elided: true, .. } if assigned == span))]
-fn elided_cmavo_tree_value(
+fn elided_cmavo_tree_value_with_leaf(
     cmavo: Cmavo,
     span: Option<(usize, usize)>,
     options: TreeRenderOptions,
+    provenance_leaf: Option<provenance::ProvenanceLeafId>,
 ) -> TreeValue {
     TreeValue::Word {
         constructor: "Cmavo",
         phonemes: elided_cmavo_text(cmavo, options.phonemes),
         span,
         elided: true,
+        provenance_leaf,
     }
 }
 
@@ -1593,7 +2652,9 @@ fn syntax_value(syntax_ids: Vec<RawSyntaxNodeId>, value: TreeValue) -> TreeValue
 #[invariant(true)]
 struct CollapseFrame {
     output_field: Option<TreeField>,
+    output_provenance_item: Option<provenance::ProvenanceItemId>,
     constructor: Option<&'static str>,
+    provenance_node: Option<provenance::ProvenanceNodeId>,
     syntax_ids: Vec<RawSyntaxNodeId>,
     remaining: Vec<TreeEntry>,
     collapsed: Vec<TreeEntry>,
@@ -1624,7 +2685,42 @@ struct CollapseFrame {
     true
 })(), "singleton nodes retain terminal fields")]
 pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
-    let mut next = Some(TreeEntry { field: None, value });
+    collapse_value_with_provenance(value, None)
+}
+
+#[requires(true)]
+#[expensive_ensures((|| {
+    let mut pending = vec![&ret];
+    while let Some(value) = pending.pop() {
+        match value {
+            TreeValue::Node(node) => {
+                if let [entry] = node.entries.as_slice()
+                    && !entry.field.is_some_and(|field| field.terminal_words)
+                {
+                    return false;
+                }
+                pending.extend(node.entries.iter().map(|entry| &entry.value));
+            }
+            TreeValue::Collection(items) => pending.extend(items),
+            TreeValue::Syntax { value, .. } => pending.push(value),
+            TreeValue::Word { .. }
+            | TreeValue::Verbatim { .. }
+            | TreeValue::Error { .. }
+            | TreeValue::Text(_)
+            | TreeValue::Span { .. } => {}
+        }
+    }
+    true
+})(), "singleton nodes retain terminal fields")]
+pub(crate) fn collapse_value_with_provenance(
+    value: TreeValue,
+    mut provenance: Option<&mut provenance::TreeProvenanceTable>,
+) -> TreeValue {
+    let mut next = Some(TreeEntry {
+        field: None,
+        provenance_item: None,
+        value,
+    });
     let mut frames = Vec::<CollapseFrame>::new();
     let mut completed = None;
 
@@ -1636,7 +2732,9 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                     remaining.reverse();
                     frames.push(CollapseFrame {
                         output_field: entry.field,
+                        output_provenance_item: entry.provenance_item,
                         constructor: Some(node.constructor),
+                        provenance_node: node.provenance_node,
                         syntax_ids: Vec::new(),
                         remaining,
                         collapsed: Vec::new(),
@@ -1646,12 +2744,18 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                 TreeValue::Collection(items) => {
                     let mut remaining = items
                         .into_iter()
-                        .map(|value| TreeEntry { field: None, value })
+                        .map(|value| TreeEntry {
+                            field: None,
+                            provenance_item: None,
+                            value,
+                        })
                         .collect::<Vec<_>>();
                     remaining.reverse();
                     frames.push(CollapseFrame {
                         output_field: entry.field,
+                        output_provenance_item: entry.provenance_item,
                         constructor: None,
+                        provenance_node: None,
                         syntax_ids: Vec::new(),
                         remaining,
                         collapsed: Vec::new(),
@@ -1662,15 +2766,19 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                     if syntax_ids.is_empty() {
                         next = Some(TreeEntry {
                             field: entry.field,
+                            provenance_item: entry.provenance_item,
                             value: *value,
                         });
                     } else {
                         frames.push(CollapseFrame {
                             output_field: entry.field,
+                            output_provenance_item: entry.provenance_item,
                             constructor: None,
+                            provenance_node: None,
                             syntax_ids,
                             remaining: vec![TreeEntry {
                                 field: None,
+                                provenance_item: None,
                                 value: *value,
                             }],
                             collapsed: Vec::new(),
@@ -1704,17 +2812,23 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
             continue;
         }
 
+        let mut output_provenance_item = frame.output_provenance_item;
         let value = if let Some(constructor) = frame.constructor {
             let mut entries = frame.collapsed;
             if matches!(entries.as_slice(), [entry] if !entry.field.is_some_and(|field| field.terminal_words))
             {
-                entries
-                    .pop()
-                    .expect("length check guarantees one entry")
-                    .value
+                let inner = entries.pop().expect("length check guarantees one entry");
+                output_provenance_item = match provenance.as_deref_mut() {
+                    Some(table) => {
+                        table.merge_collapsed_items(output_provenance_item, inner.provenance_item)
+                    }
+                    None => output_provenance_item.or(inner.provenance_item),
+                };
+                inner.value
             } else {
                 TreeValue::Node(TreeNode {
                     constructor,
+                    provenance_node: frame.provenance_node,
                     entries,
                 })
             }
@@ -1727,15 +2841,21 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                     .collect::<Vec<_>>(),
             )
         } else {
-            let value = frame
+            let inner = frame
                 .collapsed
                 .pop()
-                .expect("syntax collapse frame follows one collapsed child")
-                .value;
-            syntax_value(frame.syntax_ids, value)
+                .expect("syntax collapse frame follows one collapsed child");
+            output_provenance_item = match provenance.as_deref_mut() {
+                Some(table) => {
+                    table.merge_collapsed_items(output_provenance_item, inner.provenance_item)
+                }
+                None => output_provenance_item.or(inner.provenance_item),
+            };
+            syntax_value(frame.syntax_ids, inner.value)
         };
         completed = Some(TreeEntry {
             field: frame.output_field,
+            provenance_item: output_provenance_item,
             value,
         });
     }
@@ -1751,6 +2871,7 @@ struct TreeRenderer<'references> {
     references: Option<&'references ReferenceDisplayModel>,
     cancellation: &'references jbotci_interrupt::CancellationToken,
     output: BudgetedWriter,
+    writer_trace: Option<&'references mut Vec<provenance::WriterTraceEvent>>,
 }
 
 impl TreeRenderer<'_> {
@@ -1770,22 +2891,42 @@ impl TreeRenderer<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_value(&mut self, value: &TreeValue, indent: usize) -> std::io::Result<()> {
+    fn render_value(
+        &mut self,
+        value: &TreeValue,
+        indent: usize,
+        depth: usize,
+    ) -> std::io::Result<()> {
         self.stop_if_cancelled()?;
         match value {
-            TreeValue::Node(node) => self.render_node(node, indent),
-            TreeValue::Collection(items) => self.render_collection(items, indent),
+            TreeValue::Node(node) => self.render_node(node, indent, depth),
+            TreeValue::Collection(items) => self.render_collection(items, indent, depth),
             TreeValue::Syntax { syntax_ids, value } => {
-                self.render_syntax_value(syntax_ids, value, indent)
+                self.render_syntax_value(syntax_ids, value, indent, depth)
             }
             TreeValue::Word {
                 constructor,
                 phonemes,
                 span,
                 elided,
-            } => self.render_word(constructor, phonemes, *span, *elided),
-            TreeValue::Verbatim { text, span, .. } => self.render_verbatim(text, *span),
-            TreeValue::Error { error } => self.render_error(&error.text, error.span),
+                provenance_leaf,
+            } => self.render_word(
+                constructor,
+                phonemes,
+                *span,
+                *elided,
+                *provenance_leaf,
+                depth,
+            ),
+            TreeValue::Verbatim {
+                text,
+                span,
+                provenance_leaf,
+            } => self.render_verbatim(text, *span, *provenance_leaf, depth),
+            TreeValue::Error {
+                error,
+                provenance_leaf,
+            } => self.render_error(&error.text, error.span, *provenance_leaf, depth),
             TreeValue::Text(text) => self.render_string_literal(text, false, false),
             TreeValue::Span {
                 char_start,
@@ -1804,6 +2945,7 @@ impl TreeRenderer<'_> {
         syntax_ids: &[RawSyntaxNodeId],
         value: &TreeValue,
         indent: usize,
+        depth: usize,
     ) -> std::io::Result<()> {
         let annotations = self
             .references
@@ -1819,7 +2961,7 @@ impl TreeRenderer<'_> {
                 self.output.write_all(b" ")?;
             }
         }
-        self.render_value(value, indent)?;
+        self.render_value(value, indent, depth)?;
         if let Some(annotations) = annotations.as_ref() {
             for name in &annotations.outgoing {
                 self.output.write_all(b" ")?;
@@ -1838,44 +2980,118 @@ impl TreeRenderer<'_> {
     #[ensures(true)]
     fn render_word(
         &mut self,
-        constructor: &str,
+        constructor: &'static str,
         phonemes: &str,
         span: Option<(usize, usize)>,
         elided: bool,
+        provenance_leaf: Option<provenance::ProvenanceLeafId>,
+        depth: usize,
     ) -> std::io::Result<()> {
+        let start_byte = self.output.as_bytes().len();
         self.output
             .write_all(self.constructor_token(constructor).as_bytes())?;
         self.render_optional_node_span(span)?;
         self.output.write_all(b" ")?;
-        self.render_string_literal(phonemes, elided, false)
+        self.render_string_literal(phonemes, elided, false)?;
+        let end_byte = self.output.as_bytes().len();
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::Leaf {
+                start_byte,
+                end_byte,
+                depth,
+                role: if elided {
+                    provenance::WriterLeafRole::ElidedWord
+                } else {
+                    provenance::WriterLeafRole::NormalWord
+                },
+                constructor,
+                spelling: phonemes.to_owned(),
+                span: self.show_spans.then_some(span).flatten(),
+                provenance_leaf,
+            }));
+        }
+        Ok(())
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_verbatim(&mut self, text: &str, span: Option<(usize, usize)>) -> std::io::Result<()> {
+    fn render_verbatim(
+        &mut self,
+        text: &str,
+        span: Option<(usize, usize)>,
+        provenance_leaf: Option<provenance::ProvenanceLeafId>,
+        depth: usize,
+    ) -> std::io::Result<()> {
+        let start_byte = self.output.as_bytes().len();
         self.output
             .write_all(self.constructor_token("Verbatim").as_bytes())?;
         self.render_optional_node_span(span)?;
         self.output.write_all(b" ")?;
-        self.render_string_literal(text, false, false)
+        self.render_string_literal(text, false, false)?;
+        let end_byte = self.output.as_bytes().len();
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::Leaf {
+                start_byte,
+                end_byte,
+                depth,
+                role: provenance::WriterLeafRole::Verbatim,
+                constructor: "Verbatim",
+                spelling: text.to_owned(),
+                span: self.show_spans.then_some(span).flatten(),
+                provenance_leaf,
+            }));
+        }
+        Ok(())
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_error(&mut self, text: &str, span: Option<(usize, usize)>) -> std::io::Result<()> {
+    fn render_error(
+        &mut self,
+        text: &str,
+        span: Option<(usize, usize)>,
+        provenance_leaf: Option<provenance::ProvenanceLeafId>,
+        depth: usize,
+    ) -> std::io::Result<()> {
+        let start_byte = self.output.as_bytes().len();
         self.output
             .write_all(self.error_constructor_token().as_bytes())?;
         self.render_optional_node_span(span)?;
         self.output.write_all(b" ")?;
-        self.render_string_literal(text, false, true)
+        self.render_string_literal(text, false, true)?;
+        let end_byte = self.output.as_bytes().len();
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::Leaf {
+                start_byte,
+                end_byte,
+                depth,
+                role: provenance::WriterLeafRole::Error,
+                constructor: "Error",
+                spelling: text.to_owned(),
+                span: self.show_spans.then_some(span).flatten(),
+                provenance_leaf,
+            }));
+        }
+        Ok(())
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_node(&mut self, node: &TreeNode, indent: usize) -> std::io::Result<()> {
+    fn render_node(&mut self, node: &TreeNode, indent: usize, depth: usize) -> std::io::Result<()> {
+        let start_byte = self.output.as_bytes().len();
+        let node_span = tree_node_span(node);
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::EnterNode {
+                byte_offset: start_byte,
+                depth,
+                constructor: node.constructor,
+                span: self.show_spans.then_some(node_span).flatten(),
+                provenance_node: node.provenance_node,
+            }));
+        }
         self.output
             .write_all(self.constructor_token(node.constructor).as_bytes())?;
-        self.render_optional_node_span(tree_node_span(node))?;
+        self.render_optional_node_span(node_span)?;
         if self.indent_step.spaces() != 0 {
             self.output.write_all(b" ")?;
         }
@@ -1883,20 +3099,34 @@ impl TreeRenderer<'_> {
             .write_all(self.punctuation_token("{").as_bytes())?;
         if !node.entries.is_empty() {
             if self.indent_step.spaces() == 0 {
-                self.render_inline_entries(&node.entries)?;
+                self.render_inline_entries(&node.entries, depth + 1)?;
             } else {
-                self.render_entries(&node.entries, indent)?;
+                self.render_entries(&node.entries, indent, depth + 1)?;
                 self.output.write_all(b"\n")?;
                 self.push_indent(indent)?;
             }
         }
         self.output
-            .write_all(self.punctuation_token("}").as_bytes())
+            .write_all(self.punctuation_token("}").as_bytes())?;
+        let end_byte = self.output.as_bytes().len();
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::ExitNode {
+                start_byte,
+                end_byte,
+                depth,
+            }));
+        }
+        Ok(())
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_entries(&mut self, entries: &[TreeEntry], indent: usize) -> std::io::Result<()> {
+    fn render_entries(
+        &mut self,
+        entries: &[TreeEntry],
+        indent: usize,
+        depth: usize,
+    ) -> std::io::Result<()> {
         let child_indent = indent
             .checked_add(self.indent_step.spaces())
             .ok_or_else(|| std::io::Error::other("tree indentation overflow"))?;
@@ -1904,41 +3134,91 @@ impl TreeRenderer<'_> {
             self.stop_if_cancelled()?;
             self.output.write_all(b"\n")?;
             self.push_indent(child_indent)?;
+            let start_byte = self.output.as_bytes().len();
+            if let Some(trace) = self.writer_trace.as_deref_mut() {
+                trace.push(new!(provenance::WriterTraceEvent::EnterEntry {
+                    byte_offset: start_byte,
+                    depth,
+                    label: entry.label(),
+                    provenance_item: entry.provenance_item,
+                }));
+            }
             if let Some(label) = entry.label() {
                 self.output.write_all(self.field_token(label).as_bytes())?;
                 self.output
                     .write_all(self.punctuation_token(":").as_bytes())?;
                 self.output.write_all(b" ")?;
             }
-            self.render_value(&entry.value, child_indent)?;
+            self.render_value(&entry.value, child_indent, depth)?;
             self.output
                 .write_all(self.punctuation_token(",").as_bytes())?;
+            let end_byte = self.output.as_bytes().len();
+            if let Some(trace) = self.writer_trace.as_deref_mut() {
+                trace.push(new!(provenance::WriterTraceEvent::ExitEntry {
+                    start_byte,
+                    end_byte,
+                    depth,
+                }));
+            }
         }
         Ok(())
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_inline_entries(&mut self, entries: &[TreeEntry]) -> std::io::Result<()> {
+    fn render_inline_entries(
+        &mut self,
+        entries: &[TreeEntry],
+        depth: usize,
+    ) -> std::io::Result<()> {
         for (index, entry) in entries.iter().enumerate() {
             self.stop_if_cancelled()?;
             if index != 0 {
                 self.output
                     .write_all(self.punctuation_token(",").as_bytes())?;
             }
+            let start_byte = self.output.as_bytes().len();
+            if let Some(trace) = self.writer_trace.as_deref_mut() {
+                trace.push(new!(provenance::WriterTraceEvent::EnterEntry {
+                    byte_offset: start_byte,
+                    depth,
+                    label: entry.label(),
+                    provenance_item: entry.provenance_item,
+                }));
+            }
             if let Some(label) = entry.label() {
                 self.output.write_all(self.field_token(label).as_bytes())?;
                 self.output
                     .write_all(self.punctuation_token(":").as_bytes())?;
             }
-            self.render_value(&entry.value, 0)?;
+            self.render_value(&entry.value, 0, depth)?;
+            let end_byte = self.output.as_bytes().len();
+            if let Some(trace) = self.writer_trace.as_deref_mut() {
+                trace.push(new!(provenance::WriterTraceEvent::ExitEntry {
+                    start_byte,
+                    end_byte,
+                    depth,
+                }));
+            }
         }
         Ok(())
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn render_collection(&mut self, items: &[TreeValue], indent: usize) -> std::io::Result<()> {
+    fn render_collection(
+        &mut self,
+        items: &[TreeValue],
+        indent: usize,
+        depth: usize,
+    ) -> std::io::Result<()> {
+        let start_byte = self.output.as_bytes().len();
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::EnterCollection {
+                byte_offset: start_byte,
+                depth,
+            }));
+        }
         self.output
             .write_all(self.punctuation_token("[").as_bytes())?;
         let step = self.indent_step.spaces();
@@ -1952,11 +3232,11 @@ impl TreeRenderer<'_> {
                     self.output
                         .write_all(self.punctuation_token(",").as_bytes())?;
                 }
-                self.render_value(value, 0)?;
+                self.render_value(value, 0, depth + 1)?;
             } else {
                 self.output.write_all(b"\n")?;
                 self.push_indent(child_indent)?;
-                self.render_value(value, child_indent)?;
+                self.render_value(value, child_indent, depth + 1)?;
                 self.output
                     .write_all(self.punctuation_token(",").as_bytes())?;
             }
@@ -1966,7 +3246,16 @@ impl TreeRenderer<'_> {
             self.push_indent(indent)?;
         }
         self.output
-            .write_all(self.punctuation_token("]").as_bytes())
+            .write_all(self.punctuation_token("]").as_bytes())?;
+        let end_byte = self.output.as_bytes().len();
+        if let Some(trace) = self.writer_trace.as_deref_mut() {
+            trace.push(new!(provenance::WriterTraceEvent::ExitCollection {
+                start_byte,
+                end_byte,
+                depth,
+            }));
+        }
+        Ok(())
     }
 
     #[requires(true)]
@@ -2150,37 +3439,13 @@ fn tree_node_span(node: &TreeNode) -> Option<(usize, usize)> {
     )
 }
 
-// The generated visitor gives fields in grammar order. A trailing recovery
-// error can still arrive before its value. Sort each run with source spans
-// to put that error after its value. An elided word has no span at this point,
-// so it keeps its grammar index just like any other spanless value.
-#[requires(true)]
-#[expensive_ensures(items.windows(2).all(|pair| {
-    match (value_span(value(&pair[0])), value_span(value(&pair[1]))) {
-        (Some(left), Some(right)) => left.0 <= right.0,
-        _ => true,
-    }
-}))]
-#[expensive_ensures(items.iter().map(|item| value_span(value(item)).is_none().then(|| item.clone())).collect::<Vec<_>>()
-    == old(items.iter().map(|item| value_span(value(item)).is_none().then(|| item.clone())).collect::<Vec<_>>()))]
-fn sort_spanned_tree_items_by_source<T: Clone + PartialEq>(
-    items: &mut [T],
-    value: impl Fn(&T) -> &TreeValue,
-) {
-    if items.len() < 2 {
-        return;
-    }
-    for run in items.split_mut(|item| value_span(value(item)).is_none()) {
-        run.sort_by_key(|item| value_span(value(item)).map(|span| span.0));
-    }
-}
-
 #[requires(true)]
 #[ensures(true)]
 fn tree_value_equal_except_elided_word_spans(before: &TreeValue, after: &TreeValue) -> bool {
     match (before, after) {
         (TreeValue::Node(before), TreeValue::Node(after)) => {
             before.constructor == after.constructor
+                && before.provenance_node == after.provenance_node
                 && before.entries.len() == after.entries.len()
                 && before
                     .entries
@@ -2188,6 +3453,7 @@ fn tree_value_equal_except_elided_word_spans(before: &TreeValue, after: &TreeVal
                     .zip(after.entries.iter())
                     .all(|(before, after)| {
                         before.field == after.field
+                            && before.provenance_item == after.provenance_item
                             && tree_value_equal_except_elided_word_spans(
                                 &before.value,
                                 &after.value,
@@ -2217,14 +3483,20 @@ fn tree_value_equal_except_elided_word_spans(before: &TreeValue, after: &TreeVal
                 phonemes: before_phonemes,
                 span: _,
                 elided: true,
+                provenance_leaf: before_leaf,
             },
             TreeValue::Word {
                 constructor: after_constructor,
                 phonemes: after_phonemes,
                 span: _,
                 elided: true,
+                provenance_leaf: after_leaf,
             },
-        ) => before_constructor == after_constructor && before_phonemes == after_phonemes,
+        ) => {
+            before_constructor == after_constructor
+                && before_phonemes == after_phonemes
+                && before_leaf == after_leaf
+        }
         _ => before == after,
     }
 }
@@ -2246,6 +3518,7 @@ fn elided_word_spans_are_zero_width_or_absent(value: &TreeValue) -> bool {
             phonemes: _,
             span,
             elided: true,
+            provenance_leaf: _,
         } => span.is_none_or(|(start, end)| start == end),
         _ => true,
     }
@@ -2256,7 +3529,6 @@ fn elided_word_spans_are_zero_width_or_absent(value: &TreeValue) -> bool {
 // starts it afresh. This keeps a recovery item in an earlier field from
 // moving an elided word past the source leaf that precedes it.
 // An elided word gets a zero-width span at that position, if there is one.
-// Changing spans after sorting keeps the field order fixed.
 #[requires(true)]
 #[expensive_ensures(tree_value_equal_except_elided_word_spans(&old((*root).clone()), root))]
 #[expensive_ensures(elided_word_spans_are_zero_width_or_absent(root))]
@@ -2275,7 +3547,7 @@ fn assign_recovered_elided_spans(root: &mut TreeValue) {
             } => {
                 *span = last_end.map(|end| (end, end));
             }
-            TreeValue::Error { error } => {
+            TreeValue::Error { error, .. } => {
                 last_end = last_end.max(error.span.map(|(_, end)| end));
             }
             TreeValue::Word { span, .. } | TreeValue::Verbatim { span, .. } => {
@@ -2295,7 +3567,7 @@ fn value_span(value: &TreeValue) -> Option<(usize, usize)> {
         TreeValue::Collection(items) => span_from_values(items.iter().filter_map(value_span)),
         TreeValue::Syntax { value, .. } => value_span(value),
         TreeValue::Word { span, .. } | TreeValue::Verbatim { span, .. } => *span,
-        TreeValue::Error { error } => error.span,
+        TreeValue::Error { error, .. } => error.span,
         TreeValue::Text(_) => None,
         TreeValue::Span {
             char_start,
@@ -2326,6 +3598,7 @@ where
 enum MorphologyFrame {
     Node {
         constructor: &'static str,
+        provenance_node: Option<provenance::ProvenanceNodeId>,
         entries: Vec<TreeEntry>,
     },
     Field {
@@ -2337,27 +3610,36 @@ enum MorphologyFrame {
 
 #[derive(Debug)]
 #[invariant(true)]
-struct MorphologyTreeBuilder<'source> {
+struct MorphologyTreeBuilder<'source, 'prov> {
     source: &'source str,
     options: TreeRenderOptions,
     leaf_budget: crate::budget::OutputBudget,
+    provenance: Option<(
+        &'prov mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
     stack: Vec<MorphologyFrame>,
     root: Option<TreeValue>,
     limit_error: Option<OutputError>,
 }
 
-impl<'source> MorphologyTreeBuilder<'source> {
+impl<'source, 'prov> MorphologyTreeBuilder<'source, 'prov> {
     #[requires(true)]
     #[ensures(ret.source == source)]
-    fn new(
+    fn new_with_provenance(
         source: &'source str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
+        provenance: Option<(
+            &'prov mut provenance::TreeProvenanceTable,
+            provenance::ProvenanceSlot,
+        )>,
     ) -> Self {
         Self {
             source,
             options,
             leaf_budget: leaf_budget.clone(),
+            provenance,
             stack: Vec::new(),
             root: None,
             limit_error: None,
@@ -2375,12 +3657,47 @@ impl<'source> MorphologyTreeBuilder<'source> {
 
     #[requires(true)]
     #[ensures(true)]
+    fn current_enclosing_slot(
+        &self,
+        sequence_index: Option<usize>,
+    ) -> Option<provenance::ProvenanceSlot> {
+        let (_, root_slot) = self.provenance.as_ref()?;
+        let mut iter = self.stack.iter().rev();
+        while let Some(frame) = iter.next() {
+            if let MorphologyFrame::Field { field, .. } = frame {
+                for ancestor in iter {
+                    if let MorphologyFrame::Node {
+                        constructor,
+                        provenance_node: Some(owner_node),
+                        ..
+                    } = ancestor
+                    {
+                        return Some(new!(provenance::ProvenanceSlot::LexicalField {
+                            owner_node: *owner_node,
+                            constructor: *constructor,
+                            field_index: field.index,
+                            field_name: field.name,
+                            primary: field.primary,
+                            sequence_index,
+                        }));
+                    }
+                }
+                return Some(*root_slot);
+            }
+        }
+        Some(*root_slot)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn push_value(&mut self, value: TreeValue) {
         match self.stack.last_mut() {
             Some(MorphologyFrame::Field { values, .. }) => values.push(value),
-            Some(MorphologyFrame::Node { entries, .. }) => {
-                entries.push(TreeEntry { field: None, value })
-            }
+            Some(MorphologyFrame::Node { entries, .. }) => entries.push(TreeEntry {
+                field: None,
+                provenance_item: None,
+                value,
+            }),
             None => self.root = Some(value),
         }
     }
@@ -2404,15 +3721,51 @@ impl<'source> MorphologyTreeBuilder<'source> {
     }
 }
 
-impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
+impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
     type Node = jbotci_morphology::NodeRef<'tree>;
     type Atom = jbotci_morphology::AtomRef<'tree>;
 
     #[requires(true)]
     #[ensures(true)]
     fn enter_node(&mut self, node: Self::Node) {
+        use jbotci_morphology::NodeRef;
+        let constructor = node.constructor_name();
+        let is_structural = matches!(
+            node,
+            NodeRef::ReplacementQuoteWord(_)
+                | NodeRef::ReplacementQuoteRun(_)
+                | NodeRef::WordLikePlainWord(_)
+                | NodeRef::WordLikeQuotedWord(_)
+                | NodeRef::WordLikeSelmahoQuotedWord(_)
+                | NodeRef::WordLikeDelimitedNonLojbanQuote(_)
+                | NodeRef::WordLikeQuotedWords(_)
+                | NodeRef::WordLikeReplacementQuote(_)
+                | NodeRef::WordLikeDelimitedWordQuote(_)
+                | NodeRef::WordLikeLerfuWord(_)
+                | NodeRef::WordLikeZeiCompound(_)
+        );
+        let provenance_node = if is_structural {
+            let seq_idx = match self.stack.last() {
+                Some(MorphologyFrame::Field { values, .. }) if !values.is_empty() => {
+                    Some(values.len())
+                }
+                _ => None,
+            };
+            let enclosing = self.current_enclosing_slot(seq_idx);
+            match (&mut self.provenance, enclosing) {
+                (Some((table, _)), Some(slot)) => Some(table.push_node(
+                    Some(slot.owner_node()),
+                    Some(slot),
+                    new!(provenance::ProvenanceNodeKind::Lexical { constructor }),
+                )),
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.stack.push(MorphologyFrame::Node {
-            constructor: node.constructor_name(),
+            constructor,
+            provenance_node,
             entries: Vec::new(),
         });
     }
@@ -2428,6 +3781,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
     fn exit_node(&mut self, node: Self::Node) {
         let Some(MorphologyFrame::Node {
             constructor,
+            provenance_node,
             entries,
         }) = self.stack.pop()
         else {
@@ -2437,10 +3791,52 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
             self.push_value(TreeValue::Text(String::new()));
             return;
         }
+        let seq_idx = match self.stack.last() {
+            Some(MorphologyFrame::Field { values, .. }) if !values.is_empty() => Some(values.len()),
+            _ => None,
+        };
+        let enclosing_slot = self.current_enclosing_slot(seq_idx);
         let value = match morphology_node_value(constructor, &entries, self.options) {
-            Some(value) => value,
+            Some(mut leaf_val) => {
+                if let (Some((table, _)), Some(slot)) = (&mut self.provenance, enclosing_slot) {
+                    match &mut leaf_val {
+                        TreeValue::Word {
+                            constructor,
+                            phonemes,
+                            span,
+                            provenance_leaf,
+                            ..
+                        } => {
+                            *provenance_leaf = Some(table.push_leaf(
+                                slot,
+                                new!(provenance::ProvenanceLeafKind::Word {
+                                    constructor: *constructor,
+                                    phonemes: phonemes.clone(),
+                                    intrinsic_span: *span,
+                                }),
+                            ));
+                        }
+                        TreeValue::Verbatim {
+                            text,
+                            span,
+                            provenance_leaf,
+                        } => {
+                            *provenance_leaf = Some(table.push_leaf(
+                                slot,
+                                new!(provenance::ProvenanceLeafKind::Verbatim {
+                                    text: text.clone(),
+                                    intrinsic_span: *span,
+                                }),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                leaf_val
+            }
             None => TreeValue::Node(TreeNode {
                 constructor,
+                provenance_node,
                 entries,
             }),
         };
@@ -2497,23 +3893,78 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
         if values.is_empty() {
             return;
         }
-        let Some(MorphologyFrame::Node { entries, .. }) = self.stack.last_mut() else {
+        let Some(MorphologyFrame::Node {
+            constructor,
+            provenance_node,
+            entries,
+        }) = self.stack.last_mut()
+        else {
             panic!("morphology tree field has no containing node");
         };
+        let node_info = provenance_node.map(|owner_node| (*constructor, owner_node));
         if field.primary {
+            let mut seq = 0usize;
             for value in values {
                 match value {
                     TreeValue::Collection(items) => {
-                        entries.extend(
-                            items
-                                .into_iter()
-                                .map(|value| TreeEntry { field: None, value }),
-                        );
+                        for item_val in items {
+                            let prov_item = match (&mut self.provenance, node_info) {
+                                (Some((table, _)), Some((ctor, owner))) => Some(table.push_item(
+                                    new!(provenance::ProvenanceSlot::LexicalField {
+                                        owner_node: owner,
+                                        constructor: ctor,
+                                        field_index: field.index,
+                                        field_name: field.name,
+                                        primary: true,
+                                        sequence_index: Some(seq),
+                                    }),
+                                )),
+                                _ => None,
+                            };
+                            seq += 1;
+                            entries.push(TreeEntry {
+                                field: None,
+                                provenance_item: prov_item,
+                                value: item_val,
+                            });
+                        }
                     }
-                    value => entries.push(TreeEntry { field: None, value }),
+                    value => {
+                        let prov_item = match (&mut self.provenance, node_info) {
+                            (Some((table, _)), Some((ctor, owner))) => Some(table.push_item(new!(
+                                provenance::ProvenanceSlot::LexicalField {
+                                    owner_node: owner,
+                                    constructor: ctor,
+                                    field_index: field.index,
+                                    field_name: field.name,
+                                    primary: true,
+                                    sequence_index: None,
+                                }
+                            ))),
+                            _ => None,
+                        };
+                        entries.push(TreeEntry {
+                            field: None,
+                            provenance_item: prov_item,
+                            value,
+                        });
+                    }
                 }
             }
         } else {
+            let prov_item = match (&mut self.provenance, node_info) {
+                (Some((table, _)), Some((ctor, owner))) => Some(table.push_item(new!(
+                    provenance::ProvenanceSlot::LexicalField {
+                        owner_node: owner,
+                        constructor: ctor,
+                        field_index: field.index,
+                        field_name: field.name,
+                        primary: false,
+                        sequence_index: None,
+                    }
+                ))),
+                _ => None,
+            };
             let value = if values.len() == 1 {
                 values.into_iter().next().expect("length checked")
             } else {
@@ -2521,6 +3972,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
             };
             entries.push(TreeEntry {
                 field: TreeField::from_visit(field, contents),
+                provenance_item: prov_item,
                 value,
             });
         }
@@ -2582,6 +4034,7 @@ fn word_node_value(
         phonemes,
         span: span_from_labelled_entries(entries),
         elided: false,
+        provenance_leaf: None,
     })
 }
 
@@ -2611,6 +4064,7 @@ fn verbatim_node_value(constructor: &'static str, entries: &[TreeEntry]) -> Opti
             return Some(TreeValue::Verbatim {
                 text: text.trim().to_owned(),
                 span: span_from_labelled_entries(entries),
+                provenance_leaf: None,
             });
         }
     }
@@ -2754,6 +4208,7 @@ mod tests {
             phonemes: "i".to_owned(),
             span: None,
             elided: false,
+            provenance_leaf: None,
         }]);
         let nested = TreeValue::Collection(vec![inner.clone()]);
         let with_empty_ids = TreeValue::Collection(vec![TreeValue::Syntax {
@@ -2771,6 +4226,7 @@ mod tests {
         let value = TreeValue::Verbatim {
             text: "a\u{1b}b\u{7f}\u{85}c".to_owned(),
             span: None,
+            provenance_leaf: None,
         };
         for color in [false, true] {
             let output = render_tree_value_with_options(
@@ -2930,10 +4386,8 @@ mod tests {
             tree,
             concat!(
                 "CoiVocativeMarkerWords {\n",
-                "  first_coi: [\n",
-                "    Cmavo \"coĭ\",\n",
-                "    Error \"toi\",\n",
-                "  ],\n",
+                "  first_coi: Cmavo \"coĭ\",\n",
+                "  first_nai: Error \"toi\",\n",
                 "}",
             ),
         );
@@ -2945,16 +4399,16 @@ mod tests {
         )
         .expect("recovered JSON");
         let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        let field = value[0]["CoiVocativeMarkerWords"]["first_coi"]
-            .as_array()
-            .expect("terminal field");
-        assert_eq!(field.len(), 2);
+        let vocative = &value[0]["CoiVocativeMarkerWords"];
         assert_eq!(
-            field[0]["Cmavo"],
+            vocative["first_coi"]["Cmavo"],
             serde_json::json!({"phonemes": "coĭ", "span": [0, 3]})
         );
-        assert_eq!(field[1]["Error"]["text"], "toi");
-        assert_eq!(field[1]["Error"]["span"], serde_json::json!([4, 7]));
+        assert_eq!(vocative["first_nai"]["Error"]["text"], "toi");
+        assert_eq!(
+            vocative["first_nai"]["Error"]["span"],
+            serde_json::json!([4, 7])
+        );
     }
 
     #[test]
@@ -2964,17 +4418,21 @@ mod tests {
         let parts = split_chain_link_node_tree_value(
             TreeNode {
                 constructor: "Link",
+                provenance_node: None,
                 entries: vec![
                     TreeEntry {
                         field: Some(TreeField::ordinary("prefix")),
+                        provenance_item: None,
                         value: TreeValue::Text("before".to_owned()),
                     },
                     TreeEntry {
                         field: Some(TreeField::ordinary("element")),
+                        provenance_item: None,
                         value: TreeValue::Text("middle".to_owned()),
                     },
                     TreeEntry {
                         field: Some(TreeField::ordinary("suffix")),
+                        provenance_item: None,
                         value: TreeValue::Text("after".to_owned()),
                     },
                 ],
@@ -2987,16 +4445,20 @@ mod tests {
             vec![
                 TreeValue::Node(TreeNode {
                     constructor: "Link",
+                    provenance_node: None,
                     entries: vec![TreeEntry {
                         field: Some(TreeField::ordinary("prefix")),
+                        provenance_item: None,
                         value: TreeValue::Text("before".to_owned()),
                     }],
                 }),
                 TreeValue::Text("middle".to_owned()),
                 TreeValue::Node(TreeNode {
                     constructor: "Link",
+                    provenance_node: None,
                     entries: vec![TreeEntry {
                         field: Some(TreeField::ordinary("suffix")),
+                        provenance_item: None,
                         value: TreeValue::Text("after".to_owned()),
                     }],
                 }),

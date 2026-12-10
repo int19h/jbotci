@@ -11,6 +11,8 @@ exclude = ["/tests/**", "/benches/**", "/examples/**"]
 
 [features]
 expensive_contracts = []
+# Corpus and fixture order gates capture independent parser-construction traces.
+fixture-test-support = []
 # IDE tests freeze the continuation deadline. Normal builds leave this off.
 continuation_test_clock = []
 # Tool tests count parser continuation checks. Normal builds leave this off.

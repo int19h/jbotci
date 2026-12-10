@@ -24,6 +24,6 @@ tree_model! {
 }
 
 fn inspect(node: view::RootRef<'_>) {
-    let view::RootView { text: _ } = node.get();
+    let view::RootView { text: _, trailing: _ } = node.get();
 }
 fn main() {}

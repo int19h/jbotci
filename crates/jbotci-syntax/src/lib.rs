@@ -10,6 +10,10 @@ pub use tree::{
 
 mod grammar;
 
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[doc(hidden)]
+pub mod fixture_test_support;
+
 #[cfg(test)]
 mod cancellation_tests;
 #[cfg(any(test, feature = "parse_stop_counter"))]

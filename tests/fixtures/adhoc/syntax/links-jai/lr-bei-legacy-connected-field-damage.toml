@@ -10,10 +10,10 @@ description = "Complete BAI/time-tag connection is legacy width. The full candid
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [41, 43], "source-text" = "ku", "message" = "unexpected cmavo" }]
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [41, 43], source-text = "ku", message = "unexpected cmavo" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "e91829c6a29196d44b23afa0cb1c8a4785112cd464fd3bc24038ea4ab8811ced" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [41, 43], "source-text" = "ku", "message" = "unexpected cmavo" }, { "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [55, 57], "source-text" = "ku", "message" = "unexpected cmavo" }]
-tree = { "valid-tokens" = ["mi", "bróda", "be", "ko'i", "beĭ", "baŭ", "ko'a", "e", "pu", "ko'e", "be'o", "i", "mi", "i", "do", "bróda"], "recovery-items" = [{ "kind" = "invalid", "error-index" = 0, "byte-spans" = [[41, 43]] }, { "kind" = "invalid", "error-index" = 1, "byte-spans" = [[55, 57]] }] }
+raw = { sha256 = "cf408e1ba80bb57a35d0afc34c18df7a0a4140eb03df54c20bf7b87ec975264b" }
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [41, 43], source-text = "ku", message = "unexpected cmavo" }, { severity = "error", code = "syntax.unexpected-cmavo", byte-span = [55, 57], source-text = "ku", message = "unexpected cmavo" }]
+tree = { valid-tokens = ["mi", "bróda", "be", "ko'i", "beĭ", "baŭ", "ko'a", "e", "pu", "ko'e", "be'o", "i", "mi", "i", "do", "bróda"], recovery-items = [{ kind = "invalid", error-index = 0, byte-spans = [[41, 43]] }, { kind = "invalid", error-index = 1, byte-spans = [[55, 57]] }] }

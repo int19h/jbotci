@@ -10,10 +10,10 @@ description = "Winning JaiModal.inner_unit is Valid(TanruUnitAtom) with WordTanr
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [15, 15], "source-text" = "", "message" = "incomplete selbri" }]
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [15, 15], source-text = "", message = "incomplete selbri" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "03b460a4d8d3c24e23c71ceb46ddac4df8630aada6caa88bbae8707dd0cb3ac9" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [15, 15], "source-text" = "", "message" = "incomplete selbri" }]
-tree = { "valid-tokens" = ["mi", "jaĭ", "bróda", "be"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[15, 15]] }] }
+raw = { sha256 = "51a3b4e90300cf62c6fffd0f20d51e86397a2dbe415769e61528f9b8f754ce1f" }
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [15, 15], source-text = "", message = "incomplete selbri" }]
+tree = { valid-tokens = ["mi", "jaĭ", "bróda", "be"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[15, 15]] }] }

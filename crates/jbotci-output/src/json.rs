@@ -517,8 +517,31 @@ fn insert_generated_model_elided_terminator_fields(
     let mut rebuilt = Map::new();
     let mut previous_end = None;
     for (index, field) in order.iter().copied().enumerate() {
-        if let Some(value) = original.remove(field) {
-            previous_end = json_value_char_end_position(&value).or(previous_end);
+        if let Some(mut value) = original.remove(field) {
+            if let Value::Object(prefixed) = &mut value
+                && crate::is_prefixed_field_object(prefixed)
+            {
+                if let Some(prefix) = prefixed.get("prefix") {
+                    advance_json_char_end(&mut previous_end, prefix);
+                }
+                if matches!(prefixed.get("value"), Some(Value::Null)) {
+                    let field_ref = FieldRef::new(Some(field), index, false);
+                    if let (Some(cmavo), Some(char_end)) = (
+                        elidable_terminator_for_absent_field_ref(field_ref),
+                        previous_end,
+                    ) {
+                        prefixed.insert(
+                            "value".to_owned(),
+                            generated_elided_cmavo_token_value(cmavo, char_end, options),
+                        );
+                    }
+                } else if let Some(inner) = prefixed.get("value") {
+                    advance_json_char_end(&mut previous_end, inner);
+                }
+                rebuilt.insert(field.to_owned(), value);
+                continue;
+            }
+            advance_json_char_end(&mut previous_end, &value);
             rebuilt.insert(field.to_owned(), value);
             continue;
         }
@@ -551,20 +574,56 @@ fn generated_model_field_order(constructor: &str) -> Option<&'static [&'static s
 
 #[requires(true)]
 #[ensures(true)]
-fn json_value_char_end_position(value: &Value) -> Option<usize> {
+fn advance_json_char_end(previous_end: &mut Option<usize>, value: &Value) {
     match value {
-        Value::Array(items) => items.iter().filter_map(json_value_char_end_position).max(),
-        Value::Object(object) => {
-            if let Some(Value::Array(span)) = object.get("span")
-                && span.len() == 2
-                && let Some(end) = span.get(1).and_then(Value::as_u64)
-            {
-                return usize::try_from(end).ok();
+        Value::Array(items) => {
+            for item in items {
+                advance_json_char_end(previous_end, item);
             }
-            object
-                .values()
-                .filter_map(json_value_char_end_position)
-                .max()
+        }
+        Value::Object(object) => {
+            if object.len() == 1
+                && let Some(error) = object.get("Error")
+            {
+                *previous_end = (*previous_end).max(json_max_char_end_position(error));
+                return;
+            }
+            if let Some(end) = direct_span_char_end(object) {
+                if !matches!(object.get("elided"), Some(Value::Bool(true))) {
+                    *previous_end = Some(end);
+                }
+                return;
+            }
+            for child in object.values() {
+                advance_json_char_end(previous_end, child);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn direct_span_char_end(object: &Map<String, Value>) -> Option<usize> {
+    let Value::Array(span) = object.get("span")? else {
+        return None;
+    };
+    if span.len() != 2 {
+        return None;
+    }
+    usize::try_from(span.get(1)?.as_u64()?).ok()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn json_max_char_end_position(value: &Value) -> Option<usize> {
+    match value {
+        Value::Array(items) => items.iter().filter_map(json_max_char_end_position).max(),
+        Value::Object(object) => {
+            if let Some(end) = direct_span_char_end(object) {
+                return Some(end);
+            }
+            object.values().filter_map(json_max_char_end_position).max()
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
     }

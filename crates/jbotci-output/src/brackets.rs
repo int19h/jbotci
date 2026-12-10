@@ -289,6 +289,7 @@ struct GeneratedBracketVisitor<'source> {
     source: &'source BracketContext,
     stack: Vec<GeneratedBracketFrame>,
     root: Option<sexpr::SExpr>,
+    last_byte_end: Option<usize>,
     cancellation: jbotci_interrupt::CancellationToken,
     cancelled: bool,
     /// Frames skipped after the flag was set. Exits only unwind this count.
@@ -307,6 +308,7 @@ impl<'source> GeneratedBracketVisitor<'source> {
             source,
             stack: Vec::new(),
             root: None,
+            last_byte_end: None,
             cancellation: cancellation.clone(),
             cancelled: false,
             skipped: 0,
@@ -454,9 +456,11 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
         let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        frame
-            .children
-            .push(elided_terminator_leaf(cmavo, &frame.children, self.source));
+        frame.children.push(elided_terminator_leaf_at_byte_end(
+            cmavo,
+            self.last_byte_end,
+            self.source,
+        ));
     }
 
     #[requires(true)]
@@ -466,10 +470,15 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
             return;
         }
         match atom {
-            GeneratedSyntaxAtomRef::Token(token) => match word(token, self.source) {
-                Ok(expr) => self.push_expr(expr),
-                Err(error) => self.limit_error = Some(error),
-            },
+            GeneratedSyntaxAtomRef::Token(token) => {
+                if let Some(span) = token.source_spans().into_iter().last() {
+                    self.last_byte_end = Some(span.byte_end);
+                }
+                match word(token, self.source) {
+                    Ok(expr) => self.push_expr(expr),
+                    Err(error) => self.limit_error = Some(error),
+                }
+            }
         }
     }
 }
@@ -675,9 +684,9 @@ fn word_bracket_source_range(word: &Word) -> BracketSourceRange {
 
 #[requires(true)]
 #[ensures(true)]
-fn elided_terminator_leaf(
+pub(crate) fn elided_terminator_leaf_at_byte_end(
     cmavo: Cmavo,
-    previous_siblings: &[sexpr::SExpr],
+    byte_end: Option<usize>,
     source: &BracketContext,
 ) -> sexpr::SExpr {
     sexpr::elided_leaf_with_range(
@@ -686,26 +695,13 @@ fn elided_terminator_leaf(
             jbotci_morphology::WordKind::Cmavo,
             &elided_cmavo_text(cmavo, source.options.phonemes),
         ),
-        last_child_end_range(previous_siblings),
+        byte_end.map(|end| {
+            new!(BracketSourceRange {
+                byte_start: end,
+                byte_end: end,
+            })
+        }),
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn last_child_end_range(children: &[sexpr::SExpr]) -> Option<BracketSourceRange> {
-    children.iter().rev().find_map(expr_end_range)
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|range| range.byte_start == range.byte_end))]
-fn expr_end_range(expr: &sexpr::SExpr) -> Option<BracketSourceRange> {
-    let range = match expr {
-        sexpr::SExpr::Leaf { range, .. } | sexpr::SExpr::Node { range, .. } => *range,
-    }?;
-    Some(new!(BracketSourceRange {
-        byte_start: range.byte_end,
-        byte_end: range.byte_end,
-    }))
 }
 
 #[requires(true)]

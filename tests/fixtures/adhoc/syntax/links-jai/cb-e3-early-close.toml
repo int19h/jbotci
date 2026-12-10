@@ -10,10 +10,10 @@ description = "E3: strict parsing fails at early BEhO. Recovery retains Linkargs
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [12, 16], "source-text" = "be'o", "message" = "unexpected cmavo" }]
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [12, 16], source-text = "be'o", message = "unexpected cmavo" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "19f2ceb748b354ec2ae98f1b84af224c87124d43700fdffd5680f1a0af56a5c2" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [12, 16], "source-text" = "be'o", "message" = "unexpected cmavo" }]
-tree = { "valid-tokens" = ["mi", "bróda", "be", "be'o", "ko'a"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[12, 12]] }] }
+raw = { sha256 = "5a3459352913b3ec1e43ec6cd7deac1f9baa6e90b7d42680995875c0f9a6374d" }
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [12, 16], source-text = "be'o", message = "unexpected cmavo" }]
+tree = { valid-tokens = ["mi", "bróda", "be", "be'o", "ko'a"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[12, 12]] }] }

@@ -132,8 +132,8 @@ impl<'tree> view::Walker<'tree> for BreadthWalker {
     #[requires(true)]
     #[ensures(old(self.answer) == LinkPayloadBreadth::Unproven -> self.answer == LinkPayloadBreadth::Unproven)]
     fn walk_full_linked_term(&mut self, node: view::FullLinkedTermSyntaxRef<'tree>) {
-        let view::FullLinkedTermSyntaxView(term) = node.get();
-        self.descend(term);
+        let view::FullLinkedTermSyntaxView(term, _trailing) = node.get();
+        self.descend(term.payload);
     }
 
     #[requires(true)]
@@ -285,12 +285,13 @@ impl<'tree> view::Walker<'tree> for BreadthWalker {
         let view::ConnectedNormalTermSyntaxView {
             leading_term,
             continuations,
+            trailing: _,
         } = node.get();
-        self.descend(leading_term);
-        if continuations.is_empty() {
+        self.descend(leading_term.payload);
+        if continuations.payload.is_empty() {
             self.observe(LinkPayloadBreadth::Unproven);
         }
-        for continuation in continuations {
+        for continuation in continuations.payload {
             self.descend(continuation);
         }
     }
@@ -304,9 +305,10 @@ impl<'tree> view::Walker<'tree> for BreadthWalker {
         let view::ConnectedNormalTermContinuationSyntaxView {
             connective,
             trailing_term,
+            trailing: _,
         } = node.get();
-        self.observe_leaf(connective, LinkPayloadBreadth::LegacyLinked);
-        self.descend(trailing_term);
+        self.observe_leaf(connective.payload, LinkPayloadBreadth::LegacyLinked);
+        self.descend(trailing_term.payload);
     }
 
     #[requires(true)]
@@ -318,12 +320,13 @@ impl<'tree> view::Walker<'tree> for BreadthWalker {
         let view::BoundNormalTermConnectionSyntaxView {
             leading_term,
             continuations,
+            trailing: _,
         } = node.get();
-        self.descend(leading_term);
-        if continuations.is_empty() {
+        self.descend(leading_term.payload);
+        if continuations.payload.is_empty() {
             self.observe(LinkPayloadBreadth::Unproven);
         }
-        for continuation in continuations {
+        for continuation in continuations.payload {
             self.descend(continuation);
         }
     }
@@ -339,13 +342,14 @@ impl<'tree> view::Walker<'tree> for BreadthWalker {
             tense_modal,
             bo,
             trailing_term,
+            trailing: _,
         } = node.get();
-        self.observe_leaf(connective, LinkPayloadBreadth::LegacyLinked);
-        if let Some(tag) = tense_modal {
+        self.observe_leaf(connective.payload, LinkPayloadBreadth::LegacyLinked);
+        if let Some(tag) = tense_modal.payload {
             self.observe_leaf(tag, LinkPayloadBreadth::LegacyLinked);
         }
-        self.observe_leaf(bo.value, LinkPayloadBreadth::LegacyLinked);
-        self.descend(trailing_term);
+        self.observe_leaf(bo.payload.value, LinkPayloadBreadth::LegacyLinked);
+        self.descend(trailing_term.payload);
     }
 }
 
@@ -688,21 +692,27 @@ mod tests {
         let [na, ku] = tokens.as_slice() else {
             panic!("two syntax tokens")
         };
-        recovered::FullLinkedTermSyntax(Arc::new(recovered::Recovered::valid(
-            recovered::NormalTermSyntax::NaKuTerm(Arc::new(recovered::Recovered::valid(
-                recovered::NaKuTermSyntax {
-                    na: recovered::Recovered::valid(na.clone()),
-                    na_ku: recovered::WithFreeModifiers {
-                        value: if missing_ku {
-                            recovered::Recovered::Error(missing())
-                        } else {
-                            recovered::Recovered::valid(ku.clone())
-                        },
-                        free_modifiers: Vec::new(),
+        recovered::FullLinkedTermSyntax(
+            recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
+                recovered::NormalTermSyntax::NaKuTerm(Arc::new(recovered::Recovered::valid(
+                    recovered::NaKuTermSyntax {
+                        na: recovered::RecoveredField::clean(recovered::Recovered::valid(
+                            na.clone(),
+                        )),
+                        na_ku: recovered::RecoveredField::clean(recovered::WithFreeModifiers {
+                            value: if missing_ku {
+                                recovered::Recovered::Error(missing())
+                            } else {
+                                recovered::Recovered::valid(ku.clone())
+                            },
+                            free_modifiers: Vec::new(),
+                        }),
+                        trailing: recovered::NodeTrailing::empty(),
                     },
-                },
+                ))),
             ))),
-        )))
+            recovered::NodeTrailing::empty(),
+        )
     }
 
     #[test]
@@ -767,7 +777,10 @@ mod tests {
     #[invariant(true)]
     struct RecoveredTarget<'tree> {
         marker: &'tree recovered::Recovered<crate::tree::Token>,
-        field: &'tree recovered::Recovered<recovered::LinkedTermSyntax>,
+        field: &'tree recovered::RecoveredField<
+            Arc<recovered::Recovered<recovered::LinkedTermSyntax>>,
+        >,
+        following_prefix_on_next_field: bool,
     }
 
     #[invariant(true)]
@@ -781,8 +794,9 @@ mod tests {
         #[ensures(self.values.len() > old(self.values.len()))]
         fn walk_linkargs(&mut self, node: &'tree recovered::LinkargsSyntax) {
             self.values.push(RecoveredTarget {
-                marker: &node.be.value,
+                marker: &node.be.payload().value,
                 field: &node.first_link,
+                following_prefix_on_next_field: node.bei_links.has_prefix(),
             });
             recovered::walk::linkargs(self, node);
         }
@@ -791,8 +805,9 @@ mod tests {
         #[ensures(self.values.len() > old(self.values.len()))]
         fn walk_bei_link(&mut self, node: &'tree recovered::BeiLinkSyntax) {
             self.values.push(RecoveredTarget {
-                marker: &node.bei.value,
+                marker: &node.bei.payload().value,
                 field: &node.link,
+                following_prefix_on_next_field: !node.trailing.is_empty(),
             });
             recovered::walk::bei_link(self, node);
         }
@@ -863,16 +878,17 @@ mod tests {
                         }
                         let candidate = parsed_value(&attempt.candidate).unwrap();
                         let recovered::NormalTermSyntax::BoundNormalTermConnection(connection) =
-                            parsed_value(&candidate.0).unwrap()
+                            parsed_value(candidate.0.payload().as_ref()).unwrap()
                         else {
                             continue;
                         };
                         let connection = parsed_value(connection).unwrap();
-                        assert_eq!(connection.continuations.len(), 1, "{source}");
-                        let continuation = parsed_value(&connection.continuations[0]).unwrap();
+                        assert_eq!(connection.continuations.payload().len(), 1, "{source}");
+                        let continuation =
+                            parsed_value(&connection.continuations.payload()[0]).unwrap();
                         let answers = [
-                            child_breadth(connection.leading_term.as_ref()),
-                            child_breadth(continuation.trailing_term.as_ref()),
+                            child_breadth(connection.leading_term.payload().as_ref()),
+                            child_breadth(continuation.trailing_term.payload().as_ref()),
                         ];
                         let expected = if reverse {
                             [
@@ -911,13 +927,22 @@ mod tests {
                         .filter(|target| recovered_extent(target.marker) == Some(marker.clone()))
                         .collect();
                     assert_eq!(targets.len(), 1, "{source}");
-                    let field = targets[0].field;
+                    let target = targets[0];
+                    assert!(
+                        target.field.is_clean()
+                            && matches!(
+                                target.field.payload().as_ref(),
+                                recovered::Recovered::Valid(_)
+                            ),
+                        "{source}"
+                    );
                     assert_eq!(
-                        matches!(field, recovered::Recovered::Prefix(_)),
+                        target.following_prefix_on_next_field,
                         !reverse && !is_bei,
                         "{source}"
                     );
-                    let value = parsed_value(field).expect("actual surviving field");
+                    let value = parsed_value(target.field.payload().as_ref())
+                        .expect("actual surviving field");
                     if reverse {
                         assert!(
                             matches!(value, recovered::LinkedTermSyntax::PlainLinkedSumti(_)),
@@ -1037,12 +1062,17 @@ mod tests {
                 .filter(|target| recovered_extent(target.marker) == Some(case.marker.clone()))
                 .collect();
             assert_eq!(matching.len(), 1);
-            let field = matching[0].field;
-            assert_eq!(
-                matches!(field, recovered::Recovered::Prefix(_)),
-                case.prefix
+            let target = matching[0];
+            assert!(
+                target.field.is_clean()
+                    && matches!(
+                        target.field.payload().as_ref(),
+                        recovered::Recovered::Valid(_)
+                    )
             );
-            let value = parsed_value(field).expect("real final field value");
+            assert_eq!(target.following_prefix_on_next_field, case.prefix);
+            let value =
+                parsed_value(target.field.payload().as_ref()).expect("real final field value");
             assert_eq!(recovered_extent(value), Some(case.payload.clone()));
             if case.full {
                 assert!(matches!(
@@ -1068,11 +1098,15 @@ mod tests {
         recovered::TreeWalkable::walk_with(result.parsed.parse_tree.as_ref(), &mut targets);
         assert_eq!(targets.values.len(), 1);
         assert_eq!(recovered_extent(targets.values[0].marker), Some(9..11));
+        assert_eq!(targets.values[0].field.prefix().len(), 1);
         assert!(matches!(
-            targets.values[0].field,
+            targets.values[0].field.payload().as_ref(),
             recovered::Recovered::Error(_)
         ));
-        assert_eq!(recovered_extent(targets.values[0].field), None);
+        assert_eq!(
+            recovered_extent(targets.values[0].field.payload().as_ref()),
+            None
+        );
     }
 
     #[test]
@@ -1116,11 +1150,16 @@ mod tests {
                     .filter(|target| recovered_extent(target.marker) == Some(marker.clone()))
                     .collect();
                 assert_eq!(matching.len(), 1);
-                assert_eq!(
-                    matches!(matching[0].field, recovered::Recovered::Prefix(_)),
-                    !is_bei
+                assert!(
+                    matching[0].field.is_clean()
+                        && matches!(
+                            matching[0].field.payload().as_ref(),
+                            recovered::Recovered::Valid(_)
+                        )
                 );
-                let value = parsed_value(matching[0].field).expect("old connection survives");
+                assert_eq!(matching[0].following_prefix_on_next_field, !is_bei);
+                let value = parsed_value(matching[0].field.payload().as_ref())
+                    .expect("old connection survives");
                 assert_eq!(recovered_extent(value), Some(extent));
                 if bound {
                     assert!(matches!(

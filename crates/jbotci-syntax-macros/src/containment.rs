@@ -288,7 +288,7 @@ impl Containment {
 impl ContainmentData {
     #[requires(true)]
     #[ensures(true)]
-    fn changes(&self) -> bool {
+    pub(super) fn changes(&self) -> bool {
         match &self.action {
             Action::Identity => false,
             Action::Share => true,
@@ -609,6 +609,8 @@ mod tests {
             checks
                 .push(quote!({ let input = #input; let result: #expected = #lowered; #assertion }));
         }
+        let recovered_field_lowered = Containment::new(&parse_quote!(Node), &nodes)
+            .lower(quote!(__raw), &quote!(WithFreeModifiers));
         let identity = Containment::new(&parse_quote!(Arc<Node>), &nodes)
             .lower(quote!(original.clone()), &quote!(WithFreeModifiers));
         let shared_container = Containment::new(&parse_quote!(Arc<Option<Node>>), &nodes)
@@ -617,9 +619,20 @@ mod tests {
             use std::sync::Arc;
             #[derive(Clone, Debug, PartialEq)] struct Node(u8);
             #[derive(Clone, Debug, PartialEq)] enum Recovered<T> { Valid(T), Prefix(T), Error }
+            #[derive(Clone, Debug, PartialEq)] struct RecoveredField<T> { prefix: Vec<u8>, payload: T }
+            impl<T> RecoveredField<T> {
+                fn map<U>(self, f: impl FnOnce(T) -> U) -> RecoveredField<U> {
+                    RecoveredField { prefix: self.prefix, payload: f(self.payload) }
+                }
+            }
             struct WithFreeModifiers<T, F> { value: T, free_modifiers: Vec<F> }
             fn main() {
                 #(#checks)*
+                let field = RecoveredField { prefix: vec![3, 4], payload: Recovered::Valid(Node(11)) };
+                let lowered_field: RecoveredField<Arc<Recovered<Node>>> =
+                    field.map(|__raw| #recovered_field_lowered);
+                assert_eq!(lowered_field.prefix, vec![3, 4]);
+                assert_eq!(*lowered_field.payload, Recovered::Valid(Node(11)));
                 let original = Arc::new(Node(7));
                 let result = #identity;
                 assert!(Arc::ptr_eq(&original, &result));

@@ -616,6 +616,7 @@ fn recovery_error_tree_value(item: &RecoveryRenderItem) -> TreeValue {
             diagnostic_code: item.diagnostic_code.clone(),
             expected: item.expected.clone(),
         }),
+        provenance_leaf: None,
     }
 }
 
@@ -669,6 +670,7 @@ struct RecoveredBracketBuilder<'source, 'errors> {
     errors: &'errors [SyntaxError],
     stack: Vec<RecoveredBracketFrame>,
     root: Option<sexpr::SExpr>,
+    last_byte_end: Option<usize>,
     render_error: Option<OutputError>,
     recovery_projection: RecoveryProjection,
 }
@@ -693,6 +695,7 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
             errors,
             stack: Vec::new(),
             root: None,
+            last_byte_end: None,
             render_error: None,
             recovery_projection: RecoveryProjection::default(),
         }
@@ -722,12 +725,7 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
     #[requires(!self.stack.is_empty())]
     #[ensures(true)]
     fn pop(&mut self) {
-        let mut frame = self.stack.pop().expect("entered bracket frame exists");
-        frame.children.sort_by_key(|child| {
-            sexpr::expr_range(child)
-                .map(|range| range.byte_start)
-                .unwrap_or(usize::MAX)
-        });
+        let frame = self.stack.pop().expect("entered bracket frame exists");
         self.push(sexpr::node_with_constructs(
             frame.children,
             frame.constructs,
@@ -790,11 +788,31 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
     #[ensures(true)]
     fn visit_atom(&mut self, atom: Self::Atom) {
         let jbotci_syntax::generated_model::recovered::AtomRef::Token(token) = atom;
+        if let Some(span) = token.source_spans().into_iter().last() {
+            self.last_byte_end = Some(span.byte_end);
+        }
         self.recovery_projection.separate();
         match brackets::word(token, &self.context) {
             Ok(value) => self.push(value),
             Err(error) => self.render_error = Some(error),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_absent_optional_field(&mut self, field: FieldRef) {
+        if self.render_error.is_some() || !self.context.options.show_elided {
+            return;
+        }
+        let Some(cmavo) = jbotci_syntax::elidable_terminator_for_absent_field_ref(field) else {
+            return;
+        };
+        self.recovery_projection.separate();
+        self.push(brackets::elided_terminator_leaf_at_byte_end(
+            cmavo,
+            self.last_byte_end,
+            &self.context,
+        ));
     }
 
     #[requires(true)]
@@ -810,7 +828,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
             &self.context.leaf_budget,
             LeafEncoding::Terminal,
         ) {
-            Ok(item) => self.push(recovery_error_sexpr(&item)),
+            Ok(item) => {
+                self.last_byte_end = self.last_byte_end.max(Some(item.span.byte_end));
+                self.push(recovery_error_sexpr(&item));
+            }
             Err(error) => self.render_error = Some(error),
         }
     }
@@ -979,6 +1000,39 @@ pub fn pretty_recovered_syntax_tree_with_limit(
     tree::pretty_recovered_generated_model_tree_with_limit(recovered, source, options, limit)
 }
 
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
+pub fn compact_recovered_model_json_string_with_options(
+    recovered: &RecoveredSyntaxParse,
+    options: JsonRenderOptions,
+) -> Result<String, OutputError> {
+    compact_recovered_model_json_string_with_limits(
+        recovered,
+        options,
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+    )
+}
+
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+pub fn compact_recovered_model_json_string_with_limits(
+    recovered: &RecoveredSyntaxParse,
+    options: JsonRenderOptions,
+    limit: ByteLimit,
+    projection_limit: ByteLimit,
+) -> Result<String, OutputError> {
+    let mut value =
+        crate::compact_json_value_with_limit(recovered.parse_tree.as_ref(), projection_limit)?;
+    if options.show_elided {
+        json::insert_generated_model_elided_terminators(&mut value, options);
+    }
+    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
+    crate::render_compact_json_value_with_limit(&value, options, limit)
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_options(
@@ -1083,6 +1137,7 @@ fn recovered_tree_json_value(value: &TreeValue) -> Value {
             phonemes,
             span,
             elided,
+            ..
         } => {
             let mut fields = Map::new();
             fields.insert("phonemes".to_owned(), Value::String(phonemes.clone()));
@@ -1108,7 +1163,7 @@ fn recovered_tree_json_value(value: &TreeValue) -> Value {
             }
             json::constructor_value("Verbatim", Value::Object(fields))
         }
-        TreeValue::Error { error } => {
+        TreeValue::Error { error, .. } => {
             let mut fields = Map::new();
             if let Some((start, end)) = error.span {
                 fields.insert(
@@ -1271,7 +1326,7 @@ mod tests {
                 "mi klama to mi cadzu toi li'u le le cu cu",
                 &[
                     "WithFreeModifiers {",
-                    "RecoveredPrefix {",
+                    "PrefixedField {",
                     "SkippedTokens {",
                     "Valid(",
                 ],
@@ -1347,9 +1402,8 @@ mod tests {
         )
         .expect("recovered JSON");
         let json: Value = serde_json::from_str(&json).expect("JSON value");
-        assert_eq!(json.as_array().expect("recovery items").len(), 1);
-        assert_eq!(json[0]["Error"]["text"], "toi");
-        assert_eq!(json[0]["Error"]["span"], serde_json::json!([0, 3]));
+        assert_eq!(json["Error"]["text"], "toi");
+        assert_eq!(json["Error"]["span"], serde_json::json!([0, 3]));
     }
 
     #[test]
@@ -1619,7 +1673,7 @@ mod tests {
             BracketRenderOptions::default(),
         )
         .expect("brackets");
-        assert_eq!(brackets, "([mi ‼ku‼] [.i do])");
+        assert_eq!(brackets, "(mi [‼ku‼ {.i do}])");
 
         let leaves = crate::budget::OutputBudget::unlimited();
         let mut bracket_builder = RecoveredBracketBuilder::new(
@@ -1670,27 +1724,26 @@ mod tests {
             .get("ParagraphStatementSequence")
             .and_then(Value::as_object)
             .expect("paragraph statement sequence");
-        let initial = root
-            .get("value")
-            .and_then(Value::as_array)
-            .expect("initial statement values");
-        assert_eq!(initial[0]["Cmavo"]["phonemes"], "mi");
-        assert_eq!(initial[1]["Error"]["span"], serde_json::json!([3, 5]));
-        assert_eq!(initial[1]["Error"]["text"], "ku");
+        assert_eq!(root["value"]["Cmavo"]["phonemes"], "mi");
         let following = root["following"].as_array().expect("following statements");
-        assert_eq!(following.len(), 1);
+        assert_eq!(following.len(), 2);
+        assert_eq!(following[0]["Error"]["span"], serde_json::json!([3, 5]));
+        assert_eq!(following[0]["Error"]["text"], "ku");
         assert_eq!(
-            following[0]["ParagraphStatement"]["i"]["Cmavo"]["phonemes"],
+            following[1][0]["ParagraphStatement"]["i"]["Cmavo"]["phonemes"],
             "i"
         );
         assert_eq!(
-            following[0]["ParagraphStatement"]["value"]["Cmavo"]["phonemes"],
+            following[1][0]["ParagraphStatement"]["value"]["Cmavo"]["phonemes"],
             "do"
         );
 
         let raw = pretty_recovered_syntax_raw(&recovered, Some(Indentation::compact()));
         assert!(raw.starts_with("TextSyntax {"), "{raw}");
-        assert!(raw.contains("Prefix(RecoveredPrefix { errors: [SkippedTokens { error_index: 0"));
+        assert!(
+            raw.contains("Prefixed(PrefixedField { prefix: [RecoveryError { item: SkippedTokens { error_index: 0"),
+            "{raw}"
+        );
         assert!(raw.contains("byte_start: 3, byte_end: 5"));
         assert!(raw.contains("FollowingParagraphStatementSyntax"));
         assert!(raw.contains("text: \"mi\""));
@@ -1934,7 +1987,8 @@ mod tests {
         let json: Value = serde_json::from_str(&json).expect("JSON value");
         let quote = &json[0]["ParentheticalText"];
         assert_eq!(quote["text"]["Text"], serde_json::json!({}));
-        assert_eq!(quote["toi"][1]["Error"]["span"], serde_json::json!([7, 10]));
+        assert_eq!(quote["toi"]["Cmavo"]["span"], serde_json::json!([3, 6]));
+        assert_eq!(quote["value"]["Error"]["span"], serde_json::json!([7, 10]));
     }
 
     #[requires(!source.is_empty() && !expected.is_empty())]
@@ -2001,8 +2055,21 @@ mod tests {
     fn elided_lihu_follows_the_missing_quote_body() {
         assert_elided_recovered_order(
             "lu toi li'u toi",
-            &["text: Error @[3‥3)", "lihu: Cmavo @[15‥15)"],
-            &[r#""TextQuote""#, r#""text": {"Error""#, r#""lihu":"#],
+            &[
+                "lu: Cmavo @[0‥2)",
+                "text: [",
+                "Error @[3‥15)",
+                "Error @[3‥3)",
+                "lihu: Cmavo @[15‥15)",
+            ],
+            &[
+                r#""TextQuote""#,
+                r#""lu":"#,
+                r#""text": ["#,
+                r#""Error""#,
+                r#""Error""#,
+                r#""lihu":"#,
+            ],
         );
     }
 
@@ -2034,8 +2101,18 @@ mod tests {
     fn elided_ku_follows_the_value_and_its_trailing_error() {
         assert_elided_recovered_order(
             "reverse it",
-            &["Gismu @[2‥7)", "Error @[8‥10)", "ku: Cmavo @[10‥10)"],
-            &[r#""DescriptorWithoutGadriSumti""#, r#""Error""#, r#""ku":"#],
+            &[
+                "Gismu @[2‥7)",
+                "ku: [",
+                "Error @[8‥10)",
+                "Cmavo @[10‥10) \"ku\"",
+            ],
+            &[
+                r#""DescriptorWithoutGadriSumti""#,
+                r#""ku": ["#,
+                r#""Error""#,
+                r#""Cmavo""#,
+            ],
         );
     }
 
@@ -2070,17 +2147,17 @@ mod tests {
             "mi klama .e to broda toi nai .i do cadzu",
             &[
                 "ExpSentenceTrailer",
-                "Error @[25‥28)",
                 "ParentheticalText @[12‥24)",
                 "vau: Cmavo @[20‥20)",
                 "toi: Cmavo @[21‥24)",
+                "tag_bo: Error @[25‥28)",
             ],
             &[
                 r#""ExpSentenceTrailer""#,
-                r#""Error""#,
                 r#""ParentheticalText""#,
                 r#""vau":"#,
                 r#""toi":"#,
+                r#""tag_bo": {"Error""#,
             ],
         );
     }
@@ -2099,7 +2176,7 @@ mod tests {
             BracketRenderOptions::default(),
         )
         .expect("brackets");
-        assert_eq!(brackets, "([mi ‼ku‼] [{.i do} ‼ku‼ {.i (mi kláma)}])");
+        assert_eq!(brackets, "(mi [‼ku‼ {(.i do) ‼ku‼ (.i [mi kláma])}])");
 
         let tree = pretty_recovered_syntax_tree_with_options(
             &recovered,
@@ -2135,7 +2212,7 @@ mod tests {
             assert_eq!(error["text"], "ku");
         }
         assert_eq!(
-            json["ParagraphStatementSequence"]["following"][2]["ParagraphStatement"]["value"]["BridiWithLeadingTerms"]
+            json["ParagraphStatementSequence"]["following"][1][2]["ParagraphStatement"]["value"]["BridiWithLeadingTerms"]
                 ["bridi_tail"]["Gismu"]["phonemes"],
             "kláma"
         );

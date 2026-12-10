@@ -62,7 +62,14 @@ fn is_bare_sumti_operand(operand: NormalTermSyntaxRef<'_>) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn is_baseline_gek_sumti(candidate: GekTermsetCandidateSyntaxRef<'_>) -> bool {
-    let GekTermsetCandidateSyntaxView { gek: _, operands } = candidate.get();
+    let GekTermsetCandidateSyntaxView {
+        gek,
+        operands,
+        trailing,
+    } = candidate.get();
+    if !gek.is_clean() || !trailing.is_empty() {
+        return false;
+    }
     let Some(operands) = operands.valid() else {
         return false;
     };
@@ -71,10 +78,13 @@ fn is_baseline_gek_sumti(candidate: GekTermsetCandidateSyntaxRef<'_>) -> bool {
             pair.valid().is_some_and(|pair| {
                 let GikPairedTermsetOperandsSyntaxView {
                     leading_operand,
-                    gik: _,
+                    gik,
                     trailing_operand,
+                    trailing,
                 } = pair.get();
-                leading_operand.valid().is_some_and(is_bare_sumti_operand)
+                gik.is_clean()
+                    && trailing.is_empty()
+                    && leading_operand.valid().is_some_and(is_bare_sumti_operand)
                     && trailing_operand.valid().is_some_and(is_bare_sumti_operand)
             })
         }
