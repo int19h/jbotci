@@ -4987,6 +4987,7 @@ fn vlacku_colors_card_labels_dividers_and_rich_text() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: true,
@@ -5039,6 +5040,7 @@ fn vlacku_raw_sumti_places_keep_dollar_spans_and_color_equals() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: true,
@@ -5081,6 +5083,7 @@ fn vlacku_raw_sumti_places_keep_gloss_and_etymology_references() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: false,
@@ -5134,6 +5137,7 @@ fn vlacku_terminal_width_wraps_long_detail_lines_with_indent() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         false,
         GlyphStyle::Unicode,
@@ -5183,6 +5187,7 @@ fn vlacku_official_author_renders_infinity() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         false,
         GlyphStyle::Unicode,
@@ -5221,6 +5226,7 @@ fn vlacku_ascii_renders_index_places_and_official_votes_as_ascii() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: false,
@@ -5263,6 +5269,7 @@ fn vlacku_unknown_gismu_shaped_word_renders_not_in_dictionary_note() {
             })],
             outcome: VlackuOutcome::ValidMissing,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: false,
@@ -5324,6 +5331,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
             })],
             outcome: VlackuOutcome::ValidMissing,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: false,
@@ -5378,6 +5386,7 @@ fn vlacku_known_card_rendering_is_byte_identical_to_before_known_flag() {
             })],
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color: false,

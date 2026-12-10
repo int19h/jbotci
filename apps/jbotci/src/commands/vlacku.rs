@@ -98,6 +98,7 @@ fn run_semantic_vlacku(
         cards,
         outcome: VlackuOutcome::Found,
         diagnostics: Vec::new(),
+        vote_filter_hid_results: false,
     })
 }
 
@@ -365,6 +366,7 @@ pub(crate) fn render_dictionary_definitions_with_limits(
             cards,
             outcome: VlackuOutcome::Found,
             diagnostics: Vec::new(),
+            vote_filter_hid_results: false,
         },
         new!(VlackuRenderOptions {
             color,

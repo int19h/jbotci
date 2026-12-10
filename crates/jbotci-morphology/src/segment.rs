@@ -37,9 +37,10 @@ pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,
     permissible_consonant_pair,
 };
+pub use recognition_cache::MorphologyRecognitionCache;
+pub(crate) use recognition_cache::RecognitionPos;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub use recognition_cache::with_recognition_cache_constructions;
-pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
 use recognition_ranges::HyphenScan;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub use recognition_work::{NameSearch, RecognitionWorkCount, with_recognition_work};
@@ -3525,7 +3526,9 @@ fn cvcy_lujvo_from_stressed_cvc(
 
 #[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(cache.cvcy_core_before.check_once(cache, recognition_cache::LookaheadPoint::new(index, context_end), ||
+// The reference check is main's inlined stack walk; the table access goes
+// through `storage()` because this branch keeps the cache opaque.
+#[bityzba::expensive_ensures(cache.storage().cvcy_core_before.check_once(cache, recognition_cache::LookaheadPoint::new(index, context_end), ||
     ret == (|| {
         // Walk the reference alternatives with a local stack. The result only
         // asks whether any path succeeds, so a repeated position adds no answer.
@@ -3561,7 +3564,7 @@ fn cvcy_initial_rafsi_star_core_before_end(
     // `context_end` stays the stress pause and the lookahead. A shorter core
     // end is not a pause.
     let root = recognition_cache::LookaheadPoint::new(index, context_end);
-    let result = cache.cvcy_core_before.evaluate(
+    let result = cache.storage().cvcy_core_before.evaluate(
         root,
         || cache.is_cancelled(),
         |point| {

@@ -53,12 +53,19 @@ impl RafsiPrefixMemo {
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| at < next && next <= limit && next - at <= 5))]
-#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.rafsi_prefix.checked_selected, LookaheadPoint::new(at, limit), ||
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.storage().rafsi_prefix.checked_selected, LookaheadPoint::new(at, limit), ||
     ret == greedy_y_less_rafsi_end(at, limit, limit, cache)
 ))]
 fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) -> Option<usize> {
     let point = LookaheadPoint::new(at, limit);
-    if let Some(result) = cache.rafsi_prefix.selected.borrow().get(&point).copied() {
+    if let Some(result) = cache
+        .storage()
+        .rafsi_prefix
+        .selected
+        .borrow()
+        .get(&point)
+        .copied()
+    {
         return result.map(|next| next.0);
     }
     count_recognition_work!(GreedyRafsi, Evaluate);
@@ -66,6 +73,7 @@ fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) ->
     let result = greedy_y_less_rafsi_end(at, limit, limit, cache);
     if !cache.is_cancelled() {
         cache
+            .storage()
             .rafsi_prefix
             .selected
             .borrow_mut()
@@ -77,7 +85,7 @@ fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) ->
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(ret >= start && ret <= end)]
-#[bityzba::expensive_ensures(cache.rafsi_prefix.landing.check_once(cache, bityzba::new!(BoundedRecognition {
+#[bityzba::expensive_ensures(cache.storage().rafsi_prefix.landing.check_once(cache, bityzba::new!(BoundedRecognition {
     span: RecognitionSpan::new(start, end), lookahead_end: RecognitionPos(limit),
 }), ||
     ret == super::fresh_greedy_landing_cursor(start, end, limit, cache)
@@ -92,7 +100,7 @@ pub(super) fn landing(
         span: RecognitionSpan::new(start, end),
         lookahead_end: RecognitionPos(limit)
     });
-    let result = cache.rafsi_prefix.landing.evaluate(
+    let result = cache.storage().rafsi_prefix.landing.evaluate(
         root,
         || cache.is_cancelled(),
         |query| {
@@ -132,11 +140,11 @@ pub(super) fn landing(
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(cache.rafsi_prefix.starts.check_once(cache, LookaheadPoint::new(start, limit), ||
+#[bityzba::expensive_ensures(cache.storage().rafsi_prefix.starts.check_once(cache, LookaheadPoint::new(start, limit), ||
     ret == super::fresh_rafsi_string_starts(start, limit, cache)
 ))]
 pub(super) fn starts(cache: &MorphologyRecognitionCache, start: usize, limit: usize) -> bool {
-    let result = cache.rafsi_prefix.starts.evaluate(
+    let result = cache.storage().rafsi_prefix.starts.evaluate(
         LookaheadPoint::new(start, limit),
         || cache.is_cancelled(),
         |point| {
