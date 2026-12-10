@@ -832,4 +832,26 @@ fn serde_and_pretty_debug_preserve_strict_clean_shape_and_round_trip_deep_and_da
     de.disable_recursion_limit();
     let decoded_deep = recovered::DeepChain::deserialize(&mut de).unwrap();
     assert_eq!(decoded_deep, rec_deep);
+
+    // Without `Recovered::Prefix`, all four `RecoveredField<Recovered<T, E>, E>` states
+    // (`Clean(Valid)`, `Clean(Error)`, `Prefixed(Valid)`, `Prefixed(Error)`) serialize and
+    // deserialize unambiguously with no wire-shape collision (#1287, #1244).
+    type SlotField = recovered::RecoveredField<recovered::Recovered<Word>>;
+    let states: [SlotField; 4] = [
+        RecoveredField::clean(recovered::Recovered::valid(Word::parse("mi"))),
+        RecoveredField::clean(recovered::Recovered::error(missing("word"))),
+        RecoveredField::prefixed(
+            vec1![RecoveryError::new(skipped("toi"))],
+            recovered::Recovered::valid(Word::parse("klama")),
+        ),
+        RecoveredField::prefixed(
+            vec1![RecoveryError::new(skipped("ku'o"))],
+            recovered::Recovered::error(missing("sumti")),
+        ),
+    ];
+    for state in &states {
+        let encoded = serde_json::to_string(state).unwrap();
+        let decoded: SlotField = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(&decoded, state, "round-trip failed for {encoded}");
+    }
 }

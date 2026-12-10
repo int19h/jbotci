@@ -54,13 +54,12 @@ impl BreadthWalker {
 }
 
 #[cfg(test)]
-/// The source value supplied by a wrapper; skipped prefix input is not itself entry evidence.
+/// The source value supplied by a wrapper; an error slot has no parsed value.
 #[requires(true)]
 #[ensures(ret.is_none() == matches!(node, recovered::Recovered::Error(_)))]
 fn parsed_value<T>(node: &recovered::Recovered<T>) -> Option<&T> {
     match node {
         recovered::Recovered::Valid(value) => Some(value),
-        recovered::Recovered::Prefix(prefix) => Some(&prefix.value),
         recovered::Recovered::Error(_) => None,
     }
 }
@@ -97,13 +96,11 @@ impl BreadthWalker {
     ) {
         // A strict leaf needs no recovery proof. Keep its constant-time classification.
         match node {
-            view::Slot::Valid(value) | view::Slot::Prefix(value)
-                if !value.needs_recovery_evidence() =>
-            {
+            view::Slot::Valid(value) if !value.needs_recovery_evidence() => {
                 self.observe(answer);
                 return;
             }
-            view::Slot::Valid(_) | view::Slot::Prefix(_) | view::Slot::Error => {}
+            view::Slot::Valid(_) | view::Slot::Error => {}
         }
         let mut evidence = LeafEvidence {
             parsed_token: false,
@@ -726,10 +723,12 @@ mod tests {
                 LinkPayloadBreadth::AddedFullTerm
             };
             let valid = recovered::Recovered::valid(recovered_na_ku(missing_ku));
-            let prefix = recovered::Recovered::Prefix(jbotci_tree::RecoveredPrefix {
-                errors: vec1![missing()],
-                value: Box::new(recovered_na_ku(missing_ku)),
-            });
+            let mut prefixed_term = recovered_na_ku(missing_ku);
+            prefixed_term.0 = recovered::RecoveredField::prefixed(
+                vec1![recovered::RecoveryError::new(missing())],
+                prefixed_term.0.into_payload(),
+            );
+            let prefix = recovered::Recovered::valid(prefixed_term);
             assert_eq!(breadth(&valid), answer);
             assert_eq!(breadth(&prefix), answer);
             assert_eq!(LegacyLinkPayloadRejection.rejects(&valid), missing_ku);

@@ -2978,10 +2978,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generic recovery slot wrapper delegates missing versus invalid classification to the typed recovery item",
     ),
     (
-        "crates/jbotci-tree/src/lib.rs:Recovered::Prefix",
-        "generic recovery slot wrapper delegates prefix error validity to Vec1 and typed recovery items",
-    ),
-    (
         "crates/jbotci-tree/src/lib.rs:Recovered::Valid",
         "generic recovery slot wrapper delegates semantic validity to the contained recovered field state",
     ),
@@ -3072,10 +3068,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/view.rs:SequenceIter::Strict",
         "the standard slice iterator enforces its state. The marker selects a static projection without data",
-    ),
-    (
-        "crates/jbotci-tree/src/view.rs:Slot::Prefix",
-        "the slot marks a surviving prefix. The payload type constrains its value",
     ),
     (
         "crates/jbotci-tree/src/view.rs:Slot::Valid",

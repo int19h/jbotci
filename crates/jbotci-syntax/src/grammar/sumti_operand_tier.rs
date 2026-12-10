@@ -108,7 +108,7 @@ where
 ///   two restricted field sites, `description_tail_sumti` or `quantified_sumti` -- read from the
 ///   parser's active rule stack, which the classifier cannot otherwise see;
 /// - `bytes` is the source extent the classified candidate covers, `empty` when it covers none;
-/// - `wrapper` is the recovered wrapper shape the site was handed, `valid` / `prefix` / `error`;
+/// - `wrapper` is the recovered wrapper shape the site was handed, `valid` / `error`;
 /// - `tier` is this module's three-valued answer and `decision` is what the site does with it.
 ///
 /// Use it when a fixture's recovered parse moves owner, diagnostics or recovery items and the
@@ -151,7 +151,6 @@ fn trace_recovered_classification(
     );
     let wrapper = match candidate {
         recovered::Recovered::Valid(_) => "valid",
-        recovered::Recovered::Prefix(_) => "prefix",
         recovered::Recovered::Error(_) => "error",
     };
     let decision = if rejected { "reject" } else { "permit" };
@@ -214,7 +213,6 @@ mod tests {
     #[allow(unused_imports)]
     use bityzba::{ensures, new, requires};
     use jbotci_morphology::segment_words_with_modifiers;
-    use vec1::vec1;
 
     use crate::grammar::{SyntaxRecoveryItemData, syntax_tokens};
     use crate::tree::SyntaxRecoveryItem;
@@ -273,21 +271,6 @@ mod tests {
     fn error_wrapper_is_unproven_and_refused() {
         let candidate: recovered::Recovered<recovered::SumtiBaseSyntax> =
             recovered::Recovered::Error(recovery_placeholder());
-        assert_eq!(candidate_tier(&candidate), SumtiOperandTier::Unproven);
-        assert!(QuantifierBearingSumtiRejection.rejects(&candidate));
-    }
-
-    /// A `Prefix` wrapper reached its value only after the runtime repaired input at the top of
-    /// the candidate, so it does not establish the tier of the extent the site would consume --
-    /// even when the value it carries is itself a permitted arm.
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn prefix_wrapper_is_unproven_and_refused_even_over_a_permitted_arm() {
-        let candidate = recovered::Recovered::Prefix(jbotci_tree::RecoveredPrefix {
-            errors: vec1![recovery_placeholder()],
-            value: Box::new(recovered_pro_sumti()),
-        });
         assert_eq!(candidate_tier(&candidate), SumtiOperandTier::Unproven);
         assert!(QuantifierBearingSumtiRejection.rejects(&candidate));
     }
