@@ -619,7 +619,8 @@ impl MorphologyRecognitionCache {
         })
     }), "the window list is the full walk inside the window")]
     pub(crate) fn penultimate_stress_ends(&self, start: usize) -> super::nucleus::PenultimateEnds {
-        self.state.stress_memo
+        self.state
+            .stress_memo
             .ends(self.chars(), self.stress_window(), start)
     }
 
