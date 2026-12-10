@@ -6,23 +6,25 @@ use std::fmt;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_morphology::{Cmavo, Phonemes};
+use jbotci_morphology::{Cmavo, Phonemes, TreeNode as MorphologyTreeNode};
 use jbotci_syntax::generated_model::{
     GENERATED_MODEL_FIELD_ORDERS, GeneratedModelConstructorShape, TextSyntax as StrictTextSyntax,
     recovered,
 };
 use jbotci_syntax::tree::SyntaxRecoveryItemData;
 use jbotci_syntax::{
-    RecoveredSyntaxParse, SyntaxRecoveryItem, Token, elidable_terminator_for_absent_field_ref,
+    RecoveredSyntaxParse, SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData,
+    elidable_terminator_for_absent_field_ref,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::grammar_trace::{find_syntax_field_by_index, find_syntax_schema};
+use crate::budget::ByteLimit;
 use crate::{
     JsonRenderOptions, compact_generated_model_json_string_with_options,
-    compact_recovered_model_json_string_with_options, json,
+    compact_recovered_syntax_json_string_with_options, json, render_compact_json_value_with_limit,
 };
 
 /// Ordered JSON value decoded by a streaming visitor that preserves exact wire key order
@@ -107,6 +109,24 @@ impl OrderedJsonValue {
                     .map(|(k, v)| (k, Self::from_serde_value(v)))
                     .collect(),
             }),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn to_serde_value(&self) -> Value {
+        match self.as_data() {
+            data!(OrderedJsonValue::Scalar { scalar }) => scalar.clone(),
+            data!(OrderedJsonValue::Array { items }) => {
+                Value::Array(items.iter().map(Self::to_serde_value).collect())
+            }
+            data!(OrderedJsonValue::Object { entries }) => {
+                let mut map = serde_json::Map::with_capacity(entries.len());
+                for (key, val) in entries {
+                    map.insert(key.clone(), val.to_serde_value());
+                }
+                Value::Object(map)
+            }
         }
     }
 
@@ -302,8 +322,8 @@ pub fn verify_direct_recovered_json_order(
     recovered: &RecoveredSyntaxParse,
     options: JsonRenderOptions,
 ) -> Result<JsonOrderAuditStats, String> {
-    let json_text = compact_recovered_model_json_string_with_options(recovered, options)
-        .map_err(|err| format!("direct recovered model JSON serialization failed: {err}"))?;
+    let json_text = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+        .map_err(|err| format!("recovered syntax JSON serialization failed: {err}"))?;
     verify_direct_recovered_json_string(recovered, &json_text, options)
 }
 
@@ -337,11 +357,108 @@ pub fn verify_direct_recovered_json_string(
     update_json_stats(&mut stats, |d| d.undamaged_subtrees_checked = undamaged);
 
     compare_ordered_json(&actual, &expected, "$")?;
+    verify_wire_error_slot_sequence(recovered, &actual, options)?;
     Ok(stats)
 }
 
-/// Verify that strict serialization and forced direct recovered-model serialization produce
-/// byte-identical JSON and identical ordered key structure on valid input.
+/// Verify the complete round-trip property for recovered syntax JSON (#1244, #1287):
+/// 1. Public compacted JSON (`compact_recovered_syntax_json_string_with_options`) preserves every
+///    model field, every error slot (`FieldPrefix`, payload/sequence `Error`, `NodeTrailing`), and
+///    their exact wire order, and round-trips through `OrderedJsonValue -> Value -> compact JSON`
+///    byte-for-byte.
+/// 2. Typed recovered model JSON (`recovered::TextSyntax` `Serialize` -> `Deserialize`, made
+///    collision-free by removing `Recovered::Prefix`) round-trips to an equal `recovered::TextSyntax`
+///    and re-renders to the exact same public compacted JSON bytes.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|s| s.duplicate_key_count == 0) || ret.is_err())]
+pub fn verify_recovered_json_round_trip(
+    recovered: &RecoveredSyntaxParse,
+    options: JsonRenderOptions,
+) -> Result<JsonOrderAuditStats, String> {
+    let cli_json = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+        .map_err(|err| format!("recovered syntax JSON serialization failed: {err}"))?;
+    let stats = verify_direct_recovered_json_string(recovered, &cli_json, options)?;
+
+    let ordered = parse_ordered_json(&cli_json)?;
+    let unlimited = ByteLimit::new(usize::MAX).expect("positive unlimited limit");
+    let re_rendered =
+        render_compact_json_value_with_limit(&ordered.to_serde_value(), options, unlimited)
+            .map_err(|err| format!("re-rendering decoded ordered JSON failed: {err}"))?;
+    if re_rendered != cli_json {
+        return Err(format!(
+            "ordered JSON re-render diverged from original CLI JSON ({} vs {} bytes)",
+            re_rendered.len(),
+            cli_json.len()
+        ));
+    }
+
+    let mut typed_bytes = Vec::new();
+    let mut ser = serde_json::Serializer::new(&mut typed_bytes);
+    serde::Serialize::serialize(
+        recovered.parse_tree.as_ref(),
+        serde_stacker::Serializer::new(&mut ser),
+    )
+    .map_err(|err| format!("typed recovered::TextSyntax serialize failed: {err}"))?;
+
+    let mut de = serde_json::Deserializer::from_slice(&typed_bytes);
+    de.disable_recursion_limit();
+    let decoded_tree: recovered::TextSyntax =
+        serde::Deserialize::deserialize(serde_stacker::Deserializer::new(&mut de))
+            .map_err(|err| format!("typed recovered::TextSyntax deserialize failed: {err}"))?;
+    de.end()
+        .map_err(|err| format!("trailing bytes after typed recovered::TextSyntax: {err}"))?;
+
+    let mut re_typed_bytes = Vec::new();
+    let mut re_ser = serde_json::Serializer::new(&mut re_typed_bytes);
+    serde::Serialize::serialize(&decoded_tree, serde_stacker::Serializer::new(&mut re_ser))
+        .map_err(|err| format!("re-serializing decoded recovered::TextSyntax failed: {err}"))?;
+    if re_typed_bytes != typed_bytes {
+        return Err(format!(
+            "typed recovered::TextSyntax serialize-deserialize-serialize bytes diverged ({} vs {} bytes)",
+            re_typed_bytes.len(),
+            typed_bytes.len()
+        ));
+    }
+
+    let original_events = collect_model_round_trip_events(recovered.parse_tree.as_ref(), options)?;
+    let decoded_events = collect_model_round_trip_events(&decoded_tree, options)?;
+    if decoded_events != original_events {
+        return Err(format!(
+            "typed recovered::TextSyntax round-trip structural event mismatch ({} vs {} events)",
+            decoded_events.len(),
+            original_events.len()
+        ));
+    }
+    if spans_match_compact_wire_mirror(&recovered.parse_tree)
+        && decoded_tree != *recovered.parse_tree
+    {
+        return Err(
+            "typed recovered::TextSyntax round-trip failed direct PartialEq on wire-mirrored spans"
+                .to_owned(),
+        );
+    }
+
+    let round_tripped_parse = new!(RecoveredSyntaxParse {
+        parse_tree: Box::new(decoded_tree),
+        errors: recovered.errors.clone(),
+        warnings: recovered.warnings.clone(),
+    });
+    let round_tripped_cli_json =
+        compact_recovered_syntax_json_string_with_options(&round_tripped_parse, "", options)
+            .map_err(|err| format!("re-compacting round-tripped model failed: {err}"))?;
+    if round_tripped_cli_json != cli_json {
+        return Err(format!(
+            "round-tripped model produced different CLI JSON ({} vs {} bytes)",
+            round_tripped_cli_json.len(),
+            cli_json.len()
+        ));
+    }
+
+    Ok(stats)
+}
+
+/// Verify that strict serialization and recovered-model serialization produce
+/// byte-identical JSON, identical ordered key structure, and clean round-trip on valid input.
 #[requires(recovered.errors.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|s| s.duplicate_key_count == 0) || ret.is_err())]
 pub fn verify_strict_and_recovered_json_parity(
@@ -351,17 +468,16 @@ pub fn verify_strict_and_recovered_json_parity(
 ) -> Result<JsonOrderAuditStats, String> {
     let strict_json = compact_generated_model_json_string_with_options(strict, options)
         .map_err(|err| format!("strict JSON render failed: {err}"))?;
-    let forced_recovered_json =
-        compact_recovered_model_json_string_with_options(recovered, options)
-            .map_err(|err| format!("forced direct recovered JSON render failed: {err}"))?;
-    if strict_json != forced_recovered_json {
+    let recovered_json = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+        .map_err(|err| format!("recovered syntax JSON render failed: {err}"))?;
+    if strict_json != recovered_json {
         return Err(format!(
-            "strict JSON and forced direct recovered JSON diverged ({} vs {} bytes)",
+            "strict JSON and recovered syntax JSON diverged ({} vs {} bytes)",
             strict_json.len(),
-            forced_recovered_json.len()
+            recovered_json.len()
         ));
     }
-    verify_direct_recovered_json_string(recovered, &forced_recovered_json, options)
+    verify_direct_recovered_json_string(recovered, &recovered_json, options)
 }
 
 #[requires(true)]
@@ -1407,4 +1523,549 @@ fn ordered_max_char_end(value: &OrderedJsonValue) -> Option<usize> {
         }
         data!(OrderedJsonValue::Scalar { .. }) => None,
     }
+}
+
+#[invariant(::FieldPrefix => *prefix_index < (u32::MAX as usize))]
+#[invariant(::PayloadSlot => *slot_tag == 0)]
+#[invariant(::NodeTrailing => *trailing_index < (u32::MAX as usize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WireErrorSlotRole {
+    FieldPrefix { prefix_index: usize },
+    PayloadSlot { slot_tag: u8 },
+    NodeTrailing { trailing_index: usize },
+}
+
+#[invariant(matches!(
+    payload.as_data(),
+    data!(OrderedJsonValue::Object { entries }) if !entries.is_empty()
+))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WireErrorSlotRecord {
+    role: WireErrorSlotRole,
+    payload: OrderedJsonValue,
+}
+
+#[invariant(*max_slots > 0)]
+struct ModelErrorSlotExtractor {
+    max_slots: usize,
+    options: JsonRenderOptions,
+    slots: RefCell<Vec<WireErrorSlotRecord>>,
+    error: RefCell<Option<String>>,
+}
+
+impl ModelErrorSlotExtractor {
+    #[requires(true)]
+    #[ensures(ret.slots.borrow().is_empty())]
+    fn new(options: JsonRenderOptions) -> Self {
+        new!(ModelErrorSlotExtractor {
+            max_slots: u32::MAX as usize,
+            options,
+            slots: RefCell::new(Vec::new()),
+            error: RefCell::new(None),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_slot<E: RecoveryItemState + serde::Serialize>(
+        &self,
+        role: WireErrorSlotRole,
+        item: &E,
+    ) {
+        let _ = self.max_slots;
+        let builder = ExpectedOrderedJsonBuilder::new(self.options);
+        let wrapped = builder.build_error_json(item);
+        if let Some(err) = builder.into_data().error.into_inner() {
+            let mut slot = self.error.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(err);
+            }
+            return;
+        }
+        let data!(OrderedJsonValue::Object { mut entries }) = wrapped.into_data() else {
+            return;
+        };
+        if entries.len() == 1 && entries[0].0 == "Error" {
+            let (_, payload) = entries.pop().expect("single Error entry");
+            self.slots
+                .borrow_mut()
+                .push(new!(WireErrorSlotRecord { role, payload }));
+        }
+    }
+}
+
+impl<'tree> TreeVisitor<'tree> for ModelErrorSlotExtractor {
+    type Node = recovered::NodeRef<'tree>;
+    type Atom = recovered::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+        &mut self,
+        index: usize,
+        item: &'tree E,
+    ) {
+        self.push_slot(
+            new!(WireErrorSlotRole::FieldPrefix {
+                prefix_index: index
+            }),
+            item,
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+        &mut self,
+        index: usize,
+        item: &'tree E,
+    ) {
+        self.push_slot(
+            new!(WireErrorSlotRole::NodeTrailing {
+                trailing_index: index
+            }),
+            item,
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+        self.push_slot(new!(WireErrorSlotRole::PayloadSlot { slot_tag: 0 }), item);
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_wire_error_slots(
+    value: &OrderedJsonValue,
+    out: &mut Vec<WireErrorSlotRecord>,
+) -> Result<(), String> {
+    match value.as_data() {
+        data!(OrderedJsonValue::Scalar { .. }) => Ok(()),
+        data!(OrderedJsonValue::Array { items }) => {
+            for item in items {
+                collect_wire_error_slots(item, out)?;
+            }
+            Ok(())
+        }
+        data!(OrderedJsonValue::Object { entries }) => {
+            if entries.len() == 1 && entries[0].0 == "Error" {
+                out.push(new!(WireErrorSlotRecord {
+                    role: new!(WireErrorSlotRole::PayloadSlot { slot_tag: 0 }),
+                    payload: entries[0].1.clone(),
+                }));
+                return Ok(());
+            }
+            if value.is_prefixed_field() {
+                let data!(OrderedJsonValue::Array {
+                    items: prefix_items
+                }) = entries[0].1.as_data()
+                else {
+                    return Err("prefixed field `prefix` member must be an array".to_owned());
+                };
+                for (prefix_index, item) in prefix_items.iter().enumerate() {
+                    let data!(OrderedJsonValue::Object {
+                        entries: item_entries
+                    }) = item.as_data()
+                    else {
+                        return Err(
+                            "prefix element must be an `{\"Error\": ...}` object".to_owned()
+                        );
+                    };
+                    if item_entries.len() != 1 || item_entries[0].0 != "Error" {
+                        return Err("prefix element must have single `Error` key".to_owned());
+                    }
+                    out.push(new!(WireErrorSlotRecord {
+                        role: new!(WireErrorSlotRole::FieldPrefix { prefix_index }),
+                        payload: item_entries[0].1.clone(),
+                    }));
+                }
+                return collect_wire_error_slots(&entries[1].1, out);
+            }
+            for (key, child) in entries {
+                if key == "trailing" {
+                    let data!(OrderedJsonValue::Array {
+                        items: trailing_items
+                    }) = child.as_data()
+                    else {
+                        return Err("`trailing` member must be an array".to_owned());
+                    };
+                    for (trailing_index, item) in trailing_items.iter().enumerate() {
+                        let data!(OrderedJsonValue::Object {
+                            entries: item_entries
+                        }) = item.as_data()
+                        else {
+                            return Err(
+                                "trailing element must be an `{\"Error\": ...}` object".to_owned()
+                            );
+                        };
+                        if item_entries.len() != 1 || item_entries[0].0 != "Error" {
+                            return Err("trailing element must have single `Error` key".to_owned());
+                        }
+                        out.push(new!(WireErrorSlotRecord {
+                            role: new!(WireErrorSlotRole::NodeTrailing { trailing_index }),
+                            payload: item_entries[0].1.clone(),
+                        }));
+                    }
+                } else {
+                    collect_wire_error_slots(child, out)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Independently decode all recovery error slots from the wire `OrderedJsonValue` and verify
+/// 1-to-1 ordered conservation against `recovered.parse_tree` and `RecoveredFieldState`.
+#[requires(true)]
+#[ensures(true)]
+fn verify_wire_error_slot_sequence(
+    recovered: &RecoveredSyntaxParse,
+    wire: &OrderedJsonValue,
+    options: JsonRenderOptions,
+) -> Result<(), String> {
+    let mut wire_slots = Vec::new();
+    collect_wire_error_slots(wire, &mut wire_slots)?;
+
+    let mut extractor = ModelErrorSlotExtractor::new(options);
+    recovered::TreeNode::visit_in_order(recovered.parse_tree.as_ref(), &mut extractor);
+    let extractor_data = extractor.into_data();
+    if let Some(err) = extractor_data.error.into_inner() {
+        return Err(err);
+    }
+    let model_slots = extractor_data.slots.into_inner();
+    let expected_slot_count =
+        jbotci_tree::RecoveredFieldState::recovery_error_slots(recovered.parse_tree.as_ref());
+    if model_slots.len() != expected_slot_count {
+        return Err(format!(
+            "model visitor saw {} error slots but RecoveredFieldState counted {}",
+            model_slots.len(),
+            expected_slot_count
+        ));
+    }
+    if wire_slots != model_slots {
+        return Err(format!(
+            "wire JSON error slot sequence mismatch: wire had {} slots, model had {} slots",
+            wire_slots.len(),
+            model_slots.len()
+        ));
+    }
+    Ok(())
+}
+
+#[invariant(!tag.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelRoundTripEvent {
+    tag: &'static str,
+    detail: String,
+}
+
+#[invariant(*max_events > 0)]
+struct ModelRoundTripEventCollector {
+    max_events: usize,
+    options: JsonRenderOptions,
+    events: Vec<ModelRoundTripEvent>,
+    all_wire_mirrored_spans: bool,
+    error: Option<String>,
+}
+
+impl ModelRoundTripEventCollector {
+    #[requires(true)]
+    #[ensures(ret.events.is_empty() && ret.all_wire_mirrored_spans)]
+    fn new(options: JsonRenderOptions) -> Self {
+        new!(ModelRoundTripEventCollector {
+            max_events: u32::MAX as usize,
+            options,
+            events: Vec::new(),
+            all_wire_mirrored_spans: true,
+            error: None,
+        })
+    }
+
+    #[requires(!tag.is_empty())]
+    #[ensures(true)]
+    fn push(&mut self, tag: &'static str, detail: String) {
+        let mut data = std::mem::replace(self, Self::new(self.options)).into_data();
+        let _ = data.max_events;
+        data.events.push(new!(ModelRoundTripEvent { tag, detail }));
+        *self = Self::from_data(data);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn check_span(&mut self, span: &jbotci_source::SourceSpan) {
+        if span.source_id.is_some()
+            || span.start.is_some()
+            || span.end.is_some()
+            || span.byte_start != span.char_start
+            || span.byte_end != span.char_end
+        {
+            let mut data = std::mem::replace(self, Self::new(self.options)).into_data();
+            data.all_wire_mirrored_spans = false;
+            *self = Self::from_data(data);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn check_morphology_node_spans(&mut self, node: &impl MorphologyTreeNode) {
+        #[invariant(*checked_limit > 0)]
+        struct MorphologySpanChecker {
+            checked_limit: usize,
+            all_mirrored: bool,
+        }
+
+        impl MorphologySpanChecker {
+            #[requires(true)]
+            #[ensures(true)]
+            fn observe_span(&mut self, span: &jbotci_source::SourceSpan) {
+                let ok = span.source_id.is_none()
+                    && span.start.is_none()
+                    && span.end.is_none()
+                    && span.byte_start == span.char_start
+                    && span.byte_end == span.char_end;
+                if !ok {
+                    let mut d = std::mem::replace(
+                        self,
+                        new!(MorphologySpanChecker {
+                            checked_limit: 1,
+                            all_mirrored: true,
+                        }),
+                    )
+                    .into_data();
+                    let _ = d.checked_limit;
+                    d.all_mirrored = false;
+                    *self = MorphologySpanChecker::from_data(d);
+                }
+            }
+        }
+
+        impl<'tree> TreeVisitor<'tree> for MorphologySpanChecker {
+            type Node = jbotci_morphology::NodeRef<'tree>;
+            type Atom = jbotci_morphology::AtomRef<'tree>;
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_atom(&mut self, atom: Self::Atom) {
+                match atom {
+                    jbotci_morphology::AtomRef::Phonemes(_)
+                    | jbotci_morphology::AtomRef::String(_) => {}
+                    jbotci_morphology::AtomRef::SourceSpan(span) => self.observe_span(span),
+                    jbotci_morphology::AtomRef::WordSource(source) => {
+                        self.observe_span(source.span());
+                    }
+                }
+            }
+        }
+
+        let mut checker = new!(MorphologySpanChecker {
+            checked_limit: u32::MAX as usize,
+            all_mirrored: true,
+        });
+        MorphologyTreeNode::visit_in_order(node, &mut checker);
+        if !checker.into_data().all_mirrored {
+            let mut data = std::mem::replace(self, Self::new(self.options)).into_data();
+            data.all_wire_mirrored_spans = false;
+            *self = Self::from_data(data);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn check_indicators_spans(&mut self, indicators: &WithIndicators<jbotci_morphology::WordLike>) {
+        match indicators.as_data() {
+            data!(WithIndicators::Plain(word_like)) => self.check_morphology_node_spans(word_like),
+            data!(WithIndicators::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like,
+            }) => {
+                self.check_morphology_node_spans(bahe);
+                for extra in extra_bahe {
+                    self.check_morphology_node_spans(extra);
+                }
+                self.check_morphology_node_spans(word_like);
+            }
+            data!(WithIndicators::WithIndicator {
+                base,
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai,
+            }) => {
+                self.check_indicators_spans(base);
+                for extra in indicator_bahe {
+                    self.check_morphology_node_spans(extra);
+                }
+                self.check_morphology_node_spans(indicator);
+                for extra in nai_bahe {
+                    self.check_morphology_node_spans(extra);
+                }
+                if let Some(nai_word) = nai {
+                    self.check_morphology_node_spans(nai_word);
+                }
+            }
+        }
+    }
+
+    #[requires(!tag.is_empty())]
+    #[ensures(true)]
+    fn record_error_item<E: RecoveryItemState + serde::Serialize>(
+        &mut self,
+        tag: &'static str,
+        index: Option<usize>,
+        item: &E,
+    ) {
+        let decoded: SyntaxRecoveryItem =
+            match serde_json::to_value(item).and_then(serde_json::from_value) {
+                Ok(d) => d,
+                Err(err) => {
+                    let mut data = std::mem::replace(self, Self::new(self.options)).into_data();
+                    if data.error.is_none() {
+                        data.error = Some(format!("failed to decode recovery item: {err}"));
+                    }
+                    *self = Self::from_data(data);
+                    return;
+                }
+            };
+        match decoded.as_data() {
+            data!(SyntaxRecoveryItem::SkippedTokens { tokens, .. }) => {
+                for tok in tokens {
+                    self.check_indicators_spans(tok.as_indicators());
+                }
+            }
+            data!(SyntaxRecoveryItem::MissingRequiredField { span, .. }) => {
+                self.check_span(span);
+            }
+        }
+        let builder = ExpectedOrderedJsonBuilder::new(self.options);
+        let err_json = builder.build_error_json(item);
+        self.push(tag, format!("{index:?}:{err_json:?}"));
+    }
+}
+
+impl<'tree> TreeVisitor<'tree> for ModelRoundTripEventCollector {
+    type Node = recovered::NodeRef<'tree>;
+    type Atom = recovered::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_node(&mut self, node: Self::Node) {
+        self.push(
+            "enter_node",
+            format!("{}:{}", node.constructor_name(), node.is_variant()),
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_node(&mut self, node: Self::Node) {
+        self.push("exit_node", node.constructor_name().to_owned());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_field(&mut self, field: FieldRef) {
+        self.push(
+            "enter_field",
+            format!("{:?}:{}:{}", field.name, field.index, field.primary),
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_field(&mut self, field: FieldRef) {
+        self.push("exit_field", format!("{:?}:{}", field.name, field.index));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_sequence(&mut self) {
+        self.push("enter_sequence", String::new());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_sequence(&mut self) {
+        self.push("exit_sequence", String::new());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_chain(&mut self) {
+        self.push("enter_chain", String::new());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_chain(&mut self) {
+        self.push("exit_chain", String::new());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_absent_optional_field(&mut self, field: FieldRef) {
+        self.push("absent_field", format!("{:?}:{}", field.name, field.index));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_atom(&mut self, atom: Self::Atom) {
+        let recovered::AtomRef::Token(token) = atom;
+        self.check_indicators_spans(token.as_indicators());
+        let builder = ExpectedOrderedJsonBuilder::new(self.options);
+        let tok_json = builder.build_token_json(token);
+        self.push("atom", format!("{tok_json:?}"));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+        &mut self,
+        index: usize,
+        item: &'tree E,
+    ) {
+        self.record_error_item("field_prefix_error", Some(index), item);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+        &mut self,
+        index: usize,
+        item: &'tree E,
+    ) {
+        self.record_error_item("node_trailing_error", Some(index), item);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+        self.record_error_item("recovered_error", None, item);
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_model_round_trip_events(
+    tree: &recovered::TextSyntax,
+    options: JsonRenderOptions,
+) -> Result<Vec<ModelRoundTripEvent>, String> {
+    let mut collector = ModelRoundTripEventCollector::new(options);
+    recovered::TreeNode::visit_in_order(tree, &mut collector);
+    let data = collector.into_data();
+    if let Some(err) = data.error {
+        return Err(err);
+    }
+    Ok(data.events)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn spans_match_compact_wire_mirror(tree: &recovered::TextSyntax) -> bool {
+    let mut collector = ModelRoundTripEventCollector::new(JsonRenderOptions::default());
+    recovered::TreeNode::visit_in_order(tree, &mut collector);
+    collector.into_data().all_wire_mirrored_spans
 }

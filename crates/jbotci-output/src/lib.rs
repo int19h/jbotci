@@ -56,8 +56,6 @@ pub use places::{
     indexed_place_spans_for_notes_line,
 };
 pub use recovered::{
-    compact_recovered_model_json_string_with_limits,
-    compact_recovered_model_json_string_with_options,
     compact_recovered_morphology_json_string_with_limit,
     compact_recovered_morphology_json_string_with_limits,
     compact_recovered_morphology_json_string_with_options,

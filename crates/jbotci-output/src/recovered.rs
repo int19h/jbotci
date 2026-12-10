@@ -8,6 +8,7 @@ use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError};
 use jbotci_tree::pretty_debug::{PrettyDebug, RawDebug};
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::{Map, Value};
 
 use crate::budget::ByteLimit;
@@ -1000,39 +1001,6 @@ pub fn pretty_recovered_syntax_tree_with_limit(
     tree::pretty_recovered_generated_model_tree_with_limit(recovered, source, options, limit)
 }
 
-#[doc(hidden)]
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
-pub fn compact_recovered_model_json_string_with_options(
-    recovered: &RecoveredSyntaxParse,
-    options: JsonRenderOptions,
-) -> Result<String, OutputError> {
-    compact_recovered_model_json_string_with_limits(
-        recovered,
-        options,
-        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
-        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
-    )
-}
-
-#[doc(hidden)]
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-pub fn compact_recovered_model_json_string_with_limits(
-    recovered: &RecoveredSyntaxParse,
-    options: JsonRenderOptions,
-    limit: ByteLimit,
-    projection_limit: ByteLimit,
-) -> Result<String, OutputError> {
-    let mut value =
-        crate::compact_json_value_with_limit(recovered.parse_tree.as_ref(), projection_limit)?;
-    if options.show_elided {
-        json::insert_generated_model_elided_terminators(&mut value, options);
-    }
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    crate::render_compact_json_value_with_limit(&value, options, limit)
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_options(
@@ -1053,157 +1021,18 @@ pub fn compact_recovered_syntax_json_string_with_options(
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_limits(
     recovered: &RecoveredSyntaxParse,
-    source: &str,
+    _source: &str,
     options: JsonRenderOptions,
     limit: ByteLimit,
     projection_limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return crate::compact_generated_model_json_string_with_limits(
-            &valid,
-            options,
-            limit,
-            projection_limit,
-        );
+    let mut value =
+        crate::compact_json_value_with_limit(recovered.parse_tree.as_ref(), projection_limit)?;
+    if options.show_elided {
+        json::insert_generated_model_elided_terminators(&mut value, options);
     }
-    let tree_options = TreeRenderOptions {
-        color: false,
-        indent: options.indent,
-        phonemes: options.phonemes,
-        glyphs: crate::GlyphStyle::Unicode,
-        show_spans: true,
-        show_refs: false,
-        decompose_lujvo: false,
-        show_elided: options.show_elided,
-    };
-    let tree = tree::recovered_generated_model_tree_value(
-        recovered,
-        source,
-        tree_options,
-        &crate::budget::OutputBudget::new(projection_limit),
-    )?;
-    let value = recovered_tree_json_value(&tree);
-    // One charge for the whole document. A leaf that fits can still overflow it.
-    // The text limit stays on the writer below.
-    if projection_limit.get() != usize::MAX {
-        crate::budget::bounded_json_size(&value, projection_limit)
-            .map_err(|error| OutputError::from_json(error, projection_limit))?;
-    }
+    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
     crate::render_compact_json_value_with_limit(&value, options, limit)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn recovered_tree_json_value(value: &TreeValue) -> Value {
-    match value {
-        TreeValue::Node(node) => {
-            let has_labelled_entries = node.entries.iter().any(|entry| entry.label().is_some());
-            let payload = if !has_labelled_entries {
-                let mut primary = node
-                    .entries
-                    .iter()
-                    .map(|entry| recovered_tree_json_value(&entry.value))
-                    .collect::<Vec<_>>();
-                match primary.len() {
-                    0 => Value::Object(Map::new()),
-                    1 => primary.pop().expect("length checked"),
-                    _ => Value::Array(primary),
-                }
-            } else {
-                let mut fields = Map::new();
-                let mut primary = node
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.label().is_none())
-                    .map(|entry| recovered_tree_json_value(&entry.value))
-                    .collect::<Vec<_>>();
-                for entry in &node.entries {
-                    if let Some(label) = entry.label() {
-                        fields.insert(label.to_owned(), recovered_tree_json_value(&entry.value));
-                    } else if !primary.is_empty() {
-                        insert_primary_json_field(&mut fields, &mut primary);
-                    }
-                }
-                Value::Object(fields)
-            };
-            json::constructor_value(node.constructor, payload)
-        }
-        TreeValue::Collection(items) => {
-            Value::Array(items.iter().map(recovered_tree_json_value).collect())
-        }
-        TreeValue::Syntax { value, .. } => recovered_tree_json_value(value),
-        TreeValue::Word {
-            constructor,
-            phonemes,
-            span,
-            elided,
-            ..
-        } => {
-            let mut fields = Map::new();
-            fields.insert("phonemes".to_owned(), Value::String(phonemes.clone()));
-            if let Some((start, end)) = span {
-                fields.insert(
-                    "span".to_owned(),
-                    Value::Array(vec![(*start).into(), (*end).into()]),
-                );
-            }
-            if *elided {
-                fields.insert("elided".to_owned(), Value::Bool(true));
-            }
-            json::constructor_value(constructor, Value::Object(fields))
-        }
-        TreeValue::Verbatim { text, span, .. } => {
-            let mut fields = Map::new();
-            fields.insert("text".to_owned(), Value::String(text.clone()));
-            if let Some((start, end)) = span {
-                fields.insert(
-                    "span".to_owned(),
-                    Value::Array(vec![(*start).into(), (*end).into()]),
-                );
-            }
-            json::constructor_value("Verbatim", Value::Object(fields))
-        }
-        TreeValue::Error { error, .. } => {
-            let mut fields = Map::new();
-            if let Some((start, end)) = error.span {
-                fields.insert(
-                    "span".to_owned(),
-                    Value::Array(vec![start.into(), end.into()]),
-                );
-            }
-            fields.insert("text".to_owned(), Value::String(error.text.clone()));
-            fields.insert(
-                "expected".to_owned(),
-                Value::Array(error.expected.iter().cloned().map(Value::String).collect()),
-            );
-            fields.insert("error_index".to_owned(), error.error_index.into());
-            fields.insert(
-                "diagnostic_code".to_owned(),
-                Value::String(error.diagnostic_code.clone()),
-            );
-            json::constructor_value("Error", Value::Object(fields))
-        }
-        TreeValue::Text(text) => Value::String(text.clone()),
-        TreeValue::Span {
-            char_start,
-            char_end,
-            ..
-        } => Value::Array(vec![(*char_start).into(), (*char_end).into()]),
-    }
-}
-
-#[requires(true)]
-#[ensures(primary.is_empty())]
-fn insert_primary_json_field(fields: &mut Map<String, Value>, primary: &mut Vec<Value>) {
-    if primary.is_empty() {
-        return;
-    }
-    let value = if primary.len() == 1 {
-        primary.pop().expect("length checked")
-    } else {
-        Value::Array(std::mem::take(primary))
-    };
-    fields.insert("value".to_owned(), value);
 }
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
@@ -1402,8 +1231,17 @@ mod tests {
         )
         .expect("recovered JSON");
         let json: Value = serde_json::from_str(&json).expect("JSON value");
-        assert_eq!(json["Error"]["text"], "toi");
-        assert_eq!(json["Error"]["span"], serde_json::json!([0, 3]));
+        let err = &json["trailing"][0]["Error"];
+        assert_eq!(err["kind"], "skipped-tokens");
+        assert_eq!(err["error_index"], 0);
+        assert_eq!(
+            err["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
+            "toĭ"
+        );
+        assert_eq!(
+            err["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["span"],
+            serde_json::json!([0, 3])
+        );
     }
 
     #[test]
@@ -1438,14 +1276,12 @@ mod tests {
         let quote = serde_json::json!({
             "ReplacementQuote": {"lehai": {"Cmavo": {"phonemes": "le'aĭ", "span": [0, 5]}}},
         });
-        assert_eq!(
-            json["BridiWithLeadingTerms"]["leading_terms"][0]["LerfuWord"]["value"],
-            quote
-        );
+        let quote_str = quote.to_string();
+        assert!(json.to_string().contains(&quote_str), "{json}");
 
         let strict_json = crate::compact_generated_model_json_value(&strict).expect("strict JSON");
         assert!(
-            strict_json.to_string().contains(&quote.to_string()),
+            strict_json.to_string().contains(&quote_str),
             "{strict_json}"
         );
     }
@@ -1720,21 +1556,32 @@ mod tests {
         );
 
         let json = recovered_syntax_json(source, &recovered);
-        let root = json
-            .get("ParagraphStatementSequence")
-            .and_then(Value::as_object)
-            .expect("paragraph statement sequence");
-        assert_eq!(root["value"]["Cmavo"]["phonemes"], "mi");
-        let following = root["following"].as_array().expect("following statements");
-        assert_eq!(following.len(), 2);
-        assert_eq!(following[0]["Error"]["span"], serde_json::json!([3, 5]));
-        assert_eq!(following[0]["Error"]["text"], "ku");
+        let seq = &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"];
         assert_eq!(
-            following[1][0]["ParagraphStatement"]["i"]["Cmavo"]["phonemes"],
+            seq["initial"]["FragmentStatement"]["TermsFragment"]["terms"][0]["SumtiTerm"]["base_sumti"]
+                ["leading_sumti"]["leading_sumti"]["leading_sumti"]["SimpleSumti"]["base_sumti"]["SumtiBase"]
+                ["ProSumti"]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
+            "mi"
+        );
+        let following = &seq["following"];
+        assert_eq!(following["prefix"][0]["Error"]["kind"], "skipped-tokens");
+        assert_eq!(following["prefix"][0]["Error"]["error_index"], 0);
+        assert_eq!(
+            following["prefix"][0]["Error"]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["span"],
+            serde_json::json!([3, 5])
+        );
+        assert_eq!(
+            following["prefix"][0]["Error"]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
+            "ku"
+        );
+        assert_eq!(
+            following["value"][0]["i"]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
             "i"
         );
         assert_eq!(
-            following[1][0]["ParagraphStatement"]["value"]["Cmavo"]["phonemes"],
+            following["value"][0]["statement"]["FragmentStatement"]["TermsFragment"]["terms"][0]["SumtiTerm"]
+                ["base_sumti"]["leading_sumti"]["leading_sumti"]["leading_sumti"]["SimpleSumti"]["base_sumti"]
+                ["SumtiBase"]["ProSumti"]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
             "do"
         );
 
@@ -1866,11 +1713,16 @@ mod tests {
             let mut errors = Vec::new();
             collect_error_objects(&json, &mut errors);
             assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0]["kind"], "missing-required-field");
             assert_eq!(
                 errors[0]["span"],
                 serde_json::json!([span.start, span.start])
             );
-            assert_eq!(errors[0]["text"], "");
+            assert!(
+                errors[0]["expected"]
+                    .as_str()
+                    .is_some_and(|expected| !expected.is_empty())
+            );
             assert_eq!(errors[0]["error_index"], 0);
         }
         assert!(
@@ -1931,13 +1783,19 @@ mod tests {
         assert_eq!(tree.matches("Error @[11‥11) \"\"").count(), 1, "{tree}");
 
         let json = recovered_syntax_json(source, &recovered);
+        let bridi = &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["StatementOrFragmentStatement"]
+            ["StatementBase"]["BridiStatement"]["BridiWithLeadingTerms"];
         assert_eq!(
-            json["BridiWithLeadingTerms"]["leading_terms"][0]["Cmavo"]["phonemes"],
+            bridi["leading_terms"][0]["SumtiTerm"]["base_sumti"]["leading_sumti"]["leading_sumti"]
+                ["leading_sumti"]["SimpleSumti"]["base_sumti"]["SumtiBase"]["ProSumti"]["Plain"]["PlainWord"]
+                ["Cmavo"]["phonemes"],
             "mi"
         );
         assert_eq!(
-            json["BridiWithLeadingTerms"]["bridi_tail"]["SelbriSimpleBridiTail"]["selbri"]["Gismu"]
-                ["phonemes"],
+            bridi["bridi_tail"]["BridiTailWithPossibleTailTerms"]["first"]["first"]["first"]["SelbriSimpleBridiTail"]
+                ["selbri"]["UntaggedSelbri"]["CoSelbri"]["leading_selbri"]["first_selbri"]["leading_selbri"]
+                ["leading_selbri"]["PlainBoTanruUnit"]["leading_unit"]["base"]["base"]["base"]["WordTanruUnit"]
+                ["Plain"]["PlainWord"]["Gismu"]["phonemes"],
             "víska"
         );
         let mut errors = Vec::new();
@@ -1946,9 +1804,13 @@ mod tests {
         assert!(
             errors
                 .iter()
+                .all(|error| error["kind"] == "missing-required-field")
+        );
+        assert!(
+            errors
+                .iter()
                 .all(|error| error["span"] == serde_json::json!([11, 11]))
         );
-        assert!(errors.iter().all(|error| error["text"] == ""));
         assert!(errors.iter().all(|error| error["error_index"] == 0));
     }
 
@@ -1982,13 +1844,20 @@ mod tests {
         .expect("JSON");
         let text = json.find("\"text\":").expect("empty quote body");
         let toi = json.find("\"toi\":").expect("terminator");
-        assert!(text < toi, "{json}");
+        let error = json.find("\"Error\":").expect("extra toi");
+        assert!(text < toi && toi < error, "{json}");
 
         let json: Value = serde_json::from_str(&json).expect("JSON value");
-        let quote = &json[0]["ParentheticalText"];
-        assert_eq!(quote["text"]["Text"], serde_json::json!({}));
-        assert_eq!(quote["toi"]["Cmavo"]["span"], serde_json::json!([3, 6]));
-        assert_eq!(quote["value"]["Error"]["span"], serde_json::json!([7, 10]));
+        let quote = &json["leading_free_modifiers"][0]["ParentheticalText"];
+        assert_eq!(quote["text"], serde_json::json!({}));
+        assert_eq!(
+            quote["toi"]["Plain"]["PlainWord"]["Cmavo"]["span"],
+            serde_json::json!([3, 6])
+        );
+        assert_eq!(
+            quote["trailing"][0]["Error"]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["span"],
+            serde_json::json!([7, 10])
+        );
     }
 
     #[requires(!source.is_empty() && !expected.is_empty())]
@@ -2045,7 +1914,13 @@ mod tests {
                 "free_modifiers:",
                 "Error @[21‥24)",
             ],
-            &[r#""PaRunQuantifier""#, r#""boi":"#, r#""free_modifiers":"#],
+            &[
+                r#""NumberMekso""#,
+                r#""number":"#,
+                r#""free_modifiers":"#,
+                r#""loho": {"#,
+                r#""Error""#,
+            ],
         );
     }
 
@@ -2065,8 +1940,10 @@ mod tests {
             &[
                 r#""TextQuote""#,
                 r#""lu":"#,
-                r#""text": ["#,
+                r#""text": {"#,
+                r#""prefix": ["#,
                 r#""Error""#,
+                r#""value": {"#,
                 r#""Error""#,
                 r#""lihu":"#,
             ],
@@ -2091,7 +1968,12 @@ mod tests {
         assert_elided_recovered_order(
             "to be a stickler",
             &["first_link: Error @[6‥6)", "beho: Cmavo @[6‥6)"],
-            &[r#""Linkargs""#, r#""first_link":"#, r#""beho":"#],
+            &[
+                r#""LinkedSumtiFragment""#,
+                r#""first_link":"#,
+                r#""Error""#,
+                r#""toi":"#,
+            ],
         );
     }
 
@@ -2109,8 +1991,10 @@ mod tests {
             ],
             &[
                 r#""DescriptorWithoutGadriSumti""#,
-                r#""ku": ["#,
+                r#""ku": {"#,
+                r#""prefix": ["#,
                 r#""Error""#,
+                r#""value": {"#,
                 r#""Cmavo""#,
             ],
         );
@@ -2133,7 +2017,8 @@ mod tests {
                 r#""TextQuote""#,
                 r#""TextQuote""#,
                 r#""lihu":"#,
-                r#""bridi_tail": {"Error""#,
+                r#""bridi_tail":"#,
+                r#""Error""#,
                 r#""lihu":"#,
             ],
         );
@@ -2153,11 +2038,12 @@ mod tests {
                 "tag_bo: Error @[25‥28)",
             ],
             &[
-                r#""ExpSentenceTrailer""#,
+                r#""ExpTrailedBridi""#,
                 r#""ParentheticalText""#,
                 r#""vau":"#,
                 r#""toi":"#,
-                r#""tag_bo": {"Error""#,
+                r#""tag_bo": {"#,
+                r#""Error""#,
             ],
         );
     }
@@ -2206,14 +2092,23 @@ mod tests {
         for (source_order, error) in errors.iter().enumerate() {
             let error_index = error["error_index"].as_u64().expect("error index") as usize;
             assert_eq!(error_index, source_order);
+            assert_eq!(error["kind"], "skipped-tokens");
             let (code, (start, end)) = syntax_error_code_and_span(&recovered.errors[error_index]);
-            assert_eq!(error["diagnostic_code"], code);
-            assert_eq!(error["span"], serde_json::json!([start, end]));
-            assert_eq!(error["text"], "ku");
+            assert_eq!(code, "syntax.unexpected-cmavo");
+            let token_cmavo = &error["tokens"][0]["Plain"]["PlainWord"]["Cmavo"];
+            assert_eq!(token_cmavo["span"], serde_json::json!([start, end]));
+            assert_eq!(token_cmavo["phonemes"], "ku");
         }
+        let following =
+            &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["following"]["value"];
+        assert_eq!(following[1]["Error"]["error_index"], 1);
         assert_eq!(
-            json["ParagraphStatementSequence"]["following"][1][2]["ParagraphStatement"]["value"]["BridiWithLeadingTerms"]
-                ["bridi_tail"]["Gismu"]["phonemes"],
+            following[2]["statement"]["StatementOrFragmentStatement"]["StatementBase"]["BridiStatement"]
+                ["BridiWithLeadingTerms"]["bridi_tail"]["BridiTailWithPossibleTailTerms"]["first"]
+                ["first"]["first"]["SelbriSimpleBridiTail"]["selbri"]["UntaggedSelbri"]["CoSelbri"]
+                ["leading_selbri"]["first_selbri"]["leading_selbri"]["leading_selbri"]["PlainBoTanruUnit"]
+                ["leading_unit"]["base"]["base"]["base"]["WordTanruUnit"]["Plain"]["PlainWord"]["Gismu"]
+                ["phonemes"],
             "kláma"
         );
     }
@@ -2783,7 +2678,7 @@ mod tests {
     fn verbatim_fields(value: &Value) -> Option<&Map<String, Value>> {
         match value {
             Value::Object(object) => {
-                if let Some(Value::Object(verbatim)) = object.get("Verbatim") {
+                if let Some(Value::Object(verbatim)) = object.get("quoted_text") {
                     return Some(verbatim);
                 }
                 object.values().find_map(verbatim_fields)
