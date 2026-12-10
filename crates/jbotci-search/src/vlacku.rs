@@ -21,8 +21,10 @@ use jbotci_phonetic::{
     AlineSimilarityScratch, PreparedAlineQuery, compare_similarity_then_index, prepare_sound_query,
     sound_query_to_sequence,
 };
-use regex_automata::util::look::{Look as AutomataLook, LookMatcher};
-use regex_syntax::hir::{self, ClassBytesRange, ClassUnicodeRange, Hir, HirKind};
+use regex_automata::{
+    nfa::thompson::{self, NFA as ThompsonNfa, State as ThompsonState, WhichCaptures},
+    util::primitives::StateID,
+};
 
 /// Maximum unpolled work units inside chunked vlacku loops.
 const VLACKU_POLL_CHUNK: usize = 256;
@@ -504,7 +506,7 @@ pub fn run_vlacku_requests(
     options.cancellation.check_entry()?;
     let mut results = Vec::with_capacity(requests.len());
     for request in requests {
-        options.cancellation.check_entry()?;
+        options.cancellation.check()?;
         results.push(run_single_request(dictionary, request, options)?);
     }
     let output = assemble_vlacku_output(results, &options.cancellation)?;
@@ -564,7 +566,7 @@ fn poll_work_chunk(
 ) -> Result<bool, jbotci_interrupt::Interrupted> {
     *work = work.saturating_add(delta);
     if *work >= VLACKU_POLL_CHUNK {
-        *work = 0;
+        *work %= VLACKU_POLL_CHUNK;
         cancellation.check()?;
         Ok(true)
     } else {
@@ -781,6 +783,38 @@ pub fn vlacku_exact_query_is_pattern(query: &str) -> bool {
 #[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 #[expensive_ensures(
+    ret.as_ref().is_ok_and(|trimmed| *trimmed == source.trim())
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn trim_query_cancellable<'a>(
+    source: &'a str,
+    work: &mut usize,
+    cancellation: &CancellationToken,
+) -> Result<&'a str, jbotci_interrupt::Interrupted> {
+    let mut start = None;
+    for (index, ch) in source.char_indices() {
+        let _ = poll_work_chunk(work, 1, cancellation)?;
+        if !ch.is_whitespace() {
+            start = Some(index);
+            break;
+        }
+    }
+    let Some(first) = start else {
+        return Ok("");
+    };
+    let tail = &source[first..];
+    for (offset, ch) in tail.char_indices().rev() {
+        let _ = poll_work_chunk(work, 1, cancellation)?;
+        if !ch.is_whitespace() {
+            return Ok(&tail[..offset + ch.len_utf8()]);
+        }
+    }
+    Ok("")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(
     ret.as_ref().is_ok_and(|is_pattern| {
         *is_pattern == (query.trim().starts_with('/') || query.trim().chars().any(is_glob_wildcard))
     }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
@@ -789,11 +823,11 @@ fn vlacku_exact_query_is_pattern_cancellable(
     query: &str,
     cancellation: &CancellationToken,
 ) -> Result<bool, jbotci_interrupt::Interrupted> {
-    let query = query.trim();
+    let mut work = 0usize;
+    let query = trim_query_cancellable(query, &mut work, cancellation)?;
     if query.starts_with('/') {
         return Ok(true);
     }
-    let mut work = 0usize;
     for ch in query.chars() {
         let _ = poll_work_chunk(&mut work, 1, cancellation)?;
         if is_glob_wildcard(ch) {
@@ -2301,7 +2335,7 @@ fn cards_for_candidates<'dictionary>(
         }
     }
     for candidate in &window {
-        options.cancellation.check_entry()?;
+        options.cancellation.check()?;
         let _ = candidate.headword_cancellable(&options.cancellation)?;
     }
     let mut cards = Vec::with_capacity(window.len());
@@ -2445,7 +2479,7 @@ fn cards_for_matching_raw_entries_with_builder<'dictionary, Raw>(
     }
     let mut analyzed_window = Vec::with_capacity(window.len());
     for entry in window {
-        options.cancellation.check_entry()?;
+        options.cancellation.check()?;
         let analysis = analyze_headword_cancellable(entry.word, &options.cancellation)?;
         analyzed_window.push((entry, analysis));
     }
@@ -2501,7 +2535,7 @@ fn cards_for_sound(
     let window_len = scored.len().saturating_sub(options.skip);
     let mut analyzed_window = Vec::with_capacity(window_len);
     for scored in scored.into_iter().skip(options.skip) {
-        options.cancellation.check_entry()?;
+        options.cancellation.check()?;
         let analysis = analyze_headword_cancellable(scored.entry.word, &options.cancellation)?;
         analyzed_window.push((scored, analysis));
     }
@@ -2643,7 +2677,6 @@ thread_local! {
     static GLOB_NORMALIZE_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GLOB_ROW_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GLOB_DP_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static REGEX_COMPILE_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REGEX_MATCH_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SEGMENTED_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CANDIDATES_TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2716,20 +2749,6 @@ fn record_glob_dp_chunk() {
 #[ensures(GLOB_DP_CHUNKS.with(std::cell::Cell::get) == 0)]
 fn take_glob_dp_chunks() -> usize {
     GLOB_DP_CHUNKS.with(|count| count.replace(0))
-}
-
-#[cfg(test)]
-#[requires(true)]
-#[ensures(true)]
-fn record_regex_compile_chunk() {
-    REGEX_COMPILE_CHUNKS.with(|count| count.set(count.get().saturating_add(1)));
-}
-
-#[cfg(test)]
-#[requires(true)]
-#[ensures(REGEX_COMPILE_CHUNKS.with(std::cell::Cell::get) == 0)]
-fn take_regex_compile_chunks() -> usize {
-    REGEX_COMPILE_CHUNKS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -4147,15 +4166,26 @@ enum GlobToken {
     AnyMany,
 }
 
-#[invariant(glob_previous.len() == glob_current.len())]
+#[invariant(
+    glob_previous.len() == glob_current.len()
+        && regex_curr.len() <= regex_visited_gen.len()
+        && regex_next.len() <= regex_visited_gen.len()
+)]
+#[expensive_invariant(
+    glob_previous.len() == glob_current.len()
+        && regex_curr.len() <= regex_visited_gen.len()
+        && regex_next.len() <= regex_visited_gen.len()
+        && regex_curr.iter().all(|sid| sid.as_usize() < regex_visited_gen.len())
+        && regex_next.iter().all(|sid| sid.as_usize() < regex_visited_gen.len())
+)]
 #[derive(Debug, Clone)]
 struct PatternScratch {
     glob_chars: Vec<char>,
     glob_previous: Vec<bool>,
     glob_current: Vec<bool>,
-    regex_slots: [Vec<usize>; 5],
-    regex_active: Vec<usize>,
-    regex_stack: Vec<usize>,
+    regex_curr: Vec<StateID>,
+    regex_next: Vec<StateID>,
+    regex_stack: Vec<StateID>,
     regex_visited_gen: Vec<u32>,
     regex_generation: u32,
 }
@@ -4168,8 +4198,8 @@ impl PatternScratch {
             glob_chars: Vec::new(),
             glob_previous: Vec::new(),
             glob_current: Vec::new(),
-            regex_slots: std::array::from_fn(|_| Vec::new()),
-            regex_active: Vec::new(),
+            regex_curr: Vec::new(),
+            regex_next: Vec::new(),
             regex_stack: Vec::new(),
             regex_visited_gen: Vec::new(),
             regex_generation: 0,
@@ -4182,102 +4212,75 @@ impl PatternScratch {
         let mut data = std::mem::replace(self, Self::empty()).into_data();
         let result = mutate(&mut data);
         if data.glob_previous.len() != data.glob_current.len() {
-            data.glob_current.resize(data.glob_previous.len(), false);
+            let common = data.glob_previous.len().min(data.glob_current.len());
+            data.glob_previous.truncate(common);
+            data.glob_current.truncate(common);
+        }
+        if data.regex_curr.len() > data.regex_visited_gen.len() {
+            data.regex_curr.clear();
+        }
+        if data.regex_next.len() > data.regex_visited_gen.len() {
+            data.regex_next.clear();
         }
         *self = Self::from_data(data);
         result
     }
 }
 
-#[invariant(!states.is_empty() && *start < states.len())]
+#[requires(true)]
+#[ensures(true)]
+fn thompson_nfa_graph_is_well_formed(nfa: &ThompsonNfa) -> bool {
+    let states = nfa.states();
+    let len = states.len();
+    if len == 0
+        || nfa.start_anchored().as_usize() >= len
+        || nfa.start_unanchored().as_usize() >= len
+    {
+        return false;
+    }
+    states.iter().all(|state| match *state {
+        ThompsonState::ByteRange { ref trans } => {
+            trans.start <= trans.end && trans.next.as_usize() < len
+        }
+        ThompsonState::Sparse(ref sparse) => {
+            sparse
+                .transitions
+                .iter()
+                .all(|trans| trans.start <= trans.end && trans.next.as_usize() < len)
+                && sparse
+                    .transitions
+                    .windows(2)
+                    .all(|pair| pair[0].end < pair[1].start)
+        }
+        ThompsonState::Dense(ref dense) => {
+            dense.transitions.len() == 256
+                && dense.transitions.iter().all(|next| next.as_usize() < len)
+        }
+        ThompsonState::Look { next, .. } | ThompsonState::Capture { next, .. } => {
+            next.as_usize() < len
+        }
+        ThompsonState::Union { ref alternates } => {
+            alternates.iter().all(|alt| alt.as_usize() < len)
+        }
+        ThompsonState::BinaryUnion { alt1, alt2 } => alt1.as_usize() < len && alt2.as_usize() < len,
+        ThompsonState::Fail | ThompsonState::Match { .. } => true,
+    })
+}
+
+#[invariant(
+    !nfa.states().is_empty()
+        && nfa.start_anchored().as_usize() < nfa.states().len()
+        && nfa.start_unanchored().as_usize() < nfa.states().len()
+)]
+#[expensive_invariant(
+    !nfa.states().is_empty()
+        && nfa.start_anchored().as_usize() < nfa.states().len()
+        && nfa.start_unanchored().as_usize() < nfa.states().len()
+        && thompson_nfa_graph_is_well_formed(nfa)
+)]
 #[derive(Debug, Clone)]
 struct CompiledRegex {
-    states: Vec<RegexState>,
-    start: usize,
-    look_matcher: LookMatcher,
-}
-
-#[invariant(::ByteRange { start, end, .. } => start <= end)]
-#[invariant(::ByteClass { ranges, .. } => !ranges.is_empty())]
-#[invariant(::UnicodeClass { ranges, .. } => !ranges.is_empty())]
-#[invariant(::Look { look, .. } => look.as_repr() != 0)]
-#[invariant(::Split { primary, secondary } => primary != secondary)]
-#[derive(Debug, Clone)]
-enum RegexState {
-    Match,
-    Fail,
-    ByteRange {
-        start: u8,
-        end: u8,
-        next: usize,
-    },
-    ByteClass {
-        ranges: std::sync::Arc<[ClassBytesRange]>,
-        next: usize,
-    },
-    UnicodeClass {
-        ranges: std::sync::Arc<[ClassUnicodeRange]>,
-        next: usize,
-    },
-    Look {
-        look: AutomataLook,
-        next: usize,
-    },
-    Split {
-        primary: usize,
-        secondary: usize,
-    },
-}
-
-#[invariant(::Compile { next, .. } => *next <= REGEX_COMPILE_SIZE_LIMIT)]
-#[invariant(::ConcatStep { subs, index } => *index <= subs.len())]
-#[invariant(::AlternationTail { subs, end_next } => !subs.is_empty() && *end_next <= REGEX_COMPILE_SIZE_LIMIT)]
-#[invariant(::MergeBranches { end_next } => *end_next <= REGEX_COMPILE_SIZE_LIMIT)]
-#[invariant(::RepeatOptional { remaining, .. } => *remaining > 0)]
-#[invariant(::WrapOptional { after_next, .. } => *after_next <= REGEX_COMPILE_SIZE_LIMIT)]
-#[invariant(::RepeatMandatory { remaining, .. } => *remaining > 0)]
-#[invariant(::FinishStar { patch_slot, end_next, .. } => *patch_slot <= REGEX_COMPILE_SIZE_LIMIT && *end_next <= REGEX_COMPILE_SIZE_LIMIT)]
-#[invariant(::FinishPlus { patch_slot, end_next, .. } => *patch_slot <= REGEX_COMPILE_SIZE_LIMIT && *end_next <= REGEX_COMPILE_SIZE_LIMIT)]
-#[derive(Debug, Clone)]
-enum HirCompileTask<'hir> {
-    Compile {
-        hir: &'hir Hir,
-        next: usize,
-    },
-    ConcatStep {
-        subs: &'hir [Hir],
-        index: usize,
-    },
-    AlternationTail {
-        subs: &'hir [Hir],
-        end_next: usize,
-    },
-    MergeBranches {
-        end_next: usize,
-    },
-    RepeatOptional {
-        sub: &'hir Hir,
-        remaining: u32,
-        greedy: bool,
-    },
-    WrapOptional {
-        after_next: usize,
-        greedy: bool,
-    },
-    RepeatMandatory {
-        sub: &'hir Hir,
-        remaining: u32,
-    },
-    FinishStar {
-        patch_slot: usize,
-        greedy: bool,
-        end_next: usize,
-    },
-    FinishPlus {
-        patch_slot: usize,
-        greedy: bool,
-        end_next: usize,
-    },
+    nfa: ThompsonNfa,
 }
 
 #[cfg(test)]
@@ -4303,6 +4306,18 @@ fn compile_exact_pattern_cancellable(
         Ok(compile_regex_pattern_cancellable(pattern, cancellation)?.map(ExactPattern::Regex))
     } else {
         Ok(compile_glob_pattern_cancellable(pattern, cancellation)?.map(ExactPattern::Glob))
+    }
+}
+
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn format_thompson_build_error(pattern: &str, error: &thompson::BuildError) -> String {
+    if let Some(limit) = error.size_limit() {
+        format!(
+            "Invalid regex pattern `{pattern}`: Compiled regex exceeds size limit of {limit} bytes."
+        )
+    } else {
+        format!("Invalid regex pattern `{pattern}`: {error}")
     }
 }
 
@@ -4333,542 +4348,75 @@ fn compile_regex_pattern_cancellable(
     // anchors to the start, `/^kla$/` requires the whole word. (Glob patterns,
     // by contrast, always describe the whole word.) Case-insensitive by default;
     // the caller can override with an inline `(?-i)` flag.
-    let compiled = {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-            "search.regex-compile",
-        ));
-        let mut work = 0usize;
-        let mut pattern_source = String::with_capacity(body.len().saturating_add(4));
-        pattern_source.push_str("(?i)");
-        for chunk in body.as_bytes().chunks(VLACKU_POLL_CHUNK) {
-            if poll_work_chunk(&mut work, chunk.len(), cancellation)? {
-                #[cfg(test)]
-                record_regex_compile_chunk();
-            }
+    //
+    // Longest unpolled call in `vlacku`: parsing `(?i){body}` with
+    // `regex-syntax` (Unicode and UTF-8 enabled) and building the upstream
+    // `thompson::NFA` under the default 10 MiB `nfa_size_limit` of
+    // `regex::Regex` (including the reverse-NFA 10 MiB admission check that
+    // `regex::Regex` performs for its hybrid DFA). Work is linear in the
+    // caller-supplied pattern plus the fixed 10 MiB NFA size limit:
+    // O(|pattern| + REGEX_COMPILE_SIZE_LIMIT). Untrusted server callers also
+    // cap source text at 4,000 UTF-16 units.
+    let pattern_source = format!("(?i){body}");
+    let hir = match regex_syntax::ParserBuilder::new()
+        .utf8(true)
+        .build()
+        .parse(&pattern_source)
+    {
+        Ok(hir) => hir,
+        Err(error) => {
+            return Ok(Err(format!("Invalid regex pattern `{pattern}`: {error}")));
         }
-        pattern_source.push_str(body);
-        let hir = match regex_syntax::ParserBuilder::new()
-            .utf8(true)
-            .build()
-            .parse(&pattern_source)
-        {
-            Ok(hir) => hir,
-            Err(error) => {
-                return Ok(Err(format!("Invalid regex pattern `{pattern}`: {error}")));
-            }
-        };
-        compile_hir_to_nfa(&hir, pattern, &mut work, cancellation)?
     };
+    let forward_config = thompson::Config::new()
+        .utf8(true)
+        .reverse(false)
+        .nfa_size_limit(Some(REGEX_COMPILE_SIZE_LIMIT))
+        .shrink(false)
+        .which_captures(WhichCaptures::All);
+    let nfa = match thompson::Compiler::new()
+        .configure(forward_config.clone())
+        .build_from_hir(&hir)
+    {
+        Ok(nfa) => nfa,
+        Err(error) => return Ok(Err(format_thompson_build_error(pattern, &error))),
+    };
+    let reverse_config = forward_config
+        .reverse(true)
+        .which_captures(WhichCaptures::None);
+    if let Err(error) = thompson::Compiler::new()
+        .configure(reverse_config)
+        .build_from_hir(&hir)
+    {
+        return Ok(Err(format_thompson_build_error(pattern, &error)));
+    }
     cancellation.check_exit()?;
-    Ok(compiled)
+    Ok(Ok(new!(CompiledRegex { nfa })))
 }
 
 #[requires(true)]
 #[ensures(
-    ret.as_ref().is_ok_and(|inner| {
-        inner.is_ok() || inner.as_ref().err().is_some_and(|message| !message.is_empty())
-    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+    ret.as_ref().is_ok_and(|value| *value != 0)
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
 )]
-fn compile_hir_to_nfa(
-    root: &Hir,
-    pattern: &str,
+fn next_regex_generation(
+    generation: &mut u32,
+    visited_gen: &mut [u32],
     work: &mut usize,
     cancellation: &CancellationToken,
-) -> Result<Result<CompiledRegex, String>, jbotci_interrupt::Interrupted> {
-    let mut states = vec![new!(RegexState::Match)];
-    let mut compiled_bytes = std::mem::size_of::<RegexState>();
-    let mut tasks = vec![new!(HirCompileTask::Compile { hir: root, next: 0 })];
-    let mut results: Vec<usize> = Vec::new();
-
-    while let Some(task) = tasks.pop() {
-        if poll_work_chunk(work, 1, cancellation)? {
-            #[cfg(test)]
-            record_regex_compile_chunk();
+) -> Result<u32, jbotci_interrupt::Interrupted> {
+    *generation = generation.wrapping_add(1);
+    if *generation == 0 {
+        for chunk in visited_gen.chunks_mut(VLACKU_POLL_CHUNK) {
+            if poll_work_chunk(work, chunk.len(), cancellation)? {
+                #[cfg(test)]
+                record_regex_match_chunk();
+            }
+            chunk.fill(0);
         }
-        match task.into_data() {
-            data!(HirCompileTask::Compile { hir, next }) => match hir.kind() {
-                HirKind::Empty => {
-                    results.push(next);
-                }
-                HirKind::Literal(hir::Literal(bytes)) => {
-                    let mut current = next;
-                    for &byte in bytes.iter().rev() {
-                        if poll_work_chunk(work, 1, cancellation)? {
-                            #[cfg(test)]
-                            record_regex_compile_chunk();
-                        }
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::ByteRange {
-                                start: byte,
-                                end: byte,
-                                next: current,
-                            }),
-                            pattern,
-                        ) {
-                            Ok(index) => current = index,
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    }
-                    results.push(current);
-                }
-                HirKind::Class(hir::Class::Unicode(class)) => {
-                    let slice = class.ranges();
-                    if slice.is_empty() {
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::Fail),
-                            pattern,
-                        ) {
-                            Ok(index) => results.push(index),
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    } else if slice.len() == 1
-                        && slice[0].start().is_ascii()
-                        && slice[0].end().is_ascii()
-                    {
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::ByteRange {
-                                start: slice[0].start() as u8,
-                                end: slice[0].end() as u8,
-                                next,
-                            }),
-                            pattern,
-                        ) {
-                            Ok(index) => results.push(index),
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    } else {
-                        let extra = slice
-                            .len()
-                            .saturating_mul(std::mem::size_of::<ClassUnicodeRange>());
-                        if compiled_bytes
-                            .saturating_add(std::mem::size_of::<RegexState>())
-                            .saturating_add(extra)
-                            > REGEX_COMPILE_SIZE_LIMIT
-                        {
-                            return Ok(Err(regex_too_big_message(pattern)));
-                        }
-                        for chunk in slice.chunks(VLACKU_POLL_CHUNK) {
-                            if poll_work_chunk(work, chunk.len(), cancellation)? {
-                                #[cfg(test)]
-                                record_regex_compile_chunk();
-                            }
-                        }
-                        let ranges: std::sync::Arc<[ClassUnicodeRange]> = slice.into();
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            extra,
-                            new!(RegexState::UnicodeClass { ranges, next }),
-                            pattern,
-                        ) {
-                            Ok(index) => results.push(index),
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    }
-                }
-                HirKind::Class(hir::Class::Bytes(class)) => {
-                    let slice = class.ranges();
-                    if slice.is_empty() {
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::Fail),
-                            pattern,
-                        ) {
-                            Ok(index) => results.push(index),
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    } else if slice.len() == 1 {
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::ByteRange {
-                                start: slice[0].start(),
-                                end: slice[0].end(),
-                                next,
-                            }),
-                            pattern,
-                        ) {
-                            Ok(index) => results.push(index),
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    } else {
-                        let extra = slice
-                            .len()
-                            .saturating_mul(std::mem::size_of::<ClassBytesRange>());
-                        if compiled_bytes
-                            .saturating_add(std::mem::size_of::<RegexState>())
-                            .saturating_add(extra)
-                            > REGEX_COMPILE_SIZE_LIMIT
-                        {
-                            return Ok(Err(regex_too_big_message(pattern)));
-                        }
-                        let ranges: std::sync::Arc<[ClassBytesRange]> = slice.into();
-                        match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            extra,
-                            new!(RegexState::ByteClass { ranges, next }),
-                            pattern,
-                        ) {
-                            Ok(index) => results.push(index),
-                            Err(message) => return Ok(Err(message)),
-                        }
-                    }
-                }
-                HirKind::Look(look) => {
-                    match push_regex_state(
-                        &mut states,
-                        &mut compiled_bytes,
-                        0,
-                        new!(RegexState::Look {
-                            look: convert_hir_look(*look),
-                            next,
-                        }),
-                        pattern,
-                    ) {
-                        Ok(index) => results.push(index),
-                        Err(message) => return Ok(Err(message)),
-                    }
-                }
-                HirKind::Capture(capture) => {
-                    tasks.push(new!(HirCompileTask::Compile {
-                        hir: &capture.sub,
-                        next,
-                    }));
-                }
-                HirKind::Concat(subs) => {
-                    results.push(next);
-                    if !subs.is_empty() {
-                        tasks.push(new!(HirCompileTask::ConcatStep {
-                            subs,
-                            index: subs.len(),
-                        }));
-                    }
-                }
-                HirKind::Alternation(subs) => match subs.as_slice() {
-                    [] => match push_regex_state(
-                        &mut states,
-                        &mut compiled_bytes,
-                        0,
-                        new!(RegexState::Fail),
-                        pattern,
-                    ) {
-                        Ok(index) => results.push(index),
-                        Err(message) => return Ok(Err(message)),
-                    },
-                    [single] => {
-                        tasks.push(new!(HirCompileTask::Compile { hir: single, next }));
-                    }
-                    _ => {
-                        tasks.push(new!(HirCompileTask::AlternationTail {
-                            subs: &subs[..subs.len() - 1],
-                            end_next: next,
-                        }));
-                        tasks.push(new!(HirCompileTask::Compile {
-                            hir: &subs[subs.len() - 1],
-                            next,
-                        }));
-                    }
-                },
-                HirKind::Repetition(rep) => match rep.max {
-                    Some(0) => {
-                        results.push(next);
-                    }
-                    Some(max) => {
-                        results.push(next);
-                        if rep.min > 0 {
-                            tasks.push(new!(HirCompileTask::RepeatMandatory {
-                                sub: &rep.sub,
-                                remaining: rep.min,
-                            }));
-                        }
-                        if max > rep.min {
-                            tasks.push(new!(HirCompileTask::RepeatOptional {
-                                sub: &rep.sub,
-                                remaining: max - rep.min,
-                                greedy: rep.greedy,
-                            }));
-                        }
-                    }
-                    None if rep.min == 0 => {
-                        let patch_slot = match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::Fail),
-                            pattern,
-                        ) {
-                            Ok(index) => index,
-                            Err(message) => return Ok(Err(message)),
-                        };
-                        tasks.push(new!(HirCompileTask::FinishStar {
-                            patch_slot,
-                            greedy: rep.greedy,
-                            end_next: next,
-                        }));
-                        tasks.push(new!(HirCompileTask::Compile {
-                            hir: &rep.sub,
-                            next: patch_slot,
-                        }));
-                    }
-                    None => {
-                        if rep.min > 1 {
-                            tasks.push(new!(HirCompileTask::RepeatMandatory {
-                                sub: &rep.sub,
-                                remaining: rep.min - 1,
-                            }));
-                        }
-                        let patch_slot = match push_regex_state(
-                            &mut states,
-                            &mut compiled_bytes,
-                            0,
-                            new!(RegexState::Fail),
-                            pattern,
-                        ) {
-                            Ok(index) => index,
-                            Err(message) => return Ok(Err(message)),
-                        };
-                        tasks.push(new!(HirCompileTask::FinishPlus {
-                            patch_slot,
-                            greedy: rep.greedy,
-                            end_next: next,
-                        }));
-                        tasks.push(new!(HirCompileTask::Compile {
-                            hir: &rep.sub,
-                            next: patch_slot,
-                        }));
-                    }
-                },
-            },
-            data!(HirCompileTask::ConcatStep { subs, index }) => {
-                if index > 0 {
-                    let after = results.pop().expect("concat continuation state");
-                    if index > 1 {
-                        tasks.push(new!(HirCompileTask::ConcatStep {
-                            subs,
-                            index: index - 1,
-                        }));
-                    }
-                    tasks.push(new!(HirCompileTask::Compile {
-                        hir: &subs[index - 1],
-                        next: after,
-                    }));
-                }
-            }
-            data!(HirCompileTask::AlternationTail { subs, end_next }) => {
-                let last_index = subs.len() - 1;
-                if last_index > 0 {
-                    tasks.push(new!(HirCompileTask::AlternationTail {
-                        subs: &subs[..last_index],
-                        end_next,
-                    }));
-                }
-                tasks.push(new!(HirCompileTask::MergeBranches { end_next }));
-                tasks.push(new!(HirCompileTask::Compile {
-                    hir: &subs[last_index],
-                    next: end_next,
-                }));
-            }
-            data!(HirCompileTask::MergeBranches { .. }) => {
-                let left = results.pop().expect("left alternation branch");
-                let right = results.pop().expect("right alternation branch");
-                match emit_regex_split(&mut states, &mut compiled_bytes, left, right, true, pattern)
-                {
-                    Ok(split) => results.push(split),
-                    Err(message) => return Ok(Err(message)),
-                }
-            }
-            data!(HirCompileTask::RepeatOptional {
-                sub,
-                remaining,
-                greedy,
-            }) => {
-                let after_next = results.pop().expect("optional continuation state");
-                if remaining > 1 {
-                    tasks.push(new!(HirCompileTask::RepeatOptional {
-                        sub,
-                        remaining: remaining - 1,
-                        greedy,
-                    }));
-                }
-                tasks.push(new!(HirCompileTask::WrapOptional { after_next, greedy }));
-                tasks.push(new!(HirCompileTask::Compile {
-                    hir: sub,
-                    next: after_next,
-                }));
-            }
-            data!(HirCompileTask::WrapOptional { after_next, greedy }) => {
-                let sub_start = results.pop().expect("compiled optional body");
-                match emit_regex_split(
-                    &mut states,
-                    &mut compiled_bytes,
-                    sub_start,
-                    after_next,
-                    greedy,
-                    pattern,
-                ) {
-                    Ok(split) => results.push(split),
-                    Err(message) => return Ok(Err(message)),
-                }
-            }
-            data!(HirCompileTask::RepeatMandatory { sub, remaining }) => {
-                let after_next = results.pop().expect("mandatory continuation state");
-                if remaining > 1 {
-                    tasks.push(new!(HirCompileTask::RepeatMandatory {
-                        sub,
-                        remaining: remaining - 1,
-                    }));
-                }
-                tasks.push(new!(HirCompileTask::Compile {
-                    hir: sub,
-                    next: after_next,
-                }));
-            }
-            data!(HirCompileTask::FinishStar {
-                patch_slot,
-                greedy,
-                end_next,
-            }) => {
-                let sub_start = results.pop().expect("compiled star body");
-                if sub_start == patch_slot {
-                    results.push(end_next);
-                } else {
-                    let (primary, secondary) = if greedy {
-                        (sub_start, end_next)
-                    } else {
-                        (end_next, sub_start)
-                    };
-                    states[patch_slot] = new!(RegexState::Split { primary, secondary });
-                    results.push(patch_slot);
-                }
-            }
-            data!(HirCompileTask::FinishPlus {
-                patch_slot,
-                greedy,
-                end_next,
-            }) => {
-                let sub_start = results.pop().expect("compiled plus body");
-                if sub_start == patch_slot {
-                    results.push(end_next);
-                } else {
-                    let (primary, secondary) = if greedy {
-                        (sub_start, end_next)
-                    } else {
-                        (end_next, sub_start)
-                    };
-                    states[patch_slot] = new!(RegexState::Split { primary, secondary });
-                    results.push(sub_start);
-                }
-            }
-        }
+        *generation = 1;
     }
-
-    let start = results.pop().expect("compiled root regex state");
-    Ok(Ok(new!(CompiledRegex {
-        states,
-        start,
-        look_matcher: LookMatcher::new(),
-    })))
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn regex_too_big_message(pattern: &str) -> String {
-    format!(
-        "Invalid regex pattern `{pattern}`: Compiled regex exceeds size limit of {REGEX_COMPILE_SIZE_LIMIT} bytes."
-    )
-}
-
-#[requires(true)]
-#[ensures(
-    ret.as_ref()
-        .is_ok_and(|index| *index < states.len() && *compiled_bytes <= REGEX_COMPILE_SIZE_LIMIT)
-        || ret.as_ref().err().is_some_and(|message| !message.is_empty())
-)]
-fn push_regex_state(
-    states: &mut Vec<RegexState>,
-    compiled_bytes: &mut usize,
-    extra_bytes: usize,
-    state: RegexState,
-    pattern: &str,
-) -> Result<usize, String> {
-    let added = std::mem::size_of::<RegexState>().saturating_add(extra_bytes);
-    let next_total = compiled_bytes.saturating_add(added);
-    if next_total > REGEX_COMPILE_SIZE_LIMIT {
-        return Err(regex_too_big_message(pattern));
-    }
-    *compiled_bytes = next_total;
-    let index = states.len();
-    states.push(state);
-    Ok(index)
-}
-
-#[requires(true)]
-#[ensures(
-    ret.as_ref()
-        .is_ok_and(|index| *index < states.len() && *compiled_bytes <= REGEX_COMPILE_SIZE_LIMIT)
-        || ret.as_ref().err().is_some_and(|message| !message.is_empty())
-)]
-fn emit_regex_split(
-    states: &mut Vec<RegexState>,
-    compiled_bytes: &mut usize,
-    taken: usize,
-    skipped: usize,
-    greedy: bool,
-    pattern: &str,
-) -> Result<usize, String> {
-    if taken == skipped {
-        return Ok(taken);
-    }
-    let (primary, secondary) = if greedy {
-        (taken, skipped)
-    } else {
-        (skipped, taken)
-    };
-    push_regex_state(
-        states,
-        compiled_bytes,
-        0,
-        new!(RegexState::Split { primary, secondary }),
-        pattern,
-    )
-}
-
-#[requires(true)]
-#[ensures(ret.as_repr() != 0)]
-const fn convert_hir_look(look: hir::Look) -> AutomataLook {
-    match look {
-        hir::Look::Start => AutomataLook::Start,
-        hir::Look::End => AutomataLook::End,
-        hir::Look::StartLF => AutomataLook::StartLF,
-        hir::Look::EndLF => AutomataLook::EndLF,
-        hir::Look::StartCRLF => AutomataLook::StartCRLF,
-        hir::Look::EndCRLF => AutomataLook::EndCRLF,
-        hir::Look::WordAscii => AutomataLook::WordAscii,
-        hir::Look::WordAsciiNegate => AutomataLook::WordAsciiNegate,
-        hir::Look::WordUnicode => AutomataLook::WordUnicode,
-        hir::Look::WordUnicodeNegate => AutomataLook::WordUnicodeNegate,
-        hir::Look::WordStartAscii => AutomataLook::WordStartAscii,
-        hir::Look::WordEndAscii => AutomataLook::WordEndAscii,
-        hir::Look::WordStartUnicode => AutomataLook::WordStartUnicode,
-        hir::Look::WordEndUnicode => AutomataLook::WordEndUnicode,
-        hir::Look::WordStartHalfAscii => AutomataLook::WordStartHalfAscii,
-        hir::Look::WordEndHalfAscii => AutomataLook::WordEndHalfAscii,
-        hir::Look::WordStartHalfUnicode => AutomataLook::WordStartHalfUnicode,
-        hir::Look::WordEndHalfUnicode => AutomataLook::WordEndHalfUnicode,
-    }
+    Ok(*generation)
 }
 
 impl CompiledRegex {
@@ -4884,205 +4432,205 @@ impl CompiledRegex {
             "search.regex-match",
         ));
         let bytes = target.as_bytes();
+        let state_count = self.nfa.states().len();
+        let start_anchored = self.nfa.start_anchored();
+        let utf8_mode = self.nfa.is_utf8();
         let mut work = 0usize;
         scratch.with_mut(|data| {
-            for slot in &mut data.regex_slots {
-                slot.clear();
-            }
-            if data.regex_visited_gen.len() < self.states.len() {
-                for chunk in
-                    (data.regex_visited_gen.len()..self.states.len()).step_by(VLACKU_POLL_CHUNK)
-                {
-                    let delta = (self.states.len() - chunk).min(VLACKU_POLL_CHUNK);
-                    if poll_work_chunk(&mut work, delta, cancellation)? {
-                        #[cfg(test)]
-                        record_regex_match_chunk();
-                    }
+            data.regex_curr.clear();
+            data.regex_next.clear();
+            data.regex_stack.clear();
+            while data.regex_visited_gen.len() < state_count {
+                let step = (state_count - data.regex_visited_gen.len()).min(VLACKU_POLL_CHUNK);
+                if poll_work_chunk(&mut work, step, cancellation)? {
+                    #[cfg(test)]
+                    record_regex_match_chunk();
                 }
-                data.regex_visited_gen.resize(self.states.len(), 0);
+                data.regex_visited_gen
+                    .extend(std::iter::repeat_n(0u32, step));
             }
 
+            let mut curr_gen: Option<u32> = None;
             for at in 0..=bytes.len() {
                 if poll_work_chunk(&mut work, 1, cancellation)? {
                     #[cfg(test)]
                     record_regex_match_chunk();
                 }
                 let boundary = target.is_char_boundary(at);
-                if data.regex_slots[at % 5].is_empty() && !boundary {
+                if boundary {
+                    let generation = match curr_gen {
+                        Some(existing) => existing,
+                        None => next_regex_generation(
+                            &mut data.regex_generation,
+                            &mut data.regex_visited_gen[..state_count],
+                            &mut work,
+                            cancellation,
+                        )?,
+                    };
+                    self.epsilon_closure_cancellable(
+                        start_anchored,
+                        bytes,
+                        at,
+                        generation,
+                        &mut data.regex_visited_gen[..state_count],
+                        &mut data.regex_stack,
+                        &mut data.regex_curr,
+                        &mut work,
+                        cancellation,
+                    )?;
+                }
+                if data.regex_curr.is_empty() {
+                    curr_gen = None;
                     continue;
                 }
-                data.regex_generation = data.regex_generation.wrapping_add(1);
-                if data.regex_generation == 0 {
-                    for chunk in data.regex_visited_gen.chunks_mut(VLACKU_POLL_CHUNK) {
-                        if poll_work_chunk(&mut work, chunk.len(), cancellation)? {
-                            #[cfg(test)]
-                            record_regex_match_chunk();
-                        }
-                        chunk.fill(0);
-                    }
-                    data.regex_generation = 1;
-                }
-                let generation = data.regex_generation;
-                data.regex_active.clear();
-                let mut pending = std::mem::take(&mut data.regex_slots[at % 5]);
-                let matched_pending = self.collect_epsilon_closure(
-                    pending.drain(..),
-                    bytes,
-                    at,
-                    boundary,
-                    generation,
-                    &mut data.regex_visited_gen,
-                    &mut data.regex_stack,
-                    &mut data.regex_active,
+                let next_gen = next_regex_generation(
+                    &mut data.regex_generation,
+                    &mut data.regex_visited_gen[..state_count],
                     &mut work,
                     cancellation,
                 )?;
-                data.regex_slots[at % 5] = pending;
-                if matched_pending {
-                    return Ok(true);
-                }
-                if boundary
-                    && self.collect_epsilon_closure(
-                        std::iter::once(self.start),
-                        bytes,
-                        at,
-                        boundary,
-                        generation,
-                        &mut data.regex_visited_gen,
-                        &mut data.regex_stack,
-                        &mut data.regex_active,
-                        &mut work,
-                        cancellation,
-                    )?
-                {
-                    return Ok(true);
-                }
-                if at == bytes.len() {
-                    break;
-                }
-                let current_byte = bytes[at];
-                let current_char = boundary.then(|| target[at..].chars().next()).flatten();
-                for &state_index in &data.regex_active {
+                for index in 0..data.regex_curr.len() {
                     if poll_work_chunk(&mut work, 1, cancellation)? {
                         #[cfg(test)]
                         record_regex_match_chunk();
                     }
-                    match self.states[state_index].as_data() {
-                        data!(RegexState::ByteRange { start, end, next }) => {
-                            if *start <= current_byte && current_byte <= *end {
-                                data.regex_slots[(at + 1) % 5].push(*next);
+                    let sid = data.regex_curr[index];
+                    match *self.nfa.state(sid) {
+                        ThompsonState::Match { .. } => {
+                            if !utf8_mode || boundary {
+                                return Ok(true);
                             }
                         }
-                        data!(RegexState::ByteClass { ranges, next }) => {
-                            if byte_in_ranges(current_byte, ranges) {
-                                data.regex_slots[(at + 1) % 5].push(*next);
+                        ThompsonState::ByteRange { ref trans } => {
+                            if at < bytes.len() && trans.matches_byte(bytes[at]) {
+                                self.epsilon_closure_cancellable(
+                                    trans.next,
+                                    bytes,
+                                    at + 1,
+                                    next_gen,
+                                    &mut data.regex_visited_gen[..state_count],
+                                    &mut data.regex_stack,
+                                    &mut data.regex_next,
+                                    &mut work,
+                                    cancellation,
+                                )?;
                             }
                         }
-                        data!(RegexState::UnicodeClass { ranges, next }) => {
-                            if let Some(ch) = current_char
-                                && char_in_ranges(ch, ranges)
+                        ThompsonState::Sparse(ref sparse) => {
+                            if at < bytes.len()
+                                && let Some(next_sid) = sparse.matches_byte(bytes[at])
                             {
-                                data.regex_slots[(at + ch.len_utf8()) % 5].push(*next);
+                                self.epsilon_closure_cancellable(
+                                    next_sid,
+                                    bytes,
+                                    at + 1,
+                                    next_gen,
+                                    &mut data.regex_visited_gen[..state_count],
+                                    &mut data.regex_stack,
+                                    &mut data.regex_next,
+                                    &mut work,
+                                    cancellation,
+                                )?;
                             }
                         }
-                        data!(RegexState::Match)
-                        | data!(RegexState::Fail)
-                        | data!(RegexState::Look { .. })
-                        | data!(RegexState::Split { .. }) => {}
+                        ThompsonState::Dense(ref dense) => {
+                            if at < bytes.len()
+                                && let Some(next_sid) = dense.matches_byte(bytes[at])
+                            {
+                                self.epsilon_closure_cancellable(
+                                    next_sid,
+                                    bytes,
+                                    at + 1,
+                                    next_gen,
+                                    &mut data.regex_visited_gen[..state_count],
+                                    &mut data.regex_stack,
+                                    &mut data.regex_next,
+                                    &mut work,
+                                    cancellation,
+                                )?;
+                            }
+                        }
+                        ThompsonState::Fail
+                        | ThompsonState::Look { .. }
+                        | ThompsonState::Union { .. }
+                        | ThompsonState::BinaryUnion { .. }
+                        | ThompsonState::Capture { .. } => {}
                     }
                 }
+                std::mem::swap(&mut data.regex_curr, &mut data.regex_next);
+                data.regex_next.clear();
+                curr_gen = (!data.regex_curr.is_empty()).then_some(next_gen);
             }
             Ok(false)
         })
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[requires(at <= bytes.len() && visited_gen.len() >= self.states.len())]
+    #[requires(
+        seed.as_usize() < self.nfa.states().len()
+            && at <= bytes.len()
+            && visited_gen.len() == self.nfa.states().len()
+    )]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
-    fn collect_epsilon_closure(
+    fn epsilon_closure_cancellable(
         &self,
-        seeds: impl IntoIterator<Item = usize>,
+        seed: StateID,
         bytes: &[u8],
         at: usize,
-        boundary: bool,
         generation: u32,
         visited_gen: &mut [u32],
-        stack: &mut Vec<usize>,
-        active: &mut Vec<usize>,
+        stack: &mut Vec<StateID>,
+        target_set: &mut Vec<StateID>,
         work: &mut usize,
         cancellation: &CancellationToken,
-    ) -> Result<bool, jbotci_interrupt::Interrupted> {
+    ) -> Result<(), jbotci_interrupt::Interrupted> {
         stack.clear();
-        for seed in seeds {
-            stack.push(seed);
-            while let Some(state_index) = stack.pop() {
-                if poll_work_chunk(work, 1, cancellation)? {
-                    #[cfg(test)]
-                    record_regex_match_chunk();
+        stack.push(seed);
+        while let Some(sid) = stack.pop() {
+            if poll_work_chunk(work, 1, cancellation)? {
+                #[cfg(test)]
+                record_regex_match_chunk();
+            }
+            let index = sid.as_usize();
+            if visited_gen[index] == generation {
+                continue;
+            }
+            visited_gen[index] = generation;
+            match *self.nfa.state(sid) {
+                ThompsonState::Fail => {}
+                ThompsonState::Match { .. }
+                | ThompsonState::ByteRange { .. }
+                | ThompsonState::Sparse(_)
+                | ThompsonState::Dense(_) => {
+                    target_set.push(sid);
                 }
-                if visited_gen[state_index] == generation {
-                    continue;
+                ThompsonState::Look { look, next } => {
+                    if self.nfa.look_matcher().matches(look, bytes, at) {
+                        stack.push(next);
+                    }
                 }
-                visited_gen[state_index] = generation;
-                match self.states[state_index].as_data() {
-                    data!(RegexState::Match) => {
-                        if boundary {
-                            stack.clear();
-                            return Ok(true);
+                ThompsonState::Capture { next, .. } => {
+                    stack.push(next);
+                }
+                ThompsonState::BinaryUnion { alt1, alt2 } => {
+                    stack.push(alt2);
+                    stack.push(alt1);
+                }
+                ThompsonState::Union { ref alternates } => {
+                    for chunk in alternates.chunks(VLACKU_POLL_CHUNK).rev() {
+                        if poll_work_chunk(work, chunk.len(), cancellation)? {
+                            #[cfg(test)]
+                            record_regex_match_chunk();
                         }
-                    }
-                    data!(RegexState::Fail) => {}
-                    data!(RegexState::Split { primary, secondary }) => {
-                        stack.push(*secondary);
-                        stack.push(*primary);
-                    }
-                    data!(RegexState::Look { look, next }) => {
-                        if self.look_matcher.matches(*look, bytes, at) {
-                            stack.push(*next);
+                        for &alt in chunk.iter().rev() {
+                            stack.push(alt);
                         }
-                    }
-                    data!(RegexState::ByteRange { .. })
-                    | data!(RegexState::ByteClass { .. })
-                    | data!(RegexState::UnicodeClass { .. }) => {
-                        active.push(state_index);
                     }
                 }
             }
         }
-        Ok(false)
+        Ok(())
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn char_in_ranges(value: char, ranges: &[ClassUnicodeRange]) -> bool {
-    ranges
-        .binary_search_by(|range| {
-            if value < range.start() {
-                std::cmp::Ordering::Greater
-            } else if value > range.end() {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn byte_in_ranges(value: u8, ranges: &[ClassBytesRange]) -> bool {
-    ranges
-        .binary_search_by(|range| {
-            if value < range.start() {
-                std::cmp::Ordering::Greater
-            } else if value > range.end() {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
 }
 
 #[requires(pattern.starts_with('/'))]
@@ -10359,7 +9907,6 @@ mod tests {
         let _ = super::take_glob_normalize_chunks();
         let _ = super::take_glob_row_chunks();
         let _ = super::take_glob_dp_chunks();
-        let _ = super::take_regex_compile_chunks();
         let _ = super::take_regex_match_chunks();
         let _ = super::take_segmented_lookups();
         let _ = super::take_candidates_tested();
@@ -10374,97 +9921,72 @@ mod tests {
     #[ensures(true)]
     fn a_stage_trigger_stops_glob_normalization() {
         let dictionary = jbotci_dictionary_data::english();
-        let query = format!("{}*", "klama ".repeat(150));
-        let request = [VlackuRequest::valsi(query.as_str())];
         let stage = jbotci_interrupt::CancellationStage::new("search.glob-normalize");
+        let queries = [
+            ("repeated words", format!("{}*", "klama ".repeat(150))),
+            (
+                "ignored zbalermorna suffix",
+                format!("a{}*", "\u{ed8c}".repeat(1024)),
+            ),
+        ];
 
-        reset_vlacku_stage_counters();
-        let clear =
-            super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
-                .expect("clear glob normalization completes");
-        assert_eq!(clear.outcome, VlackuOutcome::ValidMissing);
-        assert!(super::take_glob_normalize_chunks() >= 3);
-
-        for after_first_clear in [false, true] {
+        for (label, query) in &queries {
+            let request = [VlackuRequest::valsi(query.as_str())];
             reset_vlacku_stage_counters();
-            let source = CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            if after_first_clear {
-                observer.arm_after_first_clear(&source, stage);
-            } else {
-                observer.arm_at_first_work(&source, stage);
-            }
-            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
-            let chunks = super::take_glob_normalize_chunks();
-            let entries = super::take_pattern_entries_tested();
-            assert!(observer.trigger_fired(), "glob-normalize trigger must fire");
+            let clear =
+                super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                    .expect("clear glob normalization completes");
             assert!(
-                observer.work_saw(stage, &token),
-                "glob-normalize work must see the root flag"
+                matches!(
+                    clear.outcome,
+                    VlackuOutcome::Found | VlackuOutcome::ValidMissing
+                ),
+                "{label}"
             );
-            assert_eq!(
-                entries, 0,
-                "dictionary scan must not start before glob normalization finishes"
-            );
-            if after_first_clear {
-                assert_eq!(chunks, 1, "after-first-clear completes one chunk and stops");
-            } else {
+            assert!(super::take_glob_normalize_chunks() >= 3, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                let chunks = super::take_glob_normalize_chunks();
+                let entries = super::take_pattern_entries_tested();
+                assert!(
+                    observer.trigger_fired(),
+                    "{label}: glob-normalize trigger must fire"
+                );
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: glob-normalize work must see the root flag"
+                );
                 assert_eq!(
-                    chunks, 0,
-                    "at-first-work stops before completing the first chunk"
+                    entries, 0,
+                    "{label}: dictionary scan must not start before glob normalization finishes"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        chunks, 1,
+                        "{label}: after-first-clear completes one chunk and stops"
+                    );
+                } else {
+                    assert_eq!(
+                        chunks, 0,
+                        "{label}: at-first-work stops before completing the first chunk"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
                 );
             }
-            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
-        }
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn a_stage_trigger_stops_regex_compilation() {
-        let dictionary = jbotci_dictionary_data::english();
-        let request = [VlackuRequest::valsi("/^kla{700}$/")];
-        let stage = jbotci_interrupt::CancellationStage::new("search.regex-compile");
-
-        reset_vlacku_stage_counters();
-        let clear =
-            super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
-                .expect("clear regex compilation completes");
-        assert_eq!(clear.outcome, VlackuOutcome::ValidMissing);
-        assert!(super::take_regex_compile_chunks() >= 2);
-
-        for after_first_clear in [false, true] {
-            reset_vlacku_stage_counters();
-            let source = CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            if after_first_clear {
-                observer.arm_after_first_clear(&source, stage);
-            } else {
-                observer.arm_at_first_work(&source, stage);
-            }
-            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
-            let chunks = super::take_regex_compile_chunks();
-            let entries = super::take_pattern_entries_tested();
-            assert!(observer.trigger_fired(), "regex-compile trigger must fire");
-            assert!(
-                observer.work_saw(stage, &token),
-                "regex-compile work must see the root flag"
-            );
-            assert_eq!(
-                entries, 0,
-                "dictionary scan must not start before regex compilation finishes"
-            );
-            if after_first_clear {
-                assert_eq!(chunks, 1, "after-first-clear completes one chunk and stops");
-            } else {
-                assert_eq!(
-                    chunks, 0,
-                    "at-first-work stops before completing the first chunk"
-                );
-            }
-            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
     }
 
@@ -10792,47 +10314,68 @@ mod tests {
     #[ensures(true)]
     fn a_stage_trigger_stops_regex_matching() {
         let dictionary = jbotci_dictionary_data::english();
-        let request = [VlackuRequest::valsi("/^(?:a?){300}zzzz$/")];
         let stage = jbotci_interrupt::CancellationStage::new("search.regex-match");
+        // Test both chunked visited-set initialization (> 512 NFA states) and
+        // chunked NFA transition/closure evaluation (< 256 NFA states).
+        let cases = [
+            ("chunked visited-set setup", "/^(?:a?){300}zzzz$/"),
+            (
+                "chunked NFA state evaluation",
+                "/(?-u:(?:[\\x00-\\x7f]?){80})zzzz/",
+            ),
+        ];
 
-        reset_vlacku_stage_counters();
-        let clear =
-            super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
-                .expect("clear regex evaluation completes");
-        assert!(clear.cards.is_empty());
-        assert!(super::take_regex_match_chunks() >= 2);
-
-        for after_first_clear in [false, true] {
+        for (label, raw_pattern) in cases {
+            let request = [VlackuRequest::valsi(raw_pattern)];
             reset_vlacku_stage_counters();
-            let source = CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            if after_first_clear {
-                observer.arm_after_first_clear(&source, stage);
-            } else {
-                observer.arm_at_first_work(&source, stage);
-            }
-            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
-            let match_chunks = super::take_regex_match_chunks();
-            let entries = super::take_pattern_entries_tested();
-            assert!(observer.trigger_fired(), "regex-match trigger must fire");
-            assert!(
-                observer.work_saw(stage, &token),
-                "regex-match work must see the root flag"
-            );
-            assert_eq!(entries, 1, "must stop inside the first entry's NFA match");
-            if after_first_clear {
-                assert_eq!(
-                    match_chunks, 1,
-                    "after-first-clear completes one match chunk and stops"
+            let clear =
+                super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                    .expect("clear regex evaluation completes");
+            assert!(clear.cards.is_empty(), "{label}");
+            assert!(super::take_regex_match_chunks() >= 2, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                let match_chunks = super::take_regex_match_chunks();
+                let entries = super::take_pattern_entries_tested();
+                assert!(
+                    observer.trigger_fired(),
+                    "{label}: regex-match trigger must fire"
                 );
-            } else {
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: regex-match work must see the root flag"
+                );
                 assert_eq!(
-                    match_chunks, 0,
-                    "at-first-work stops before completing the first match chunk"
+                    entries, 1,
+                    "{label}: must stop inside the first entry's NFA match"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        match_chunks, 1,
+                        "{label}: after-first-clear completes one match chunk and stops"
+                    );
+                } else {
+                    assert_eq!(
+                        match_chunks, 0,
+                        "{label}: at-first-work stops before completing the first match chunk"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
                 );
             }
-            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
     }
 
@@ -11249,33 +10792,127 @@ mod tests {
             "/(?-i)KLA/",
             "/(?-i)kla/",
             "/^(?:kl|ba|pr)[aeiou]/",
+            // Unicode classes
+            "/\\p{L}+\\s+\\p{L}+/",
+            "/\\p{Greek}+/",
+            "/[\\p{L}&&[^\\p{ASCII}]]+/",
+            "/\\w+/",
+            "/\\d+/",
+            // Case folding under default (?i) and override (?-i): Kelvin sign
+            // U+212A, Latin long s U+017F, and sharp s U+00DF / U+1E9E
+            "/kelvin/",
+            "/^\u{212a}elvin$/",
+            "/(?-i)kelvin/",
+            "/^s+$/",
+            "/^\u{017f}+$/",
+            "/mass/",
+            "/(?-i)s/",
+            "/\u{00df}/",
+            "/\u{1e9e}/",
+            "/^\u{00df}+$/",
+            "/(?-i)\u{00df}/",
+            // Anchors with and without (?m) / (?Rm) across embedded newlines
+            "/(?m:^kl)/",
+            "/(?m)klama$/",
+            "/(?m)^bajra$/",
+            "/(?Rm)^bajra$/",
+            "/\\Aklama/",
+            "/bajra\\z/",
+            // Word boundaries (Unicode and ASCII)
             "/\\bma\\b/",
             "/\\Bma\\B/",
+            "/\\b\u{03b1}\u{03b2}\\b/",
+            "/(?-u:\\b)ma(?-u:\\b)/",
+            "/(?-u:\\B)ma(?-u:\\B)/",
+            "/\u{2603}?\\b/",
+            // Empty matches
+            "/a*/",
+            "/(?:)*/",
+            "/(a*)*/",
+            "/a{0}/",
+            "/^/",
+            "/$/",
+            "/^$/",
+            "/((?:)+)klama/",
+            // Multi-byte dots, quantifiers, and byte classes
             "/[aeiou]{3,4}/",
+            "/^.{1}$/",
+            "/^.{2}$/",
             "/^.{1,3}$/",
+            "/(?s)^.{3}$/",
+            "/(?-u:\\x63)/",
             "/(?-u:[a-z]{4,5})/",
             "/(?:a?){4}ma/",
             "/a*?ma/",
             "/a+?ma/",
-            "/((?:)+)klama/",
-            "/^$/",
-            "/$/",
-            "/\\p{L}+\\s+\\p{L}+/",
-            "/(?m:^kl)/",
         ];
-        let synthetic_targets = [
-            "",
+        let mut targets = vec![
+            String::new(),
+            "a".to_owned(),
+            "bbb".to_owned(),
+            "ma".to_owned(),
+            "klama".to_owned(),
+            "KLAMA".to_owned(),
+            "\u{212a}lama".to_owned(),
+            "\u{212a}elvin".to_owned(),
+            "kelvin".to_owned(),
+            "KELVIN".to_owned(),
+            "\u{017f}".to_owned(),
+            "s".to_owned(),
+            "S".to_owned(),
+            "ma\u{017f}s".to_owned(),
+            "\u{00df}".to_owned(),
+            "\u{1e9e}".to_owned(),
+            "ss".to_owned(),
+            "\u{00df}\u{1e9e}".to_owned(),
+            "\u{03b1}\u{03b2}".to_owned(),
+            " \u{03b1}\u{03b2} ".to_owned(),
+            "\u{0448}\u{043e}\u{0438}".to_owned(),
+            "\u{2603}".to_owned(),
+            "\u{2603}\u{2603}a".to_owned(),
+            "\u{1f4a9}".to_owned(),
+            "\u{1d11e}\n\u{2603}".to_owned(),
+            "ca ma".to_owned(),
+            "sakla".to_owned(),
+            "miaou".to_owned(),
+            "bangejebo'iso".to_owned(),
+            "klama\nbajra".to_owned(),
+            "klama\r\nbajra\r\nzarci".to_owned(),
+            "\nbajra\n".to_owned(),
+        ];
+        // Deterministically generated multi-script, multi-line targets.
+        let alphabet = [
             "a",
+            "A",
+            "c",
             "ma",
-            "klama",
-            "KLAMA",
-            "\u{212a}lama",
-            "ca ma",
-            "sakla",
-            "miaou",
-            "bangejebo'iso",
-            "klama\nbajra",
+            "kla",
+            "\n",
+            "\r\n",
+            " ",
+            "\u{212a}",
+            "\u{017f}",
+            "\u{00df}",
+            "\u{1e9e}",
+            "\u{03b1}",
+            "\u{2603}",
+            "\u{1f4a9}",
+            "9",
+            "_",
         ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for len in 0..40 {
+            let mut sample = String::new();
+            for _ in 0..(len % 14) {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let piece = alphabet[((state >> 32) as usize) % alphabet.len()];
+                sample.push_str(piece);
+            }
+            targets.push(sample);
+        }
+
         let mut scratch = PatternScratch::empty();
         for raw in valid_patterns {
             let body = &raw[1..raw.len() - 1];
@@ -11285,7 +10922,7 @@ mod tests {
                 .expect("clear token")
                 .unwrap_or_else(|err| panic!("stoppable regex `{raw}` failed: {err}"));
 
-            for target in synthetic_targets {
+            for target in &targets {
                 let actual = compiled
                     .is_match_cancellable(target, &mut scratch, &CancellationToken::never())
                     .expect("clear token");
@@ -11308,19 +10945,199 @@ mod tests {
             }
         }
 
-        for invalid in ["/", "//", "/[unclosed/", "/(?-u:.)/", "/(abc/"] {
+        for invalid in [
+            "/",
+            "//",
+            "/[unclosed/",
+            "/(?-u:.)/",
+            "/(?-u:\\xff)/",
+            "/(abc/",
+        ] {
             let result = compile_regex_pattern_cancellable(invalid, &CancellationToken::never())
                 .expect("clear token");
             assert!(result.is_err(), "expected `{invalid}` to be rejected");
         }
 
-        let oversized =
-            compile_regex_pattern_cancellable("/\\p{L}{20000}/", &CancellationToken::never())
-                .expect("clear token")
-                .expect_err("oversized Unicode class repetition must hit 10 MiB compile limit");
-        assert!(
-            oversized.contains("Compiled regex exceeds size limit of 10485760 bytes."),
-            "{oversized}"
+        // Admission and match parity sweep across repetition counts from well
+        // under to well over the 10 MiB limit (including exact binary-searched
+        // cutoff neighborhoods and Wonder's `/(\p{L}){800}/`).
+        #[invariant(
+            !label.is_empty()
+                && *high_reject > 1
+                && !coarse.is_empty()
+                && !unit_match.is_empty()
+                && !unit_miss.is_empty()
+        )]
+        struct SweepFamily<'a> {
+            label: &'a str,
+            high_reject: usize,
+            coarse: &'a [usize],
+            unit_match: &'a str,
+            unit_miss: &'a str,
+            make_body: fn(usize) -> String,
+        }
+
+        let families = [
+            new!(SweepFamily {
+                label: "captured Unicode letter class (\\p{L}){n}",
+                high_reject: 1_200,
+                coarse: &[1, 2, 5, 20, 50, 100, 150, 200, 300, 400, 600, 800, 1_200],
+                unit_match: "\u{03b1}",
+                unit_miss: "1",
+                make_body: |n| format!("(\\p{{L}}){{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "non-capturing Unicode letter class \\p{L}{n}",
+                high_reject: 1_200,
+                coarse: &[1, 10, 50, 100, 200, 300, 500, 800, 1_200],
+                unit_match: "\u{212a}",
+                unit_miss: "9",
+                make_body: |n| format!("\\p{{L}}{{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "ASCII byte class (?-u:[\\x61-\\x66\\x70-\\x7a]){n}",
+                high_reject: 300_000,
+                coarse: &[1, 10, 500, 5_000, 25_000, 75_000, 150_000, 250_000, 300_000],
+                unit_match: "c",
+                unit_miss: "g",
+                make_body: |n| format!("(?-u:[\\x61-\\x66\\x70-\\x7a]){{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "literal under default (?i) a{n}",
+                high_reject: 350_000,
+                coarse: &[
+                    1, 10, 500, 5_000, 50_000, 120_000, 200_000, 300_000, 350_000,
+                ],
+                unit_match: "A",
+                unit_miss: "b",
+                make_body: |n| format!("a{{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "case-sensitive literal (?-i:a){n}",
+                high_reject: 350_000,
+                coarse: &[
+                    1, 10, 500, 5_000, 50_000, 120_000, 200_000, 300_000, 350_000,
+                ],
+                unit_match: "a",
+                unit_miss: "A",
+                make_body: |n| format!("(?-i:a){{{n}}}"),
+            }),
+        ];
+
+        let check_count = |family: &SweepFamily<'_>,
+                           n: usize,
+                           scratch: &mut PatternScratch|
+         -> bool {
+            let body = (family.make_body)(n);
+            let raw = format!("/{body}/");
+            let reference = regex::Regex::new(&format!("(?i){body}"));
+            let actual = compile_regex_pattern_cancellable(&raw, &CancellationToken::never())
+                .expect("clear token");
+            assert_eq!(
+                actual.is_ok(),
+                reference.is_ok(),
+                "{} at n={n}: actual_ok={} reference_ok={}",
+                family.label,
+                actual.is_ok(),
+                reference.is_ok()
+            );
+            match (actual, reference) {
+                (Ok(compiled), Ok(ref_re)) => {
+                    // For moderate n, also verify match parity around the exact
+                    // length threshold n - 1, n, and n + 1.
+                    if n <= 2_048 {
+                        let short = family.unit_match.repeat(n.saturating_sub(1));
+                        let exact = family.unit_match.repeat(n);
+                        let padded = format!(
+                            "{}{}{}",
+                            family.unit_miss,
+                            family.unit_match.repeat(n),
+                            family.unit_miss
+                        );
+                        let broken = format!(
+                            "{}{}{}",
+                            family.unit_match.repeat(n / 2),
+                            family.unit_miss,
+                            family.unit_match.repeat(n - (n / 2))
+                        );
+                        for sample in [&short, &exact, &padded, &broken] {
+                            let got = compiled
+                                .is_match_cancellable(sample, scratch, &CancellationToken::never())
+                                .expect("clear token");
+                            assert_eq!(
+                                got,
+                                ref_re.is_match(sample),
+                                "{} match mismatch at n={n} on len={}",
+                                family.label,
+                                sample.len()
+                            );
+                        }
+                    }
+                    true
+                }
+                (Err(actual_err), Err(ref_err)) => {
+                    let expected_err = format!("Invalid regex pattern `{raw}`: {ref_err}");
+                    assert_eq!(
+                        actual_err, expected_err,
+                        "{} error text mismatch at n={n}",
+                        family.label
+                    );
+                    false
+                }
+                _ => unreachable!("checked is_ok parity above"),
+            }
+        };
+
+        for family in &families {
+            assert!(
+                check_count(family, 1, &mut scratch),
+                "{} must accept n=1",
+                family.label
+            );
+            assert!(
+                !check_count(family, family.high_reject, &mut scratch),
+                "{} must reject n={}",
+                family.label,
+                family.high_reject
+            );
+            for &n in family.coarse {
+                let _ = check_count(family, n, &mut scratch);
+            }
+            // Binary-search the exact maximum accepted repetition count and
+            // check every integer across [max_ok - 3 ..= max_ok + 3].
+            let mut low = 1usize;
+            let mut high = family.high_reject;
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if check_count(family, mid, &mut scratch) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            println!(
+                "REGEX_SWEEP_CUTOFF {}: max_accepted={low} first_rejected={high}",
+                family.label
+            );
+            for n in low.saturating_sub(3)..=(high + 3).min(family.high_reject) {
+                if n >= 1 {
+                    let ok = check_count(family, n, &mut scratch);
+                    assert_eq!(
+                        ok,
+                        n <= low,
+                        "{} non-monotone threshold at n={n} (cutoff={low})",
+                        family.label
+                    );
+                }
+            }
+        }
+        let sampled_dict_keys = dictionary.pattern_index().iter().step_by(37).count();
+        println!(
+            "REGEX_PARITY_SUMMARY: patterns={} synthetic_and_generated_targets={} sampled_dict_keys={} total_feature_pairs={}",
+            valid_patterns.len(),
+            targets.len(),
+            sampled_dict_keys,
+            valid_patterns.len() * (targets.len() + sampled_dict_keys)
         );
     }
 }
