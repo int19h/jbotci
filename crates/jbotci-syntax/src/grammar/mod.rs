@@ -53,7 +53,7 @@ mod location;
 mod parse_error;
 mod parser_core;
 mod peho_forethought;
-mod replacement;
+pub(crate) mod replacement;
 mod sumti_operand_tier;
 pub(crate) mod tokens;
 #[cfg(test)]
@@ -488,10 +488,91 @@ fn observe_parse_stop(
     }
 }
 
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParserRecoveryEmissionSite {
+    PreFieldPrefix,
+    PayloadReplacement,
+    AfterFieldTrailing,
+    DegradedRootTrailing,
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[invariant(!rule.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedParserRecoveryEmission {
+    pub rule: &'static str,
+    pub parser_field_index: usize,
+    pub site: ParserRecoveryEmissionSite,
+    pub item: SyntaxRecoveryItem,
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[invariant(true)]
+#[derive(Debug, Clone, Default)]
+struct ActiveConstructionTraceCapture {
+    prepared_tokens: Vec<Token>,
+    emissions: Vec<AcceptedParserRecoveryEmission>,
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+thread_local! {
+    static ACTIVE_CONSTRUCTION_TRACE_CAPTURE: RefCell<Option<ActiveConstructionTraceCapture>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn with_captured_parse_construction_trace<R>(
+    f: impl FnOnce() -> R,
+) -> (R, Vec<Token>, Vec<AcceptedParserRecoveryEmission>) {
+    let prev = ACTIVE_CONSTRUCTION_TRACE_CAPTURE
+        .with(|cell| cell.replace(Some(ActiveConstructionTraceCapture::default())));
+    let result = f();
+    let captured = ACTIVE_CONSTRUCTION_TRACE_CAPTURE
+        .with(|cell| cell.replace(prev))
+        .expect("construction trace capture scope initialized");
+    (result, captured.prepared_tokens, captured.emissions)
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[requires(true)]
+#[ensures(true)]
+#[inline]
+fn capture_construction_trace_is_active() -> bool {
+    ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| cell.borrow().is_some())
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[requires(true)]
+#[ensures(true)]
+fn record_captured_prepared_tokens(tokens: &[Token]) {
+    ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| {
+        if let Some(active) = cell.borrow_mut().as_mut() {
+            active.prepared_tokens = tokens.to_vec();
+        }
+    });
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[requires(true)]
+#[ensures(true)]
+fn record_captured_recovery_emissions(emissions: Vec<AcceptedParserRecoveryEmission>) {
+    ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| {
+        if let Some(active) = cell.borrow_mut().as_mut() {
+            active.emissions = emissions;
+        }
+    });
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub(super) struct ParserStateFinish {
     pub warnings: Vec<SyntaxWarning>,
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    pub accepted_recovery_emissions: Vec<AcceptedParserRecoveryEmission>,
     pub trace: Option<TraceReport>,
     pub unconsumed_recovery_directives: usize,
     pub recovery_directives: Vec<RecoveryDirective>,
@@ -521,6 +602,8 @@ impl ParserStateFinish {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParserCheckpoint {
     warning_count: usize,
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    accepted_recovery_emission_count: usize,
     syntax_context_count: usize,
     syntax_rule_count: usize,
     recovery: Option<ParserRecoveryCheckpoint>,
@@ -771,7 +854,9 @@ pub(super) enum RecoveryFieldActionKind {
     RecoveryFieldActionKind::Abandon => resume_token_index.is_none(),
     RecoveryFieldActionKind::SkipThrough => item.is_none()
         && resume_token_index.is_some_and(|index| index < TokenLocation::eof(usize::MAX)),
-    RecoveryFieldActionKind::BoundaryResync | RecoveryFieldActionKind::Resume =>
+    RecoveryFieldActionKind::BoundaryResync => item.is_some()
+        && resume_token_index.is_some_and(|index| index < TokenLocation::eof(usize::MAX)),
+    RecoveryFieldActionKind::Resume =>
         resume_token_index.is_some_and(|index| index < TokenLocation::eof(usize::MAX)),
 })]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1021,6 +1106,8 @@ impl BoundaryAbandonedRange {
 #[derive(Debug, Clone)]
 struct SyntaxMemoSideEffects<'tokens> {
     warnings: Rc<[SyntaxWarning]>,
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    accepted_recovery_emissions: Rc<[AcceptedParserRecoveryEmission]>,
     recovery_checkpoint_observations: Option<Rc<SyntaxRecoveryCheckpointObservations>>,
     /// The rule stack of the caller that evaluated the rule; the rule stacks of the
     /// diagnostic observations extend it.
@@ -1557,6 +1644,10 @@ pub(super) struct ParserState<'tokens> {
     root_diagnostic_observations: Vec<SyntaxDiagnosticObservation<'tokens>>,
     continuation_diagnostic_candidates: Vec<SyntaxParseError<'tokens>>,
     warnings: Vec<SyntaxWarning>,
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    capture_construction_trace: bool,
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    accepted_recovery_emissions: Vec<AcceptedParserRecoveryEmission>,
     trace: TraceRecorder,
     active_syntax_contexts: Vec<SyntaxContextFrame>,
     active_syntax_rules: Vec<SyntaxRuleFrame>,
@@ -1659,6 +1750,10 @@ impl<'tokens> ParserState<'tokens> {
             root_diagnostic_observations: Vec::new(),
             continuation_diagnostic_candidates: Vec::new(),
             warnings: Vec::new(),
+            #[cfg(any(test, feature = "fixture-test-support"))]
+            capture_construction_trace: capture_construction_trace_is_active(),
+            #[cfg(any(test, feature = "fixture-test-support"))]
+            accepted_recovery_emissions: Vec::new(),
             trace,
             active_syntax_contexts: Vec::new(),
             active_syntax_rules: Vec::new(),
@@ -2621,6 +2716,7 @@ impl<'tokens> ParserState<'tokens> {
             .cloned()
     }
 
+    #[cfg(test)]
     #[requires(!rule_name.is_empty())]
     #[requires(end_location >= start_location)]
     #[requires(context.recovery_index <= self.consumed_recovery_directives())]
@@ -2644,6 +2740,41 @@ impl<'tokens> ParserState<'tokens> {
         end_location: TokenLocation,
         value: SyntaxMemoValue,
         warnings: Vec<SyntaxWarning>,
+    ) -> bool {
+        self.store_syntax_memo_success_with_emissions(
+            rule_name,
+            start_location,
+            context,
+            end_location,
+            value,
+            warnings,
+            #[cfg(any(test, feature = "fixture-test-support"))]
+            Vec::new(),
+        )
+    }
+
+    #[requires(!rule_name.is_empty())]
+    #[requires(end_location >= start_location)]
+    #[requires(context.recovery_index <= self.consumed_recovery_directives())]
+    #[requires(!self.syntax_memo_rule_frames.is_empty())]
+    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location.as_index() < self.syntax_location_byte_offsets.len())]
+    #[requires(self.syntax_location_byte_offsets.is_empty() || end_location.as_index() < self.syntax_location_byte_offsets.len())]
+    #[ensures(
+        !ret || self.recovery_enabled()
+            || self.syntax_memo.contains_key(&RuleInstance::new(rule_name, start_location))
+    )]
+    #[inline(never)]
+    pub(super) fn store_syntax_memo_success_with_emissions(
+        &mut self,
+        rule_name: &'static str,
+        start_location: TokenLocation,
+        context: SyntaxMemoContext,
+        end_location: TokenLocation,
+        value: SyntaxMemoValue,
+        warnings: Vec<SyntaxWarning>,
+        #[cfg(any(test, feature = "fixture-test-support"))] accepted_recovery_emissions: Vec<
+            AcceptedParserRecoveryEmission,
+        >,
     ) -> bool {
         // A child that stopped must not become a memo the rest of this attempt
         // can replay. The flag is monotonic, so refusing the insert is enough.
@@ -2685,6 +2816,8 @@ impl<'tokens> ParserState<'tokens> {
             value,
             side_effects: SyntaxMemoSideEffects {
                 warnings: warnings.into(),
+                #[cfg(any(test, feature = "fixture-test-support"))]
+                accepted_recovery_emissions: accepted_recovery_emissions.into(),
                 recovery_checkpoint_observations,
                 caller_rules: self.current_memo_rule_caller_rules(),
                 diagnostic_observations,
@@ -2887,6 +3020,11 @@ impl<'tokens> ParserState<'tokens> {
         side_effects: &SyntaxMemoSideEffects<'tokens>,
     ) {
         self.warnings.extend_from_slice(&side_effects.warnings);
+        #[cfg(any(test, feature = "fixture-test-support"))]
+        if self.capture_construction_trace {
+            self.accepted_recovery_emissions
+                .extend_from_slice(&side_effects.accepted_recovery_emissions);
+        }
         if let Some(observations) = &side_effects.recovery_checkpoint_observations {
             self.replay_recovery_checkpoint_observations(observations);
         }
@@ -3315,7 +3453,12 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_none_or(|action| match action.kind {
+        RecoveryFieldActionKind::Abandon => action.item.is_none() == field_can_be_absent,
+        RecoveryFieldActionKind::SkipThrough => !field_can_be_absent,
+        RecoveryFieldActionKind::Resume => true,
+        RecoveryFieldActionKind::BoundaryResync => false,
+    }))]
     pub(super) fn recovery_field_action(
         &mut self,
         instance: RuleInstance,
@@ -3333,7 +3476,12 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_none_or(|action| match action.kind {
+        RecoveryFieldActionKind::Abandon => action.item.is_none() == field_can_be_absent,
+        RecoveryFieldActionKind::SkipThrough => !field_can_be_absent,
+        RecoveryFieldActionKind::Resume => true,
+        RecoveryFieldActionKind::BoundaryResync => false,
+    }))]
     // Natural-stop matching runs only after the repeated item parser has
     // returned. Keep it out of that parser's live wasm recursion frame.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -3432,7 +3580,12 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_none_or(|action| match action.kind {
+        RecoveryFieldActionKind::Abandon => action.item.is_none() == field_can_be_absent,
+        RecoveryFieldActionKind::SkipThrough => !field_can_be_absent,
+        RecoveryFieldActionKind::Resume => true,
+        RecoveryFieldActionKind::BoundaryResync => false,
+    }))]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn recovery_field_action_with_match(
         &mut self,
@@ -3772,12 +3925,62 @@ impl<'tokens> ParserState<'tokens> {
             .map(RecoveryCheckpointCollection::into_checkpoints);
         ParserStateFinish {
             warnings: deduped,
+            #[cfg(any(test, feature = "fixture-test-support"))]
+            accepted_recovery_emissions: self.accepted_recovery_emissions,
             trace,
             unconsumed_recovery_directives,
             recovery_directives,
             effective_fail_token_indices,
             completed_recovery_boundary_location,
             recovery_checkpoints,
+        }
+    }
+
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    #[requires(true)]
+    #[ensures(ret == self.accepted_recovery_emissions.len())]
+    pub(super) fn accepted_recovery_emission_count(&self) -> usize {
+        self.accepted_recovery_emissions.len()
+    }
+
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    #[requires(start <= self.accepted_recovery_emissions.len())]
+    #[ensures(ret.len() + start == self.accepted_recovery_emissions.len())]
+    pub(super) fn accepted_recovery_emissions_since(
+        &self,
+        start: usize,
+    ) -> Vec<AcceptedParserRecoveryEmission> {
+        if !self.capture_construction_trace {
+            return Vec::new();
+        }
+        self.accepted_recovery_emissions[start..].to_vec()
+    }
+
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    #[requires(len <= self.accepted_recovery_emissions.len())]
+    #[ensures(self.accepted_recovery_emissions.len() == len)]
+    pub(super) fn truncate_accepted_recovery_emissions(&mut self, len: usize) {
+        self.accepted_recovery_emissions.truncate(len);
+    }
+
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    #[requires(!rule.is_empty())]
+    #[ensures(true)]
+    pub(super) fn record_accepted_recovery_emission(
+        &mut self,
+        rule: &'static str,
+        parser_field_index: usize,
+        site: ParserRecoveryEmissionSite,
+        item: &SyntaxRecoveryItem,
+    ) {
+        if self.capture_construction_trace {
+            self.accepted_recovery_emissions
+                .push(new!(AcceptedParserRecoveryEmission {
+                    rule,
+                    parser_field_index,
+                    site,
+                    item: item.clone(),
+                }));
         }
     }
 
@@ -3965,6 +4168,8 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
     fn on_save<'parse>(&self, _cursor: &Cursor<'tokens, 'parse>) -> ParserCheckpoint {
         ParserCheckpoint {
             warning_count: self.warnings.len(),
+            #[cfg(any(test, feature = "fixture-test-support"))]
+            accepted_recovery_emission_count: self.accepted_recovery_emissions.len(),
             syntax_context_count: self.active_syntax_contexts.len(),
             syntax_rule_count: self.active_syntax_rules.len(),
             recovery: self.recovery_trial.as_ref().map(|trial| {
@@ -4002,6 +4207,9 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
             || None,
         );
         self.warnings.truncate(marker.inspector().warning_count);
+        #[cfg(any(test, feature = "fixture-test-support"))]
+        self.accepted_recovery_emissions
+            .truncate(marker.inspector().accepted_recovery_emission_count);
         self.active_syntax_contexts
             .truncate(marker.inspector().syntax_context_count);
         self.active_syntax_rules
@@ -4375,6 +4583,8 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    record_captured_prepared_tokens(&tokens);
     let strict_attempt = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
     if matches!(
         parse_stop(&options.cancellation, None),
@@ -4440,6 +4650,8 @@ fn valid_syntax_recovery_attempt(
     options: &ParseOptions,
     trace: Option<TraceReport>,
 ) -> SyntaxRecoveryParseAttempt {
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    record_captured_recovery_emissions(Vec::new());
     let mut warnings = parsed.warnings;
     add_generated_construct_warnings(
         &parsed.text,
@@ -5009,6 +5221,8 @@ fn recovered_success(
     continuation_expectations: Vec<SyntaxExpectation>,
     continuation_cut_reached: bool,
 ) -> RecoveryParseOutcome {
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    record_captured_recovery_emissions(parsed.accepted_recovery_emissions);
     new!(RecoveryParseOutcome::Recovered {
         parse: new!(RecoveredSyntaxParse {
             parse_tree: Box::new(parsed.text.into_owned()),
@@ -5898,6 +6112,13 @@ fn degraded_recovered_text(
     let mut tree = empty_recovered_text();
     let item = all_tokens_recovery_item(0, tokens)
         .unwrap_or_else(|| fallback_recovery_item(tokens, source, 0, &errors[0]));
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    record_captured_recovery_emissions(vec![new!(AcceptedParserRecoveryEmission {
+        rule: "text",
+        parser_field_index: 0,
+        site: ParserRecoveryEmissionSite::DegradedRootTrailing,
+        item: item.clone(),
+    })]);
     tree.trailing
         .push(generated::generated_model::recovered::RecoveryError::new(
             item,
@@ -8993,6 +9214,8 @@ mod tests {
                 value: SyntaxMemoValue::from_shared(Rc::new(())),
                 side_effects: SyntaxMemoSideEffects {
                     warnings: Rc::from([]),
+                    #[cfg(any(test, feature = "fixture-test-support"))]
+                    accepted_recovery_emissions: Rc::from([]),
                     recovery_checkpoint_observations: None,
                     caller_rules: SharedStack::empty(),
                     diagnostic_observations: None,

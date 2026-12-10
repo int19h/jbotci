@@ -808,14 +808,21 @@ fn prepare_and_parse_recovered(
     if let Some(limit) = max_errors {
         parse_options = parse_options.with_max_recovery_errors(limit);
     }
-    let attempt = parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
-        entry,
-        prepared.clone(),
-        Some(source),
-        &parse_options,
-    );
+    let (attempt, _captured_tokens, captured_emissions) =
+        with_captured_parse_construction_trace(|| {
+            parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
+                entry,
+                prepared.clone(),
+                Some(source),
+                &parse_options,
+            )
+        });
     let tree = match attempt.result.into_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
+            assert!(
+                captured_emissions.is_empty(),
+                "valid parse on {source:?} emitted unexpected recovery items"
+            );
             recovered::TextSyntax::from_valid(*parse.into_data().parse_tree)
         }
         data!(SyntaxRecoveryParse::Recovered { parse }) => *parse.into_data().parse_tree,
@@ -826,6 +833,15 @@ fn prepare_and_parse_recovered(
             panic!("unexpected cancellation on {source:?}")
         }
     };
+    crate::fixture_test_support::verify_recovered_tree_against_independent_sources(
+        &prepared,
+        &tree,
+        &captured_emissions,
+        true,
+    )
+    .unwrap_or_else(|err| {
+        panic!("independent construction/token oracle failed on {source:?}: {err}")
+    });
     (prepared, tree)
 }
 
@@ -1589,6 +1605,30 @@ fn representative_recovery_shapes_place_skips_and_replacements_at_exact_owners()
             summary: "skip:0:[toĭ]".to_owned(),
         })]
     );
+
+    // 13. Multiple consecutive required abandoned fields (`ga`): first required abandoned slot
+    //     (`leading_sumti`) takes `SkipThrough`, and second required abandoned slot (`first_branch`)
+    //     takes `Abandon(Some(missing))` (`generated_runtime.rs:1744-1767`).
+    let (_, multi_req_owners) = inspect("consecutive_required_abandoned", "ga", None);
+    assert_eq!(multi_req_owners.len(), 2);
+    assert_eq!(multi_req_owners[0].field_name, Some("leading_sumti"));
+    assert!(matches!(
+        multi_req_owners[0].slot.as_data(),
+        data!(ErrorOwnerSlot::PayloadSlot {
+            in_sequence: false,
+            ..
+        })
+    ));
+    assert!(multi_req_owners[0].summary.starts_with("missing:0:"));
+    assert_eq!(multi_req_owners[1].field_name, Some("first_branch"));
+    assert!(matches!(
+        multi_req_owners[1].slot.as_data(),
+        data!(ErrorOwnerSlot::PayloadSlot {
+            in_sequence: false,
+            ..
+        })
+    ));
+    assert!(multi_req_owners[1].summary.starts_with("missing:0:"));
 }
 
 #[invariant(!label.is_empty())]

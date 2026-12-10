@@ -2,6 +2,18 @@
 
 //! Full-corpus grammar-order, compound-conservation, donor-ownership, predecessor-span,
 //! tree-provenance, and direct-model-JSON verification gate (#1245 and #1247).
+//!
+//! Independent ground-truth sources enforced on every parsed corpus fixture (`design.md:169`):
+//! - **Field & token order** is proven independently of `jbotci-tree-macros` generated traversals
+//!   by [`parse_syntax_tree_with_recovery_and_verify_independent_oracles`], which checks that
+//!   consumed and skipped token occurrences partition the prepared morphology token stream
+//!   (`jbotci_syntax::syntax_tokens`) monotonically 1-to-1 and verifies every visited struct
+//!   node's direct field sequence against `SYNTAX_GRAMMAR_RULES`.
+//! - **Skip & replacement ownership** is proven independently of `jbotci-syntax-macros`
+//!   constructor forwarding and `jbotci-tree-macros` descent by the accepted parser-construction
+//!   recovery-emission trace (`AcceptedParserRecoveryEmission` recorded in `generated_runtime.rs`
+//!   and `degraded_recovered_text`), resolved purely against `SYNTAX_GRAMMAR_RULES`
+//!   (`next_stored_field` vs `NodeTrailing`) and matched 1-to-1 against the final AST owners.
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -27,10 +39,8 @@ use jbotci_output::fixture_test_support::{
 };
 use jbotci_output::{Indentation, JsonRenderOptions, TreeRenderOptions};
 use jbotci_source::SourceId;
-use jbotci_syntax::{
-    ParseOptions, RecoveredSyntaxParse, SyntaxRecoveryParseData, generated_model,
-    parse_syntax_tree_with_recovery_with_source_and_options_attempt,
-};
+use jbotci_syntax::fixture_test_support::parse_syntax_tree_with_recovery_and_verify_independent_oracles;
+use jbotci_syntax::{ParseOptions, RecoveredSyntaxParse, SyntaxRecoveryParseData, generated_model};
 use jbotci_web_core::{
     GentufaBlocksProjectionOptions, GentufaWebOptions, GentufaWebRequest, GentufaWebResult,
     generated_model_gentufa_blocks_projection, parse_gentufa_for_web,
@@ -41,7 +51,10 @@ use xtask_common::fixtures::{
     ExpectationStatus, fixture_morphology_options, fixture_paths, load_fixture_path,
 };
 
-#[invariant(*skipped_tree_nodes == 0 && *unmapped_tree_entries == 0)]
+#[invariant(
+    *damaged_with_elision <= *damaged_fixture
+        && *tree_no_single_primary_nodes <= *tree_syntax_nodes
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FixtureAuditOutcome {
     morphology_failure: usize,
@@ -53,14 +66,12 @@ struct FixtureAuditOutcome {
     tested_modes: usize,
     tree_syntax_nodes: usize,
     tree_no_single_primary_nodes: usize,
-    skipped_tree_nodes: usize,
-    unmapped_tree_entries: usize,
     applied_compound_layouts: usize,
 }
 
 impl FixtureAuditOutcome {
     #[requires(true)]
-    #[ensures(ret.skipped_tree_nodes == 0 && ret.unmapped_tree_entries == 0)]
+    #[ensures(ret.valid_fixture == 0 && ret.damaged_fixture == 0)]
     fn zero() -> Self {
         new!(FixtureAuditOutcome {
             morphology_failure: 0,
@@ -72,14 +83,15 @@ impl FixtureAuditOutcome {
             tested_modes: 0,
             tree_syntax_nodes: 0,
             tree_no_single_primary_nodes: 0,
-            skipped_tree_nodes: 0,
-            unmapped_tree_entries: 0,
             applied_compound_layouts: 0,
         })
     }
 
     #[requires(true)]
-    #[ensures(ret.skipped_tree_nodes == 0 && ret.unmapped_tree_entries == 0)]
+    #[ensures(
+        ret.valid_fixture == self.valid_fixture + other.valid_fixture
+            && ret.damaged_fixture == self.damaged_fixture + other.damaged_fixture
+    )]
     fn add(self, other: Self) -> Self {
         new!(FixtureAuditOutcome {
             morphology_failure: self.morphology_failure + other.morphology_failure,
@@ -92,8 +104,6 @@ impl FixtureAuditOutcome {
             tree_syntax_nodes: self.tree_syntax_nodes + other.tree_syntax_nodes,
             tree_no_single_primary_nodes: self.tree_no_single_primary_nodes
                 + other.tree_no_single_primary_nodes,
-            skipped_tree_nodes: self.skipped_tree_nodes + other.skipped_tree_nodes,
-            unmapped_tree_entries: self.unmapped_tree_entries + other.unmapped_tree_entries,
             applied_compound_layouts: self.applied_compound_layouts
                 + other.applied_compound_layouts,
         })
@@ -230,8 +240,6 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                 tested_modes: 0,
                 tree_syntax_nodes: 0,
                 tree_no_single_primary_nodes: 0,
-                skipped_tree_nodes: 0,
-                unmapped_tree_entries: 0,
                 applied_compound_layouts: 0,
             }));
         }
@@ -254,12 +262,15 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
         }
     }
 
-    let parse_result = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-        &words,
-        source,
-        &parse_opts,
-    )
-    .result;
+    // Parse once while enforcing both independent syntax sources:
+    // 1. Morphology token-stream 1-to-1 partition (`syntax_tokens`) + `SYNTAX_GRAMMAR_RULES`
+    //    per-node field sequence (proves field & token order independently of `jbotci-tree-macros`).
+    // 2. Accepted parser-construction recovery-emission trace resolved against
+    //    `SYNTAX_GRAMMAR_RULES` (proves skip & replacement ownership independently of macro
+    //    constructor forwarding and generated tree descent).
+    let parse_result =
+        parse_syntax_tree_with_recovery_and_verify_independent_oracles(&words, source, &parse_opts)
+            .map_err(|err| format!("independent syntax order/owner oracle: {err}"))?;
 
     let mut tested_modes = 0usize;
     let mut tree_syntax_nodes = 0usize;
@@ -498,8 +509,6 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
         tested_modes,
         tree_syntax_nodes,
         tree_no_single_primary_nodes,
-        skipped_tree_nodes: 0,
-        unmapped_tree_entries: 0,
         applied_compound_layouts,
     }))
 }
@@ -594,7 +603,7 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
         "CORPUS SUMMARY: total_inputs={total_inputs}, morphology_failures={}, blanks={}, \
          valid={}, damaged={}, damaged_with_elisions={}, dialect_fixtures={}, \
          tested_modes={}, applied_compound_layouts={}, tree_syntax_nodes={}, \
-         tree_no_single_primary_nodes={}, skipped_tree_nodes={}, unmapped_tree_entries={}",
+         tree_no_single_primary_nodes={}",
         summary.morphology_failure,
         summary.blank_input,
         summary.valid_fixture,
@@ -605,8 +614,6 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
         summary.applied_compound_layouts,
         summary.tree_syntax_nodes,
         summary.tree_no_single_primary_nodes,
-        summary.skipped_tree_nodes,
-        summary.unmapped_tree_entries,
     );
 
     assert!(summary.valid_fixture > 0, "expected valid fixtures");
@@ -616,6 +623,30 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
         "damaged-with-elision count {} fell below required floor 1,800",
         summary.damaged_with_elision
     );
-    assert_eq!(summary.skipped_tree_nodes, 0);
-    assert_eq!(summary.unmapped_tree_entries, 0);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn representative_corpus_fixtures_pass_independent_order_and_owner_gate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+    let representative = [
+        "cll/chapter-13/section-13.13/c13e13d1.toml",
+        "cll/chapter-04/section-4.7/c4e7d4.2.toml",
+        "adhoc/syntax/descriptors/d0-recovered-through-quantified-operand.toml",
+        "adhoc/syntax/links-jai/lr-be-error.toml",
+        "adhoc/syntax/links-jai/ce-sr-elided-nonterm-default.toml",
+        "adhoc/syntax/dialect-recovery/adjacent-descriptions.toml",
+        "adhoc/syntax/dialect-recovery/brackets-round-trip.toml",
+    ];
+    let mut summary = FixtureAuditOutcome::zero();
+    for rel in representative {
+        let path = root.join(rel);
+        let outcome = audit_single_fixture(&path)
+            .unwrap_or_else(|err| panic!("blocks_grammar_order failed on {rel}: {err}"));
+        summary = summary.add(outcome);
+    }
+    assert!(summary.valid_fixture >= 1);
+    assert!(summary.damaged_fixture >= 4);
+    assert!(summary.dialect_fixture >= 2);
 }

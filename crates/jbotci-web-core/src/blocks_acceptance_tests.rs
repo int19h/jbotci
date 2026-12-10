@@ -1935,3 +1935,326 @@ fn mutation_blocks_remove_fi_exchange_equal_twins_and_give_both_glosses_to_first
         );
     });
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans() {
+    on_large_test_stack(|| {
+        let options = GentufaWebOptions {
+            dialect: None,
+            view_mode: GentufaWebViewMode::Blocks,
+            script: GentufaScript::Latin,
+            show_elided: true,
+            show_glosses: true,
+            show_compounds: true,
+            show_definitions: false,
+            error_context_depth: 1,
+            phonemes: PhonemeRenderOptions::default(),
+        };
+
+        // -----------------------------------------------------------------
+        // Family 1: Shipped `parse_gentufa_for_web` on wide multi-statement
+        // inputs containing compounds (`ui nai`, `se pi'o`) and repeated
+        // elided closers (`ku`, `kei`, `vau`).
+        // -----------------------------------------------------------------
+        println!("=== [WEB_WORK_COUNT_TABLE: Family 1 - Wide Full Web Projection] ===");
+        let stmt_unit = "mi ui nai klama lo nu broda se pi'o lo karce";
+        let mut family1_rows: Vec<(usize, WebCoreProjectionWorkCounts)> = Vec::new();
+        for stmts in [8usize, 16, 32, 64, 128] {
+            let text = std::iter::repeat_n(stmt_unit, stmts)
+                .collect::<Vec<_>>()
+                .join(" .i ");
+            let request = GentufaWebRequest {
+                text,
+                options: options.clone(),
+            };
+            let t0 = std::time::Instant::now();
+            let (res, counts) =
+                measure_web_core_projection_work(|| parse_gentufa_for_web(&request));
+            let elapsed_us = t0.elapsed().as_micros();
+            assert!(
+                matches!(res, GentufaWebResult::Success(_)),
+                "expected valid web parse at stmts={stmts}"
+            );
+            println!(
+                "stmts={stmts:3} | bare_recip_steps={:7} | bracket_frag_steps={:6} | compound_ann_steps={:6} | elided_dict_lookups={:4} | elapsed_us={elapsed_us}",
+                counts.bare_recipient_block_steps,
+                counts.bracket_fragment_steps,
+                counts.compound_annotation_steps,
+                counts.elided_dictionary_lookups,
+            );
+            family1_rows.push((stmts, counts));
+        }
+
+        // -----------------------------------------------------------------
+        // Family 2: Shipped `gentufa_bracket_fragments_from_source` with
+        // non-exact container spans and missed text-leaf lookups resolving
+        // smallest enclosing containers across `stmts` statements.
+        // -----------------------------------------------------------------
+        println!(
+            "=== [WEB_WORK_COUNT_TABLE: Family 2 - Missed Leaf & Enclosing Container Queries] ==="
+        );
+        let mut family2_rows: Vec<(usize, WebCoreProjectionWorkCounts)> = Vec::new();
+        for stmts in [8usize, 16, 32, 64, 128] {
+            let text = std::iter::repeat_n(stmt_unit, stmts)
+                .collect::<Vec<_>>()
+                .join(" .i ");
+            let words = jbotci_morphology::segment_words_with_modifiers(&text).expect("segment");
+            let syntax = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                &words,
+                &text,
+                &ParseOptions::default(),
+            )
+            .expect("parse");
+            let projection = generated_model_gentufa_blocks_projection(
+                &syntax,
+                &text,
+                &words,
+                &gentufa_blocks_projection_options(&options),
+                &CancellationToken::never(),
+            )
+            .expect("projection");
+
+            // Build `stmts` non-exact sub-span container queries and `stmts` unenclosed missed
+            // text-leaf queries (sub-byte slices strictly inside each statement's span).
+            let step_bytes = stmt_unit.len() + " .i ".len();
+            let mut synthetic_queries = Vec::with_capacity(2 * stmts);
+            for k in 0..stmts {
+                let base = k * step_bytes;
+                let sub_container_range = Some(new!(BracketSourceRange {
+                    byte_start: base + 1,
+                    byte_end: base + stmt_unit.len() - 1,
+                }));
+                let missed_leaf_range = Some(new!(BracketSourceRange {
+                    byte_start: base + 4,
+                    byte_end: base + 5,
+                }));
+                synthetic_queries.push(BracketSourceFragment::Span {
+                    range: sub_container_range,
+                    constructs: Vec::new(),
+                    children: vec![BracketSourceFragment::Text {
+                        text: "u".to_owned(),
+                        range: missed_leaf_range,
+                        role: BracketSourceFragmentRole::Normal,
+                    }],
+                });
+                synthetic_queries.push(BracketSourceFragment::Text {
+                    text: "i".to_owned(),
+                    range: missed_leaf_range,
+                    role: BracketSourceFragmentRole::Normal,
+                });
+            }
+
+            let t0 = std::time::Instant::now();
+            let (out_frags, counts) = measure_web_core_projection_work(|| {
+                gentufa_bracket_fragments_from_source(
+                    &synthetic_queries,
+                    &projection.bare,
+                    &projection.annotations,
+                )
+            });
+            let elapsed_us = t0.elapsed().as_micros();
+            assert_eq!(out_frags.len(), 2 * stmts);
+            println!(
+                "stmts={stmts:3} | blocks={:4} | bare_recip_steps={:7} | bracket_frag_steps={:6} | elapsed_us={elapsed_us}",
+                projection.bare.blocks.len(),
+                counts.bare_recipient_block_steps,
+                counts.bracket_fragment_steps,
+            );
+            family2_rows.push((stmts, counts));
+        }
+
+        // -----------------------------------------------------------------
+        // Family 3: Deeply nested `BracketSourceFragment::Span` chain of
+        // depth `d` with strictly shrinking byte ranges `[k, 2*d + 2 - k)`.
+        // -----------------------------------------------------------------
+        println!("=== [WEB_WORK_COUNT_TABLE: Family 3 - Deep Shrinking Span Chain] ===");
+        let (seed_proj, _, _) = analyze_and_verify_projection("mi klama", None, None, true, false);
+        let mut family3_rows: Vec<(usize, WebCoreProjectionWorkCounts)> = Vec::new();
+        for depth in [32usize, 64, 128, 256, 512] {
+            let mut frag = BracketSourceFragment::Text {
+                text: "mi".to_owned(),
+                range: Some(new!(BracketSourceRange {
+                    byte_start: depth,
+                    byte_end: depth + 2,
+                })),
+                role: BracketSourceFragmentRole::Normal,
+            };
+            for k in (0..depth).rev() {
+                frag = BracketSourceFragment::Span {
+                    range: Some(new!(BracketSourceRange {
+                        byte_start: k,
+                        byte_end: 2 * depth + 2 - k,
+                    })),
+                    constructs: Vec::new(),
+                    children: vec![frag],
+                };
+            }
+            let root_frags = [frag];
+            let t0 = std::time::Instant::now();
+            let (out, counts) = measure_web_core_projection_work(|| {
+                gentufa_bracket_fragments_from_source(
+                    &root_frags,
+                    &seed_proj.bare,
+                    &seed_proj.annotations,
+                )
+            });
+            let elapsed_us = t0.elapsed().as_micros();
+            assert_eq!(out.len(), 1);
+            println!(
+                "depth={depth:4} | bracket_frag_steps={:7} | bare_recip_steps={:5} | elapsed_us={elapsed_us}",
+                counts.bracket_fragment_steps, counts.bare_recipient_block_steps,
+            );
+            family3_rows.push((depth, counts));
+        }
+
+        // Verify linear / polylogarithmic scaling across all three families!
+        // Family 1: `compound_annotation_steps` and `bracket_fragment_steps` grow strictly O(N),
+        // `bare_recipient_block_steps` grows at most O(N log^2 N), and `elided_dictionary_lookups`
+        // is O(1) bounded by distinct elided words across bare + coalesced projections.
+        for pair in family1_rows.windows(2) {
+            let (n0, c0) = pair[0];
+            let (n1, c1) = pair[1];
+            assert_eq!(n1, 2 * n0);
+            let comp_ratio = (c1.compound_annotation_steps as f64)
+                / (c0.compound_annotation_steps.max(1) as f64);
+            assert!(
+                comp_ratio <= 2.15,
+                "Family 1 compound_annotation_steps grew super-linearly ({n0}->{n1}): {} -> {} (ratio={comp_ratio:.3})",
+                c0.compound_annotation_steps,
+                c1.compound_annotation_steps,
+            );
+            let frag_ratio =
+                (c1.bracket_fragment_steps as f64) / (c0.bracket_fragment_steps.max(1) as f64);
+            assert!(
+                frag_ratio <= 2.15,
+                "Family 1 bracket_fragment_steps grew super-linearly ({n0}->{n1}): {} -> {} (ratio={frag_ratio:.3})",
+                c0.bracket_fragment_steps,
+                c1.bracket_fragment_steps,
+            );
+            let recip_ratio = (c1.bare_recipient_block_steps as f64)
+                / (c0.bare_recipient_block_steps.max(1) as f64);
+            assert!(
+                recip_ratio <= 2.55,
+                "Family 1 bare_recipient_block_steps exceeded O(N log^2 N) bound ({n0}->{n1}): {} -> {} (ratio={recip_ratio:.3})",
+                c0.bare_recipient_block_steps,
+                c1.bare_recipient_block_steps,
+            );
+            assert!(
+                c1.elided_dictionary_lookups <= 20,
+                "Family 1 elided_dictionary_lookups must stay cached per distinct word, got {} at stmts={n1}",
+                c1.elided_dictionary_lookups,
+            );
+        }
+
+        // Family 2: Missed-leaf & non-exact container queries must scale at most O(N log^2 N)
+        // (`ratio <= 2.65` per 2x doubling, vs ~3.98x quadratic on the old linear scan).
+        for pair in family2_rows.windows(2) {
+            let (n0, c0) = pair[0];
+            let (n1, c1) = pair[1];
+            assert_eq!(n1, 2 * n0);
+            let recip_ratio = (c1.bare_recipient_block_steps as f64)
+                / (c0.bare_recipient_block_steps.max(1) as f64);
+            assert!(
+                recip_ratio <= 2.65,
+                "Family 2 bare_recipient_block_steps exceeded O(N log^2 N) bound ({n0}->{n1}): {} -> {} (ratio={recip_ratio:.3})",
+                c0.bare_recipient_block_steps,
+                c1.bare_recipient_block_steps,
+            );
+            let frag_ratio =
+                (c1.bracket_fragment_steps as f64) / (c0.bracket_fragment_steps.max(1) as f64);
+            assert!(
+                frag_ratio <= 2.05,
+                "Family 2 bracket_fragment_steps grew super-linearly ({n0}->{n1}): {} -> {} (ratio={frag_ratio:.3})",
+                c0.bracket_fragment_steps,
+                c1.bracket_fragment_steps,
+            );
+        }
+
+        // Family 3: Deep shrinking span chain must visit each fragment O(1) times (`2 * (depth + 1)`).
+        for (depth, counts) in &family3_rows {
+            assert_eq!(
+                counts.bracket_fragment_steps,
+                2 * (*depth + 1),
+                "Family 3 bracket_fragment_steps must be exact 2*(depth+1) at depth={depth}"
+            );
+        }
+
+        // Differential oracle check on `EnclosingSpanIndex`: verify 100% agreement with
+        // brute-force `byte_range_contains` + `min_by_key(byte_range_len)` (including first-index
+        // tie-breaking and non-laminar crossing hull spans) over all `[l, r)` in `0..=24`!
+        let sample_spans: &[(Option<(usize, usize)>, &str)] = &[
+            (Some((0, 24)), "#000001"),
+            (Some((2, 14)), "#000002"), // crosses (6, 18)!
+            (Some((6, 18)), "#000003"), // equal length 12 with idx 1, later index!
+            (Some((6, 12)), "#000004"),
+            (Some((10, 10)), "#000005"), // zero-width span
+            (None, "#000006"),           // spanless block
+            (Some((6, 12)), "#000007"),  // exact duplicate span, later index!
+            (Some((4, 20)), "#000008"),
+        ];
+        let synthetic_blocks: Vec<GentufaBlock> = sample_spans
+            .iter()
+            .enumerate()
+            .map(|(idx, (sp, color))| {
+                new!(GentufaBlock {
+                    block_id: format!("n{}", idx + 1),
+                    parent_block_id: None,
+                    node_ids: vec![idx],
+                    label: "test".to_owned(),
+                    is_leaf: true,
+                    role: GentufaBlockRole::Normal,
+                    error_index: None,
+                    token_kind: None,
+                    word_key: None,
+                    compound_kind: None,
+                    ref_markers: Vec::new(),
+                    span: sp.map(|(bs, be)| {
+                        new!(WebSourceRange {
+                            byte_start: bs,
+                            byte_end: be,
+                            char_start: bs,
+                            char_end: be,
+                        })
+                    }),
+                    node_types: vec!["Test".to_owned()],
+                    ancestors: Vec::new(),
+                    col: idx,
+                    col_span: 1,
+                    row: 0,
+                    row_span: 1,
+                    color: (*color).to_owned(),
+                    raw_text: "x".to_owned(),
+                    display_text: "x".to_owned(),
+                    glosses: Vec::new(),
+                    definition: None,
+                    computed_gloss: None,
+                    tooltip: None,
+                })
+            })
+            .collect();
+        let enc_index = EnclosingSpanIndex::new(&synthetic_blocks);
+        for l in 0..24usize {
+            for r in (l + 1)..=24usize {
+                let query = new!(WebSourceRange {
+                    byte_start: l,
+                    byte_end: r,
+                    char_start: l,
+                    char_end: r,
+                });
+                let expected_idx = synthetic_blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.span.is_some_and(|s| byte_range_contains(s, query)))
+                    .min_by_key(|(_, b)| b.span.map(byte_range_len).unwrap_or(usize::MAX))
+                    .map(|(idx, _)| idx);
+                let actual_idx = enc_index.smallest_enclosing(query);
+                assert_eq!(
+                    actual_idx, expected_idx,
+                    "EnclosingSpanIndex mismatch on query {l}..{r}: actual={actual_idx:?}, expected={expected_idx:?}"
+                );
+            }
+        }
+    });
+}

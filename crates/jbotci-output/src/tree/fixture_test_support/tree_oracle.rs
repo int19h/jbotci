@@ -25,14 +25,16 @@ use crate::tree::{
 use crate::{GlyphStyle, TreeRenderOptions, pretty_recovered_syntax_tree_with_options};
 
 /// Counts collected while auditing one rendered syntax tree.
-#[invariant(*skipped_nodes == 0)]
+#[invariant(
+    *no_single_primary_nodes_checked <= *syntax_nodes_checked
+        && *no_single_primary_lexical_nodes_checked <= *lexical_nodes_checked
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeOrderAuditStats {
     pub syntax_nodes_checked: usize,
     pub no_single_primary_nodes_checked: usize,
     pub lexical_nodes_checked: usize,
     pub no_single_primary_lexical_nodes_checked: usize,
-    pub skipped_nodes: usize,
     pub labelled_entries_mapped: usize,
     pub unlabelled_entries_mapped: usize,
     pub free_modifier_entries_mapped: usize,
@@ -43,14 +45,13 @@ pub struct TreeOrderAuditStats {
 
 impl TreeOrderAuditStats {
     #[requires(true)]
-    #[ensures(ret.skipped_nodes == 0 && ret.syntax_nodes_checked == 0)]
+    #[ensures(ret.syntax_nodes_checked == 0 && ret.no_single_primary_nodes_checked == 0)]
     pub fn zero() -> Self {
         new!(TreeOrderAuditStats {
             syntax_nodes_checked: 0,
             no_single_primary_nodes_checked: 0,
             lexical_nodes_checked: 0,
             no_single_primary_lexical_nodes_checked: 0,
-            skipped_nodes: 0,
             labelled_entries_mapped: 0,
             unlabelled_entries_mapped: 0,
             free_modifier_entries_mapped: 0,
@@ -62,7 +63,7 @@ impl TreeOrderAuditStats {
 }
 
 #[requires(true)]
-#[ensures(stats.skipped_nodes == 0)]
+#[ensures(stats.no_single_primary_nodes_checked <= stats.syntax_nodes_checked)]
 fn update_tree_stats(
     stats: &mut TreeOrderAuditStats,
     update: impl FnOnce(&mut TreeOrderAuditStatsData),
@@ -74,7 +75,7 @@ fn update_tree_stats(
 
 /// Full end-to-end grammar-order audit for a recovered parse's pretty-tree rendering.
 #[requires(!options.color && !options.show_refs)]
-#[ensures(ret.as_ref().is_ok_and(|stats| stats.skipped_nodes == 0) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|stats| stats.syntax_nodes_checked > 0) || ret.is_err())]
 pub fn verify_tree_grammar_order(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -123,7 +124,7 @@ pub fn verify_tree_grammar_order(
 
 /// Full end-to-end grammar-order audit for a strict syntax parse's pretty-tree rendering.
 #[requires(!options.color && !options.show_refs)]
-#[ensures(ret.as_ref().is_ok_and(|stats| stats.skipped_nodes == 0) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|stats| stats.syntax_nodes_checked > 0) || ret.is_err())]
 pub fn verify_strict_tree_grammar_order(
     strict: &StrictTextSyntax,
     source: &str,
@@ -155,7 +156,7 @@ pub fn verify_strict_tree_grammar_order(
 
 /// Internal entry point also used by mutation tests that perturb `TreeValue` before rendering.
 #[requires(!options.color && !options.show_refs)]
-#[ensures(ret.as_ref().is_ok_and(|stats| stats.skipped_nodes == 0) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|stats| stats.syntax_nodes_checked > 0) || ret.is_err())]
 pub(crate) fn verify_tree_value_against_trace(
     tree_value: &TreeValue,
     provenance: &TreeProvenanceTable,
@@ -181,7 +182,7 @@ pub(crate) fn verify_tree_value_against_trace(
 
 /// Verify an already-rendered text string against its writer trace, provenance table, and grammar trace.
 #[requires(!options.color && !options.show_refs)]
-#[ensures(ret.as_ref().is_ok_and(|stats| stats.skipped_nodes == 0) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|stats| stats.syntax_nodes_checked > 0) || ret.is_err())]
 pub(crate) fn verify_rendered_and_traced_tree(
     rendered_text: &str,
     writer_trace: &[WriterTraceEvent],

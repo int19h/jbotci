@@ -4267,6 +4267,12 @@ impl NodeRule {
         let is_generated_model_struct = use_model_construction
             && is_path_type(output)
             && output_is_generated_model(true, model_outputs, output);
+        if !is_generated_model_struct {
+            return Err(syn::Error::new_spanned(
+                &self.output,
+                "recovered struct parser requires a generated model struct output so field prefixes and trailing skips are retained",
+            ));
+        }
         let let_bindings = self
             .fields
             .iter()
@@ -4274,7 +4280,7 @@ impl NodeRule {
             .map(|field| {
                 let name = field.name.as_ref().expect("let field items have names");
                 let value = field.parser.rust_tokens();
-                if is_generated_model_struct && matches!(field.kind, FieldKind::Computed) {
+                if matches!(field.kind, FieldKind::Computed) {
                     quote!(
                         let mut #name = #recovered_module::RecoveredField::clean(
                             #recovered_module::Recovered::valid(#value),
@@ -4284,123 +4290,61 @@ impl NodeRule {
                     quote!(let #name = #value;)
                 }
             });
-        let unwrap_non_model_fields = (!is_generated_model_struct).then(|| {
-            let unwraps = plan.entries.iter().filter_map(|entry| {
-                if !matches!(entry.field.kind, FieldKind::Field) {
-                    return None;
-                }
-                let name = entry.field.name.as_ref()?;
-                let trailing_ident = recovered_trailing_skip_ident(name);
+        let constructed_fields = plan
+            .model_entries()
+            .into_iter()
+            .filter_map(|entry| entry.field.name.as_ref())
+            .collect::<Vec<_>>();
+        let trailing_forwards = plan.entries.iter().filter_map(|entry| {
+            if !matches!(entry.field.kind, FieldKind::Field) {
+                return None;
+            }
+            let name = entry.field.name.as_ref()?;
+            let trailing_ident = recovered_trailing_skip_ident(name);
+            if let Some(next_field) = &entry.next_stored_field {
                 Some(quote! {
-                    let _ = #trailing_ident;
-                    let (_, #name) = #name.into_parts();
+                    if let Some(__skip) = #trailing_ident {
+                        #next_field = #next_field.with_prepended_prefix(
+                            ::std::iter::once(#recovered_module::RecoveryError::new(__skip)),
+                        );
+                    }
                 })
-            });
-            quote!(#(#unwraps)*)
-        });
-        let body = if is_unit_type(output) {
-            quote!({
-                #unwrap_non_model_fields
-                #(#let_bindings)*
-                ()
-            })
-        } else if use_model_construction && matches!(output, Type::Tuple(_)) {
-            let values = plan.model_entries().into_iter().filter_map(|entry| {
-                let name = entry.field.name.as_ref()?;
-                Some(quote!(#name))
-            });
-            quote!({
-                #unwrap_non_model_fields
-                #(#let_bindings)*
-                (#(#values,)*)
-            })
-        } else if is_path_type(output) {
-            let constructed_fields = plan
-                .model_entries()
-                .into_iter()
-                .filter_map(|entry| entry.field.name.as_ref())
-                .collect::<Vec<_>>();
-            if is_generated_model_struct {
-                let trailing_forwards = plan.entries.iter().filter_map(|entry| {
-                    if !matches!(entry.field.kind, FieldKind::Field) {
-                        return None;
-                    }
-                    let name = entry.field.name.as_ref()?;
-                    let trailing_ident = recovered_trailing_skip_ident(name);
-                    if let Some(next_field) = &entry.next_stored_field {
-                        Some(quote! {
-                            if let Some(__skip) = #trailing_ident {
-                                #next_field = #next_field.with_prepended_prefix(
-                                    ::std::iter::once(#recovered_module::RecoveryError::new(__skip)),
-                                );
-                            }
-                        })
-                    } else {
-                        Some(quote! {
-                            if let Some(__skip) = #trailing_ident {
-                                __node_trailing.push(#recovered_module::RecoveryError::new(__skip));
-                            }
-                        })
-                    }
-                });
-                let containment_bindings = self.containment_bindings(
-                    &plan,
-                    type_env,
-                    &argument_types,
-                    &quote!(#recovered_module::WithFreeModifiers),
-                    true,
-                )?;
-                if constructed_fields.len() == 1 {
-                    let field = constructed_fields[0];
-                    quote!({
-                        #(#let_bindings)*
-                        let mut __node_trailing = #recovered_module::NodeTrailing::empty();
-                        #(#trailing_forwards)*
-                        #containment_bindings
-                        #output_tokens(#field, __node_trailing)
-                    })
-                } else {
-                    let assignments = constructed_fields.iter().map(|name| quote!(#name,));
-                    quote!({
-                        #(#let_bindings)*
-                        let mut __node_trailing = #recovered_module::NodeTrailing::empty();
-                        #(#trailing_forwards)*
-                        #containment_bindings
-                        #output_tokens {
-                            #(#assignments)*
-                            trailing: __node_trailing,
-                        }
-                    })
-                }
-            } else if use_model_construction {
-                if constructed_fields.len() == 1 {
-                    let field = constructed_fields[0];
-                    quote!({
-                        #unwrap_non_model_fields
-                        #(#let_bindings)*
-                        #output_tokens(#field)
-                    })
-                } else {
-                    let assignments = constructed_fields.iter().map(|name| quote!(#name,));
-                    quote!({
-                        #unwrap_non_model_fields
-                        #(#let_bindings)*
-                        #output_tokens { #(#assignments)* }
-                    })
-                }
             } else {
-                let assignments = constructed_fields.iter().map(|name| quote!(#name,));
-                quote!({
-                    #unwrap_non_model_fields
-                    #(#let_bindings)*
-                    bityzba::new!(#output_tokens { #(#assignments)* })
+                Some(quote! {
+                    if let Some(__skip) = #trailing_ident {
+                        __node_trailing.push(#recovered_module::RecoveryError::new(__skip));
+                    }
                 })
             }
+        });
+        let containment_bindings = self.containment_bindings(
+            &plan,
+            type_env,
+            &argument_types,
+            &quote!(#recovered_module::WithFreeModifiers),
+            true,
+        )?;
+        let body = if constructed_fields.len() == 1 {
+            let field = constructed_fields[0];
+            quote!({
+                #(#let_bindings)*
+                let mut __node_trailing = #recovered_module::NodeTrailing::empty();
+                #(#trailing_forwards)*
+                #containment_bindings
+                #output_tokens(#field, __node_trailing)
+            })
         } else {
-            return Err(syn::Error::new_spanned(
-                &self.output,
-                "recovered parser generation supports unit, tuple, and path output types",
-            ));
+            let assignments = constructed_fields.iter().map(|name| quote!(#name,));
+            quote!({
+                #(#let_bindings)*
+                let mut __node_trailing = #recovered_module::NodeTrailing::empty();
+                #(#trailing_forwards)*
+                #containment_bindings
+                #output_tokens {
+                    #(#assignments)*
+                    trailing: __node_trailing,
+                }
+            })
         };
         let rule_name = unraw(&self.name).to_string();
         let recovered_factory_argument_clones = self
@@ -13709,5 +13653,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_struct_parser_rejects_non_model_output_at_compile_time() {
+        let grammar: SyntaxGrammar = syn::parse2(quote! {
+            tree_model {}
+            model;
+            env SyntaxGrammarEnv;
+            strict_parsers;
+
+            /// Syntax model for item parsed by the `item` grammar rule.
+            rule "item" item -> struct {
+                /// The source-ordered `token` component retained by the `item` syntax node.
+                field token <- cmavo(Be);
+            }
+        })
+        .unwrap();
+        let type_env = GrammarTypeEnv::new(&grammar.recursive, &grammar.rules);
+        let Rule::Struct(ref struct_rule) = grammar.rules[0] else {
+            panic!("expected struct rule");
+        };
+        let recovered_module = quote!(self::recovered);
+        let err = struct_rule
+            .expand_recovered_parser(&type_env, &None, true, &recovered_module, false)
+            .expect_err("non-model struct rule must fail recovered parser generation");
+        assert!(
+            err.to_string()
+                .contains("recovered struct parser requires a generated model struct output"),
+            "unexpected error message: {err}"
+        );
     }
 }

@@ -50,7 +50,7 @@ pub(super) fn warn_markers(token: &Token, state: &mut ParserState<'_>) {
     model::TextReplacementFreeModifierSyntax::NewOnlyTextReplacementFreeModifier(node) => node.lehai.free_modifiers.len() == old(quote.free_modifiers.len()),
     model::TextReplacementFreeModifierSyntax::CloseOnlyTextReplacementFreeModifier(node) => node.0.free_modifiers.len() == old(quote.free_modifiers.len()),
 })]
-pub(super) fn project_strict(
+pub(crate) fn project_strict(
     quote: WithFreeModifiers<Token, model::FreeModifierSyntax>,
 ) -> model::TextReplacementFreeModifierSyntax {
     let mut node = project(&quote.value);

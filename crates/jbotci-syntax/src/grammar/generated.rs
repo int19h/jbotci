@@ -6710,6 +6710,8 @@ pub mod generated_model {
     pub(crate) struct GeneratedRecoveredParsedText {
         pub text: generated_runtime::SharedSyntaxOutput<recovered::TextSyntax>,
         pub warnings: Vec<SyntaxWarning>,
+        #[cfg(any(test, feature = "fixture-test-support"))]
+        pub accepted_recovery_emissions: Vec<crate::grammar::AcceptedParserRecoveryEmission>,
     }
 
     #[bityzba::invariant(continuation_expectations.iter().all(|expectation| !expectation.tokens.is_empty()))]
@@ -6970,6 +6972,8 @@ pub mod generated_model {
             Ok(text) => Ok(GeneratedRecoveredParsedText {
                 text,
                 warnings: finish.warnings,
+                #[cfg(any(test, feature = "fixture-test-support"))]
+                accepted_recovery_emissions: finish.accepted_recovery_emissions,
             }),
             Err(errors) => {
                 let (diagnostic_candidate, diagnostic_candidates, candidate_frame_ranks) =

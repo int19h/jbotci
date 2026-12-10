@@ -194,7 +194,7 @@ pub fn recognize_compounds(
 #[expensive_ensures((2..=run.words.len().min(dictionary.max_cmavo_sequence_len())).all(|len|
     (0..=run.words.len() - len).all(|start|
 !dictionary.has_cmavo_sequence(&run.components[start..start + len])
-        || out.iter().any(|selected|
+        || out[old(out.len())..].iter().any(|selected|
             selected.kind == ParsedCompoundKind::CmavoSequence
                 && selected.span.byte_start < run.words[start + len - 1].span().byte_end
                 && run.words[start].span().byte_start < selected.span.byte_end

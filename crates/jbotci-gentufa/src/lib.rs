@@ -2810,9 +2810,8 @@ fn assign_block_colors<Tooltip>(
     for block in leaf_blocks {
         let block_id = block.id;
         let hue = parent_hues
-            .iter()
-            .find(|(parent, _)| *parent == block.block.parent_block_id)
-            .map(|(_, hue)| *hue)
+            .get(&block.block.parent_block_id)
+            .copied()
             .unwrap_or(0.0);
         let block_value = block
             .block
@@ -2943,8 +2942,10 @@ fn block_annotation_recipients_counted<'a, BlockTooltip, Tooltip, ReferenceToolt
         }
     }
 
-    // Minimal non-leaf containers at nonzero range `r` ordered left-to-right by `(col, idx)`.
+    // Minimal non-leaf containers at nonzero range `r` ordered left-to-right by `(col, idx)`,
+    // plus fallback non-leaf normal blocks at `r` ordered by `(Reverse(row), idx)`.
     let mut minimal_containers: Vec<(usize, usize, (usize, usize))> = Vec::new();
+    let mut fallback_nonleafs: Vec<(Reverse<usize>, usize, (usize, usize))> = Vec::new();
     for (idx, block) in blocks.iter().enumerate() {
         if block.is_leaf || !block.role.is_normal() {
             continue;
@@ -2952,10 +2953,11 @@ fn block_annotation_recipients_counted<'a, BlockTooltip, Tooltip, ReferenceToolt
         let Some(span) = block.span else {
             continue;
         };
+        let r = (span.byte_start, span.byte_end);
+        fallback_nonleafs.push((Reverse(block.row), idx, r));
         if span.byte_start >= span.byte_end {
             continue;
         }
-        let r = (span.byte_start, span.byte_end);
         let has_same_range_nonleaf_child = nonleaf_child_spans_by_parent
             .get(block.block_id.as_str())
             .is_some_and(|child_ranges| child_ranges.contains(&r));
@@ -2970,6 +2972,11 @@ fn block_annotation_recipients_counted<'a, BlockTooltip, Tooltip, ReferenceToolt
             .entry(r)
             .or_default()
             .push_back(idx);
+    }
+    fallback_nonleafs.sort_by_key(|&(rev_row, idx, _)| (rev_row, idx));
+    let mut fallback_nonleaf_queues: HashMap<(usize, usize), VecDeque<usize>> = HashMap::new();
+    for (_, idx, r) in fallback_nonleafs {
+        fallback_nonleaf_queues.entry(r).or_default().push_back(idx);
     }
 
     for annotation in annotations {
@@ -3029,17 +3036,13 @@ fn block_annotation_recipients_counted<'a, BlockTooltip, Tooltip, ReferenceToolt
                         }
                     }
                     found.or_else(|| {
-                        blocks
-                            .iter()
-                            .enumerate()
-                            .filter(|(idx, block)| {
-                                recipients[*idx].is_none()
-                                    && block.role.is_normal()
-                                    && !block.is_leaf
-                                    && block.span == Some(*range)
-                            })
-                            .max_by_key(|(index, block)| (block.row, Reverse(*index)))
-                            .map(|(index, _)| index)
+                        let queue = fallback_nonleaf_queues.get_mut(&r)?;
+                        while let Some(idx) = queue.pop_front() {
+                            if recipients[idx].is_none() && blocks[idx].span == Some(*range) {
+                                return Some(idx);
+                            }
+                        }
+                        None
                     })
                 }
             }
@@ -3053,19 +3056,19 @@ fn block_annotation_recipients_counted<'a, BlockTooltip, Tooltip, ReferenceToolt
 
 #[requires(true)]
 #[ensures(true)]
-fn leaf_parent_hues<Tooltip>(blocks: &[BlockTemp<Tooltip>]) -> Vec<(Option<String>, f64)> {
-    let mut parents: Vec<Option<String>> = Vec::new();
+fn leaf_parent_hues<Tooltip>(blocks: &[BlockTemp<Tooltip>]) -> HashMap<Option<String>, f64> {
+    let mut parent_indices: HashMap<Option<String>, usize> = HashMap::new();
     for block in blocks {
         let parent = &block.block.parent_block_id;
-        if !parents.contains(parent) {
-            parents.push(parent.clone());
+        if !parent_indices.contains_key(parent) {
+            let next_index = parent_indices.len();
+            parent_indices.insert(parent.clone(), next_index);
         }
     }
-    let count = parents.len();
-    parents
+    let count = parent_indices.len();
+    parent_indices
         .into_iter()
-        .enumerate()
-        .map(|(index, parent)| {
+        .map(|(parent, index)| {
             let hue = if count == 0 {
                 0.0
             } else {

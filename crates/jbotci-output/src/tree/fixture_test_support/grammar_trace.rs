@@ -537,6 +537,7 @@ enum TraceVisitFrame {
     Node {
         id: TraceNodeId,
         raw_constructor: &'static str,
+        next_expected_field_index: usize,
     },
     Field {
         field: FieldRef,
@@ -628,6 +629,7 @@ impl<'a> IndependentTraceVisitor<'a> {
                 if let data!(TraceVisitFrame::Node {
                     id,
                     raw_constructor,
+                    ..
                 }) = frame.as_data()
                 {
                     return Some((
@@ -675,6 +677,7 @@ impl<'a> IndependentTraceVisitor<'a> {
                             data!(TraceVisitFrame::Node {
                                 id,
                                 raw_constructor,
+                                ..
                             }) => {
                                 let f = outer_field.unwrap_or(*field);
                                 self.validate_field_against_schema(*raw_constructor, f, true);
@@ -703,6 +706,7 @@ impl<'a> IndependentTraceVisitor<'a> {
                         if let data!(TraceVisitFrame::Node {
                             id,
                             raw_constructor,
+                            ..
                         }) = anc.as_data()
                         {
                             self.validate_field_against_schema(*raw_constructor, *field, false);
@@ -1230,6 +1234,7 @@ impl<'a> IndependentTraceVisitor<'a> {
         self.frames.borrow_mut().push(new!(TraceVisitFrame::Node {
             id,
             raw_constructor,
+            next_expected_field_index: 0,
         }));
     }
 
@@ -1244,8 +1249,19 @@ impl<'a> IndependentTraceVisitor<'a> {
         match popped.as_data() {
             data!(TraceVisitFrame::Node {
                 raw_constructor: actual,
+                next_expected_field_index,
                 ..
-            }) if *actual == raw_constructor => {}
+            }) if *actual == raw_constructor => {
+                if let Some(schema) = find_syntax_schema(raw_constructor)
+                    && *next_expected_field_index != schema.fields.len()
+                {
+                    self.record_error(format!(
+                        "syntax node `{raw_constructor}` visited {} direct fields, expected {} in SYNTAX_GRAMMAR_RULES",
+                        *next_expected_field_index,
+                        schema.fields.len(),
+                    ));
+                }
+            }
             other => {
                 self.record_error(format!(
                     "exit_node(`{raw_constructor}`) mismatched top frame {other:?}"
@@ -1259,14 +1275,41 @@ impl<'a> IndependentTraceVisitor<'a> {
     #[ensures(true)]
     fn handle_enter_field(&self, field: FieldRef) {
         let mut frames = self.frames.borrow_mut();
-        let is_free_modifiers = !matches!(
-            frames.last().map(|f| f.as_data()),
-            Some(data!(TraceVisitFrame::Node { .. }))
-        );
+        let mut field_order_err = None;
+        let is_free_modifiers = match frames.last().map(|f| f.as_data()) {
+            Some(
+                data!(TraceVisitFrame::Node {
+                    id,
+                    raw_constructor,
+                    next_expected_field_index,
+                }),
+            ) => {
+                let id_val = *id;
+                let ctor_val = *raw_constructor;
+                let expected_idx = *next_expected_field_index;
+                if field.index != expected_idx {
+                    field_order_err = Some(format!(
+                        "syntax node `{ctor_val}` visited field index {} ({:?}) out of grammar declaration order (expected index {expected_idx})",
+                        field.index, field.name,
+                    ));
+                }
+                *frames.last_mut().expect("checked non-empty") = new!(TraceVisitFrame::Node {
+                    id: id_val,
+                    raw_constructor: ctor_val,
+                    next_expected_field_index: expected_idx + 1,
+                });
+                false
+            }
+            _ => true,
+        };
         frames.push(new!(TraceVisitFrame::Field {
             field,
             is_free_modifiers,
         }));
+        drop(frames);
+        if let Some(err) = field_order_err {
+            self.record_error(err);
+        }
     }
 
     #[requires(true)]

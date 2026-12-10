@@ -3370,6 +3370,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The grammar test token uses its field types for validity.",
     ),
     (
+        "crates/jbotci-syntax/src/fixture_test_support.rs:ExactRecoveryItemCollector",
+        "The walker collects zero or more borrowed validated recovery items in visit order.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/generated.rs:FirstGeneratedTokenVisitor",
         "The visitor can hold no token or a borrow of one token.",
     ),
@@ -3392,6 +3396,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedRecoveryParseSession",
         "The session stores a typed parser and memo state with optional time and sentinel settings.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:ActiveConstructionTraceCapture",
+        "The thread-local capture buffer accumulates zero or more prepared tokens and recovery emissions.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/replacement.rs:QuoteNode",

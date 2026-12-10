@@ -238,7 +238,6 @@ fn clean_inputs_satisfy_tree_and_forced_direct_json_oracles_in_all_modes() {
                     let rec_stats = verify_tree_grammar_order(&recovered, source, tree_opts)
                         .unwrap_or_else(|e| panic!("recovered tree failed on {source:?}: {e}"));
                     assert_eq!(strict_stats, rec_stats, "stats parity on {source:?}");
-                    assert_eq!(strict_stats.skipped_nodes, 0);
                 }
                 let json_opts = JsonRenderOptions {
                     show_elided,
@@ -315,7 +314,6 @@ fn acceptance_and_dialect_cases_satisfy_tree_and_direct_json_oracles() {
                     .unwrap_or_else(|e| {
                         panic!("tree order failed on {source:?} (elided={show_elided}): {e}")
                     });
-                assert_eq!(stats.skipped_nodes, 0);
                 total_trailing_mapped += stats.node_trailing_entries_mapped;
                 total_no_primary += stats.no_single_primary_nodes_checked;
 
@@ -819,7 +817,6 @@ fn mutation_swap_two_unnamed_fields_of_no_primary_product_fails() {
         let control = verify_tree_value_against_trace(&tree_val, &provenance, &trace, None, opts)
             .expect("unmutated control passes");
         assert!(control.no_single_primary_nodes_checked > 0);
-        assert_eq!(control.skipped_nodes, 0);
 
         let swapped = mutate_first_matching_node(&mut tree_val, "Interval", &mut |node| {
             assert!(
