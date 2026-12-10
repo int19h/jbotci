@@ -211,7 +211,6 @@ struct ActiveNodeFrame {
     ast_occurrence_id: Option<usize>,
     constructor: &'static str,
     is_grammar_struct: bool,
-    is_with_free_modifiers: bool,
     visited_fields: Vec<(Option<&'static str>, usize)>,
 }
 
@@ -283,8 +282,6 @@ impl<'tree> TreeVisitor<'tree> for StrictTokenAndFieldVisitor {
                     ast_occurrence_id: None,
                     constructor,
                     is_grammar_struct,
-                    is_with_free_modifiers: !node.is_variant()
-                        && constructor == "WithFreeModifiers",
                     visited_fields: Vec::new(),
                 }),
             }));
@@ -519,7 +516,6 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
             && grammar_rule_schema_index()
                 .by_ast_constructor
                 .contains_key(constructor);
-        let is_with_free_modifiers = !node.is_variant() && constructor == "WithFreeModifiers";
         let ast_occurrence_id = if is_grammar_struct {
             let parent = self.innermost_grammar_field().and_then(
                 |(owner_occ_id, parent_ctor, field, seq_idx)| {
@@ -551,7 +547,6 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
                     ast_occurrence_id,
                     constructor,
                     is_grammar_struct,
-                    is_with_free_modifiers,
                     visited_fields: Vec::new(),
                 }),
             }));
@@ -613,10 +608,8 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
         let owner_ast_occurrence_id = direct_parent
             .as_ref()
             .and_then(|parent| parent.ast_occurrence_id);
-        let is_free_modifiers_wrapper_field = direct_parent
-            .as_ref()
-            .is_some_and(|parent| parent.is_with_free_modifiers)
-            && field.name == Some("free_modifiers");
+        let is_free_modifiers_wrapper_field =
+            !is_direct_grammar_field && field.name == Some("free_modifiers");
         if let Some(parent) = direct_parent {
             let mut parent_data = parent.into_data();
             parent_data.visited_fields.push((field.name, field.index));

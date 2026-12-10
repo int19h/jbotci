@@ -638,6 +638,9 @@ fn representative_corpus_fixtures_pass_independent_order_and_owner_gate() {
         "adhoc/syntax/links-jai/ce-sr-elided-nonterm-default.toml",
         "adhoc/syntax/dialect-recovery/adjacent-descriptions.toml",
         "adhoc/syntax/dialect-recovery/brackets-round-trip.toml",
+        "adhoc/morphology/sa/counted-shared-class.toml",
+        "adhoc/syntax/camxes-exp-readd/lahe-mex/lahe-mai-infix-explicit-luhu-default.toml",
+        "adhoc/syntax/cardinality/sei-no-terms-cu-nested.toml",
     ];
     let mut summary = FixtureAuditOutcome::zero();
     for rel in representative {

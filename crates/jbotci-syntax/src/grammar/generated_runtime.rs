@@ -640,6 +640,64 @@ pub(crate) fn with_synthetic_root_text_paragraphs_occurrence<'tokens, 'parse, T>
     }
 }
 
+/// Record the synthetic target struct-rule occurrence when `.map_to(target)` converts an inner
+/// grammar output into a target struct node (such as `baseline_term_tense_modal.map_to(tense_modal)`).
+#[requires(!target_rule.is_empty())]
+#[ensures(true)]
+#[allow(dead_code)]
+pub(crate) fn recovered_map_to_struct_parser<'tokens, I, O, P>(
+    target_rule: &'static str,
+    inner_parser: P,
+) -> BoxedParser<'tokens, O>
+where
+    I: Into<O> + 'tokens,
+    O: 'tokens,
+    P: Parser<'tokens, I> + Clone + 'tokens,
+{
+    custom::<_, _>(move |input: &mut InputRef<'tokens, '_>| {
+        #[cfg(any(test, feature = "fixture-test-support"))]
+        {
+            let first_stored_step =
+                super::generated::generated_model::syntax_grammar_rule_by_name(target_rule)
+                    .and_then(|rule| {
+                        (rule.kind == "struct").then(|| {
+                            rule.fields
+                                .iter()
+                                .filter(|f| f.kind == "field" || f.kind == "require")
+                                .position(|f| f.kind == "field")
+                        })
+                    })
+                    .flatten()
+                    .expect("mapped struct rule must have a stored field");
+            let checkpoint = input.save();
+            input
+                .state()
+                .enter_accepted_struct_rule_occurrence(target_rule);
+            let step_depth =
+                input
+                    .state()
+                    .push_active_struct_field_step(target_rule, first_stored_step, None);
+            let result = input.parse(&inner_parser);
+            input.state().truncate_active_struct_field_steps(step_depth);
+            input
+                .state()
+                .exit_accepted_struct_rule_occurrence(target_rule);
+            match result {
+                Ok(value) => Ok(value.into()),
+                Err(err) => {
+                    input.rewind(checkpoint);
+                    Err(err)
+                }
+            }
+        }
+        #[cfg(not(any(test, feature = "fixture-test-support")))]
+        {
+            input.parse(&inner_parser).map(Into::into)
+        }
+    })
+    .boxed()
+}
+
 #[requires(!construct.is_empty())]
 #[requires(kind != TraceEventKind::ConstructReplayed)]
 #[requires(span.start <= span.end)]

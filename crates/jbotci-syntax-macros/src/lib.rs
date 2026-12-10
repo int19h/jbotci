@@ -4855,6 +4855,18 @@ impl GrammarTypeEnv {
 
     #[requires(true)]
     #[ensures(true)]
+    fn is_struct_rule(&self, rule: &str) -> bool {
+        self.rules
+            .get(rule)
+            .and_then(simple_type_ident)
+            .is_some_and(|output| {
+                self.generated_struct_fields
+                    .contains_key(&unraw(output).to_string())
+            })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn generated_struct_field_type(
         &self,
         struct_ty: &TokenStream2,
@@ -5934,7 +5946,14 @@ fn strict_postfix_with_inner_tokens(
                     "map_to() names an unknown grammar rule",
                 ));
             }
-            Ok(quote!(#inner.map(Into::into)))
+            if generation.type_env.is_struct_rule(&target) {
+                Ok(quote!(generated_runtime::recovered_map_to_struct_parser(
+                    #target,
+                    #inner,
+                )))
+            } else {
+                Ok(quote!(#inner.map(Into::into)))
+            }
         }
         ("preceded_by", 1) => {
             let prefix = strict_rust_parser_expr_tokens(
@@ -6324,7 +6343,14 @@ fn recovered_postfix_with_inner_tokens(
                     "map_to() names an unknown grammar rule",
                 ));
             }
-            Ok(quote!(#inner.map(Into::into)))
+            if generation.type_env.is_struct_rule(&target) {
+                Ok(quote!(generated_runtime::recovered_map_to_struct_parser(
+                    #target,
+                    #inner,
+                )))
+            } else {
+                Ok(quote!(#inner.map(Into::into)))
+            }
         }
         ("preceded_by", 1) => {
             let prefix = recovered_rust_parser_expr_tokens(
@@ -7768,7 +7794,14 @@ fn recovered_method_parser_expr_tokens(
                 "map_to() names an unknown grammar rule",
             ));
         }
-        Ok(quote!(#inner.map(Into::into)))
+        if generation.type_env.is_struct_rule(&target) {
+            Ok(quote!(generated_runtime::recovered_map_to_struct_parser(
+                #target,
+                #inner,
+            )))
+        } else {
+            Ok(quote!(#inner.map(Into::into)))
+        }
     } else if unraw(&method.method) == "ignore_then" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
