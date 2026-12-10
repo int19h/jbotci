@@ -762,8 +762,8 @@ impl MorphologyRecognitionCache {
             .accounted
             .index_payload
             .resize(super::recognition_payload::PayloadCounts {
-                index_slots: self.text.nuclei.entries()
-                    + self.text.ranges.get().map_or(0, RangeFacts::capacity)
+                index_slots: self.state.text.nuclei.entries()
+                    + self.state.text.ranges.get().map_or(0, RangeFacts::capacity)
                     + self
                         .state
                         .text
@@ -771,13 +771,14 @@ impl MorphologyRecognitionCache {
                         .get()
                         .map_or(0, super::nucleus::SelectedNuclei::capacity)
                     + self
+                        .state
                         .text
                         .stress_window
                         .get()
                         .map_or(0, super::nucleus::StressWindow::capacity),
                 // Count the stored cmavo tail records. Lujvo path records and
                 // their range vectors are counted by their own allocation.
-                witness_slots: self.cmavo_tail.entries(),
+                witness_slots: self.state.cmavo_tail.entries(),
                 ..Default::default()
             });
     }
@@ -792,8 +793,8 @@ impl MorphologyRecognitionCache {
         {
             self.sync_index_payload();
             let next = self.total_entries();
-            let previous = self.accounted.slots.get();
-            self.accounted.slots.set(next);
+            let previous = self.state.accounted.slots.get();
+            self.state.accounted.slots.set(next);
             LIVE_SLOTS.with(|live| {
                 let updated = live.get().saturating_sub(previous).saturating_add(next);
                 live.set(updated);
@@ -859,37 +860,37 @@ impl MorphologyRecognitionCache {
         fn entries<K, V>(table: &RefCell<HashMap<K, V>>) -> u64 {
             table.borrow().len() as u64
         }
-        self.syllables.entries()
-            + self.heads.entries()
-            + entries(&self.lujvo_from)
-            + entries(&self.brivla_word)
-            + entries(&self.lujvo_slice)
-            + entries(&self.fuhivla_shape_y)
-            + entries(&self.fuhivla_shape)
-            + entries(&self.fuhivla_head_policy)
-            + entries(&self.experimental_cgv)
-            + entries(&self.slinkuhi)
-            + entries(&self.rafsi_string_from)
-            + entries(&self.rafsi_string_ending)
-            + entries(&self.initial_rafsi_ends)
-            + entries(&self.extended_rafsi_ends)
-            + entries(&self.any_extended_rafsi_starts)
-            + entries(&self.fuhivla_rafsi_base_ends)
-            + entries(&self.stressed_extended_rafsi_ends)
-            + entries(&self.stressed_extended_rafsi)
-            + entries(&self.stress_tail_reaches_boundary)
-            + self.rafsi_prefix.entries()
-            + self.stress_memo.entries()
-            + self.shape_index.entries() as u64
-            + entries(&self.cmavo_form)
-            + entries(&self.cmavo_chain)
-            + self.word_continuations.entries() as u64
-            + self.cmavo_tail.entries() as u64
-            + self.lujvo_paths.entries()
-            + entries(&self.nucleus_is_stressed)
-            + entries(&self.y_less_rafsi_unstressed)
-            + entries(&self.cvv_rafsi_unstressed)
-            + self.cvcy_core_before.entries() as u64
+        self.state.syllables.entries()
+            + self.state.heads.entries()
+            + entries(&self.state.lujvo_from)
+            + entries(&self.state.brivla_word)
+            + entries(&self.state.lujvo_slice)
+            + entries(&self.state.fuhivla_shape_y)
+            + entries(&self.state.fuhivla_shape)
+            + entries(&self.state.fuhivla_head_policy)
+            + entries(&self.state.experimental_cgv)
+            + entries(&self.state.slinkuhi)
+            + entries(&self.state.rafsi_string_from)
+            + entries(&self.state.rafsi_string_ending)
+            + entries(&self.state.initial_rafsi_ends)
+            + entries(&self.state.extended_rafsi_ends)
+            + entries(&self.state.any_extended_rafsi_starts)
+            + entries(&self.state.fuhivla_rafsi_base_ends)
+            + entries(&self.state.stressed_extended_rafsi_ends)
+            + entries(&self.state.stressed_extended_rafsi)
+            + entries(&self.state.stress_tail_reaches_boundary)
+            + self.state.rafsi_prefix.entries()
+            + self.state.stress_memo.entries()
+            + self.state.shape_index.entries() as u64
+            + entries(&self.state.cmavo_form)
+            + entries(&self.state.cmavo_chain)
+            + self.state.word_continuations.entries() as u64
+            + self.state.cmavo_tail.entries() as u64
+            + self.state.lujvo_paths.entries()
+            + entries(&self.state.nucleus_is_stressed)
+            + entries(&self.state.y_less_rafsi_unstressed)
+            + entries(&self.state.cvv_rafsi_unstressed)
+            + self.state.cvcy_core_before.entries() as u64
     }
 
     /// Empty maps have capacity 0. The ensures on `new` evaluates this in
