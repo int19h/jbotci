@@ -138,6 +138,18 @@ impl SyllableMemo {
             + self.stress.capacity()
             + self.stressed_syllable.borrow().capacity()) as u64
     }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> u64 {
+        (self.flags.entries()
+            + self.ends.borrow().len()
+            + self.chain.entries()
+            + self.stress.entries()
+            + self.stressed_syllable.borrow().len()) as u64
+    }
 }
 
 #[requires(at <= lookahead_end && lookahead_end <= cache.char_count())]

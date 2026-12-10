@@ -24,12 +24,14 @@ pub(crate) mod recognition_payload;
 mod recognition_ranges;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub(crate) mod recognition_work;
-mod reference_checks;
+pub(crate) mod reference_checks;
 mod syllables;
 mod word_continuations;
 mod word_shape;
 
-pub(crate) use nucleus::{ExplicitStress, ExplicitStressPrefixes, NucleusIndex, NucleusLookahead};
+pub(crate) use nucleus::{
+    ExplicitStress, ExplicitStressPrefixes, IndexedNuclei, NucleusIndex, NucleusLookahead,
+};
 pub use phonotactics::ConsonantPairClass;
 pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,
@@ -38,8 +40,9 @@ pub(crate) use phonotactics::{
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub use recognition_cache::with_recognition_cache_constructions;
 pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
+use recognition_ranges::HyphenScan;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
-pub use recognition_work::{compound_boundary_allowance, with_recognition_work};
+pub use recognition_work::{NameSearch, RecognitionWorkCount, with_recognition_work};
 
 macro_rules! count_recognition_work {
     ($recognizer:ident, $operation:ident) => {
@@ -3636,7 +3639,9 @@ fn cvcy_brivla_core_before_end(
 }
 
 #[requires(index <= context_end && context_end <= cache.char_count())]
+#[bityzba::expensive_requires(cache.nuclei().is_comma_free(index, cache.char_count()))]
 #[ensures(true)]
+#[bityzba::expensive_ensures(reference_checks::compare(|| { let fresh = fresh_cvcy_fuhivla_core_before_end(index, context_end, cache); cache.is_cancelled_uninstrumented() || ret == fresh }), "the stress window keeps every passing end (K0, K, K2)")]
 fn cvcy_fuhivla_core_before_end(
     index: usize,
     context_end: usize,
@@ -3647,7 +3652,37 @@ fn cvcy_fuhivla_core_before_end(
     // The shape checker reads stress to its own end. An early core therefore
     // needs an explicit mark on the penultimate nucleus. Implicit stress from
     // that shorter end does not count. `context_end` still bounds post_word.
-    let prefix_stress = cache.explicit_stress_prefixes(index, context_end);
+    if !cache.ranges().has_stress(index, context_end) {
+        return false;
+    }
+    cache
+        .penultimate_stress_ends(index)
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|&core_end| core_end < context_end)
+        .any(|core_end| {
+            cache.is_later_stressable_end(index, core_end)
+                && !crate::grammar::boundary_repeats_diphthong_semivowel_chars(
+                    &chars[index..core_end],
+                    &chars[core_end..context_end],
+                )
+                && is_fuhivla_shape_slice_with_cache(index, core_end, cache)
+                && prefix_post_word_slice_with_cache(core_end, context_end, cache)
+        })
+}
+
+/// The walk over every stressable end that `cvcy_fuhivla_core_before_end`
+/// replaces. Its contract compares the two.
+#[requires(index <= context_end && context_end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_cvcy_fuhivla_core_before_end(
+    index: usize,
+    context_end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    let chars = cache.chars();
+    let prefix_stress = ExplicitStressPrefixes::new(&chars[index..context_end]);
     if !prefix_stress.has_marks() {
         return false;
     }
@@ -3787,7 +3822,9 @@ fn prefix_post_word_slice_with_cache(
 }
 
 #[requires(start <= end && end <= cache.char_count())]
+#[bityzba::expensive_requires(cache.nuclei().is_comma_free(start, cache.char_count()))]
 #[ensures(true)]
+#[bityzba::expensive_ensures(reference_checks::compare(|| { let fresh = fresh_prefix_brivla_word_before_end(start, end, cache); cache.is_cancelled_uninstrumented() || ret == fresh }), "the stress window keeps every passing end (K0, K, K2)")]
 fn prefix_brivla_word_before_end(
     start: usize,
     end: usize,
@@ -3803,7 +3840,43 @@ fn prefix_brivla_word_before_end(
     if brivla_word_slice_with_cache(start, end, cache) {
         return true;
     }
-    let prefix_stress = cache.explicit_stress_prefixes(start, end);
+    if !cache.ranges().has_stress(start, end) {
+        return false;
+    }
+    cache
+        .penultimate_stress_ends(start)
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|&brivla_end| brivla_end < end)
+        .any(|brivla_end| {
+            cache.is_later_stressable_end(start, brivla_end)
+                && !crate::grammar::boundary_repeats_diphthong_semivowel_chars(
+                    &chars[start..brivla_end],
+                    &chars[brivla_end..end],
+                )
+                && brivla_word_slice_with_cache(start, brivla_end, cache)
+                && prefix_post_word_slice_with_cache(brivla_end, end, cache)
+        })
+}
+
+/// The walk over every stressable end that `prefix_brivla_word_before_end`
+/// replaces. Its contract compares the two.
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_prefix_brivla_word_before_end(
+    start: usize,
+    end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    let chars = cache.chars();
+    if start >= end {
+        return false;
+    }
+    if brivla_word_slice_with_cache(start, end, cache) {
+        return true;
+    }
+    let prefix_stress = ExplicitStressPrefixes::new(&chars[start..end]);
     if !prefix_stress.has_marks() {
         return false;
     }
@@ -4222,16 +4295,37 @@ fn stressed_extended_rafsi_ends_until_with_cache(
     if let Some(ends) = cache.stressed_extended_rafsi_ends(index, end) {
         return ends;
     }
-    let ends = cache
+    let ends = Rc::from(stressed_extended_rafsi_end_list(
+        index,
+        end,
+        cache,
+        HyphenScan::FirstY,
+    ));
+    cache.record_stressed_extended_rafsi_ends(index, end, &ends);
+    ends
+}
+
+/// The ends of the stressed extended rafsi from `index`, after the hyphen
+/// starts that `scan` reads.
+#[requires(index <= end && end <= cache.char_count())]
+#[ensures(ret.iter().all(|next| *next > index && *next <= end))]
+#[bityzba::expensive_ensures(scan == HyphenScan::Every || reference_checks::compare(|| {
+    let every = stressed_extended_rafsi_end_list(index, end, cache, HyphenScan::Every);
+    cache.is_cancelled_uninstrumented() || ret == every
+}), "the first y letter ends every stressed extended rafsi (claim Y)")]
+fn stressed_extended_rafsi_end_list(
+    index: usize,
+    end: usize,
+    cache: &MorphologyRecognitionCache,
+    scan: HyphenScan,
+) -> Vec<usize> {
+    cache
         .ranges()
-        .hyphens(index, end)
+        .hyphens(cache.chars(), index, end, scan)
         .filter(|&at| is_y(cache.chars()[at]))
         .map(|at| at + 1)
         .filter(|next| stressed_extended_rafsi_slice_with_cache(index, *next, end, cache))
-        .collect::<Vec<_>>();
-    let ends = Rc::from(ends);
-    cache.record_stressed_extended_rafsi_ends(index, end, &ends);
-    ends
+        .collect()
 }
 
 #[requires(index <= end && end <= cache.char_count())]
@@ -4245,16 +4339,41 @@ fn extended_rafsi_ends_until_with_cache(
     if cache.is_cancelled() {
         return Rc::from([]);
     }
-    let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.extended_rafsi_ends(index, end) {
         return ends;
     }
+    let ends = Rc::from(extended_rafsi_end_list(
+        index,
+        end,
+        cache,
+        HyphenScan::FirstY,
+    ));
+    cache.record_extended_rafsi_ends(index, end, &ends);
+    ends
+}
+
+/// The ends of the unstressed extended rafsi from `index`, after the hyphen
+/// starts that `scan` reads.
+#[requires(index <= end && end <= cache.char_count())]
+#[ensures(ret.iter().all(|next| *next > index && *next <= end))]
+#[bityzba::expensive_ensures(scan == HyphenScan::Every || reference_checks::compare(|| {
+    let every = extended_rafsi_end_list(index, end, cache, HyphenScan::Every);
+    cache.is_cancelled_uninstrumented() || ret == every
+}), "the first y letter ends every extended rafsi (claim Y)")]
+fn extended_rafsi_end_list(
+    index: usize,
+    end: usize,
+    cache: &MorphologyRecognitionCache,
+    scan: HyphenScan,
+) -> Vec<usize> {
+    let nuclei = cache.nuclei();
+    let base_ends = match scan {
+        HyphenScan::FirstY => fuhivla_rafsi_base_ends_until_with_cache(index, end, cache),
+        HyphenScan::Every => Rc::from(fuhivla_rafsi_base_end_list(index, end, cache, scan)),
+    };
     let mut ends = Vec::new();
-    for base_end in fuhivla_rafsi_base_ends_until_with_cache(index, end, cache)
-        .iter()
-        .copied()
-    {
+    for base_end in base_ends.iter().copied() {
         if let Some(next) = rafsi_hyphen_end(nuclei, base_end)
             && next <= end
             && rafsi::recognize_fuhivla_rafsi_at(
@@ -4272,7 +4391,7 @@ fn extended_rafsi_ends_until_with_cache(
     // brivla_rafsi <- &(syllable consonantal_syllable* syllable) brivla_head h y h?
     // The `&` is at the rafsi start and reads to the classified end.
     if heads::two_syllables(cache, index, end) {
-        for base_end in cache.ranges().hyphens(index, end) {
+        for base_end in cache.ranges().hyphens(cache.chars(), index, end, scan) {
             count_recognition_work!(ExtendedRafsi, VisitCandidate);
             if let Some(next) = hy_rafsi_hyphen_end(nuclei, base_end)
                 && next <= end
@@ -4290,8 +4409,6 @@ fn extended_rafsi_ends_until_with_cache(
             }
         }
     }
-    let ends = Rc::from(ends);
-    cache.record_extended_rafsi_ends(index, end, &ends);
     ends
 }
 
@@ -4491,16 +4608,41 @@ fn fuhivla_rafsi_base_ends_until_with_cache(
     if cache.is_cancelled() {
         return Rc::from([]);
     }
-    let nuclei = cache.nuclei();
-
     if let Some(ends) = cache.fuhivla_rafsi_base_ends(index, lookahead_end) {
         return ends;
     }
+    let ends = Rc::from(fuhivla_rafsi_base_end_list(
+        index,
+        lookahead_end,
+        cache,
+        HyphenScan::FirstY,
+    ));
+    cache.record_fuhivla_rafsi_base_ends(index, lookahead_end, &ends);
+    ends
+}
+
+/// The ends of the fu'ivla rafsi bases from `index`, at the hyphen starts
+/// after `index` that `scan` reads.
+#[requires(index <= lookahead_end && lookahead_end <= cache.char_count())]
+#[ensures(ret.iter().all(|end| *end > index && *end < lookahead_end))]
+#[bityzba::expensive_ensures(scan == HyphenScan::Every || reference_checks::compare(|| {
+    let every = fuhivla_rafsi_base_end_list(index, lookahead_end, cache, HyphenScan::Every);
+    cache.is_cancelled_uninstrumented() || ret == every
+}), "the first y letter ends every fu'ivla rafsi base (claim Y)")]
+fn fuhivla_rafsi_base_end_list(
+    index: usize,
+    lookahead_end: usize,
+    cache: &MorphologyRecognitionCache,
+    scan: HyphenScan,
+) -> Vec<usize> {
+    let nuclei = cache.nuclei();
     let mut ends = Vec::new();
-    for base_end in cache
-        .ranges()
-        .hyphens((index + 1).min(lookahead_end), lookahead_end)
-    {
+    for base_end in cache.ranges().hyphens(
+        cache.chars(),
+        (index + 1).min(lookahead_end),
+        lookahead_end,
+        scan,
+    ) {
         count_recognition_work!(ExtendedRafsi, VisitCandidate);
         if rafsi_hyphen_end(nuclei, base_end).is_some()
             && fuhivla_rafsi_base_slice_with_cache(index, base_end, lookahead_end, cache)
@@ -4508,8 +4650,6 @@ fn fuhivla_rafsi_base_ends_until_with_cache(
             ends.push(base_end);
         }
     }
-    let ends = Rc::from(ends);
-    cache.record_fuhivla_rafsi_base_ends(index, lookahead_end, &ends);
     ends
 }
 
@@ -5989,7 +6129,8 @@ fn parse_experimental_cgv_fuhivla_shape_with_cache(
     if let Some(result) = cache.experimental_cgv(start, end) {
         return result;
     }
-    let result = cgv_range(cache.nuclei().slice(start, end)).is_some()
+    let result = word_shape::ShapeIndex::first(cache, start, end, word_shape::ShapeEventKind::Cgv)
+        .is_some()
         && parse_fuhivla_shape_with_head_policy_with_cache(
             start,
             end,

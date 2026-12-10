@@ -2872,7 +2872,7 @@ mod tests {
     use jbotci_interrupt::{CancellationSource, assert_exit_check};
     use jbotci_morphology::{
         is_period_character, is_separator_character, segment_words_with_modifiers,
-        with_cmevla_boundary_budget,
+        trip_after_the_first_cmevla_boundary_visit, with_cmevla_boundary_budget,
     };
 
     #[requires(true)]
@@ -6819,36 +6819,26 @@ mod tests {
     /// Copies of `zbasu` before the closing `y` in the lujvo test.
     ///
     /// 400 copies plus `y` are 2,001 letters. Each letter is one word end.
-    /// The cmevla scan visits one end after each cancellation poll. A missing
-    /// poll visits every end. 2,001 ends exceed `SLOW_LOOP_TRIP`, so the
-    /// visit budget fails.
+    /// The cmevla scan visits only the end of the run (claims A0 and A1 of
+    /// #1253), so the query visits few boundaries.
     const SLOW_ZBASU_COPIES: usize = 400;
     /// Copies of `zbasu` before the closing `y` in the sound-mode test.
     ///
-    /// 700 copies plus `y` are 3,501 letters. Each letter is one word end.
-    /// The cmevla scan visits one end after each cancellation poll. A missing
-    /// poll visits every end. 3,501 ends exceed `SLOW_LOOP_TRIP`, so the
-    /// visit budget fails.
+    /// 700 copies plus `y` are 3,501 letters, as in the lujvo test.
     const SLOW_SOUND_ZBASU_COPIES: usize = 700;
-    /// Copies of `a` inside brackets in the sound-ranking test.
+    /// Copies of `a` inside brackets in the bracketed sound test.
     ///
     /// One `a` is one IPA phone. The English sound index has 31,384 entries.
     /// The loop polls once per entry and counts a table when the entry is
     /// scored. The entry filter does not read the query length, so one `a`
-    /// scores the same entries as a long query. A missing poll counts more
-    /// tables than `SLOW_LOOP_TRIP`. One phone still writes cells, so the
-    /// cell count stays above zero.
+    /// scores the same entries as a long query. A missing poll scores more
+    /// entries than the stage test expects. One phone still writes cells,
+    /// so the cell count stays above zero.
     const SLOW_BRACKETED_A_COPIES: usize = 1;
     /// Copies of `zbasu` before the closing `y` in the vote-filter test.
     ///
-    /// 900 copies plus `y` are 4,501 letters. Each letter is one word end.
-    /// The cmevla scan visits one end after each cancellation poll. A missing
-    /// poll visits every end. 4,501 ends exceed `SLOW_LOOP_TRIP`, so the
-    /// visit budget fails.
+    /// 900 copies plus `y` are 4,501 letters, as in the lujvo test.
     const SLOW_VALSI_ZBASU_COPIES: usize = 900;
-    // Each boundary visit follows a clear cancellation poll. The visits
-    // cannot outnumber the clear polls that the trip allows.
-    const SLOW_LOOP_TRIP: usize = 1_000;
 
     #[requires(true)]
     #[ensures(ret.cancellation == *token)]
@@ -6882,15 +6872,23 @@ mod tests {
     fn a_mid_loop_trip_stops_a_long_lujvo_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+        let run = |token: &CancellationToken| {
             super::run_vlacku_requests(
                 dictionary,
                 &[VlackuRequest::lujvo(query.as_str())],
-                &options_with(&token),
+                &options_with(token),
             )
+        };
+        let token = trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = run(token);
         });
-        assert!(visits > 0, "the query must reach the boundary scan");
+        // A lost token lets the query finish, so the result is not an
+        // interrupt. A query that visits a second boundary panics first.
+        let (result, visits) = with_cmevla_boundary_budget(1, || run(&token));
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
+        );
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not a missing-word card"
@@ -6903,19 +6901,27 @@ mod tests {
     fn a_mid_loop_trip_stops_a_long_valsi_vote_filter() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_VALSI_ZBASU_COPIES));
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let options = VlackuSearchOptions::default().with_data(data! {
-            cancellation: token,
-            min_votes: Some(1),
-        });
-        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+        let run = |token: &CancellationToken| {
+            let options = VlackuSearchOptions::default().with_data(data! {
+                cancellation: token.clone(),
+                min_votes: Some(1),
+            });
             super::run_vlacku_requests(
                 dictionary,
                 &[VlackuRequest::valsi(query.as_str())],
                 &options,
             )
+        };
+        let token = trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = run(token);
         });
-        assert!(visits > 0, "the query must reach the boundary scan");
+        // A lost token lets the query finish, so the result is not an
+        // interrupt. A query that visits a second boundary panics first.
+        let (result, visits) = with_cmevla_boundary_budget(1, || run(&token));
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
+        );
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not a missing-word card"
@@ -6928,18 +6934,26 @@ mod tests {
     fn a_mid_loop_trip_stops_a_long_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_SOUND_ZBASU_COPIES));
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let options = VlackuSearchOptions::default().with_data(data! {
-            cancellation: token,
-        });
-        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+        let run = |token: &CancellationToken| {
+            let options = VlackuSearchOptions::default().with_data(data! {
+                cancellation: token.clone(),
+            });
             super::run_vlacku_requests(
                 dictionary,
                 &[VlackuRequest::sound(query.as_str())],
                 &options,
             )
+        };
+        let token = trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = run(token);
         });
-        assert!(visits > 0, "the query must reach the boundary scan");
+        // A lost token lets the query finish, so the result is not an
+        // interrupt. A query that visits a second boundary panics first.
+        let (result, visits) = with_cmevla_boundary_budget(1, || run(&token));
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
+        );
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not an invalid-query card"

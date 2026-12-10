@@ -56,9 +56,14 @@ pub enum BondingHyphen {
     N,
 }
 
+/// The most letters that a bonding hyphen has. `'y'` is the longest.
+pub(crate) const MAX_HYPHEN_LETTERS: usize = 3;
+
 impl BondingHyphen {
+    /// The letters of the hyphen. All of them are ASCII, so the byte length
+    /// is the letter count.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_ascii() && ret.len() <= MAX_HYPHEN_LETTERS)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "",

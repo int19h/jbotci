@@ -22,7 +22,7 @@ impl Drop for ReferenceCheck {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn checking() -> bool {
+pub(crate) fn checking() -> bool {
     CHECKING.get()
 }
 
@@ -30,7 +30,7 @@ pub(super) fn checking() -> bool {
 /// checks already run on the ordinary path and must not start another comparison.
 #[requires(true)]
 #[ensures(checking() == old(checking()))]
-pub(super) fn compare(check: impl FnOnce() -> bool) -> bool {
+pub(crate) fn compare(check: impl FnOnce() -> bool) -> bool {
     if checking() {
         return true;
     }

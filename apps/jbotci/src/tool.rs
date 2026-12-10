@@ -2289,6 +2289,10 @@ mod cancellation_tests {
     const SLOW_LO_COPIES: usize = 320;
 
     /// Copies of `zbasu` before the closing `y`.
+    ///
+    /// 700 copies plus `y` are 3,501 letters, and each letter is one word end.
+    /// The cmevla scan visits only the end of the run (claims A0 and A1 of
+    /// #1253), so the run visits few boundaries.
     const SLOW_ZBASU_COPIES: usize = 700;
 
     /// Clear continuation checks the trip allows inside the guarded loop.
@@ -2299,8 +2303,7 @@ mod cancellation_tests {
     /// The normal trip still records `LOOP_MARGIN` visits.
     /// The in-flight budget is `LOOP_MARGIN` plus this slack.
     /// A lost token does not trip.
-    /// 700 copies of `zbasu` plus `y` are 3,501 boundary ends, past this budget.
-    /// The parser walk of 320 unspaced `lo` copies also continues past this budget.
+    /// The parser walk of 320 unspaced `lo` copies continues past this budget.
     const LOOP_VISIT_SLACK: usize = 1_000;
 
     /// In-flight visit budget for the tool trip.
@@ -2439,31 +2442,28 @@ mod cancellation_tests {
     fn caller_token_reaches_the_morphology_scan_inside_gentufa() {
         let request = gentufa_request(format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES)));
         let limits = tool_limits();
-        let loads_before_scan =
-            loads_before_guarded_loop("cmevla boundary budget exceeded", |token| {
-                let _ = jbotci_morphology::with_cmevla_boundary_budget(1, || {
-                    run_tool_gentufa_with_limits(request.clone(), &limits, token)
-                });
-            });
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_after_prefix(
-            loads_before_scan,
-        ));
-        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(LOOP_BUDGET, || {
+        // The probe of the shared helper has a budget of no visits, so it
+        // stops at the first visit of the strict pass. A probe with a budget
+        // of one visit would run the whole strict pass and stop only when
+        // recovery visits the start again.
+        let token = jbotci_morphology::trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = run_tool_gentufa_with_limits(request.clone(), &limits, token);
+        });
+        // A lost token lets the run finish or visit a second boundary, and
+        // this budget rejects the second visit.
+        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(1, || {
             run_tool_gentufa_with_limits(request, &limits, &token)
         });
-        let error = result.expect_err("the trip stops the boundary scan");
+        let error = result.expect_err("the trip after the first boundary visit stops the run");
         assert!(
             error
                 .downcast_ref::<jbotci_interrupt::Interrupted>()
                 .is_some(),
             "{error:?}"
         );
-        assert!(
-            visits > 0,
-            "the trip must land inside the boundary scan, visits {visits}, loads before the scan {loads_before_scan}"
-        );
-        eprintln!(
-            "MORPHOLOGY_TRIP loads_before={loads_before_scan} visits={visits} margin={LOOP_MARGIN} slack={LOOP_VISIT_SLACK} budget={LOOP_BUDGET}"
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
         );
     }
 }
