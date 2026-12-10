@@ -56,7 +56,9 @@ use std::{
 };
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    contract_trait, data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires,
+};
 use bityzba_contract_syntax::{ident_from_name, path_is_ident, token_key, unraw};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -726,12 +728,11 @@ impl SyntaxGrammar {
                             self.rule_context_label(&branch.name)
                                 .unwrap_or_else(|| rule.context.value()),
                         );
-                        if let Some(branch_output_ident) = simple_type_ident(branch_output) {
-                            variant_struct_outputs.insert((
-                                variant_constructor.clone(),
-                                unraw(&branch_output_ident).to_string(),
-                            ));
-                        }
+                        let target_constructor = simple_type_ident(branch_output).map(|ident| {
+                            variant_struct_outputs
+                                .insert((variant_constructor.clone(), unraw(&ident).to_string()));
+                            generated_constructor_name(ident)
+                        });
                         let field_name = branch.field_name(branch_output, type_env)?;
                         let field = new!(GeneratedFieldModel {
                             attrs: branch
@@ -751,6 +752,7 @@ impl SyntaxGrammar {
                                 variant,
                                 branch_name: branch.name.clone(),
                                 rule_name: rule.name.clone(),
+                                target_constructor,
                                 fields: vec![field],
                                 tuple: true,
                             })),
@@ -779,7 +781,8 @@ impl SyntaxGrammar {
                     ));
                 }
             }
-            let fields = rule.generated_model_fields(type_env)?;
+            let plan = rule.field_plan();
+            let fields = rule.generated_model_fields_from_plan(&plan, type_env)?;
             if let Some(context) = &rule.context {
                 constructor_labels.insert(generated_constructor_name(output), context.value());
             }
@@ -795,13 +798,15 @@ impl SyntaxGrammar {
             }
             structs.insert(
                 key,
-                GeneratedStructModel {
+                new!(GeneratedStructModel {
                     attrs: rule.attrs.clone(),
                     visibility: quote!(pub),
                     ident: output.clone(),
                     rule_name: rule.name.clone(),
+                    parser_step_count: plan.parser_step_count,
+                    field_indices: plan.model_field_indices(),
                     fields,
-                },
+                }),
             );
         }
         for output in enums.keys() {
@@ -895,11 +900,58 @@ impl SyntaxGrammar {
                     }))
                 });
         let field_order_items = struct_field_order_items.chain(variant_field_order_items);
+        let struct_schema_items = structs.values().map(GeneratedStructModel::expand_schema);
+        let variant_schema_items = enums
+            .iter()
+            .map(|(enum_name, variants)| {
+                let enum_ident = ident_from_name(enum_name, proc_macro2::Span::call_site())?;
+                let enum_constructor = generated_constructor_name(&enum_ident);
+                Ok(variants
+                    .iter()
+                    .map(|variant| variant.expand_schema(&enum_constructor))
+                    .collect::<Vec<_>>())
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten();
+        let field_schema_items = struct_schema_items.chain(variant_schema_items);
         let support_items = quote! {
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub struct GeneratedModelFieldOrder {
                 pub constructor: &'static str,
                 pub fields: &'static [&'static str],
+            }
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum GeneratedModelConstructorShape {
+                NamedStruct,
+                TupleNewtype,
+                DispatchVariant,
+            }
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct GeneratedModelFieldSchema {
+                pub name: &'static str,
+                pub positional: bool,
+                pub model_index: usize,
+                pub parser_index: Option<usize>,
+                pub primary: bool,
+                pub skip: bool,
+                pub has_with_free_modifiers: bool,
+                pub is_optional: bool,
+                pub is_sequence: bool,
+                pub is_chain: bool,
+            }
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct GeneratedModelConstructorSchema {
+                pub enum_constructor: Option<&'static str>,
+                pub constructor: &'static str,
+                pub rule_name: &'static str,
+                pub shape: GeneratedModelConstructorShape,
+                pub target_constructor: Option<&'static str>,
+                pub parser_step_count: usize,
+                pub fields: &'static [GeneratedModelFieldSchema],
             }
 
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -928,6 +980,11 @@ impl SyntaxGrammar {
             #[doc(hidden)]
             pub const GENERATED_MODEL_FIELD_ORDERS: &[GeneratedModelFieldOrder] = &[
                 #(#field_order_items,)*
+            ];
+
+            #[doc(hidden)]
+            pub const GENERATED_MODEL_FIELD_SCHEMAS: &[GeneratedModelConstructorSchema] = &[
+                #(#field_schema_items,)*
             ];
         };
         Ok(GeneratedTreeModel {
@@ -1365,12 +1422,14 @@ fn enum_variant_ident_for_output(output: &Type, fallback: &Ident) -> Result<Iden
     ident_from_name(variant, span)
 }
 
-#[invariant(true)]
+#[invariant(field_indices.len() == fields.len(), "each generated struct field carries its plan indices")]
 struct GeneratedStructModel {
     attrs: Vec<Attribute>,
     visibility: TokenStream2,
     ident: Ident,
     rule_name: Ident,
+    parser_step_count: usize,
+    field_indices: Vec<(usize, Option<usize>)>,
     fields: Vec<GeneratedFieldModel>,
 }
 
@@ -1415,6 +1474,36 @@ impl GeneratedStructModel {
             }
         }
     }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn expand_schema(&self) -> TokenStream2 {
+        let constructor = generated_constructor_name(&self.ident);
+        let rule_name = unraw(&self.rule_name).to_string();
+        let positional = self.fields.len() == 1;
+        let shape = if positional {
+            quote!(GeneratedModelConstructorShape::TupleNewtype)
+        } else {
+            quote!(GeneratedModelConstructorShape::NamedStruct)
+        };
+        let parser_step_count = self.parser_step_count;
+        let fields = self.fields.iter().zip(&self.field_indices).map(
+            |(field, &(model_index, parser_index))| {
+                field.expand_schema(positional, model_index, parser_index)
+            },
+        );
+        quote! {
+            GeneratedModelConstructorSchema {
+                enum_constructor: None,
+                constructor: #constructor,
+                rule_name: #rule_name,
+                shape: #shape,
+                target_constructor: None,
+                parser_step_count: #parser_step_count,
+                fields: &[#(#fields,)*],
+            }
+        }
+    }
 }
 
 #[invariant(!fields.is_empty(), "generated enum variants carry at least one field")]
@@ -1424,6 +1513,7 @@ struct GeneratedVariantModel {
     /// The grammar branch that declares this variant; errors about the variant point at it.
     branch_name: Ident,
     rule_name: Ident,
+    target_constructor: Option<String>,
     fields: Vec<GeneratedFieldModel>,
     tuple: bool,
 }
@@ -1437,6 +1527,34 @@ impl GeneratedVariantModel {
             quote!(#[bityzba::invariant(::#variant(..) => true)])
         } else {
             quote!(#[bityzba::invariant(::#variant => true)])
+        }
+    }
+
+    #[requires(!enum_constructor.is_empty())]
+    #[ensures(true)]
+    fn expand_schema(&self, enum_constructor: &str) -> TokenStream2 {
+        let constructor = unraw(&self.variant).to_string();
+        let rule_name = unraw(&self.rule_name).to_string();
+        let target_constructor = match &self.target_constructor {
+            Some(target) => quote!(Some(#target)),
+            None => quote!(None),
+        };
+        let positional = self.tuple;
+        let fields = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| field.expand_schema(positional, index, None));
+        quote! {
+            GeneratedModelConstructorSchema {
+                enum_constructor: Some(#enum_constructor),
+                constructor: #constructor,
+                rule_name: #rule_name,
+                shape: GeneratedModelConstructorShape::DispatchVariant,
+                target_constructor: #target_constructor,
+                parser_step_count: 1usize,
+                fields: &[#(#fields,)*],
+            }
         }
     }
 }
@@ -1497,8 +1615,9 @@ impl GeneratedFieldModel {
     #[ensures(true)]
     fn expand_tuple_struct(&self) -> TokenStream2 {
         let attrs = &self.attrs;
+        let field_name = unraw(&self.name).to_string();
         let ty = &self.ty;
-        quote!(#(#attrs)* pub #ty)
+        quote!(#(#attrs)* #[tree_field_name = #field_name] pub #ty)
     }
 
     #[requires(true)]
@@ -1507,6 +1626,108 @@ impl GeneratedFieldModel {
         let attrs = &self.attrs;
         let ty = &self.ty;
         quote!(#(#attrs)* #ty)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn expand_schema(
+        &self,
+        positional: bool,
+        model_index: usize,
+        parser_index: Option<usize>,
+    ) -> TokenStream2 {
+        let name = unraw(&self.name).to_string();
+        let parser_index = match parser_index {
+            Some(index) => quote!(Some(#index)),
+            None => quote!(None),
+        };
+        let (primary, skip) = generated_field_tree_child_flags(&self.attrs);
+        let has_with_free_modifiers =
+            generated_type_mentions_wrapper(&self.ty, "WithFreeModifiers");
+        let is_optional = generated_type_outer_wrapper_is(&self.ty, &["Option"]);
+        let is_sequence =
+            generated_type_outer_wrapper_is(&self.ty, &["Vec", "Vec1", "SmallVec", "SmallVec1"])
+                || matches!(&self.ty, Type::Array(_));
+        let is_chain = generated_type_outer_wrapper_is(&self.ty, &["Chain"]);
+        quote! {
+            GeneratedModelFieldSchema {
+                name: #name,
+                positional: #positional,
+                model_index: #model_index,
+                parser_index: #parser_index,
+                primary: #primary,
+                skip: #skip,
+                has_with_free_modifiers: #has_with_free_modifiers,
+                is_optional: #is_optional,
+                is_sequence: #is_sequence,
+                is_chain: #is_chain,
+            }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn generated_field_tree_child_flags(attrs: &[Attribute]) -> (bool, bool) {
+    let mut primary = false;
+    let mut skip = false;
+    for attr in attrs {
+        if !path_is_ident(attr.path(), "tree_child") {
+            continue;
+        }
+        if let Ok(lit) = attr.parse_args::<syn::LitBool>() {
+            if !lit.value {
+                skip = true;
+            }
+        } else if let Ok(ident) = attr.parse_args::<Ident>()
+            && unraw(&ident) == "primary"
+        {
+            primary = true;
+        }
+    }
+    (primary, skip)
+}
+
+#[requires(!targets.is_empty())]
+#[ensures(true)]
+fn generated_type_outer_wrapper_is(ty: &Type, targets: &[&str]) -> bool {
+    match ty {
+        Type::Paren(paren) => generated_type_outer_wrapper_is(&paren.elem, targets),
+        Type::Group(group) => generated_type_outer_wrapper_is(&group.elem, targets),
+        Type::Path(path) if path.qself.is_none() => {
+            path.path.segments.last().is_some_and(|segment| {
+                targets
+                    .iter()
+                    .any(|target| unraw(&segment.ident) == *target)
+            })
+        }
+        _ => false,
+    }
+}
+
+#[requires(!wrapper.is_empty())]
+#[ensures(true)]
+fn generated_type_mentions_wrapper(ty: &Type, wrapper: &str) -> bool {
+    match ty {
+        Type::Paren(paren) => generated_type_mentions_wrapper(&paren.elem, wrapper),
+        Type::Group(group) => generated_type_mentions_wrapper(&group.elem, wrapper),
+        Type::Tuple(tuple) => tuple
+            .elems
+            .iter()
+            .any(|elem| generated_type_mentions_wrapper(elem, wrapper)),
+        Type::Array(array) => generated_type_mentions_wrapper(&array.elem, wrapper),
+        Type::Path(path) if path.qself.is_none() => path.path.segments.last().is_some_and(|segment| {
+            if unraw(&segment.ident) == wrapper {
+                return true;
+            }
+            let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+                return false;
+            };
+            arguments.args.iter().any(|argument| {
+                matches!(argument, GenericArgument::Type(inner) if generated_type_mentions_wrapper(inner, wrapper))
+            })
+        }),
+        _ => false,
     }
 }
 
@@ -3582,6 +3803,63 @@ impl EnumRule {
     }
 }
 
+#[invariant(
+    matches!(field.kind, FieldKind::Field | FieldKind::Require) == parser_step_index.is_some(),
+    "exactly Field and Require items occupy parser sequence steps"
+)]
+#[invariant(
+    matches!(field.kind, FieldKind::Field | FieldKind::Computed) == model_field_index.is_some(),
+    "exactly Field and Computed items occupy stored model fields"
+)]
+#[invariant(
+    next_stored_field.is_none() || matches!(field.kind, FieldKind::Field),
+    "only parsed fields forward trailing skips to a following stored field"
+)]
+struct NodeRuleFieldPlanEntry<'a> {
+    field: &'a FieldItem,
+    parser_step_index: Option<usize>,
+    model_field_index: Option<usize>,
+    next_stored_field: Option<Ident>,
+}
+
+#[invariant(
+    *parser_step_count <= entries.len(),
+    "parser steps cannot exceed declared rule items"
+)]
+struct NodeRuleFieldPlan<'a> {
+    entries: Vec<NodeRuleFieldPlanEntry<'a>>,
+    parser_step_count: usize,
+}
+
+impl<'a> NodeRuleFieldPlan<'a> {
+    #[requires(true)]
+    #[ensures(ret.len() == self.parser_step_count)]
+    fn parser_entries(&self) -> Vec<&NodeRuleFieldPlanEntry<'a>> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.parser_step_index.is_some())
+            .collect()
+    }
+
+    #[requires(true)]
+    #[expensive_ensures(ret.iter().all(|entry| entry.model_field_index.is_some()))]
+    fn model_entries(&self) -> Vec<&NodeRuleFieldPlanEntry<'a>> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.model_field_index.is_some())
+            .collect()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn model_field_indices(&self) -> Vec<(usize, Option<usize>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| Some((entry.model_field_index?, entry.parser_step_index)))
+            .collect()
+    }
+}
+
 #[invariant(true)]
 struct NodeRule {
     attrs: Vec<Attribute>,
@@ -3594,24 +3872,85 @@ struct NodeRule {
 
 impl NodeRule {
     #[requires(true)]
+    #[ensures(ret.entries.len() == self.fields.len())]
+    fn field_plan(&self) -> NodeRuleFieldPlan<'_> {
+        let mut next_parser_step = 0usize;
+        let mut next_model_field = 0usize;
+        let mut raw_entries = Vec::with_capacity(self.fields.len());
+        for field in &self.fields {
+            let parser_step_index = if matches!(field.kind, FieldKind::Field | FieldKind::Require) {
+                let index = next_parser_step;
+                next_parser_step += 1;
+                Some(index)
+            } else {
+                None
+            };
+            let model_field_index = if matches!(field.kind, FieldKind::Field | FieldKind::Computed)
+            {
+                let index = next_model_field;
+                next_model_field += 1;
+                Some(index)
+            } else {
+                None
+            };
+            raw_entries.push((field, parser_step_index, model_field_index, None));
+        }
+        let mut following_stored: Option<Ident> = None;
+        for (field, _, _, next_stored) in raw_entries.iter_mut().rev() {
+            if matches!(field.kind, FieldKind::Field) {
+                *next_stored = following_stored.clone();
+            }
+            if matches!(field.kind, FieldKind::Field | FieldKind::Computed) {
+                following_stored = field.name.clone();
+            }
+        }
+        let entries = raw_entries
+            .into_iter()
+            .map(
+                |(field, parser_step_index, model_field_index, next_stored_field)| {
+                    new!(NodeRuleFieldPlanEntry {
+                        field,
+                        parser_step_index,
+                        model_field_index,
+                        next_stored_field,
+                    })
+                },
+            )
+            .collect();
+        new!(NodeRuleFieldPlan {
+            entries,
+            parser_step_count: next_parser_step,
+        })
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     fn containment_bindings(
         &self,
+        plan: &NodeRuleFieldPlan<'_>,
         type_env: &GrammarTypeEnv,
         argument_types: &BTreeMap<String, Type>,
         free_modifier_wrapper: &TokenStream2,
+        recovered_field_mode: bool,
     ) -> Result<TokenStream2> {
-        let bindings = self
-            .fields
-            .iter()
-            .filter(|field| matches!(field.kind, FieldKind::Field | FieldKind::Computed))
-            .map(|field| {
+        let bindings = plan
+            .model_entries()
+            .into_iter()
+            .map(|entry| {
+                let field = entry.field;
                 let raw = field.parser_result_field(type_env, argument_types)?;
                 let name = &raw.name;
-                let value = field
-                    .containment(&raw.ty, type_env)?
-                    .lower(quote!(#name), free_modifier_wrapper);
-                Ok(quote!(let #name = #value;))
+                let containment = field.containment(&raw.ty, type_env)?;
+                if !containment.changes() {
+                    return Ok(TokenStream2::new());
+                }
+                if recovered_field_mode {
+                    let lowered = containment.lower(quote!(__raw), free_modifier_wrapper);
+                    Ok(quote!(let #name = #name.map(|__raw| #lowered);))
+                } else {
+                    let value = containment.lower(quote!(#name), free_modifier_wrapper);
+                    Ok(quote!(let #name = #value;))
+                }
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(quote!(#(#bindings)*))
@@ -3619,8 +3958,9 @@ impl NodeRule {
 
     #[requires(true)]
     #[ensures(true)]
-    fn generated_model_fields(
+    fn generated_model_fields_from_plan(
         &self,
+        plan: &NodeRuleFieldPlan<'_>,
         type_env: &GrammarTypeEnv,
     ) -> Result<Vec<GeneratedFieldModel>> {
         let argument_types = self.argument_types(type_env).ok_or_else(|| {
@@ -3629,10 +3969,9 @@ impl NodeRule {
                 "cannot infer generated model field types because a rule argument is not a declared recursive rule",
             )
         })?;
-        self.fields
-            .iter()
-            .filter(|field| matches!(field.kind, FieldKind::Field | FieldKind::Computed))
-            .map(|field| field.generated_model_field(type_env, &argument_types))
+        plan.model_entries()
+            .into_iter()
+            .map(|entry| entry.field.generated_model_field(type_env, &argument_types))
             .collect()
     }
 
@@ -3717,11 +4056,8 @@ impl NodeRule {
             )
         })?;
         let argument_names = self.argument_name_set();
-        let sequence_items = self
-            .fields
-            .iter()
-            .filter(|field| matches!(field.kind, FieldKind::Field | FieldKind::Require))
-            .collect::<Vec<_>>();
+        let plan = self.field_plan();
+        let sequence_items = plan.parser_entries();
         let free_modifier_parser = format_ident!("__generated_free_modifier");
         let generation = StrictParserGeneration {
             type_env,
@@ -3776,12 +4112,9 @@ impl NodeRule {
                     let value = field.parser.rust_tokens();
                     quote!(let #name = #value;)
                 });
-            let values = self.fields.iter().filter_map(|field| {
-                let name = field.name.as_ref()?;
-                match field.kind {
-                    FieldKind::Field | FieldKind::Computed => Some(quote!(#name)),
-                    FieldKind::TempLet | FieldKind::Require => None,
-                }
+            let values = plan.model_entries().into_iter().filter_map(|entry| {
+                let name = entry.field.name.as_ref()?;
+                Some(quote!(#name))
             });
             quote!({
                 #(#let_bindings)*
@@ -3791,9 +4124,11 @@ impl NodeRule {
             let containment_bindings =
                 if output_is_generated_model(generate_model, model_outputs, output) {
                     self.containment_bindings(
+                        &plan,
                         type_env,
                         &argument_types,
                         &quote!(WithFreeModifiers),
+                        false,
                     )?
                 } else {
                     TokenStream2::new()
@@ -3807,16 +4142,10 @@ impl NodeRule {
                     let value = field.parser.rust_tokens();
                     quote!(let #name = #value;)
                 });
-            let constructed_fields = self
-                .fields
-                .iter()
-                .filter_map(|field| {
-                    let name = field.name.as_ref()?;
-                    match field.kind {
-                        FieldKind::Field | FieldKind::Computed => Some(name),
-                        FieldKind::TempLet | FieldKind::Require => None,
-                    }
-                })
+            let constructed_fields = plan
+                .model_entries()
+                .into_iter()
+                .filter_map(|entry| entry.field.name.as_ref())
                 .collect::<Vec<_>>();
             if use_model_construction {
                 if constructed_fields.len() == 1 {
@@ -3891,11 +4220,8 @@ impl NodeRule {
             )
         })?;
         let argument_names = self.argument_name_set();
-        let sequence_items = self
-            .fields
-            .iter()
-            .filter(|field| matches!(field.kind, FieldKind::Field | FieldKind::Require))
-            .collect::<Vec<_>>();
+        let plan = self.field_plan();
+        let sequence_items = plan.parser_entries();
         let free_modifier_parser = format_ident!("__generated_free_modifier");
         let generation = RecoveredParserGeneration {
             type_env,
@@ -3940,6 +4266,15 @@ impl NodeRule {
         let argument_params = &argument_tokens.params;
         let argument_where_clause = &argument_tokens.where_clause;
         let hidden_free_modifier = recovered_free_modifier_param_tokens(recovered_module);
+        let is_generated_model_struct = use_model_construction
+            && is_path_type(output)
+            && output_is_generated_model(true, model_outputs, output);
+        if !is_generated_model_struct {
+            return Err(syn::Error::new_spanned(
+                &self.output,
+                "recovered struct parser requires a generated model struct output so field prefixes and trailing skips are retained",
+            ));
+        }
         let let_bindings = self
             .fields
             .iter()
@@ -3947,75 +4282,71 @@ impl NodeRule {
             .map(|field| {
                 let name = field.name.as_ref().expect("let field items have names");
                 let value = field.parser.rust_tokens();
-                quote!(let #name = #value;)
-            });
-        let body = if is_unit_type(output) {
-            quote!({
-                #(#let_bindings)*
-                ()
-            })
-        } else if use_model_construction && matches!(output, Type::Tuple(_)) {
-            let values = self.fields.iter().filter_map(|field| {
-                let name = field.name.as_ref()?;
-                match field.kind {
-                    FieldKind::Field | FieldKind::Computed => Some(quote!(#name)),
-                    FieldKind::TempLet | FieldKind::Require => None,
+                if matches!(field.kind, FieldKind::Computed) {
+                    quote!(
+                        let mut #name = #recovered_module::RecoveredField::clean(
+                            #recovered_module::Recovered::valid(#value),
+                        );
+                    )
+                } else {
+                    quote!(let #name = #value;)
                 }
             });
-            quote!({
-                #(#let_bindings)*
-                (#(#values,)*)
-            })
-        } else if is_path_type(output) {
-            let containment_bindings = if output_is_generated_model(true, model_outputs, output) {
-                self.containment_bindings(
-                    type_env,
-                    &argument_types,
-                    &quote!(#recovered_module::WithFreeModifiers),
-                )?
-            } else {
-                TokenStream2::new()
-            };
-            let constructed_fields = self
-                .fields
-                .iter()
-                .filter_map(|field| {
-                    let name = field.name.as_ref()?;
-                    match field.kind {
-                        FieldKind::Field | FieldKind::Computed => Some(name),
-                        FieldKind::TempLet | FieldKind::Require => None,
+        let constructed_fields = plan
+            .model_entries()
+            .into_iter()
+            .filter_map(|entry| entry.field.name.as_ref())
+            .collect::<Vec<_>>();
+        let trailing_forwards = plan.entries.iter().filter_map(|entry| {
+            if !matches!(entry.field.kind, FieldKind::Field) {
+                return None;
+            }
+            let name = entry.field.name.as_ref()?;
+            let trailing_ident = recovered_trailing_skip_ident(name);
+            if let Some(next_field) = &entry.next_stored_field {
+                Some(quote! {
+                    if let Some(__skip) = #trailing_ident {
+                        #next_field = #next_field.with_prepended_prefix(
+                            ::std::iter::once(#recovered_module::RecoveryError::new(__skip)),
+                        );
                     }
                 })
-                .collect::<Vec<_>>();
-            if use_model_construction {
-                if constructed_fields.len() == 1 {
-                    let field = constructed_fields[0];
-                    quote!({
-                        #(#let_bindings)*
-                        #containment_bindings
-                        #output_tokens(#field)
-                    })
-                } else {
-                    let assignments = constructed_fields.iter().map(|name| quote!(#name,));
-                    quote!({
-                        #(#let_bindings)*
-                        #containment_bindings
-                        #output_tokens { #(#assignments)* }
-                    })
-                }
             } else {
-                let assignments = constructed_fields.iter().map(|name| quote!(#name,));
-                quote!({
-                    #(#let_bindings)*
-                    #containment_bindings
-                    bityzba::new!(#output_tokens { #(#assignments)* })
+                Some(quote! {
+                    if let Some(__skip) = #trailing_ident {
+                        __node_trailing.push(#recovered_module::RecoveryError::new(__skip));
+                    }
                 })
             }
+        });
+        let containment_bindings = self.containment_bindings(
+            &plan,
+            type_env,
+            &argument_types,
+            &quote!(#recovered_module::WithFreeModifiers),
+            true,
+        )?;
+        let body = if constructed_fields.len() == 1 {
+            let field = constructed_fields[0];
+            quote!({
+                #(#let_bindings)*
+                let mut __node_trailing = #recovered_module::NodeTrailing::empty();
+                #(#trailing_forwards)*
+                #containment_bindings
+                #output_tokens(#field, __node_trailing)
+            })
         } else {
-            return Err(syn::Error::new_spanned(
-                &self.output,
-                "recovered parser generation supports unit, tuple, and path output types",
-            ));
+            let assignments = constructed_fields.iter().map(|name| quote!(#name,));
+            quote!({
+                #(#let_bindings)*
+                let mut __node_trailing = #recovered_module::NodeTrailing::empty();
+                #(#trailing_forwards)*
+                #containment_bindings
+                #output_tokens {
+                    #(#assignments)*
+                    trailing: __node_trailing,
+                }
+            })
         };
         let rule_name = unraw(&self.name).to_string();
         let recovered_factory_argument_clones = self
@@ -4524,6 +4855,18 @@ impl GrammarTypeEnv {
 
     #[requires(true)]
     #[ensures(true)]
+    fn is_struct_rule(&self, rule: &str) -> bool {
+        self.rules
+            .get(rule)
+            .and_then(simple_type_ident)
+            .is_some_and(|output| {
+                self.generated_struct_fields
+                    .contains_key(&unraw(output).to_string())
+            })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn generated_struct_field_type(
         &self,
         struct_ty: &TokenStream2,
@@ -4689,21 +5032,25 @@ fn recovered_parser_argument_tokens(
 #[ensures(true)]
 fn strict_sequence_parser_tokens(
     rule_name: &str,
-    fields: &[&FieldItem],
+    entries: &[&NodeRuleFieldPlanEntry<'_>],
     arguments: &BTreeSet<String>,
     generation: &StrictParserGeneration<'_>,
     free_modifier_parser: &Ident,
     mode: StrictParserCallMode,
 ) -> Result<(TokenStream2, TokenStream2)> {
-    let Some(first) = fields.first() else {
+    let Some(first_entry) = entries.first() else {
         return Ok((quote!(generated_runtime::empty()), quote!(())));
     };
+    let first = first_entry.field;
+    let first_index = first_entry
+        .parser_step_index
+        .expect("parser sequence entries carry a parser step index");
     let mut parser = if generation.flavor.records_recovery_checkpoints()
         && matches!(first.kind, FieldKind::Field)
     {
         recovery_checkpoint_strict_field_parser_expr_tokens(
             rule_name,
-            0,
+            first_index,
             &first.parser,
             arguments,
             generation,
@@ -4720,7 +5067,11 @@ fn strict_sequence_parser_tokens(
         )?
     };
     let mut pattern = sequence_item_pattern(first);
-    for (field_index, field) in fields.iter().enumerate().skip(1) {
+    for entry in entries.iter().skip(1) {
+        let field = entry.field;
+        let field_index = entry
+            .parser_step_index
+            .expect("parser sequence entries carry a parser step index");
         let next = if generation.flavor.records_recovery_checkpoints()
             && matches!(field.kind, FieldKind::Field)
         {
@@ -4964,21 +5315,25 @@ fn recovery_checkpoint_strict_field_parser_expr_tokens(
 #[ensures(true)]
 fn recovered_sequence_parser_tokens(
     rule_name: &str,
-    fields: &[&FieldItem],
+    entries: &[&NodeRuleFieldPlanEntry<'_>],
     arguments: &BTreeSet<String>,
     generation: &RecoveredParserGeneration<'_>,
     free_modifier_parser: &Ident,
     mode: RecoveredParserCallMode,
     instrumentation: RecoveredFieldInstrumentation,
 ) -> Result<(TokenStream2, TokenStream2)> {
-    let Some(first) = fields.first() else {
+    let Some(first_entry) = entries.first() else {
         return Ok((quote!(generated_runtime::empty()), quote!(())));
     };
+    let first = first_entry.field;
+    let first_index = first_entry
+        .parser_step_index
+        .expect("parser sequence entries carry a parser step index");
     let mut parser = if matches!(first.kind, FieldKind::Field) {
         match instrumentation {
             RecoveredFieldInstrumentation::Directive => recovered_field_parser_expr_tokens(
                 rule_name,
-                0usize,
+                first_index,
                 first.recovery_boundary()?,
                 &first.parser,
                 arguments,
@@ -4989,7 +5344,7 @@ fn recovered_sequence_parser_tokens(
             RecoveredFieldInstrumentation::Checkpoint => {
                 recovery_checkpoint_recovered_field_parser_expr_tokens(
                     rule_name,
-                    0usize,
+                    first_index,
                     &first.parser,
                     arguments,
                     generation,
@@ -5007,8 +5362,12 @@ fn recovered_sequence_parser_tokens(
             mode,
         )?
     };
-    let mut pattern = sequence_item_pattern(first);
-    for (field_index, field) in fields.iter().enumerate().skip(1) {
+    let mut pattern = recovered_sequence_item_pattern(first);
+    for entry in entries.iter().skip(1) {
+        let field = entry.field;
+        let field_index = entry
+            .parser_step_index
+            .expect("parser sequence entries carry a parser step index");
         let next = if matches!(field.kind, FieldKind::Field) {
             match instrumentation {
                 RecoveredFieldInstrumentation::Directive => recovered_field_parser_expr_tokens(
@@ -5042,7 +5401,7 @@ fn recovered_sequence_parser_tokens(
                 mode,
             )?
         };
-        let name = sequence_item_pattern(field);
+        let name = recovered_sequence_item_pattern(field);
         parser = quote!(#parser.then(#next));
         pattern = quote!((#pattern, #name));
     }
@@ -5155,7 +5514,7 @@ fn recovery_checkpoint_recovered_field_parser_expr_tokens(
         };
         if let Some(repeated) = repeated {
             if matches!(parser, ParserExpr::Vector(_)) {
-                return Ok(repeated);
+                return Ok(quote!((#repeated).map(generated_runtime::clean_recovered_field_pair)));
             }
             let inner =
                 vector_field_postfix_tokens(parser, repeated, &|receiver, method, args, inner| {
@@ -5175,7 +5534,8 @@ fn recovery_checkpoint_recovered_field_parser_expr_tokens(
                 #rule_name,
                 #field_index,
                 #inner
-            )));
+            )
+            .map(generated_runtime::clean_recovered_field_pair)));
         }
     }
 
@@ -5185,7 +5545,8 @@ fn recovery_checkpoint_recovered_field_parser_expr_tokens(
         #rule_name,
         #field_index,
         #inner
-    )))
+    )
+    .map(generated_runtime::clean_recovered_field_pair)))
 }
 
 #[requires(!rule_name.is_empty())]
@@ -5300,7 +5661,7 @@ fn recovered_field_parser_expr_tokens(
         };
         if let Some(repeated) = repeated {
             if matches!(parser, ParserExpr::Vector(_)) {
-                return Ok(repeated);
+                return Ok(quote!((#repeated).map(generated_runtime::clean_recovered_field_pair)));
             }
             let inner =
                 vector_field_postfix_tokens(parser, repeated, &|receiver, method, args, inner| {
@@ -5331,6 +5692,28 @@ fn recovered_field_parser_expr_tokens(
         #field_index,
         #inner
     )))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_trailing_skip_ident(name: &Ident) -> Ident {
+    format_ident!("__trailing_skip_{}", unraw(name))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_sequence_item_pattern(field: &FieldItem) -> TokenStream2 {
+    match field.kind {
+        FieldKind::Field => {
+            let name = field.name.as_ref().expect("field items have names");
+            let trailing_ident = recovered_trailing_skip_ident(name);
+            quote!((mut #name, #trailing_ident))
+        }
+        FieldKind::Require => quote!(_),
+        FieldKind::Computed | FieldKind::TempLet => {
+            unreachable!("computed items are not parser sequence items")
+        }
+    }
 }
 
 #[requires(true)]
@@ -5563,7 +5946,14 @@ fn strict_postfix_with_inner_tokens(
                     "map_to() names an unknown grammar rule",
                 ));
             }
-            Ok(quote!(#inner.map(Into::into)))
+            if generation.type_env.is_struct_rule(&target) {
+                Ok(quote!(generated_runtime::recovered_map_to_struct_parser(
+                    #target,
+                    #inner,
+                )))
+            } else {
+                Ok(quote!(#inner.map(Into::into)))
+            }
         }
         ("preceded_by", 1) => {
             let prefix = strict_rust_parser_expr_tokens(
@@ -5840,21 +6230,13 @@ fn recovered_chain_parser_expr_tokens(
         free_modifier_parser,
         mode,
     )?;
-    let links = match expr.links_kind {
-        ChainLinksKind::ZeroOrMore => quote!(generated_runtime::recovered_greedy_many_parser(
-            #link.boxed()
-        )),
-        ChainLinksKind::OneOrMore => quote! {
-            generated_runtime::recovered_greedy_many1_parser(#link.boxed()).map(|__links| {
-                vec1::Vec1::try_from_vec(__links)
-                    .expect("chain parser expression has statically non-zero link cardinality")
-            })
+    Ok(match expr.links_kind {
+        ChainLinksKind::ZeroOrMore => quote! {
+            generated_runtime::recovered_chain_zero_or_more_parser(#first.boxed(), #link.boxed())
         },
-    };
-    Ok(quote! {
-        #first
-            .then(#links)
-            .map(|(first, links)| ::jbotci_tree::Chain::new(first, links))
+        ChainLinksKind::OneOrMore => quote! {
+            generated_runtime::recovered_chain_one_or_more_parser(#first.boxed(), #link.boxed())
+        },
     })
 }
 
@@ -5961,7 +6343,14 @@ fn recovered_postfix_with_inner_tokens(
                     "map_to() names an unknown grammar rule",
                 ));
             }
-            Ok(quote!(#inner.map(Into::into)))
+            if generation.type_env.is_struct_rule(&target) {
+                Ok(quote!(generated_runtime::recovered_map_to_struct_parser(
+                    #target,
+                    #inner,
+                )))
+            } else {
+                Ok(quote!(#inner.map(Into::into)))
+            }
         }
         ("preceded_by", 1) => {
             let prefix = recovered_rust_parser_expr_tokens(
@@ -7405,7 +7794,14 @@ fn recovered_method_parser_expr_tokens(
                 "map_to() names an unknown grammar rule",
             ));
         }
-        Ok(quote!(#inner.map(Into::into)))
+        if generation.type_env.is_struct_rule(&target) {
+            Ok(quote!(generated_runtime::recovered_map_to_struct_parser(
+                #target,
+                #inner,
+            )))
+        } else {
+            Ok(quote!(#inner.map(Into::into)))
+        }
     } else if unraw(&method.method) == "ignore_then" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
@@ -7726,6 +8122,12 @@ fn recovered_tuple_parser_expr_tokens(
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    if parts.len() == 2 {
+        let mut iter = parts.into_iter();
+        let left = iter.next().expect("checked length 2");
+        let right = iter.next().expect("checked length 2");
+        return Ok(quote!(generated_runtime::recovered_pair_parser(#left, #right)));
+    }
     strict_sequence_expr_chain(parts)
 }
 
@@ -10429,89 +10831,99 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             return Ok(Vec::new());
         };
         let argument_names = rule.argument_name_set();
+        let plan = rule.field_plan();
         let mut specs = Vec::new();
-        for (field_index, field) in rule.fields.iter().enumerate() {
-            if !matches!(field.kind, FieldKind::Field) {
+        for (decl_index, entry) in plan.entries.iter().enumerate() {
+            if !matches!(entry.field.kind, FieldKind::Field) {
                 continue;
             }
+            let parser_index = entry
+                .parser_step_index
+                .expect("parsed field occupies a parser step");
             specs.push(FieldAnchorSpec::new(
-                field_index,
-                field
+                parser_index,
+                entry
+                    .field
                     .name
                     .as_ref()
                     .map_or_else(String::new, |ident| unraw(ident).to_string()),
-                self.anchor_runs_from_field(rule, &argument_names, field_index)?,
+                self.anchor_runs_from_field(&plan, &argument_names, decl_index)?,
             ));
         }
         Ok(specs)
     }
 
-    #[requires(start_field <= rule.fields.len())]
+    #[requires(start_decl_index <= plan.entries.len())]
     #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|runs| runs.iter().all(|run| !run.start_tokens.is_empty())))]
     fn anchor_runs_from_field(
         &self,
-        rule: &NodeRule,
+        plan: &NodeRuleFieldPlan<'_>,
         argument_names: &BTreeSet<String>,
-        start_field: usize,
+        start_decl_index: usize,
     ) -> Result<Vec<AnchorRunSpec>> {
         let mut runs = Vec::new();
-        let mut field_index = start_field;
-        while field_index < rule.fields.len() {
-            let field = &rule.fields[field_index];
+        let mut decl_index = start_decl_index;
+        while decl_index < plan.entries.len() {
+            let entry = &plan.entries[decl_index];
+            let field = entry.field;
             if !matches!(field.kind, FieldKind::Field) {
-                field_index += 1;
+                decl_index += 1;
                 continue;
             }
+            let parser_index = entry
+                .parser_step_index
+                .expect("parsed field occupies a parser step");
             let expr = classify_parser_expr(&field.parser, argument_names, self.type_env)?;
             let conditions = anchor_conditions_from(&field.conditions);
             if literal_start_tokens(&expr).is_some() {
                 let boundary_resync = field.recovery_boundary()?;
                 let (literal_entries, after_run) =
-                    self.literal_run_first_entries(rule, argument_names, field_index)?;
-                for entry in literal_entries {
-                    let entry = entry.into_data();
+                    self.literal_run_first_entries(plan, argument_names, decl_index)?;
+                for literal_entry in literal_entries {
+                    let literal_entry = literal_entry.into_data();
                     push_anchor_run(
                         &mut runs,
-                        entry.tokens,
-                        field_index,
+                        literal_entry.tokens,
+                        parser_index,
                         AnchorRunOrigin::LiteralRun,
                         boundary_resync,
-                        entry.conditions,
+                        literal_entry.conditions,
                     );
                 }
-                field_index = after_run;
+                decl_index = after_run;
                 continue;
             }
             let origin = anchor_origin_for_non_literal_expr(&expr);
             let boundary_resync = field.recovery_boundary()?;
-            for entry in self.expr_first_entries(&expr)? {
-                let entry = entry.into_data();
+            for first_entry in self.expr_first_entries(&expr)? {
+                let first_entry = first_entry.into_data();
                 push_anchor_run(
                     &mut runs,
-                    entry.tokens,
-                    field_index,
+                    first_entry.tokens,
+                    parser_index,
                     origin,
                     boundary_resync,
-                    combine_anchor_conditions(&conditions, &entry.conditions),
+                    combine_anchor_conditions(&conditions, &first_entry.conditions),
                 );
             }
-            field_index += 1;
+            decl_index += 1;
         }
         Ok(runs)
     }
 
-    #[requires(start_field < rule.fields.len())]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|(entries, field)| *field > start_field && entries.iter().all(|entry| !entry.tokens.is_empty())))]
+    #[requires(start_decl_index < plan.entries.len())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|(_, field)| *field > start_decl_index))]
+    #[expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|(entries, _)| entries.iter().all(|entry| !entry.tokens.is_empty())))]
     fn literal_run_first_entries(
         &self,
-        rule: &NodeRule,
+        plan: &NodeRuleFieldPlan<'_>,
         argument_names: &BTreeSet<String>,
-        start_field: usize,
+        start_decl_index: usize,
     ) -> Result<(Vec<FirstEntry>, usize)> {
         let mut entries = Vec::new();
-        let mut field_index = start_field;
-        while field_index < rule.fields.len() {
-            let field = &rule.fields[field_index];
+        let mut decl_index = start_decl_index;
+        while decl_index < plan.entries.len() {
+            let field = plan.entries[decl_index].field;
             if !matches!(field.kind, FieldKind::Field) {
                 break;
             }
@@ -10523,12 +10935,12 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             for entry in self.expr_first_entries(&expr)? {
                 push_first_entry(&mut entries, entry.with_conditions(&field_conditions));
             }
-            field_index += 1;
+            decl_index += 1;
             if !self.expr_nullable(&expr)? {
                 break;
             }
         }
-        Ok((entries, field_index))
+        Ok((entries, decl_index))
     }
 
     #[requires(!rule_name.is_empty())]
@@ -10783,23 +11195,28 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
                 continue;
             };
             let argument_names = rule.argument_name_set();
-            for (field_index, field) in rule.fields.iter().enumerate() {
-                if !matches!(field.kind, FieldKind::Field) {
+            let plan = rule.field_plan();
+            for (decl_index, entry) in plan.entries.iter().enumerate() {
+                if !matches!(entry.field.kind, FieldKind::Field) {
                     continue;
                 }
-                let expr = classify_parser_expr(&field.parser, &argument_names, self.type_env)?;
+                let text_parser_index = entry
+                    .parser_step_index
+                    .expect("parsed field occupies a parser step");
+                let expr =
+                    classify_parser_expr(&entry.field.parser, &argument_names, self.type_env)?;
                 if !expr_is_rule_reference(&expr, "text")
                     && !expr_is_rule_reference(&expr, "text_body")
                 {
                     continue;
                 }
                 let Some((opener_field, opener_tokens)) =
-                    previous_literal_field(rule, &argument_names, field_index, self.type_env)?
+                    previous_literal_field(&plan, &argument_names, decl_index, self.type_env)?
                 else {
                     continue;
                 };
                 let Some((closer_field, closer_tokens)) =
-                    next_literal_field(rule, &argument_names, field_index, self.type_env)?
+                    next_literal_field(&plan, &argument_names, decl_index, self.type_env)?
                 else {
                     continue;
                 };
@@ -10807,7 +11224,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
                     unraw(&rule.name).to_string(),
                     opener_field,
                     opener_tokens,
-                    field_index,
+                    text_parser_index,
                     closer_field,
                     closer_tokens,
                 ));
@@ -11003,42 +11420,48 @@ fn push_anchor_run(
     }
 }
 
-#[requires(true)]
+#[requires(before_decl_index <= plan.entries.len())]
 #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|value| value.as_ref().is_none_or(|(_, tokens)| !tokens.is_empty())))]
 fn previous_literal_field(
-    rule: &NodeRule,
+    plan: &NodeRuleFieldPlan<'_>,
     argument_names: &BTreeSet<String>,
-    before_field: usize,
+    before_decl_index: usize,
     type_env: &GrammarTypeEnv,
 ) -> Result<Option<(usize, BTreeSet<AnchorToken>)>> {
-    for field_index in (0..before_field).rev() {
-        let field = &rule.fields[field_index];
-        if !matches!(field.kind, FieldKind::Field) {
+    for decl_index in (0..before_decl_index).rev() {
+        let entry = &plan.entries[decl_index];
+        if !matches!(entry.field.kind, FieldKind::Field) {
             continue;
         }
-        let expr = classify_parser_expr(&field.parser, argument_names, type_env)?;
+        let parser_index = entry
+            .parser_step_index
+            .expect("parsed field occupies a parser step");
+        let expr = classify_parser_expr(&entry.field.parser, argument_names, type_env)?;
         if let Some(tokens) = literal_start_tokens(&expr) {
-            return Ok(Some((field_index, tokens)));
+            return Ok(Some((parser_index, tokens)));
         }
     }
     Ok(None)
 }
 
-#[requires(after_field < rule.fields.len())]
+#[requires(after_decl_index < plan.entries.len())]
 #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|value| value.as_ref().is_none_or(|(_, tokens)| !tokens.is_empty())))]
 fn next_literal_field(
-    rule: &NodeRule,
+    plan: &NodeRuleFieldPlan<'_>,
     argument_names: &BTreeSet<String>,
-    after_field: usize,
+    after_decl_index: usize,
     type_env: &GrammarTypeEnv,
 ) -> Result<Option<(usize, BTreeSet<AnchorToken>)>> {
-    for (field_index, field) in rule.fields.iter().enumerate().skip(after_field + 1) {
-        if !matches!(field.kind, FieldKind::Field) {
+    for entry in plan.entries.iter().skip(after_decl_index + 1) {
+        if !matches!(entry.field.kind, FieldKind::Field) {
             continue;
         }
-        let expr = classify_parser_expr(&field.parser, argument_names, type_env)?;
+        let parser_index = entry
+            .parser_step_index
+            .expect("parsed field occupies a parser step");
+        let expr = classify_parser_expr(&entry.field.parser, argument_names, type_env)?;
         if let Some(tokens) = literal_start_tokens(&expr) {
-            return Ok(Some((field_index, tokens)));
+            return Ok(Some((parser_index, tokens)));
         }
     }
     Ok(None)
@@ -12144,11 +12567,11 @@ mod tests {
             );
         }
         let outer_metadata = &text[text
-            .find("name : \"outer\"")
+            .find("SyntaxGrammarRule { kind : \"enum\" , name : \"outer\"")
             .expect("outer metadata is present")..];
-        let outer_metadata = &outer_metadata[..outer_metadata
+        let outer_metadata = &outer_metadata[..outer_metadata[1..]
             .find("SyntaxGrammarRule {")
-            .unwrap_or(outer_metadata.len())];
+            .map_or(outer_metadata.len(), |offset| offset + 1)];
         assert!(
             outer_metadata.contains(
                 "name : \"leaf_second\" , parser : \"leaf_second\" , recovery : \
@@ -13264,5 +13687,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_struct_parser_rejects_non_model_output_at_compile_time() {
+        let grammar: SyntaxGrammar = syn::parse2(quote! {
+            tree_model {}
+            model;
+            env SyntaxGrammarEnv;
+            strict_parsers;
+
+            /// Syntax model for item parsed by the `item` grammar rule.
+            rule "item" item -> struct {
+                /// The source-ordered `token` component retained by the `item` syntax node.
+                field token <- cmavo(Be);
+            }
+        })
+        .unwrap();
+        let type_env = GrammarTypeEnv::new(&grammar.recursive, &grammar.rules);
+        let Rule::Struct(ref struct_rule) = grammar.rules[0] else {
+            panic!("expected struct rule");
+        };
+        let recovered_module = quote!(self::recovered);
+        let err = struct_rule
+            .expand_recovered_parser(&type_env, &None, true, &recovered_module, false)
+            .expect_err("non-model struct rule must fail recovered parser generation");
+        assert!(
+            err.to_string()
+                .contains("recovered struct parser requires a generated model struct output"),
+            "unexpected error message: {err}"
+        );
     }
 }

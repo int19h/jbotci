@@ -56,6 +56,8 @@ pub use places::{
     indexed_place_spans_for_notes_line,
 };
 pub use recovered::{
+    compact_recovered_model_json_string_with_limits,
+    compact_recovered_model_json_string_with_options,
     compact_recovered_morphology_json_string_with_limit,
     compact_recovered_morphology_json_string_with_limits,
     compact_recovered_morphology_json_string_with_options,
@@ -87,7 +89,7 @@ pub use surface::{
 };
 use thiserror::Error;
 pub use trace::{TraceRenderOptions, render_trace_report};
-#[cfg(feature = "fixture-test-support")]
+#[cfg(any(test, feature = "fixture-test-support"))]
 #[doc(hidden)]
 pub use tree::fixture_test_support;
 pub use tree::{GeneratedReferenceDisplay, generated_reference_display};
@@ -621,22 +623,34 @@ fn compact_json_shape(value: Value) -> Value {
             if let Some(value) = compact_constructor_object(&object) {
                 return value;
             }
-            if let Some(Value::String(kind)) = object.remove("kind") {
-                if let Some(constructor) = compact_constructor_name(&kind) {
-                    let payload = object
+            if let Some(constructor) = object
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(compact_constructor_name)
+            {
+                object.remove("kind");
+                let payload = object
+                    .into_iter()
+                    .filter_map(|(key, value)| {
+                        let value = compact_json_shape(value);
+                        (!is_omitted_compact_value(&value)).then_some((key, value))
+                    })
+                    .collect();
+                return Value::Object(
+                    [(constructor.to_owned(), Value::Object(payload))]
                         .into_iter()
-                        .filter_map(|(key, value)| {
-                            let value = compact_json_shape(value);
-                            (!is_omitted_compact_value(&value)).then_some((key, value))
-                        })
-                        .collect();
-                    return Value::Object(
-                        [(constructor.to_owned(), Value::Object(payload))]
-                            .into_iter()
-                            .collect(),
-                    );
+                        .collect(),
+                );
+            }
+            if is_prefixed_field_object(&object) {
+                let mut compacted = serde_json::Map::new();
+                if let Some(prefix) = object.remove("prefix") {
+                    compacted.insert("prefix".to_owned(), compact_json_shape(prefix));
                 }
-                object.insert("kind".to_owned(), Value::String(kind));
+                if let Some(value) = object.remove("value") {
+                    compacted.insert("value".to_owned(), compact_json_shape(value));
+                }
+                return Value::Object(compacted);
             }
             let mut compacted = object
                 .into_iter()
@@ -645,11 +659,15 @@ fn compact_json_shape(value: Value) -> Value {
                     (!is_omitted_compact_value(&value)).then_some((key, value))
                 })
                 .collect::<serde_json::Map<_, _>>();
+            let trailing = compacted.remove("trailing");
             if let Some(leading_indicators) = compacted.remove("leading_indicators") {
                 let leading_indicators = compact_leading_indicators(leading_indicators);
                 if !is_omitted_compact_value(&leading_indicators) {
                     compacted.insert("leading_indicators".to_owned(), leading_indicators);
                 }
+            }
+            if let Some(trailing) = trailing {
+                compacted.insert("trailing".to_owned(), trailing);
             }
             if let Some(value) = compact_constructor_object(&compacted) {
                 return value;
@@ -707,6 +725,14 @@ fn is_compact_json_scalar(value: &Value) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
+pub(crate) fn is_prefixed_field_object(object: &serde_json::Map<String, Value>) -> bool {
+    object.len() == 2
+        && matches!(object.get("prefix"), Some(Value::Array(items)) if !items.is_empty())
+        && object.contains_key("value")
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn compact_leading_indicators(value: Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(
@@ -716,6 +742,12 @@ fn compact_leading_indicators(value: Value) -> Value {
                 .filter(|value| !is_omitted_compact_value(value))
                 .collect(),
         ),
+        Value::Object(mut field) if is_prefixed_field_object(&field) => {
+            if let Some(inner) = field.remove("value") {
+                field.insert("value".to_owned(), compact_leading_indicators(inner));
+            }
+            Value::Object(field)
+        }
         other => other,
     }
 }

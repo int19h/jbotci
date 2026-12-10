@@ -3,7 +3,7 @@
 use super::*;
 
 #[invariant(true)]
-struct FieldView {
+struct ProjectedField {
     ty: proc_macro2::TokenStream,
     strict: proc_macro2::TokenStream,
     recovered: proc_macro2::TokenStream,
@@ -68,7 +68,7 @@ fn field_view(
     nodes: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
     projectors: &mut Vec<(String, proc_macro2::TokenStream)>,
-) -> syn::Result<FieldView> {
+) -> syn::Result<ProjectedField> {
     if let Type::Path(path) = ty {
         let segment = path.path.segments.last().unwrap();
         let name = unraw(&segment.ident).to_string();
@@ -78,7 +78,7 @@ fn field_view(
             }
             if nodes.contains(&name) {
                 let reference = format_ident!("{}Ref", name);
-                return Ok(FieldView {
+                return Ok(ProjectedField {
                     ty: quote!(Slot<#reference<'tree>>),
                     strict: quote!(Slot::Valid(#reference::Strict(#strict))),
                     recovered: quote!(slot(#recovered, #reference::Recovered)),
@@ -106,12 +106,12 @@ fn field_view(
                     aliases,
                     projectors,
                 )?;
-                let FieldView {
+                let ProjectedField {
                     ty,
                     strict: s,
                     recovered: r,
                 } = inner;
-                return Ok(FieldView {
+                return Ok(ProjectedField {
                     ty: quote!(Option<#ty>),
                     strict: quote!((#strict).as_ref().map(|value| #s)),
                     recovered: quote!((#recovered).as_ref().map(|value| #r)),
@@ -130,7 +130,7 @@ fn field_view(
                     aliases,
                     projectors,
                 )?;
-                let FieldView {
+                let ProjectedField {
                     ty: v,
                     strict: s,
                     recovered: r,
@@ -165,7 +165,7 @@ fn field_view(
                     }
                 }));
                 }
-                return Ok(FieldView {
+                return Ok(ProjectedField {
                     ty: quote!(Sequence<'tree, #strict_type, #recovered_type, #v, #projector>),
                     strict: quote!(Sequence::strict((#strict).as_slice())),
                     recovered: quote!(Sequence::recovered((#recovered).as_slice())),
@@ -188,17 +188,17 @@ fn field_view(
                     aliases,
                     projectors,
                 )?;
-                let FieldView {
+                let ProjectedField {
                     ty: f,
                     strict: fs,
                     recovered: fr,
                 } = first;
-                let FieldView {
+                let ProjectedField {
                     ty: l,
                     strict: ls,
                     recovered: lr,
                 } = links;
-                return Ok(FieldView {
+                return Ok(ProjectedField {
                     ty: quote!(ChainView<#f, #l>),
                     strict: quote!({ let ::jbotci_tree::Chain { first, links } = #strict; ChainView { first: #fs, links: #ls } }),
                     recovered: quote!({ let ::jbotci_tree::Chain { first, links } = #recovered; ChainView { first: #fr, links: #lr } }),
@@ -227,17 +227,17 @@ fn field_view(
                     aliases,
                     projectors,
                 )?;
-                let FieldView {
+                let ProjectedField {
                     ty: v,
                     strict: vs,
                     recovered: vr,
                 } = value;
-                let FieldView {
+                let ProjectedField {
                     ty: f,
                     strict: fs,
                     recovered: fr,
                 } = modifiers;
-                return Ok(FieldView {
+                return Ok(ProjectedField {
                     ty: quote!(WithFreeModifiersView<#v, #f>),
                     strict: quote!({ let super::WithFreeModifiers { value, free_modifiers } = #strict; WithFreeModifiersView { value: #vs, free_modifiers: #fs } }),
                     recovered: quote!({ let super::recovered::WithFreeModifiers { value, free_modifiers } = #recovered; WithFreeModifiersView { value: #vr, free_modifiers: #fr } }),
@@ -267,7 +267,7 @@ fn field_view(
             let types = fields.iter().map(|f| &f.ty);
             let s = fields.iter().map(|f| &f.strict);
             let r = fields.iter().map(|f| &f.recovered);
-            Ok(FieldView {
+            Ok(ProjectedField {
                 ty: quote!((#(#types,)*)),
                 strict: quote!((#(#s,)*)),
                 recovered: quote!((#(#r,)*)),
@@ -277,7 +277,7 @@ fn field_view(
             ty,
             "standalone arrays are not supported by tree views",
         )),
-        _ => Ok(FieldView {
+        _ => Ok(ProjectedField {
             ty: quote!(Slot<&'tree #ty>),
             strict: quote!(Slot::Valid(#strict)),
             recovered: quote!(slot(#recovered, |value| value)),
@@ -298,10 +298,15 @@ pub(super) fn expand(
     let mut methods = Vec::new();
     let mut descents = Vec::new();
     for item in items {
-        let (ident, cases) = match item {
-            Item::Struct(item) => (&item.ident, vec![(None, &item.fields)]),
+        let (ident, strict_uses_data, cases) = match item {
+            Item::Struct(item) => (
+                &item.ident,
+                uses_data_wrapper(&item.attrs),
+                vec![(None, &item.fields)],
+            ),
             Item::Enum(item) => (
                 &item.ident,
+                uses_data_wrapper(&item.attrs),
                 item.variants
                     .iter()
                     .map(|v| (Some(&v.ident), &v.fields))
@@ -318,9 +323,14 @@ pub(super) fn expand(
         let mut view_invariants = Vec::new();
         let mut strict_cases = Vec::new();
         let mut recovered_cases = Vec::new();
+        let mut recovered_trailing_cases = Vec::new();
         let mut walk_cases = Vec::new();
         let mut accessors = Vec::new();
         for (variant, fields) in cases {
+            let has_recovered_fields = match variant {
+                None => true,
+                Some(_) => variant_has_recovered_fields(fields),
+            };
             let bindings = fields
                 .iter()
                 .enumerate()
@@ -334,14 +344,35 @@ pub(super) fn expand(
                 .iter()
                 .zip(&bindings)
                 .map(|(f, b)| {
-                    field_view(
-                        &f.ty,
-                        quote!(#b),
-                        quote!(#b),
-                        nodes,
-                        aliases,
-                        &mut projectors,
-                    )
+                    if has_recovered_fields {
+                        let inner = field_view(
+                            &f.ty,
+                            quote!(#b),
+                            quote!((#b).payload()),
+                            nodes,
+                            aliases,
+                            &mut projectors,
+                        )?;
+                        let ProjectedField {
+                            ty: inner_ty,
+                            strict: inner_strict,
+                            recovered: inner_recovered,
+                        } = inner;
+                        Ok(ProjectedField {
+                            ty: quote!(FieldView<'tree, #inner_ty>),
+                            strict: quote!(FieldView::strict(#inner_strict)),
+                            recovered: quote!(FieldView::recovered((#b).prefix(), #inner_recovered)),
+                        })
+                    } else {
+                        field_view(
+                            &f.ty,
+                            quote!(#b),
+                            quote!(#b),
+                            nodes,
+                            aliases,
+                            &mut projectors,
+                        )
+                    }
                 })
                 .collect::<syn::Result<Vec<_>>>()?;
             if variant.is_none() {
@@ -366,23 +397,40 @@ pub(super) fn expand(
                             }
                         })
                         .collect::<Vec<_>>();
-                    let pattern = match fields {
+                    let strict_pattern = match fields {
                         Fields::Named(_) => quote!({#(#selected,)*}),
                         Fields::Unnamed(_) => quote!((#(#selected,)*)),
                         Fields::Unit => quote!(),
                     };
-                    let FieldView {
+                    let recovered_pattern = match fields {
+                        Fields::Named(_) if has_recovered_fields => {
+                            quote!({#(#selected,)* trailing: _})
+                        }
+                        Fields::Unnamed(_) if has_recovered_fields => quote!((#(#selected,)* _)),
+                        _ => strict_pattern.clone(),
+                    };
+                    let ProjectedField {
                         ty,
                         strict,
                         recovered,
                     } = &projections[index];
+                    let strict_accessor_arm = if strict_uses_data {
+                        quote! {
+                            Self::Strict(value) => {
+                                let ::bityzba::data!(super::#ident #strict_pattern) = value.as_data();
+                                #strict
+                            }
+                        }
+                    } else {
+                        quote!(Self::Strict(super::#ident #strict_pattern) => #strict)
+                    };
                     accessors.push(quote! {
                         #[inline(always)]
                         #[bityzba::requires(true)] #[bityzba::ensures(true)]
                         pub fn #getter(self) -> #ty {
                             match self {
-                                Self::Strict(super::#ident #pattern) => #strict,
-                                Self::Recovered(super::recovered::#ident #pattern) => #recovered,
+                                #strict_accessor_arm,
+                                Self::Recovered(super::recovered::#ident #recovered_pattern) => #recovered,
                             }
                         }
                     });
@@ -405,49 +453,143 @@ pub(super) fn expand(
                 }
             }
             let visibility = variant.is_none().then(|| quote!(pub));
-            let (definition, pattern, view_pattern, s_value, r_value) = match fields {
-                Fields::Named(_) => (
-                    quote!({#(#visibility #bindings: #types,)*}),
-                    quote!({#(#bindings,)*}),
-                    quote!({#(#named_walk_bindings,)*}),
-                    quote!({#(#bindings: #strict_values,)*}),
-                    quote!({#(#bindings: #recovered_values,)*}),
-                ),
-                Fields::Unnamed(_) => (
-                    quote!((#(#visibility #types,)*)),
-                    quote!((#(#bindings,)*)),
-                    quote!((#(#walk_bindings,)*)),
-                    quote!((#(#strict_values,)*)),
-                    quote!((#(#recovered_values,)*)),
-                ),
-                Fields::Unit => (quote!(), quote!(), quote!(), quote!(), quote!()),
-            };
+            let (definition, strict_pattern, recovered_pattern, view_pattern, s_value, r_value) =
+                if has_recovered_fields {
+                    match fields {
+                        Fields::Named(_) => (
+                            quote!({#(#visibility #bindings: #types,)* #visibility trailing: TrailingSlice<'tree>,}),
+                            quote!({#(#bindings,)*}),
+                            quote!({#(#bindings,)* trailing: __trailing}),
+                            quote!({#(#named_walk_bindings,)* trailing: __trailing}),
+                            quote!({#(#bindings: #strict_values,)* trailing: &[],}),
+                            quote!({#(#bindings: #recovered_values,)* trailing: __trailing.as_slice(),}),
+                        ),
+                        Fields::Unnamed(_) => (
+                            quote!((#(#visibility #types,)* #visibility TrailingSlice<'tree>,)),
+                            quote!((#(#bindings,)*)),
+                            quote!((#(#bindings,)* __trailing)),
+                            quote!((#(#walk_bindings,)* __trailing)),
+                            quote!((#(#strict_values,)* &[],)),
+                            quote!((#(#recovered_values,)* __trailing.as_slice(),)),
+                        ),
+                        Fields::Unit => {
+                            (quote!(), quote!(), quote!(), quote!(), quote!(), quote!())
+                        }
+                    }
+                } else {
+                    match fields {
+                        Fields::Named(_) => (
+                            quote!({#(#visibility #bindings: #types,)*}),
+                            quote!({#(#bindings,)*}),
+                            quote!({#(#bindings,)*}),
+                            quote!({#(#named_walk_bindings,)*}),
+                            quote!({#(#bindings: #strict_values,)*}),
+                            quote!({#(#bindings: #recovered_values,)*}),
+                        ),
+                        Fields::Unnamed(_) => (
+                            quote!((#(#visibility #types,)*)),
+                            quote!((#(#bindings,)*)),
+                            quote!((#(#bindings,)*)),
+                            quote!((#(#walk_bindings,)*)),
+                            quote!((#(#strict_values,)*)),
+                            quote!((#(#recovered_values,)*)),
+                        ),
+                        Fields::Unit => {
+                            (quote!(), quote!(), quote!(), quote!(), quote!(), quote!())
+                        }
+                    }
+                };
+            let walk_trailing = has_recovered_fields.then(|| {
+                quote! {
+                    for _ in __trailing {
+                        walker.walk_error();
+                    }
+                }
+            });
             if let Some(variant) = variant {
                 let invariant = if matches!(fields, Fields::Unnamed(_)) {
-                    let slots = fields.iter().map(|_| quote!(_));
+                    let extra = usize::from(has_recovered_fields);
+                    let slots = (0..(fields.len() + extra)).map(|_| quote!(_));
                     quote!(#[bityzba::invariant(::#variant(#(#slots),*) => true)])
                 } else {
                     quote!(#[bityzba::invariant(::#variant => true)])
                 };
                 view_invariants.push(invariant);
                 view_cases.push(quote!(#variant #definition));
-                strict_cases
-                    .push(quote!(super::#ident::#variant #pattern => #view::#variant #s_value));
+                let strict_case_pat = if strict_uses_data {
+                    quote!(::bityzba::data!(super::#ident::#variant #strict_pattern))
+                } else {
+                    quote!(super::#ident::#variant #strict_pattern)
+                };
+                strict_cases.push(quote!(#strict_case_pat => #view::#variant #s_value));
                 recovered_cases.push(
-                    quote!(super::recovered::#ident::#variant #pattern => #view::#variant #r_value),
+                    quote!(super::recovered::#ident::#variant #recovered_pattern => #view::#variant #r_value),
                 );
-                walk_cases.push(quote!(#view::#variant #view_pattern => { #(Walkable::walk_with(#walked, walker);)* }));
+                let trailing_arm = match fields {
+                    Fields::Named(_) if has_recovered_fields => {
+                        quote!(super::recovered::#ident::#variant { trailing, .. } => trailing.as_slice())
+                    }
+                    Fields::Unnamed(_) => {
+                        quote!(super::recovered::#ident::#variant(..) => &[])
+                    }
+                    Fields::Named(_) => {
+                        quote!(super::recovered::#ident::#variant { .. } => &[])
+                    }
+                    Fields::Unit => {
+                        quote!(super::recovered::#ident::#variant => &[])
+                    }
+                };
+                recovered_trailing_cases.push(trailing_arm);
+                walk_cases.push(quote! {
+                    #view::#variant #view_pattern => {
+                        #(Walkable::walk_with(#walked, walker);)*
+                        #walk_trailing
+                    }
+                });
             } else {
                 let semicolon =
                     matches!(fields, Fields::Unnamed(_) | Fields::Unit).then(|| quote!(;));
                 view_cases.push(quote!(pub struct #view<'tree> #definition #semicolon));
-                strict_cases.push(quote!(super::#ident #pattern => #view #s_value));
-                recovered_cases.push(quote!(super::recovered::#ident #pattern => #view #r_value));
-                walk_cases.push(
-                    quote!(#view #view_pattern => { #(Walkable::walk_with(#walked, walker);)* }),
-                );
+                let strict_case_pat = if strict_uses_data {
+                    quote!(::bityzba::data!(super::#ident #strict_pattern))
+                } else {
+                    quote!(super::#ident #strict_pattern)
+                };
+                strict_cases.push(quote!(#strict_case_pat => #view #s_value));
+                recovered_cases
+                    .push(quote!(super::recovered::#ident #recovered_pattern => #view #r_value));
+                let trailing_arm = match fields {
+                    Fields::Named(_) => {
+                        quote!(super::recovered::#ident { trailing, .. } => trailing.as_slice())
+                    }
+                    Fields::Unnamed(_) => {
+                        let wildcards = (0..fields.len()).map(|_| quote!(_));
+                        quote!(super::recovered::#ident(#(#wildcards,)* trailing) => trailing.as_slice())
+                    }
+                    Fields::Unit => {
+                        quote!(super::recovered::#ident => &[])
+                    }
+                };
+                recovered_trailing_cases.push(trailing_arm);
+                walk_cases.push(quote! {
+                    #view #view_pattern => {
+                        #(Walkable::walk_with(#walked, walker);)*
+                        #walk_trailing
+                    }
+                });
             }
         }
+        let trailing_method = quote! {
+            #[bityzba::requires(true)]
+            #[bityzba::ensures(matches!(self, Self::Strict(_)) -> ret.is_empty())]
+            #[inline(always)]
+            pub fn trailing(self) -> TrailingSlice<'tree> {
+                match self {
+                    Self::Strict(_) => &[],
+                    Self::Recovered(value) => match value { #(#recovered_trailing_cases,)* },
+                }
+            }
+        };
         let definition = if matches!(item, Item::Enum(_)) {
             quote!(pub enum #view<'tree> { #(#view_cases,)* })
         } else {
@@ -460,6 +602,11 @@ pub(super) fn expand(
         let view_invariant = view_invariants
             .is_empty()
             .then(|| quote!(#[bityzba::invariant(true)]));
+        let strict_match_target = if strict_uses_data {
+            quote!(value.as_data())
+        } else {
+            quote!(value)
+        };
         definitions.push(quote! {
             #view_invariant
             #(#view_invariants)*
@@ -471,12 +618,13 @@ pub(super) fn expand(
             pub enum #reference<'tree> { Strict(&'tree super::#ident), Recovered(&'tree super::recovered::#ident) }
             impl<'tree> #reference<'tree> {
                 #(#accessors)*
+                #trailing_method
                 #[bityzba::requires(true)]
                 #[bityzba::ensures(true)]
                 #[inline(always)]
                 pub fn get(self) -> #view<'tree> {
                     match self {
-                        Self::Strict(value) => match value { #(#strict_cases,)* },
+                        Self::Strict(value) => match #strict_match_target { #(#strict_cases,)* },
                         Self::Recovered(value) => match value { #(#recovered_cases,)* },
                     }
                 }
@@ -564,6 +712,10 @@ pub(super) fn expand(
         pub mod view {
             use super::*;
             pub use ::jbotci_tree::view::{Slot, Sequence, ChainView, WithFreeModifiersView};
+            pub type FieldView<'tree, V> =
+                ::jbotci_tree::view::FieldView<'tree, V, super::RecoveryTreeItem>;
+            pub type TrailingSlice<'tree> =
+                &'tree [::jbotci_tree::RecoveryError<super::RecoveryTreeItem>];
             #[bityzba::requires(true)]
             #[bityzba::ensures(ret.valid().is_some() == matches!(value, super::recovered::Recovered::Valid(_)))]
             #[inline]
@@ -583,12 +735,39 @@ pub(super) fn expand(
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn needs_recovery_evidence(self) -> bool;
             }
-            /// Project a valid child slot. Prefix and Error give no view.
+            #[bityzba::contract_trait]
+            pub trait ValidSlot {
+                type Value: Inspect;
+                #[bityzba::requires(true)] #[bityzba::ensures(true)]
+                fn valid_slot(&self) -> Option<Self::Value>;
+            }
+            #[bityzba::contract_trait]
+            impl<V: Inspect> ValidSlot for Slot<V> {
+                type Value = V;
+                #[inline(always)]
+                #[bityzba::requires(true)] #[bityzba::ensures(ret.is_some() == self.valid().is_some())]
+                fn valid_slot(&self) -> Option<V> { (*self).valid() }
+            }
+            #[bityzba::contract_trait]
+            impl<'tree, V: Inspect> ValidSlot for FieldView<'tree, Slot<V>> {
+                type Value = V;
+                #[inline(always)]
+                #[bityzba::requires(true)] #[bityzba::ensures(ret.is_some() == self.valid().is_some())]
+                fn valid_slot(&self) -> Option<V> { (*self).valid() }
+            }
+            #[bityzba::contract_trait]
+            impl<T: ValidSlot + ?Sized> ValidSlot for &T {
+                type Value = T::Value;
+                #[inline(always)]
+                #[bityzba::requires(true)] #[bityzba::ensures(true)]
+                fn valid_slot(&self) -> Option<Self::Value> { (**self).valid_slot() }
+            }
+            /// Project a valid child slot or clean valid field. Prefix and Error give no view.
             #[bityzba::requires(true)]
-            #[bityzba::ensures(ret.is_some() == value.borrow().valid().is_some())]
+            #[bityzba::ensures(ret.is_some() == value.valid_slot().is_some())]
             #[inline(always)]
-            pub fn valid<V: Inspect>(value: impl ::std::borrow::Borrow<Slot<V>>) -> Option<V::View> {
-                value.borrow().valid().map(Inspect::inspect)
+            pub fn valid<S: ValidSlot>(value: S) -> Option<<S::Value as Inspect>::View> {
+                value.valid_slot().map(Inspect::inspect)
             }
             #[bityzba::contract_trait]
             pub trait AsView<'tree> {
@@ -619,6 +798,16 @@ pub(super) fn expand(
                         Slot::Prefix(value) => { walker.walk_error(); value.walk_with(walker); },
                         Slot::Error => walker.walk_error(),
                     }
+                }
+            }
+            #[bityzba::contract_trait]
+            impl<'tree, V: Walkable<'tree>> Walkable<'tree> for FieldView<'tree, V> {
+                #[bityzba::requires(true)] #[bityzba::ensures(true)]
+                fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
+                    for _ in self.prefix {
+                        walker.walk_error();
+                    }
+                    self.payload.walk_with(walker);
                 }
             }
             #[bityzba::contract_trait]

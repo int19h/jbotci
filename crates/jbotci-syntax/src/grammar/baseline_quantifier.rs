@@ -44,15 +44,17 @@ fn single_simple_mekso_operand(
     let InfixMeksoSyntaxView {
         first_expression,
         continuations,
+        trailing,
     } = infix.valid()?.get();
-    if !continuations.is_empty() {
+    if !trailing.is_empty() || !continuations.is_clean() || !continuations.payload.is_empty() {
         return None;
     }
     let MeksoPrecedenceSyntaxView {
         left_expression,
         tail,
+        trailing,
     } = first_expression.valid()?.get();
-    if tail.is_some() {
+    if !trailing.is_empty() || !tail.is_clean() || tail.payload.is_some() {
         return None;
     }
     let operand = match left_expression.valid()?.get() {
@@ -62,12 +64,20 @@ fn single_simple_mekso_operand(
     let MeksoOperandSyntaxView {
         connected_expression,
         grouped_continuation,
+        trailing,
     } = operand.valid()?.get();
-    if grouped_continuation.is_some() {
+    if !trailing.is_empty()
+        || !grouped_continuation.is_clean()
+        || grouped_continuation.payload.is_some()
+    {
         return None;
     }
-    let AfterthoughtMeksoOperandSyntaxView(ChainView { first, links }) =
+    let AfterthoughtMeksoOperandSyntaxView(connected, trailing) =
         connected_expression.valid()?.get();
+    if !trailing.is_empty() || !connected.is_clean() {
+        return None;
+    }
+    let ChainView { first, links } = connected.payload;
     if !links.is_empty() {
         return None;
     }
@@ -86,18 +96,22 @@ fn is_baseline_quantifier_surface(expression: MeksoSyntaxRef<'_>) -> bool {
     };
     match operand.get() {
         SimpleMeksoOperandSyntaxView::NumberMekso(number) => number.valid().is_some_and(|number| {
-            let NumberMeksoSyntaxView(_) = number.get();
-            true
+            let NumberMeksoSyntaxView(pa_run, trailing) = number.get();
+            pa_run.is_clean() && trailing.is_empty()
         }),
         SimpleMeksoOperandSyntaxView::ParenthesizedMeksoOperand(operand) => {
             operand.valid().is_some_and(|operand| {
                 // The baseline and parenthesized productions must retain these exact fields.
                 let ParenthesizedMeksoOperandSyntaxView {
-                    vei: _,
-                    inner_expression: _,
-                    veho: _,
+                    vei,
+                    inner_expression,
+                    veho,
+                    trailing,
                 } = operand.get();
-                true
+                vei.is_clean()
+                    && inner_expression.is_clean()
+                    && veho.is_clean()
+                    && trailing.is_empty()
             })
         }
         SimpleMeksoOperandSyntaxView::ExpNaheBoMexOperand(_)

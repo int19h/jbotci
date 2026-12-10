@@ -37,12 +37,12 @@ source "mi ku i do viska le mlatu\n"
 parse recovered
 profile full
   0:0 byte=0 Open "("
-  0:0 byte=0 Open "["
-  0:5 byte=5 Close "]"
-  0:6 byte=6 Open "["
-  0:8 byte=8 Open "{"
-  0:11 byte=11 Open "("
-  0:17 byte=17 Open "["
+  0:3 byte=3 Open "["
+  0:6 byte=6 Open "{"
+  0:8 byte=8 Open "("
+  0:11 byte=11 Open "["
+  0:17 byte=17 Open "{"
+  0:25 byte=25 Close "}"
   0:25 byte=25 Close "]"
   0:25 byte=25 Close ")"
   0:25 byte=25 Close "}"
@@ -50,17 +50,15 @@ profile full
   0:25 byte=25 Close ")"
 profile depth-2
   0:0 byte=0 Open "("
-  0:0 byte=0 Open "["
-  0:5 byte=5 Close "]"
-  0:6 byte=6 Open "["
+  0:3 byte=3 Open "["
   0:25 byte=25 Close "]"
   0:25 byte=25 Close ")"
 profile sumti-boundaries
-  0:17 byte=17 Open "["
-  0:25 byte=25 Close "]"
+  0:17 byte=17 Open "{"
+  0:25 byte=25 Close "}"
 profile bridi-tails
-  0:11 byte=11 Open "("
-  0:25 byte=25 Close ")"
+  0:11 byte=11 Open "["
+  0:25 byte=25 Close "]"
 
 fixture document-scale-recovered
 source "ni'o\n.i mi cusku lu do cusku lu mi klama li'u li'u\nni'o\n.i do ku viska le mlatu\nni'o\n.i mi tavla lu do klama li'u\n"

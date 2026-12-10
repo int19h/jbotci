@@ -43,7 +43,7 @@
 //! unproven answers `Unproven`, and `Unproven` is refused, so the baseline route keeps the
 //! extent. Occupancy is never evidence here.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bityzba::{contract_trait, invariant, requires};
 
@@ -107,8 +107,9 @@ fn vuho_scoped_is_parsed(
         vuho,
         relative_clauses: _,
         sumti_connection: _,
+        trailing: _,
     } = value;
-    vuho.value.valid().is_some()
+    vuho.is_clean() && vuho.payload.value.valid().is_some()
 }
 
 #[requires(true)]
@@ -117,27 +118,32 @@ fn vuho_relative_is_parsed(value: view::VuhoRelativeSumtiAttachmentTailSyntaxVie
     let view::VuhoRelativeSumtiAttachmentTailSyntaxView {
         vuho,
         relative_clauses: _,
+        trailing: _,
     } = value;
-    vuho.value.valid().is_some()
+    vuho.is_clean() && vuho.payload.value.valid().is_some()
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn bare_vuho_is_parsed(value: view::ExperimentalBareVuhoSumtiAttachmentTailSyntaxView<'_>) -> bool {
-    let view::ExperimentalBareVuhoSumtiAttachmentTailSyntaxView(vuho) = value;
-    vuho.value.valid().is_some()
+    let view::ExperimentalBareVuhoSumtiAttachmentTailSyntaxView(vuho, _trailing) = value;
+    vuho.is_clean() && vuho.payload.value.valid().is_some()
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn bo_is_parsed(value: view::SumtiBoundTailSyntaxView<'_>) -> bool {
     let view::SumtiBoundTailSyntaxView {
-        connective: _,
-        tense_modal: _,
+        connective,
+        tense_modal,
         bo,
         trailing_sumti: _,
+        trailing: _,
     } = value;
-    bo.value.valid().is_some()
+    connective.is_clean()
+        && tense_modal.is_clean()
+        && bo.is_clean()
+        && bo.payload.value.valid().is_some()
 }
 
 #[requires(true)]
@@ -149,8 +155,9 @@ fn grouped_connective_is_parsed(value: view::GroupedSumtiTailSyntaxView<'_>) -> 
         ke: _,
         inner_sumti: _,
         kehe: _,
+        trailing: _,
     } = value;
-    proves_a_parsed_token(connective)
+    connective.is_clean() && proves_a_parsed_token(connective.payload)
 }
 
 #[requires(true)]
@@ -159,8 +166,9 @@ fn continuation_connective_is_parsed(value: view::SumtiAfterthoughtTailSyntaxVie
     let view::SumtiAfterthoughtTailSyntaxView {
         connective,
         sumti: _,
+        trailing: _,
     } = value;
-    proves_a_parsed_token(connective)
+    connective.is_clean() && proves_a_parsed_token(connective.payload)
 }
 
 #[requires(true)]
@@ -170,8 +178,9 @@ fn forethought_connective_is_parsed(value: view::ForethoughtSumtiSyntaxView<'_>)
         gek,
         leading_sumti: _,
         first_branch: _,
+        trailing: _,
     } = value;
-    proves_a_parsed_token(gek)
+    gek.is_clean() && proves_a_parsed_token(gek.payload)
 }
 
 #[requires(true)]
@@ -180,8 +189,9 @@ fn quantifier_is_parsed(value: view::QuantifiedSumtiSyntaxView<'_>) -> bool {
     let view::QuantifiedSumtiSyntaxView {
         quantifier,
         inner_sumti: _,
+        trailing: _,
     } = value;
-    proves_a_parsed_token(quantifier)
+    quantifier.is_clean() && proves_a_parsed_token(quantifier.payload)
 }
 
 /// Whether a recovered VUhO attachment proves its own VUhO marker was parsed.
@@ -230,32 +240,48 @@ fn bound_tail_bo_is_parsed(tail: view::Slot<view::SumtiBoundTailSyntaxRef<'_>>) 
 /// outer discriminator therefore cannot be bypassed by valid evidence deeper in the sumti.
 #[requires(true)]
 #[ensures(
-    ret -> matches!(sumti.base_sumti, view::Slot::Valid(_)),
+    ret -> sumti.base_sumti.valid().is_some(),
     "proven exp-only ownership descends through a valid connection level"
 )]
 fn exp_only_discriminator_is_proven(sumti: view::SumtiSyntaxView<'_>) -> bool {
+    if !sumti.trailing.is_empty() || !sumti.vuho_attachment.is_clean() {
+        return false;
+    }
     let Some(grouped) = valid(&sumti.base_sumti) else {
         return false;
     };
-    if let Some(attachment) = sumti.vuho_attachment {
+    if let Some(attachment) = sumti.vuho_attachment.payload {
         return vuho_marker_is_parsed(attachment);
     }
-    if let Some(tail) = &grouped.grouped_tail {
+    if !grouped.trailing.is_empty() || !grouped.grouped_tail.is_clean() {
+        return false;
+    }
+    if let Some(tail) = &grouped.grouped_tail.payload {
         return valid(tail).is_some_and(|tail| grouped_connective_is_parsed(tail));
     }
     let Some(afterthought) = valid(&grouped.leading_sumti) else {
         return false;
     };
-    if !afterthought.continuations.is_empty() {
-        return afterthought.continuations.iter().any(|continuation| {
-            valid(continuation)
-                .is_some_and(|continuation| continuation_connective_is_parsed(continuation))
-        });
+    if !afterthought.trailing.is_empty() || !afterthought.continuations.is_clean() {
+        return false;
+    }
+    if !afterthought.continuations.payload.is_empty() {
+        return afterthought
+            .continuations
+            .payload
+            .iter()
+            .any(|continuation| {
+                valid(continuation)
+                    .is_some_and(|continuation| continuation_connective_is_parsed(continuation))
+            });
     }
     let Some(bound) = valid(&afterthought.leading_sumti) else {
         return false;
     };
-    if let Some(tail) = bound.bound_tail {
+    if !bound.trailing.is_empty() || !bound.bound_tail.is_clean() {
+        return false;
+    }
+    if let Some(tail) = bound.bound_tail.payload {
         return bound_tail_bo_is_parsed(tail);
     }
     let Some(forethought) = valid(&bound.leading_sumti) else {
@@ -271,6 +297,9 @@ fn exp_only_discriminator_is_proven(sumti: view::SumtiSyntaxView<'_>) -> bool {
     let Some(simple) = valid(simple) else {
         return false;
     };
+    if !simple.trailing.is_empty() || !simple.relative_clauses.is_clean() {
+        return false;
+    }
     let Some(atom) = valid(&simple.base_sumti) else {
         return false;
     };
@@ -292,13 +321,13 @@ fn exp_only_discriminator_is_proven(sumti: view::SumtiSyntaxView<'_>) -> bool {
 /// stand in for entry evidence on this spine.
 #[requires(true)]
 #[ensures(
-    !matches!(sumti.base_sumti, view::Slot::Valid(_))
+    sumti.base_sumti.valid().is_none()
         -> ret == ExpLeadingSumtiOrigin::Unproven,
     "a connection level that did not prove itself establishes nothing about the extent"
 )]
 #[ensures(
     ret == ExpLeadingSumtiOrigin::ExpOnly
-        -> matches!(sumti.base_sumti, view::Slot::Valid(_)),
+        -> sumti.base_sumti.valid().is_some(),
     "exp-only ownership requires a valid connection level"
 )]
 #[bityzba::expensive_ensures(
@@ -309,11 +338,15 @@ fn leading_origin(sumti: view::SumtiSyntaxView<'_>) -> ExpLeadingSumtiOrigin {
     let view::SumtiSyntaxView {
         base_sumti,
         vuho_attachment,
+        trailing,
     } = sumti;
+    if !trailing.is_empty() || !vuho_attachment.is_clean() {
+        return ExpLeadingSumtiOrigin::Unproven;
+    }
     let Some(grouped) = valid(base_sumti) else {
         return ExpLeadingSumtiOrigin::Unproven;
     };
-    if let Some(attachment) = vuho_attachment {
+    if let Some(attachment) = vuho_attachment.payload {
         return if vuho_marker_is_parsed(attachment) {
             ExpLeadingSumtiOrigin::ExpOnly
         } else {
@@ -323,8 +356,12 @@ fn leading_origin(sumti: view::SumtiSyntaxView<'_>) -> ExpLeadingSumtiOrigin {
     let view::SumtiGroupedSyntaxView {
         leading_sumti,
         grouped_tail,
+        trailing,
     } = grouped;
-    if let Some(tail) = grouped_tail {
+    if !trailing.is_empty() || !grouped_tail.is_clean() {
+        return ExpLeadingSumtiOrigin::Unproven;
+    }
+    if let Some(tail) = grouped_tail.payload {
         // The grouped tail's own discriminator is its connective, the production's first
         // constituent; the inner sumti it also carries is an operand, not evidence.
         return if valid(tail).is_some_and(|tail| grouped_connective_is_parsed(tail)) {
@@ -339,12 +376,16 @@ fn leading_origin(sumti: view::SumtiSyntaxView<'_>) -> ExpLeadingSumtiOrigin {
     let view::SumtiAfterthoughtSyntaxView {
         leading_sumti,
         continuations,
+        trailing,
     } = afterthought;
-    if !continuations.is_empty() {
+    if !trailing.is_empty() || !continuations.is_clean() {
+        return ExpLeadingSumtiOrigin::Unproven;
+    }
+    if !continuations.payload.is_empty() {
         // One continuation with a proven connective is enough to put the extent out of the
         // baseline leading operand's reach; a list of continuations none of which proved a
         // connective proves nothing at all.
-        return if continuations.iter().any(|continuation| {
+        return if continuations.payload.iter().any(|continuation| {
             valid(continuation)
                 .is_some_and(|continuation| continuation_connective_is_parsed(continuation))
         }) {
@@ -359,8 +400,12 @@ fn leading_origin(sumti: view::SumtiSyntaxView<'_>) -> ExpLeadingSumtiOrigin {
     let view::SumtiBoundSyntaxView {
         leading_sumti,
         bound_tail,
+        trailing,
     } = bound;
-    if let Some(tail) = bound_tail {
+    if !trailing.is_empty() || !bound_tail.is_clean() {
+        return ExpLeadingSumtiOrigin::Unproven;
+    }
+    if let Some(tail) = bound_tail.payload {
         return if bound_tail_bo_is_parsed(tail) {
             ExpLeadingSumtiOrigin::ExpOnly
         } else {
@@ -389,8 +434,12 @@ fn leading_origin(sumti: view::SumtiSyntaxView<'_>) -> ExpLeadingSumtiOrigin {
     };
     let view::SimpleSumtiSyntaxView {
         base_sumti,
-        relative_clauses: _,
+        relative_clauses,
+        trailing,
     } = simple;
+    if !trailing.is_empty() || !relative_clauses.is_clean() {
+        return ExpLeadingSumtiOrigin::Unproven;
+    }
     let Some(atom) = valid(base_sumti) else {
         return ExpLeadingSumtiOrigin::Unproven;
     };
@@ -467,7 +516,9 @@ pub(crate) fn trace_enabled() -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn trace_recovered_candidate(
-    leading_sumti: Option<&recovered::Recovered<recovered::SumtiSyntax>>,
+    leading_sumti: Option<
+        &recovered::RecoveredField<Arc<recovered::Recovered<recovered::SumtiSyntax>>>,
+    >,
     origin: Option<ExpLeadingSumtiOrigin>,
     rejected: bool,
 ) {
@@ -481,9 +532,12 @@ fn trace_recovered_candidate(
     });
     let slot = match leading_sumti {
         None => "unproven-candidate",
-        Some(recovered::Recovered::Valid(_)) => "valid",
-        Some(recovered::Recovered::Prefix(_)) => "prefix",
-        Some(recovered::Recovered::Error(_)) => "error",
+        Some(field) if field.has_prefix() => "prefix",
+        Some(field) => match field.payload().as_ref() {
+            recovered::Recovered::Valid(_) => "valid",
+            recovered::Recovered::Prefix(_) => "prefix",
+            recovered::Recovered::Error(_) => "error",
+        },
     };
     let origin = origin.map_or_else(|| "unreached".to_owned(), |origin| format!("{origin:?}"));
     let decision = if rejected { "reject" } else { "keep" };
@@ -498,8 +552,12 @@ where
 {
     let view::ExpFullSumtiDescriptionTailSyntaxView {
         leading_sumti,
-        tail: _,
+        tail,
+        trailing,
     } = valid(value.as_view())?;
+    if !tail.is_clean() || !trailing.is_empty() {
+        return None;
+    }
     valid(leading_sumti).map(leading_origin)
 }
 
@@ -534,7 +592,7 @@ impl OutputRejection<recovered::Recovered<recovered::ExpFullSumtiDescriptionTail
         // A candidate that did not prove itself is `Unproven`, and `Unproven` is refused, so the
         // whole wrapper is fail-closed in the same direction as the operand tier classifier.
         let slot = match value {
-            recovered::Recovered::Valid(tail) => Some(tail.leading_sumti.as_ref()),
+            recovered::Recovered::Valid(tail) => Some(&tail.leading_sumti),
             recovered::Recovered::Prefix(_) | recovered::Recovered::Error(_) => None,
         };
         let origin = candidate_origin(value);
@@ -584,35 +642,49 @@ mod tests {
             panic!("`mi` must be exactly one word");
         };
         let base = recovered::SumtiBaseSyntax::ProSumti(Arc::new(recovered::Recovered::valid(
-            recovered::ProSumtiSyntax(recovered::WithFreeModifiers {
-                value: recovered::Recovered::valid(token.clone()),
-                free_modifiers: Vec::new(),
-            }),
+            recovered::ProSumtiSyntax(
+                recovered::RecoveredField::clean(recovered::WithFreeModifiers {
+                    value: recovered::Recovered::valid(token.clone()),
+                    free_modifiers: Vec::new(),
+                }),
+                recovered::NodeTrailing::empty(),
+            ),
         )));
         let atom =
             recovered::SumtiAtomSyntax::SumtiBase(Arc::new(recovered::Recovered::valid(base)));
         let simple = recovered::SumtiForethoughtSyntax::SimpleSumti(Arc::new(
             recovered::Recovered::valid(recovered::SimpleSumtiSyntax {
-                base_sumti: Arc::new(recovered::Recovered::valid(atom)),
-                relative_clauses: None,
+                base_sumti: recovered::RecoveredField::clean(Arc::new(
+                    recovered::Recovered::valid(atom),
+                )),
+                relative_clauses: recovered::RecoveredField::clean(None),
+                trailing: recovered::NodeTrailing::empty(),
             }),
         ));
         recovered::SumtiSyntax {
-            base_sumti: Arc::new(recovered::Recovered::valid(recovered::SumtiGroupedSyntax {
-                leading_sumti: Arc::new(recovered::Recovered::valid(
-                    recovered::SumtiAfterthoughtSyntax {
-                        leading_sumti: Arc::new(recovered::Recovered::valid(
-                            recovered::SumtiBoundSyntax {
-                                leading_sumti: Arc::new(recovered::Recovered::valid(simple)),
-                                bound_tail: None,
-                            },
-                        )),
-                        continuations: Vec::new(),
-                    },
-                )),
-                grouped_tail: None,
-            })),
-            vuho_attachment: None,
+            base_sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
+                recovered::SumtiGroupedSyntax {
+                    leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                        recovered::Recovered::valid(recovered::SumtiAfterthoughtSyntax {
+                            leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                                recovered::Recovered::valid(recovered::SumtiBoundSyntax {
+                                    leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                                        recovered::Recovered::valid(simple),
+                                    )),
+                                    bound_tail: recovered::RecoveredField::clean(None),
+                                    trailing: recovered::NodeTrailing::empty(),
+                                }),
+                            )),
+                            continuations: recovered::RecoveredField::clean(Vec::new()),
+                            trailing: recovered::NodeTrailing::empty(),
+                        }),
+                    )),
+                    grouped_tail: recovered::RecoveredField::clean(None),
+                    trailing: recovered::NodeTrailing::empty(),
+                },
+            ))),
+            vuho_attachment: recovered::RecoveredField::clean(None),
+            trailing: recovered::NodeTrailing::empty(),
         }
     }
 
@@ -652,21 +724,25 @@ mod tests {
         let connective = if connective_parsed {
             recovered::Recovered::valid(recovered::SumtiConnectiveSyntax::EkConnective(Arc::new(
                 recovered::Recovered::valid(recovered::EkConnectiveSyntax {
-                    na: None,
-                    se: None,
-                    a: recovered::WithFreeModifiers {
+                    na: recovered::RecoveredField::clean(None),
+                    se: recovered::RecoveredField::clean(None),
+                    a: recovered::RecoveredField::clean(recovered::WithFreeModifiers {
                         value: recovered::Recovered::valid(one_token(".e")),
                         free_modifiers: Vec::new(),
-                    },
-                    nai: None,
+                    }),
+                    nai: recovered::RecoveredField::clean(None),
+                    trailing: recovered::NodeTrailing::empty(),
                 }),
             )))
         } else {
             recovered::Recovered::Error(recovery_placeholder())
         };
         recovered::Recovered::valid(recovered::SumtiAfterthoughtTailSyntax {
-            connective: Arc::new(connective),
-            sumti: Arc::new(recovered::Recovered::Error(recovery_placeholder())),
+            connective: recovered::RecoveredField::clean(Arc::new(connective)),
+            sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::Error(
+                recovery_placeholder(),
+            ))),
+            trailing: recovered::NodeTrailing::empty(),
         })
     }
 
@@ -677,22 +753,28 @@ mod tests {
         continuation: recovered::Recovered<recovered::SumtiAfterthoughtTailSyntax>,
     ) -> recovered::SumtiSyntax {
         let mut sumti = recovered_bare_pro_sumti();
-        let grouped = match sumti.base_sumti.as_ref() {
+        let grouped = match sumti.base_sumti.payload().as_ref() {
             recovered::Recovered::Valid(grouped) => grouped.as_ref().clone(),
             _ => panic!("constructed value is valid"),
         };
-        let afterthought = match grouped.leading_sumti.as_ref() {
+        let afterthought = match grouped.leading_sumti.payload().as_ref() {
             recovered::Recovered::Valid(afterthought) => afterthought.as_ref().clone(),
             _ => panic!("constructed value is valid"),
         };
         let connected = recovered::SumtiAfterthoughtSyntax {
             leading_sumti: afterthought.leading_sumti.clone(),
-            continuations: vec![Arc::new(continuation)],
+            continuations: recovered::RecoveredField::clean(vec![Arc::new(continuation)]),
+            trailing: recovered::NodeTrailing::empty(),
         };
-        sumti.base_sumti = Arc::new(recovered::Recovered::valid(recovered::SumtiGroupedSyntax {
-            leading_sumti: Arc::new(recovered::Recovered::valid(connected)),
-            grouped_tail: grouped.grouped_tail.clone(),
-        }));
+        sumti.base_sumti = recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
+            recovered::SumtiGroupedSyntax {
+                leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                    recovered::Recovered::valid(connected),
+                )),
+                grouped_tail: grouped.grouped_tail.clone(),
+                trailing: recovered::NodeTrailing::empty(),
+            },
+        )));
         sumti
     }
 
@@ -736,12 +818,15 @@ mod tests {
     #[ensures(true)]
     fn valid_continuation_over_a_synthesized_connective_is_unproven() {
         let continuation = recovered::Recovered::valid(recovered::SumtiAfterthoughtTailSyntax {
-            connective: Arc::new(recovered::Recovered::valid(
+            connective: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
                 recovered::SumtiConnectiveSyntax::EkConnective(Arc::new(
                     recovered::Recovered::Error(recovery_placeholder()),
                 )),
-            )),
-            sumti: Arc::new(recovered::Recovered::Error(recovery_placeholder())),
+            ))),
+            sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::Error(
+                recovery_placeholder(),
+            ))),
+            trailing: recovered::NodeTrailing::empty(),
         });
         let sumti = connected(continuation);
         assert_eq!(
@@ -760,30 +845,45 @@ mod tests {
         let mut sumti = recovered_bare_pro_sumti();
         let quantified = recovered::SumtiAtomSyntax::QuantifiedSumti(Arc::new(
             recovered::Recovered::valid(recovered::QuantifiedSumtiSyntax {
-                quantifier: Arc::new(recovered::Recovered::Error(recovery_placeholder())),
-                inner_sumti: Arc::new(recovered::Recovered::Error(recovery_placeholder())),
+                quantifier: recovered::RecoveredField::clean(Arc::new(
+                    recovered::Recovered::Error(recovery_placeholder()),
+                )),
+                inner_sumti: recovered::RecoveredField::clean(Arc::new(
+                    recovered::Recovered::Error(recovery_placeholder()),
+                )),
+                trailing: recovered::NodeTrailing::empty(),
             }),
         ));
         let simple = recovered::SumtiForethoughtSyntax::SimpleSumti(Arc::new(
             recovered::Recovered::valid(recovered::SimpleSumtiSyntax {
-                base_sumti: Arc::new(recovered::Recovered::valid(quantified)),
-                relative_clauses: None,
+                base_sumti: recovered::RecoveredField::clean(Arc::new(
+                    recovered::Recovered::valid(quantified),
+                )),
+                relative_clauses: recovered::RecoveredField::clean(None),
+                trailing: recovered::NodeTrailing::empty(),
             }),
         ));
-        sumti.base_sumti = Arc::new(recovered::Recovered::valid(recovered::SumtiGroupedSyntax {
-            leading_sumti: Arc::new(recovered::Recovered::valid(
-                recovered::SumtiAfterthoughtSyntax {
-                    leading_sumti: Arc::new(recovered::Recovered::valid(
-                        recovered::SumtiBoundSyntax {
-                            leading_sumti: Arc::new(recovered::Recovered::valid(simple)),
-                            bound_tail: None,
-                        },
-                    )),
-                    continuations: Vec::new(),
-                },
-            )),
-            grouped_tail: None,
-        }));
+        sumti.base_sumti = recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
+            recovered::SumtiGroupedSyntax {
+                leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                    recovered::Recovered::valid(recovered::SumtiAfterthoughtSyntax {
+                        leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                            recovered::Recovered::valid(recovered::SumtiBoundSyntax {
+                                leading_sumti: recovered::RecoveredField::clean(Arc::new(
+                                    recovered::Recovered::valid(simple),
+                                )),
+                                bound_tail: recovered::RecoveredField::clean(None),
+                                trailing: recovered::NodeTrailing::empty(),
+                            }),
+                        )),
+                        continuations: recovered::RecoveredField::clean(Vec::new()),
+                        trailing: recovered::NodeTrailing::empty(),
+                    }),
+                )),
+                grouped_tail: recovered::RecoveredField::clean(None),
+                trailing: recovered::NodeTrailing::empty(),
+            },
+        )));
         assert_eq!(
             leading_origin(valid(sumti.as_view()).unwrap()),
             ExpLeadingSumtiOrigin::Unproven
@@ -798,8 +898,11 @@ mod tests {
     #[ensures(true)]
     fn unproven_leading_sumti_is_refused() {
         let sumti = recovered::SumtiSyntax {
-            base_sumti: Arc::new(recovered::Recovered::Error(recovery_placeholder())),
-            vuho_attachment: None,
+            base_sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::Error(
+                recovery_placeholder(),
+            ))),
+            vuho_attachment: recovered::RecoveredField::clean(None),
+            trailing: recovered::NodeTrailing::empty(),
         };
         assert_eq!(
             leading_origin(valid(sumti.as_view()).unwrap()),
@@ -818,16 +921,22 @@ mod tests {
             recovered::VuhoSumtiAttachmentTailSyntax::ExperimentalBareVuhoSumtiAttachmentTail(
                 Arc::new(recovered::Recovered::valid(
                     recovered::ExperimentalBareVuhoSumtiAttachmentTailSyntax(
-                        recovered::WithFreeModifiers {
+                        recovered::RecoveredField::clean(recovered::WithFreeModifiers {
                             value: recovered::Recovered::valid(one_token("vu'o")),
                             free_modifiers: Vec::new(),
-                        },
+                        }),
+                        recovered::NodeTrailing::empty(),
                     ),
                 )),
             );
         let sumti = recovered::SumtiSyntax {
-            base_sumti: Arc::new(recovered::Recovered::Error(recovery_placeholder())),
-            vuho_attachment: Some(Arc::new(recovered::Recovered::valid(attachment))),
+            base_sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::Error(
+                recovery_placeholder(),
+            ))),
+            vuho_attachment: recovered::RecoveredField::clean(Some(Arc::new(
+                recovered::Recovered::valid(attachment),
+            ))),
+            trailing: recovered::NodeTrailing::empty(),
         };
 
         assert!(!exp_only_discriminator_is_proven(
@@ -840,25 +949,40 @@ mod tests {
         assert!(origin_is_rejected(ExpLeadingSumtiOrigin::Unproven));
     }
 
-    /// A `Prefix` wrapper carries a value but only after repaired input, so it does not
-    /// establish the extent's shape either.
+    /// A `Prefix` wrapper or prefixed field carries a value but only after repaired input, so it
+    /// does not establish the extent's shape either.
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn prefix_wrapped_leading_sumti_is_unproven() {
-        let grouped = match recovered_bare_pro_sumti().base_sumti.as_ref() {
+        let grouped = match recovered_bare_pro_sumti().base_sumti.payload().as_ref() {
             recovered::Recovered::Valid(grouped) => grouped.as_ref().clone(),
             _ => panic!("constructed value is valid"),
         };
-        let sumti = recovered::SumtiSyntax {
-            base_sumti: Arc::new(recovered::Recovered::Prefix(jbotci_tree::RecoveredPrefix {
-                errors: vec1![recovery_placeholder()],
-                value: Box::new(grouped),
-            })),
-            vuho_attachment: None,
+        let slot_prefixed = recovered::SumtiSyntax {
+            base_sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::Prefix(
+                jbotci_tree::RecoveredPrefix {
+                    errors: vec1![recovery_placeholder()],
+                    value: Box::new(grouped.clone()),
+                },
+            ))),
+            vuho_attachment: recovered::RecoveredField::clean(None),
+            trailing: recovered::NodeTrailing::empty(),
         };
         assert_eq!(
-            leading_origin(valid(sumti.as_view()).unwrap()),
+            leading_origin(valid(slot_prefixed.as_view()).unwrap()),
+            ExpLeadingSumtiOrigin::Unproven
+        );
+        let field_prefixed = recovered::SumtiSyntax {
+            base_sumti: recovered::RecoveredField::prefixed(
+                vec1![recovered::RecoveryError::new(recovery_placeholder())],
+                Arc::new(recovered::Recovered::valid(grouped)),
+            ),
+            vuho_attachment: recovered::RecoveredField::clean(None),
+            trailing: recovered::NodeTrailing::empty(),
+        };
+        assert_eq!(
+            leading_origin(valid(field_prefixed.as_view()).unwrap()),
             ExpLeadingSumtiOrigin::Unproven
         );
         assert!(origin_is_rejected(ExpLeadingSumtiOrigin::Unproven));

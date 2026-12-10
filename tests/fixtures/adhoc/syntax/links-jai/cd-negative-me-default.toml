@@ -9,10 +9,10 @@ description = "Manual A-to-R removal of the unsourced ME + quoted-sumti route. M
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-quote", "byte-span" = [6, 17], "source-text" = "me'oi broda", "message" = "unexpected quote" }]
+diagnostics = [{ severity = "error", code = "syntax.unexpected-quote", byte-span = [6, 17], source-text = "me'oi broda", message = "unexpected quote" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "eb8ae3ecafcfd6281487b0f186b7abf3a0878ebd0f76e5773744636d09c6bd24" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-quote", "byte-span" = [6, 17], "source-text" = "me'oi broda", "message" = "unexpected quote" }]
-tree = { "valid-tokens" = ["mi", "me", "me'u"], "recovery-items" = [{ "kind" = "invalid", "error-index" = 0, "byte-spans" = [[6, 11], [12, 17]] }, { "kind" = "missing", "error-index" = 0, "byte-spans" = [[6, 6]] }] }
+raw = { sha256 = "5706b17fae3a44ada9bdf3d80643b5ede4ba9887f507eccc51ba9334b565a2a2" }
+diagnostics = [{ severity = "error", code = "syntax.unexpected-quote", byte-span = [6, 17], source-text = "me'oi broda", message = "unexpected quote" }]
+tree = { valid-tokens = ["mi", "me", "me'u"], recovery-items = [{ kind = "invalid", error-index = 0, byte-spans = [[6, 11], [12, 17]] }, { kind = "missing", error-index = 0, byte-spans = [[6, 6]] }] }

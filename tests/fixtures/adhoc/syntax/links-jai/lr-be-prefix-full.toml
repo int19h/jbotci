@@ -10,10 +10,10 @@ description = "Binding recovery-boundary ruling of 2026-09-07. Real BE marker 9.
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [18, 20], "source-text" = "ku", "message" = "unexpected cmavo" }]
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [18, 20], source-text = "ku", message = "unexpected cmavo" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "93368e6c4807b2bc01d0e25e09c6a736e1fd65bafb82e6c017dc7852b2144faf" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [18, 20], "source-text" = "ku", "message" = "unexpected cmavo" }]
-tree = { "valid-tokens" = ["mi", "bróda", "be", "na", "ku", "be'o"], "recovery-items" = [{ "kind" = "invalid", "error-index" = 0, "byte-spans" = [[18, 20]] }] }
+raw = { sha256 = "bed6ea222d8069d64135733e0f0d4fb05fe83910eeee6653328294ff02d77059" }
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [18, 20], source-text = "ku", message = "unexpected cmavo" }]
+tree = { valid-tokens = ["mi", "bróda", "be", "na", "ku", "be'o"], recovery-items = [{ kind = "invalid", error-index = 0, byte-spans = [[18, 20]] }] }

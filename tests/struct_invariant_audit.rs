@@ -1966,10 +1966,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "any condition list and rule name form a splice entry; splice resolution rejects a rule name that is not an enum rule",
     ),
     (
-        "crates/jbotci-syntax-macros/src/lib.rs:GeneratedStructModel",
-        "syntax macro generated model state is assembled from typed grammar metadata",
-    ),
-    (
         "crates/jbotci-syntax-macros/src/lib.rs:GeneratedTreeModel",
         "syntax macro generated model state is assembled from typed grammar metadata",
     ),
@@ -2454,7 +2450,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tree macro options are independent switches parsed from macro attributes",
     ),
     (
-        "crates/jbotci-tree-macros/src/view.rs:FieldView",
+        "crates/jbotci-tree-macros/src/view.rs:ProjectedField",
         "syntax fragments hold the projected type and both source expressions. The compiler constrains the generated code",
     ),
     (
@@ -2490,6 +2486,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the test projection marker has no data. Its trait implementation fixes both element conversions",
     ),
     (
+        "crates/jbotci-tree/src/view.rs:FieldView",
+        "borrowed prefix slice and projected payload are independent components constrained by their element and view types",
+    ),
+    (
         "crates/jbotci-tree/src/view.rs:WithFreeModifiersView",
         "the generic value and modifier types constrain their values. The view adds no constraint between them",
     ),
@@ -2512,6 +2512,50 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:type",
         "The root can hold any instance of the test enum.",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:CountingAllocator",
+        "the test allocator has no fields or state",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:DefaultForwardingVisitor",
+        "the test visitor accumulates rendered event tags in order",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:FlatOrderVisitor",
+        "the test visitor accumulates rendered leaves, absent optional fields, and error origin tags",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:QuoteBody",
+        "synthetic quote body test fixture exercises arbitrary sequence, tuple, and shared child combinations",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:RecursiveOrderWalker",
+        "the test walker accumulates rendered leaf and error tags in traversal order",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:TermNode",
+        "synthetic term test fixture delegates non-empty spelling validity to Word",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:TextQuote",
+        "synthetic quote test fixture delegates component validity to Word, FreeModifierSyntax, and QuoteBody",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:UnnamedNewtype",
+        "synthetic unnamed newtype test fixture delegates non-empty spelling validity to Word",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:WithFreeModifiers",
+        "synthetic strict free-modifier wrapper delegates validity to its generic payload and modifier types",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:ZeroAllocViewCounter",
+        "the test counter accepts every usize count and walker contracts constrain each increment",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:ZiBeforeZi",
+        "synthetic newtype product test fixture delegates marker and modifier validity to WithFreeModifiers<Word>",
     ),
     (
         "crates/jbotci-tree/tests/syntax_view.rs:Child",
@@ -2550,8 +2594,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tree macro test visitor stores collected labels",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:NodeTrailing",
+        "optional boxed Vec1<RecoveryError<E>> enforces non-emptiness whenever heap storage is allocated",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:PairNode",
         "tree macro test fixture intentionally has no extra field invariant",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:PrefixedField",
+        "non-empty prefix invariant is enforced by Vec1<RecoveryError<E>>, and payload validity is owned by T",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:ProjectionRecoveryItem",
@@ -2570,8 +2622,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tree macro recovered test visitor stores traversal events",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:RecoveryConversionError",
+        "first recovery error encountered in walk order pairs a validated TreePath with a typed recovery item",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:RecoveryError",
-        "generic recovery error pairs a validated tree path with a typed recovery item",
+        "shared AST error node wraps one typed recovery item whose own type owns all constraints",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:RecoveryProjection",
@@ -2584,6 +2640,54 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/lib.rs:TreePath",
         "tree paths are any ordered sequence of validated path steps; tree-relative validity is checked during lookup",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ForwardedSeqDeserializer",
+        "streaming sequence deserializer adapter wraps an arbitrary SeqAccess cursor",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ForwardedStrDeserializer",
+        "streaming borrowed string deserializer adapter forwards any str slice",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ForwardedStringDeserializer",
+        "streaming owned string deserializer adapter forwards any String buffer",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:NullDeserializer",
+        "stateless unit/none deserializer adapter carries only a phantom error marker",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:PreloadedKeyMapAccess",
+        "streaming MapAccess adapter buffers at most one already-read key ahead of the remaining map cursor",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:PreloadedMapDeserializer",
+        "streaming map deserializer adapter pairs an optional buffered first key with the remaining map cursor",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:RecoveredFieldVisitor",
+        "stateless Serde visitor carries only phantom payload and error type parameters",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:RecoveredVisitor",
+        "stateless Serde visitor carries only phantom payload and error type parameters",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:RecoveryErrorRef",
+        "borrowed serializer adapter wraps one reference to E without cloning",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:RecoveryErrorSliceRef",
+        "borrowed slice serializer adapter wraps any slice of E elements",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ScalarDeserializer",
+        "single-scalar deserializer adapter forwards any already-visited Serde scalar value",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:WithFreeModifiersVisitor",
+        "stateless Serde visitor carries only phantom value and modifier type parameters",
     ),
     (
         "crates/jbotci-ui/src/cukta.rs:CuktaPageSnapshot",
@@ -3274,6 +3378,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The grammar test token uses its field types for validity.",
     ),
     (
+        "crates/jbotci-syntax/src/fixture_test_support.rs:ExactRecoveryItemCollector",
+        "The walker collects zero or more borrowed validated recovery items in visit order.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/generated.rs:FirstGeneratedTokenVisitor",
         "The visitor can hold no token or a borrow of one token.",
     ),
@@ -3296,6 +3404,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedRecoveryParseSession",
         "The session stores a typed parser and memo state with optional time and sentinel settings.",
+    ),
+    (
+        "crates/jbotci-gentufa/src/lib.rs:MetadataChunk",
+        "Private chunk node inside MetadataBag; iterative Drop drains children via mem::take while MetadataBag enforces the outer non-empty-head invariant.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:AcceptedConstructionTraceStart",
+        "Rule-entry trace cursor stores two 0-based vector lengths and whether the entered rule is a struct rule; every combination is valid.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedParserConstructionTrace",
+        "Construction trace pairs zero or more validated rule occurrences with zero or more validated recovery emissions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedRuleParentLink",
+        "Parent link stores a 0-based parent occurrence index, 0-based parser field step index, and optional 0-based sequence index.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:ActiveConstructionTraceCapture",
+        "The thread-local capture buffer accumulates zero or more prepared tokens and recovery emissions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoAcceptedConstructionTrace",
+        "Memoized construction trace stores shared slices of validated relative rule occurrences and recovery emissions.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/replacement.rs:QuoteNode",

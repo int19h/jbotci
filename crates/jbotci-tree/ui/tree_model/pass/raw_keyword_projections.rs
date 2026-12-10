@@ -37,13 +37,23 @@ fn main() {
         literal: vec![Flag::<false>],
         constant: vec![Flag::<true>],
     };
-    let view::PairView { literal, constant } = pair.as_view().valid().unwrap().get();
-    let _: &Flag<false> = literal.get(0).unwrap().valid().unwrap();
-    let _: &Flag<true> = constant.get(0).unwrap().valid().unwrap();
+    let view::PairView {
+        literal,
+        constant,
+        trailing,
+    } = pair.as_view().valid().unwrap().get();
+    assert!(trailing.is_empty());
+    let _: &Flag<false> = literal.payload.get(0).unwrap().valid().unwrap();
+    let _: &Flag<true> = constant.payload.get(0).unwrap().valid().unwrap();
 
     let recovered = recovered::Pair::from_valid(pair.clone());
-    let view::PairView { literal, constant } = recovered.as_view().valid().unwrap().get();
-    let _: &Flag<false> = literal.get(0).unwrap().valid().unwrap();
-    let _: &Flag<true> = constant.get(0).unwrap().valid().unwrap();
+    let view::PairView {
+        literal,
+        constant,
+        trailing,
+    } = recovered.as_view().valid().unwrap().get();
+    assert!(trailing.is_empty());
+    let _: &Flag<false> = literal.payload.get(0).unwrap().valid().unwrap();
+    let _: &Flag<true> = constant.payload.get(0).unwrap().valid().unwrap();
     assert_eq!(recovered.try_into_valid().unwrap(), pair);
 }

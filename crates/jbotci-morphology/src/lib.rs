@@ -3384,7 +3384,7 @@ fn word_like_from_json(value: serde_json::Value) -> Result<WordLike, String> {
     let mut payload = json_object(payload)?;
     match constructor.as_str() {
         "Bare" | "PlainWord" => Ok(WordLike::bare(word_payload(payload)?)),
-        "QuotedWord" => Ok(WordLike::zo_quote(
+        "ZoQuote" | "QuotedWord" => Ok(WordLike::zo_quote(
             word_field(&mut payload, "zo")?,
             word_field(&mut payload, "word")?,
         )),
@@ -3392,13 +3392,13 @@ fn word_like_from_json(value: serde_json::Value) -> Result<WordLike, String> {
             word_field(&mut payload, "mahoi")?,
             word_field(&mut payload, "word")?,
         )),
-        "DelimitedNonLojbanQuote" => Ok(WordLike::zoi_quote(
+        "ZoiQuote" | "DelimitedNonLojbanQuote" => Ok(WordLike::zoi_quote(
             word_field(&mut payload, "zoi")?,
             word_field(&mut payload, "opening_delimiter")?,
             verbatim_field(&mut payload, "quoted_text")?,
             word_field(&mut payload, "closing_delimiter")?,
         )),
-        "QuotedWords" => Ok(WordLike::lohu_quote(
+        "LohuQuote" | "QuotedWords" => Ok(WordLike::lohu_quote(
             word_field(&mut payload, "lohu")?,
             words_field(&mut payload, "quoted_words")?,
             word_field(&mut payload, "lehu")?,
@@ -3413,15 +3413,15 @@ fn word_like_from_json(value: serde_json::Value) -> Result<WordLike, String> {
             })
             .map_err(|error| format!("invalid replacement quote: {error}"))
         }
-        "DelimitedWordQuote" => Ok(WordLike::single_word_quote(
+        "SingleWordQuote" | "DelimitedWordQuote" => Ok(WordLike::single_word_quote(
             word_field(&mut payload, "marker")?,
             verbatim_field(&mut payload, "quoted_text")?,
         )),
-        "Letter" => Ok(WordLike::letter(
+        "Letter" | "LerfuWord" => Ok(WordLike::letter(
             word_like_field(&mut payload, "base")?,
             word_field(&mut payload, "bu")?,
         )),
-        "ZeiCompound" => Ok(WordLike::zei_lujvo(
+        "ZeiLujvo" | "ZeiCompound" => Ok(WordLike::zei_lujvo(
             word_like_field(&mut payload, "left")?,
             word_field(&mut payload, "zei")?,
             word_field(&mut payload, "right")?,
@@ -7754,5 +7754,29 @@ mod tests {
             mark_stress: StressMark::None,
             mark_glides: GlideMark::Breve,
         })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn all_word_like_variants_round_trip_through_serde_json() {
+        let samples = [
+            "klama",
+            "zo broda",
+            "ma'oi ui",
+            "zoi gy hello gy",
+            "lo'u mi klama le'u",
+            "lo'ai mi sa'ai do le'ai",
+            "la'oi foo",
+            ".abu",
+            "broda zei brode",
+        ];
+        for source in samples {
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            assert_eq!(words.len(), 1, "expected 1 WordLike for {source:?}");
+            let encoded = serde_json::to_string(&words[0]).expect("serialize WordLike");
+            let decoded: WordLike = serde_json::from_str(&encoded).expect("deserialize WordLike");
+            assert_eq!(decoded, words[0], "round-trip mismatch for {source:?}");
+        }
     }
 }

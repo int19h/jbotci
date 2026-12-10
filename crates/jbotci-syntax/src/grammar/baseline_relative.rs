@@ -24,19 +24,35 @@ pub(crate) struct BaselineRelativeContinuationRejection;
 fn is_baseline_relative_continuation(value: view::ExpRelativeContinuationSyntaxRef<'_>) -> bool {
     let view::ExpRelativeContinuationSyntaxView {
         connective,
-        inner: _,
+        inner,
+        trailing,
     } = value.get();
+    if !inner.is_clean() || !trailing.is_empty() {
+        return false;
+    }
     let Some(connective) = connective.valid() else {
         return false;
     };
-    let view::ExpRelativeClauseConnectiveSyntaxView { na, se, head, nai } = connective.get();
-    na.is_none()
-        && se.is_none()
+    let view::ExpRelativeClauseConnectiveSyntaxView {
+        na,
+        se,
+        head,
+        nai,
+        trailing,
+    } = connective.get();
+    trailing.is_empty()
+        && na.is_clean()
+        && na.payload.is_none()
+        && se.is_clean()
+        && se.payload.is_none()
+        && head.is_clean()
         && head
+            .payload
             .value
             .valid()
             .is_some_and(|head| head.cmavo() == Some(Cmavo::Zihe))
-        && nai.is_none()
+        && nai.is_clean()
+        && nai.payload.is_none()
 }
 
 #[contract_trait]
@@ -129,8 +145,12 @@ fn is_prohibited_connective_free_modifier<K: jbotci_tree::view::SourceKind>(
 ) -> bool {
     let view::ExpSelbriRelativeClauseContinuationSyntaxView {
         connective,
-        inner: _,
+        inner,
+        trailing: _,
     } = value.get();
+    if !inner.is_clean() {
+        return false;
+    }
     let Some(connective) = connective.valid() else {
         return false;
     };
@@ -141,20 +161,36 @@ fn is_prohibited_connective_free_modifier<K: jbotci_tree::view::SourceKind>(
             connective,
         ) => connective.valid().is_some_and(|connective| {
             let view::ExpRelativeClauseConnectiveSyntaxView {
-                na: _,
-                se: _,
+                na,
+                se,
                 head,
                 nai,
+                trailing,
             } = connective.get();
-            connective_free_modifier_placement::<K, _, _, _, _>(head, nai)
-                == ConnectiveFreeModifierPlacement::Prohibited
+            na.is_clean()
+                && se.is_clean()
+                && head.is_clean()
+                && nai.is_clean()
+                && trailing.is_empty()
+                && connective_free_modifier_placement::<K, _, _, _, _>(head.payload, nai.payload)
+                    == ConnectiveFreeModifierPlacement::Prohibited
         }),
         view::ExpSelbriRelativeClauseConnectiveSyntaxView::SimpleIntervalConnective(connective) => {
             connective.valid().is_some_and(|connective| {
-                let view::SimpleIntervalConnectiveSyntaxView { se: _, bihi, nai } =
-                    connective.get();
-                connective_free_modifier_placement::<K, _, _, _, _>(bihi, nai)
-                    == ConnectiveFreeModifierPlacement::Prohibited
+                let view::SimpleIntervalConnectiveSyntaxView {
+                    se,
+                    bihi,
+                    nai,
+                    trailing,
+                } = connective.get();
+                se.is_clean()
+                    && bihi.is_clean()
+                    && nai.is_clean()
+                    && trailing.is_empty()
+                    && connective_free_modifier_placement::<K, _, _, _, _>(
+                        bihi.payload,
+                        nai.payload,
+                    ) == ConnectiveFreeModifierPlacement::Prohibited
             })
         }
     }
@@ -187,44 +223,48 @@ fn subsentence_opens_with_leading_sumti(value: view::SubbridiSyntaxRef<'_>) -> b
     match value.get() {
         view::SubbridiSyntaxView::PrenexSubbridi(_) => false,
         view::SubbridiSyntaxView::BridiSubbridi(bridi) => bridi.valid().is_some_and(|bridi| {
-            let view::BridiSubbridiSyntaxView(bridi) = bridi.get();
-            bridi.valid().is_some_and(|bridi| match bridi.get() {
-                // A pre-I trailer has no standard reciprocal reading to preserve.
-                view::BridiSyntaxView::ExpTrailedBridi(_) => false,
-                view::BridiSyntaxView::BridiWithLeadingTerms(bridi) => {
-                    bridi.valid().is_some_and(|bridi| {
-                        let view::BridiWithLeadingTermsSyntaxView {
-                            leading_terms,
-                            cu: _,
-                            bridi_tail: _,
-                        } = bridi.get();
-                        leading_terms
-                            .get(0)
-                            .and_then(Slot::valid)
-                            .is_some_and(|term| match term.get() {
-                                view::TermSyntaxView::SumtiTerm(_) => true,
-                                view::TermSyntaxView::PeheTermsetConnection(_)
-                                | view::TermSyntaxView::TermsetGroup(_)
-                                | view::TermSyntaxView::ConnectedTerm(_)
-                                | view::TermSyntaxView::StagBoundTermConnection(_)
-                                | view::TermSyntaxView::FaChainTaggedSumtiTerm(_)
-                                | view::TermSyntaxView::PlaceTaggedSumtiTerm(_)
-                                | view::TermSyntaxView::ElidedNaheFihoTagTerm(_)
-                                | view::TermSyntaxView::TaggedSumtiBeforeTagTerm(_)
-                                | view::TermSyntaxView::TaggedSumtiTerm(_)
-                                | view::TermSyntaxView::FihoiProposalAdverbialTerm(_)
-                                | view::TermSyntaxView::ExpSoiAdverbialTerm(_)
-                                | view::TermSyntaxView::NaKuTerm(_)
-                                | view::TermSyntaxView::BareNaTerm(_)
-                                | view::TermSyntaxView::GekTermset(_)
-                                | view::TermSyntaxView::ForethoughtTermset(_)
-                                | view::TermSyntaxView::NuhiTermset(_) => false,
-                            })
-                    })
-                }
-                view::BridiSyntaxView::BareCuBridi(_)
-                | view::BridiSyntaxView::RelationOnlyBridi(_) => false,
-            })
+            let view::BridiSubbridiSyntaxView(bridi, trailing) = bridi.get();
+            trailing.is_empty()
+                && bridi.valid().is_some_and(|bridi| match bridi.get() {
+                    // A pre-I trailer has no standard reciprocal reading to preserve.
+                    view::BridiSyntaxView::ExpTrailedBridi(_) => false,
+                    view::BridiSyntaxView::BridiWithLeadingTerms(bridi) => {
+                        bridi.valid().is_some_and(|bridi| {
+                            let view::BridiWithLeadingTermsSyntaxView {
+                                leading_terms,
+                                cu: _,
+                                bridi_tail: _,
+                                trailing: _,
+                            } = bridi.get();
+                            leading_terms.is_clean()
+                                && leading_terms
+                                    .payload
+                                    .get(0)
+                                    .and_then(Slot::valid)
+                                    .is_some_and(|term| match term.get() {
+                                        view::TermSyntaxView::SumtiTerm(_) => true,
+                                        view::TermSyntaxView::PeheTermsetConnection(_)
+                                        | view::TermSyntaxView::TermsetGroup(_)
+                                        | view::TermSyntaxView::ConnectedTerm(_)
+                                        | view::TermSyntaxView::StagBoundTermConnection(_)
+                                        | view::TermSyntaxView::FaChainTaggedSumtiTerm(_)
+                                        | view::TermSyntaxView::PlaceTaggedSumtiTerm(_)
+                                        | view::TermSyntaxView::ElidedNaheFihoTagTerm(_)
+                                        | view::TermSyntaxView::TaggedSumtiBeforeTagTerm(_)
+                                        | view::TermSyntaxView::TaggedSumtiTerm(_)
+                                        | view::TermSyntaxView::FihoiProposalAdverbialTerm(_)
+                                        | view::TermSyntaxView::ExpSoiAdverbialTerm(_)
+                                        | view::TermSyntaxView::NaKuTerm(_)
+                                        | view::TermSyntaxView::BareNaTerm(_)
+                                        | view::TermSyntaxView::GekTermset(_)
+                                        | view::TermSyntaxView::ForethoughtTermset(_)
+                                        | view::TermSyntaxView::NuhiTermset(_) => false,
+                                    })
+                        })
+                    }
+                    view::BridiSyntaxView::BareCuBridi(_)
+                    | view::BridiSyntaxView::RelationOnlyBridi(_) => false,
+                })
         }),
     }
 }
@@ -236,11 +276,17 @@ fn is_baseline_soi(value: view::ExpSoiSubsentenceAdverbialSyntaxRef<'_>) -> bool
         soi,
         subsentence,
         sehu,
+        trailing,
     } = value.get();
-    soi.value
-        .valid()
-        .is_some_and(|soi| soi.cmavo() == Some(Cmavo::Soi))
-        && sehu.is_none()
+    trailing.is_empty()
+        && soi.is_clean()
+        && soi
+            .payload
+            .value
+            .valid()
+            .is_some_and(|soi| soi.cmavo() == Some(Cmavo::Soi))
+        && sehu.is_clean()
+        && sehu.payload.is_none()
         && subsentence
             .valid()
             .is_some_and(subsentence_opens_with_leading_sumti)
@@ -417,8 +463,11 @@ mod tests {
         connective: recovered::Recovered<recovered::ExpSelbriRelativeClauseConnectiveSyntax>,
     ) -> recovered::Recovered<recovered::ExpSelbriRelativeClauseContinuationSyntax> {
         recovered::Recovered::valid(recovered::ExpSelbriRelativeClauseContinuationSyntax {
-            connective: Arc::new(connective),
-            inner: Arc::new(recovered::Recovered::error(recovery_placeholder())),
+            connective: recovered::RecoveredField::clean(Arc::new(connective)),
+            inner: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::error(
+                recovery_placeholder(),
+            ))),
+            trailing: recovered::NodeTrailing::empty(),
         })
     }
 
@@ -441,10 +490,11 @@ mod tests {
             recovered::ExpSelbriRelativeClauseConnectiveSyntax::ExpRelativeClauseConnective(
                 Arc::new(recovered::Recovered::valid(
                     recovered::ExpRelativeClauseConnectiveSyntax {
-                        na: None,
-                        se: None,
-                        head,
-                        nai,
+                        na: recovered::RecoveredField::clean(None),
+                        se: recovered::RecoveredField::clean(None),
+                        head: recovered::RecoveredField::clean(head),
+                        nai: recovered::RecoveredField::clean(nai),
+                        trailing: recovered::NodeTrailing::empty(),
                     },
                 )),
             ),
@@ -469,9 +519,10 @@ mod tests {
         recovered::Recovered::valid(
             recovered::ExpSelbriRelativeClauseConnectiveSyntax::SimpleIntervalConnective(Arc::new(
                 recovered::Recovered::valid(recovered::SimpleIntervalConnectiveSyntax {
-                    se: None,
-                    bihi,
-                    nai,
+                    se: recovered::RecoveredField::clean(None),
+                    bihi: recovered::RecoveredField::clean(bihi),
+                    nai: recovered::RecoveredField::clean(nai),
+                    trailing: recovered::NodeTrailing::empty(),
                 }),
             )),
         )

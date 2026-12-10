@@ -1,6 +1,9 @@
 //! Borrowed slots and sequences for generated read-only model views.
 
-use bityzba::{invariant, requires};
+#[allow(unused_imports)]
+use bityzba::{ensures, invariant, requires};
+
+use crate::RecoveryError;
 
 /// A borrowed child selection. Only `Valid` supplies a valid child.
 #[invariant(::Valid(_) => true)]
@@ -198,4 +201,85 @@ pub struct ChainView<E, L> {
 pub struct WithFreeModifiersView<T, F> {
     pub value: T,
     pub free_modifiers: F,
+}
+
+/// Borrowed projection of a single grammar field, exposing its recovery prefix
+/// slice and inner payload projection without heap allocation.
+#[invariant(true)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct FieldView<'tree, V, E> {
+    pub prefix: &'tree [RecoveryError<E>],
+    pub payload: V,
+}
+
+impl<V: Copy, E> Copy for FieldView<'_, V, E> {}
+
+#[allow(clippy::non_canonical_clone_impl)]
+impl<V: Copy, E> Clone for FieldView<'_, V, E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'tree, V: Copy, E> FieldView<'tree, V, E> {
+    #[requires(true)]
+    #[ensures(ret.is_clean())]
+    pub const fn strict(payload: V) -> Self {
+        Self {
+            prefix: &[],
+            payload,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.prefix.len() == prefix.len())]
+    pub const fn recovered(prefix: &'tree [RecoveryError<E>], payload: V) -> Self {
+        Self { prefix, payload }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.prefix.len())]
+    pub const fn prefix(self) -> &'tree [RecoveryError<E>] {
+        self.prefix
+    }
+
+    #[requires(true)]
+    #[ensures(ret == !self.prefix.is_empty())]
+    pub const fn has_prefix(self) -> bool {
+        !self.prefix.is_empty()
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.prefix.is_empty())]
+    pub const fn is_clean(self) -> bool {
+        self.prefix.is_empty()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub const fn payload(self) -> V {
+        self.payload
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() == self.is_clean())]
+    pub fn clean_payload(self) -> Option<V> {
+        self.prefix.is_empty().then_some(self.payload)
+    }
+}
+
+impl<U: Copy, E> FieldView<'_, Slot<U>, E> {
+    /// Whole-field validity projection: returns the valid child only when the
+    /// field carries no recovery prefix and its payload slot is [`Slot::Valid`].
+    #[requires(true)]
+    #[ensures(ret.is_some() == (self.prefix.is_empty() && matches!(self.payload, Slot::Valid(_))))]
+    pub fn valid(self) -> Option<U> {
+        if self.prefix.is_empty() {
+            self.payload.valid()
+        } else {
+            None
+        }
+    }
 }

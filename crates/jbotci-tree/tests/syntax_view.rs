@@ -95,28 +95,49 @@ fn projections_and_walks_borrow_without_allocation() {
         optional: None,
     };
     let mut recovered: recovered::Root = recovered::Root::from_valid(strict.clone());
-    recovered.optional = Some(Arc::new(recovered::Recovered::Error(
-        RecoveryTreeItem::Missing,
+    recovered.optional = recovered::RecoveredField::clean(Some(Arc::new(
+        recovered::Recovered::Error(RecoveryTreeItem::Missing),
     )));
-    recovered
-        .children
-        .push(Arc::new(recovered::Recovered::Prefix(
-            jbotci_tree::RecoveredPrefix {
-                errors: vec1::vec1![RecoveryTreeItem::Missing],
-                value: Box::new(recovered::Choice::Named {
-                    child: Arc::new(recovered::Recovered::valid(recovered::Child {
-                        number: recovered::Recovered::valid(String::from("nine")),
-                    })),
-                }),
-            },
-        )));
+    let mut children = recovered.children.into_parts().1;
+    children.push(Arc::new(recovered::Recovered::Prefix(
+        jbotci_tree::RecoveredPrefix {
+            errors: vec1::vec1![RecoveryTreeItem::Missing],
+            value: Box::new(recovered::Choice::Named {
+                child: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
+                    recovered::Child {
+                        number: recovered::RecoveredField::clean(recovered::Recovered::valid(
+                            String::from("nine"),
+                        )),
+                        trailing: recovered::NodeTrailing::empty(),
+                    },
+                ))),
+                trailing: recovered::NodeTrailing::empty(),
+            }),
+        },
+    )));
+    recovered.children = recovered::RecoveredField::clean(children);
     let recovered = recovered::Recovered::valid(recovered);
     ALLOCATIONS.with(|count| count.set(Some(0)));
     assert!(<Root as AsView<'_>>::Kind::STRICT);
     assert!(!<recovered::Root as AsView<'_>>::Kind::STRICT);
-    assert_eq!(strict.as_view().valid().unwrap().field_children().len(), 1);
     assert_eq!(
-        recovered.as_view().valid().unwrap().field_children().len(),
+        strict
+            .as_view()
+            .valid()
+            .unwrap()
+            .field_children()
+            .payload
+            .len(),
+        1
+    );
+    assert_eq!(
+        recovered
+            .as_view()
+            .valid()
+            .unwrap()
+            .field_children()
+            .payload
+            .len(),
         2
     );
     assert!(!strict.as_view().valid().unwrap().has_errors());
@@ -129,19 +150,31 @@ fn projections_and_walks_borrow_without_allocation() {
             .unwrap()
             .needs_recovery_evidence()
     );
-    let view::RootView { children, optional } = strict.as_view().valid().unwrap().get();
-    assert!(optional.is_none());
-    assert_eq!(children.len(), 1);
-    let view::ChoiceView::Child(child) = children.get(0).unwrap().valid().unwrap().get() else {
+    let view::RootView {
+        children,
+        optional,
+        trailing,
+    } = strict.as_view().valid().unwrap().get();
+    assert!(trailing.is_empty());
+    assert!(optional.payload.is_none());
+    assert_eq!(children.payload.len(), 1);
+    let view::ChoiceView::Child(child) = children.payload.get(0).unwrap().valid().unwrap().get()
+    else {
         panic!("strict arm changed")
     };
-    let view::ChildView { number } = child.valid().unwrap().get();
+    let view::ChildView { number, trailing } = child.valid().unwrap().get();
+    assert!(trailing.is_empty());
     assert_eq!(number.valid().map(String::as_str), Some("seven"));
-    let view::RootView { children, optional } = recovered.as_view().valid().unwrap().get();
-    assert!(optional.unwrap().valid().is_none());
-    assert_eq!(children.len(), 2);
-    assert!(children.get(1).unwrap().valid().is_none());
-    assert!(view::valid(children.get(1).unwrap()).is_none());
+    let view::RootView {
+        children,
+        optional,
+        trailing,
+    } = recovered.as_view().valid().unwrap().get();
+    assert!(trailing.is_empty());
+    assert!(optional.payload.unwrap().valid().is_none());
+    assert_eq!(children.payload.len(), 2);
+    assert!(children.payload.get(1).unwrap().valid().is_none());
+    assert!(view::valid(children.payload.get(1).unwrap()).is_none());
     assert!(view::valid(strict.as_view()).is_some());
     let mut counter = Counter {
         atoms: 0,
@@ -156,7 +189,7 @@ fn projections_and_walks_borrow_without_allocation() {
     };
     assert!(view::walk::value(
         &mut value_counter,
-        children.get(1).unwrap()
+        children.payload.get(1).unwrap()
     ));
     assert_eq!(value_counter.atoms, 1);
     assert_eq!(value_counter.errors, 0);
@@ -216,7 +249,9 @@ mod skipped_fields {
             metadata,
             opaque,
             text,
+            trailing,
         } = root.as_view().valid().unwrap().get();
+        assert!(trailing.is_empty());
         assert_eq!(metadata.valid().unwrap(), "metadata");
         assert_eq!(opaque.valid().unwrap(), std::path::Path::new("opaque"));
         assert_eq!(text.valid().unwrap(), "text");
@@ -234,15 +269,23 @@ mod skipped_fields {
     fn recovered_descent_omits_errors_in_skipped_fields() {
         use view::{AsView, Walkable};
         let root = recovered::Root {
-            metadata: recovered::Recovered::error(RecoveryTreeItem::Missing),
-            opaque: recovered::Recovered::error(RecoveryTreeItem::Missing),
-            text: recovered::Recovered::valid("text".into()),
+            metadata: recovered::RecoveredField::prefixed(
+                vec1::vec1![recovered::RecoveryError::new(RecoveryTreeItem::Missing)],
+                recovered::Recovered::error(RecoveryTreeItem::Missing),
+            ),
+            opaque: recovered::RecoveredField::clean(recovered::Recovered::error(
+                RecoveryTreeItem::Missing,
+            )),
+            text: recovered::RecoveredField::clean(recovered::Recovered::valid("text".into())),
+            trailing: recovered::NodeTrailing::empty(),
         };
         let view::RootView {
             metadata,
             opaque,
             text,
+            trailing,
         } = root.as_view().valid().unwrap().get();
+        assert!(trailing.is_empty());
         assert!(metadata.valid().is_none());
         assert!(opaque.valid().is_none());
         assert_eq!(text.valid().unwrap(), "text");

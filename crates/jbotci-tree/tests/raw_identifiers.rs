@@ -114,8 +114,9 @@ fn raw_identifiers_keep_the_same_names_in_json_and_tree_output() {
     let jbotci_tree::view::Slot::Valid(view) = tree.as_view() else {
         panic!("strict root has a view");
     };
+    assert!(view.field_type().is_clean());
     assert!(matches!(
-        view.field_type(),
+        view.field_type().payload,
         jbotci_tree::view::Slot::Valid(_)
     ));
     let mut debug = String::new();

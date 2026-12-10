@@ -1,6 +1,6 @@
 //! Typed compound projection over the collected block tree, before collapse and positioning.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use super::*;
 
@@ -33,7 +33,7 @@ pub struct GentufaCompoundMember {
 #[expensive_invariant(members.windows(2).all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start))]
 #[expensive_invariant(members.iter().all(|member| matches!((kind, member.expectation.as_data()),
     (GentufaCompoundKind::CmavoSequence, data!(GentufaCompoundExpectation::Cmavo { .. })) |
-    (GentufaCompoundKind::Zei, data!(GentufaCompoundExpectation::ZeiMember))))) ]
+    (GentufaCompoundKind::Zei, data!(GentufaCompoundExpectation::ZeiMember)))))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GentufaCompoundSpec {
     pub kind: GentufaCompoundKind,
@@ -123,8 +123,8 @@ pub(super) fn part_compound_kind(part: &BlockLeafPart) -> Option<GentufaCompound
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn node_compound_kind(node: &BlockTreeNode) -> Option<GentufaCompoundKind> {
-    if node.children.is_empty()
-        && let [part] = node.leaf_parts.as_slice()
+    if let [item] = node.items.as_slice()
+        && let data!(BlockChildItem::Leaf { part, .. }) = item.as_data()
     {
         part_compound_kind(part)
     } else {
@@ -132,52 +132,419 @@ pub(super) fn node_compound_kind(node: &BlockTreeNode) -> Option<GentufaCompound
     }
 }
 
-#[invariant(!path.is_empty())]
-struct IndexedLeaf<'a> {
-    part: &'a BlockLeafPart,
-    path: Vec<RawSyntaxNodeId>,
+/// Private trace metadata for one applied compound group, exposed only through `fixture_test_support`.
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[invariant(!compound_block_id.is_empty() && member_part_ids.len() >= 2)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedCompoundTrace {
+    pub compound_block_id: String,
+    pub compound_part_id: RawSyntaxNodeId,
+    pub spec_index: usize,
+    pub anchor_raw_id: RawSyntaxNodeId,
+    pub inherited_field_label: Option<&'static str>,
+    pub inherited_field_index: Option<usize>,
+    pub member_part_ids: Vec<RawSyntaxNodeId>,
 }
 
-#[requires(true)]
-#[ensures(path.len() == old(path.len()))]
-fn index_leaves<'a>(
-    node: &'a BlockTreeNode,
-    path: &mut Vec<RawSyntaxNodeId>,
-    leaves: &mut Vec<IndexedLeaf<'a>>,
-) {
-    // The collected tree can retain hundreds of grammar layers before collapse.
-    // Keep the ancestor iterators on the heap rather than the browser host stack.
-    let mut pending = vec![std::slice::from_ref(node).iter()];
-    while let Some(children) = pending.last_mut() {
-        if let Some(node) = children.next() {
-            path.push(node.id);
-            for part in &node.leaf_parts {
-                leaves.push(new!(IndexedLeaf {
-                    part,
-                    path: path.clone()
-                }));
-            }
-            pending.push(node.children.iter());
-        } else {
-            pending.pop();
-            if pending.is_empty() {
-                break;
-            }
-            path.pop();
+#[invariant(*index < (u32::MAX as usize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct FlatNodeId {
+    index: usize,
+}
+
+impl FlatNodeId {
+    #[requires(index < (u32::MAX as usize))]
+    #[ensures(ret.index == index)]
+    fn new(index: usize) -> Self {
+        new!(FlatNodeId { index })
+    }
+}
+
+#[invariant(::Node(child) => child.index > 0)]
+#[invariant(::Compound(group_idx) => *group_idx < (u32::MAX as usize))]
+#[invariant(::Leaf(stream_idx) => *stream_idx < (u32::MAX as usize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlatRebuiltItem {
+    Node(FlatNodeId),
+    Compound(usize),
+    Leaf(usize),
+}
+
+#[invariant(!node_ids.is_empty() && !label.is_empty())]
+struct FlatNodeRecord {
+    parent: Option<FlatNodeId>,
+    depth: usize,
+    id: RawSyntaxNodeId,
+    field_label: Option<&'static str>,
+    field_index: Option<usize>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
+    label: String,
+    role: GentufaBlockRole,
+    error_index: Option<usize>,
+    token_kind: Option<WordKind>,
+    ref_markers: MetadataBag<ReferenceMarker>,
+    node_types: MetadataBag<String>,
+    computed_gloss: Option<String>,
+    keep_structural_host: bool,
+    direct_children: Vec<FlatNodeId>,
+    rebuilt_items: Vec<FlatRebuiltItem>,
+}
+
+#[invariant(field_label.is_none_or(|name| !name.is_empty()))]
+struct FlatLeafOccurrence {
+    owner: FlatNodeId,
+    field_label: Option<&'static str>,
+    field_index: Option<usize>,
+    part: BlockLeafPart,
+}
+
+/// Binary lifting table over `FlatNodeRecord`s for $O(\log(n + 1))$ LCA and direct-branch queries.
+#[invariant(*node_count > 0 && *log_stride > 0 && up.len() == *node_count * *log_stride)]
+struct BinaryLiftingTable {
+    node_count: usize,
+    log_stride: usize,
+    up: Vec<FlatNodeId>,
+}
+
+impl BinaryLiftingTable {
+    #[requires(!nodes.is_empty())]
+    #[ensures(ret.node_count == nodes.len())]
+    fn build(nodes: &[FlatNodeRecord]) -> Self {
+        let node_count = nodes.len();
+        let log_stride = ((usize::BITS - node_count.leading_zeros()).max(1)) as usize;
+        let root_id = FlatNodeId::new(0);
+        let mut up = vec![root_id; node_count * log_stride];
+        for (idx, rec) in nodes.iter().enumerate() {
+            up[idx * log_stride] = rec.parent.unwrap_or(root_id);
         }
+        for k in 1..log_stride {
+            for idx in 0..node_count {
+                let mid = up[idx * log_stride + (k - 1)];
+                up[idx * log_stride + k] = up[mid.index * log_stride + (k - 1)];
+            }
+        }
+        new!(BinaryLiftingTable {
+            node_count,
+            log_stride,
+            up,
+        })
+    }
+
+    #[requires(node.index < self.node_count)]
+    #[ensures(ret.0.index < self.node_count)]
+    fn lift(&self, mut node: FlatNodeId, mut steps: usize) -> (FlatNodeId, usize) {
+        let mut hops = 0usize;
+        let mut bit = 0usize;
+        while steps > 0 && bit < self.log_stride {
+            if (steps & 1) != 0 {
+                node = self.up[node.index * self.log_stride + bit];
+                hops += 1;
+            }
+            steps >>= 1;
+            bit += 1;
+        }
+        (node, hops)
+    }
+
+    #[requires(u.index < self.node_count && v.index < self.node_count)]
+    #[requires(nodes.len() == self.node_count)]
+    #[ensures(ret.0.index < self.node_count)]
+    fn lca(
+        &self,
+        nodes: &[FlatNodeRecord],
+        mut u: FlatNodeId,
+        mut v: FlatNodeId,
+    ) -> (FlatNodeId, usize) {
+        let mut hops = 0usize;
+        let du = nodes[u.index].depth;
+        let dv = nodes[v.index].depth;
+        if du > dv {
+            let (lifted, h) = self.lift(u, du - dv);
+            u = lifted;
+            hops += h;
+        } else if dv > du {
+            let (lifted, h) = self.lift(v, dv - du);
+            v = lifted;
+            hops += h;
+        }
+        if u == v {
+            return (u, hops);
+        }
+        for k in (0..self.log_stride).rev() {
+            let up_u = self.up[u.index * self.log_stride + k];
+            let up_v = self.up[v.index * self.log_stride + k];
+            hops += 1;
+            if up_u != up_v {
+                u = up_u;
+                v = up_v;
+            }
+        }
+        (self.up[u.index * self.log_stride], hops + 1)
+    }
+
+    #[requires(ancestor.index < self.node_count && descendant.index < self.node_count)]
+    #[requires(nodes.len() == self.node_count && nodes[ancestor.index].depth < nodes[descendant.index].depth)]
+    #[ensures(ret.0.index < self.node_count && nodes[ret.0.index].parent == Some(ancestor))]
+    fn direct_branch_below(
+        &self,
+        nodes: &[FlatNodeRecord],
+        ancestor: FlatNodeId,
+        descendant: FlatNodeId,
+    ) -> (FlatNodeId, usize) {
+        let diff = nodes[descendant.index].depth - nodes[ancestor.index].depth - 1;
+        self.lift(descendant, diff)
     }
 }
 
 #[invariant(true)]
 struct PreparedCompound<'a> {
     spec: &'a GentufaCompoundSpec,
-    anchor: RawSyntaxNodeId,
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    spec_index: usize,
+    anchor: FlatNodeId,
     anchor_depth: usize,
+    inherited_field_label: Option<&'static str>,
+    inherited_field_index: Option<usize>,
     id: RawSyntaxNodeId,
-    parts: Vec<BlockLeafPart>,
-    node_ids: Vec<RawSyntaxNodeId>,
-    node_types: Vec<String>,
-    ref_markers: Vec<ReferenceMarker>,
+    member_stream_indices: Vec<usize>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
+    node_types: MetadataBag<String>,
+    ref_markers: MetadataBag<ReferenceMarker>,
+}
+
+/// Summary of which compound groups consumed leaves inside a node's subtree.
+/// For any emptied node `u`, every touching group's insertion anchor is a strict ancestor of `u`
+/// along the unique root-to-`u` path, so `anchor_depth` uniquely identifies the shallowest anchor.
+#[invariant(::Single { group_idx } => *group_idx < (u32::MAX as usize))]
+#[invariant(::Multiple { shallowest_anchor, .. } => shallowest_anchor.index < (u32::MAX as usize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DonorTouch {
+    Single {
+        group_idx: usize,
+    },
+    Multiple {
+        min_anchor_depth: usize,
+        shallowest_anchor: FlatNodeId,
+    },
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn merge_donor_touch(
+    left: Option<DonorTouch>,
+    right: Option<DonorTouch>,
+    groups: &[PreparedCompound<'_>],
+) -> Option<DonorTouch> {
+    match (left, right) {
+        (None, other) => other,
+        (some, None) => some,
+        (Some(l), Some(r)) => Some(match (l.as_data(), r.as_data()) {
+            (
+                data!(DonorTouch::Single { group_idx: a }),
+                data!(DonorTouch::Single { group_idx: b }),
+            ) => {
+                if *a == *b {
+                    l
+                } else {
+                    let ga = &groups[*a];
+                    let gb = &groups[*b];
+                    if ga.anchor_depth <= gb.anchor_depth {
+                        new!(DonorTouch::Multiple {
+                            min_anchor_depth: ga.anchor_depth,
+                            shallowest_anchor: ga.anchor,
+                        })
+                    } else {
+                        new!(DonorTouch::Multiple {
+                            min_anchor_depth: gb.anchor_depth,
+                            shallowest_anchor: gb.anchor,
+                        })
+                    }
+                }
+            }
+            (
+                data!(DonorTouch::Single { group_idx: g }),
+                data!(DonorTouch::Multiple {
+                    min_anchor_depth,
+                    shallowest_anchor,
+                }),
+            )
+            | (
+                data!(DonorTouch::Multiple {
+                    min_anchor_depth,
+                    shallowest_anchor,
+                }),
+                data!(DonorTouch::Single { group_idx: g }),
+            ) => {
+                let gg = &groups[*g];
+                if gg.anchor_depth < *min_anchor_depth {
+                    new!(DonorTouch::Multiple {
+                        min_anchor_depth: gg.anchor_depth,
+                        shallowest_anchor: gg.anchor,
+                    })
+                } else {
+                    new!(DonorTouch::Multiple {
+                        min_anchor_depth: *min_anchor_depth,
+                        shallowest_anchor: *shallowest_anchor,
+                    })
+                }
+            }
+            (
+                data!(DonorTouch::Multiple {
+                    min_anchor_depth: da,
+                    shallowest_anchor: aa,
+                }),
+                data!(DonorTouch::Multiple {
+                    min_anchor_depth: db,
+                    shallowest_anchor: ab,
+                }),
+            ) => {
+                if *da <= *db {
+                    new!(DonorTouch::Multiple {
+                        min_anchor_depth: *da,
+                        shallowest_anchor: *aa,
+                    })
+                } else {
+                    new!(DonorTouch::Multiple {
+                        min_anchor_depth: *db,
+                        shallowest_anchor: *ab,
+                    })
+                }
+            }
+        }),
+    }
+}
+
+#[invariant(::Node { depth, parent, .. } => (*depth == 0) == parent.is_none())]
+#[invariant(::Leaf { field_label, .. } => field_label.is_none_or(|name| !name.is_empty()))]
+enum PendingFlatten {
+    Node {
+        parent: Option<FlatNodeId>,
+        depth: usize,
+        node: BlockTreeNode,
+    },
+    Leaf {
+        owner: FlatNodeId,
+        field_label: Option<&'static str>,
+        field_index: Option<usize>,
+        part: BlockLeafPart,
+    },
+}
+
+#[requires(true)]
+#[ensures(!nodes.is_empty())]
+fn flatten_collected_tree(
+    root: BlockTreeNode,
+    nodes: &mut Vec<FlatNodeRecord>,
+    stream: &mut Vec<FlatLeafOccurrence>,
+    work_node_visits: &mut usize,
+    work_leaf_visits: &mut usize,
+) {
+    // Iterative preorder flatten using an explicit heap stack so deep trees (2,048+ layers)
+    // never consume browser or native call stack frames.
+    let mut stack = vec![new!(PendingFlatten::Node {
+        parent: None,
+        depth: 0,
+        node: root,
+    })];
+
+    while let Some(item) = stack.pop() {
+        match item.into_data() {
+            data!(PendingFlatten::Node {
+                parent,
+                depth,
+                node,
+            }) => {
+                *work_node_visits += 1;
+                let flat_id = FlatNodeId::new(nodes.len());
+                if let Some(p) = parent {
+                    let mut p_data =
+                        std::mem::replace(&mut nodes[p.index], placeholder_flat_node()).into_data();
+                    p_data.direct_children.push(flat_id);
+                    nodes[p.index] = FlatNodeRecord::from_data(p_data);
+                }
+                let node_data = node.into_data();
+                let items = node_data.items;
+                nodes.push(new!(FlatNodeRecord {
+                    parent,
+                    depth,
+                    id: node_data.id,
+                    field_label: node_data.field_label,
+                    field_index: node_data.field_index,
+                    node_ids: node_data.node_ids,
+                    label: node_data.label,
+                    role: node_data.role,
+                    error_index: node_data.error_index,
+                    token_kind: node_data.token_kind,
+                    ref_markers: node_data.ref_markers,
+                    node_types: node_data.node_types,
+                    computed_gloss: node_data.computed_gloss,
+                    keep_structural_host: node_data.keep_structural_host,
+                    direct_children: Vec::new(),
+                    rebuilt_items: Vec::new(),
+                }));
+                for child_item in items.into_iter().rev() {
+                    match child_item.into_data() {
+                        data!(BlockChildItem::Node(child_node)) => {
+                            stack.push(new!(PendingFlatten::Node {
+                                parent: Some(flat_id),
+                                depth: depth + 1,
+                                node: child_node,
+                            }));
+                        }
+                        data!(BlockChildItem::Leaf {
+                            field_label,
+                            field_index,
+                            part,
+                        }) => {
+                            stack.push(new!(PendingFlatten::Leaf {
+                                owner: flat_id,
+                                field_label,
+                                field_index,
+                                part,
+                            }));
+                        }
+                    }
+                }
+            }
+            data!(PendingFlatten::Leaf {
+                owner,
+                field_label,
+                field_index,
+                part,
+            }) => {
+                *work_leaf_visits += 1;
+                stream.push(new!(FlatLeafOccurrence {
+                    owner,
+                    field_label,
+                    field_index,
+                    part,
+                }));
+            }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn placeholder_flat_node() -> FlatNodeRecord {
+    new!(FlatNodeRecord {
+        parent: None,
+        depth: 0,
+        id: RawSyntaxNodeId(0),
+        field_label: None,
+        field_index: None,
+        node_ids: MetadataBag::single(RawSyntaxNodeId(0)),
+        label: "_".to_owned(),
+        role: GentufaBlockRole::Normal,
+        error_index: None,
+        token_kind: None,
+        ref_markers: MetadataBag::empty(),
+        node_types: MetadataBag::empty(),
+        computed_gloss: None,
+        keep_structural_host: false,
+        direct_children: Vec::new(),
+        rebuilt_items: Vec::new(),
+    })
 }
 
 #[requires(true)]
@@ -186,113 +553,523 @@ pub(super) fn rewrite_compounds(
     root: BlockTreeNode,
     source: &str,
     specs: &[GentufaCompoundSpec],
+    #[cfg(any(test, feature = "fixture-test-support"))] mut trace_out: Option<
+        &mut Vec<AppliedCompoundTrace>,
+    >,
+    #[cfg(any(test, feature = "fixture-test-support"))] mut work_out: Option<
+        &mut BlocksWorkCountsData,
+    >,
 ) -> (
     BlockTreeNode,
     Vec<AppliedGentufaCompound>,
     Vec<GentufaCompoundNonApplication>,
 ) {
-    let mut leaves = Vec::new();
-    index_leaves(&root, &mut Vec::new(), &mut leaves);
-    leaves.sort_by_key(|leaf| (leaf.part.range.byte_start, leaf.part.role.sort_key()));
-    let normal: Vec<_> = leaves
-        .iter()
-        .filter(|leaf| !leaf.part.role.is_elided())
-        .collect();
+    let mut nodes = Vec::new();
+    let mut stream = Vec::new();
+    let mut flatten_node_visits = 0usize;
+    let mut flatten_leaf_visits = 0usize;
+    flatten_collected_tree(
+        root,
+        &mut nodes,
+        &mut stream,
+        &mut flatten_node_visits,
+        &mut flatten_leaf_visits,
+    );
+
+    // Index non-elided stream occurrences in exact grammar visit order (no source sort).
+    let mut normal_stream_indices = Vec::with_capacity(stream.len());
     let mut by_range: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     let mut zei_group_lengths = HashMap::<RawSyntaxNodeId, usize>::new();
-    for (index, leaf) in normal.iter().enumerate() {
+    for (stream_idx, leaf) in stream.iter().enumerate() {
+        if leaf.part.role.is_elided() {
+            continue;
+        }
+        let Some(range) = leaf.part.range else {
+            continue;
+        };
+        let normal_idx = normal_stream_indices.len();
+        normal_stream_indices.push(stream_idx);
         by_range
-            .entry((leaf.part.range.byte_start, leaf.part.range.byte_end))
+            .entry((range.byte_start, range.byte_end))
             .or_default()
-            .push(index);
+            .push(normal_idx);
         if let data!(BlockLeafOrigin::CompositeMember {
             group,
-            kind: CompositeKind::Zei
+            kind: CompositeKind::Zei,
         }) = leaf.part.origin.as_data()
         {
             *zei_group_lengths.entry(*group).or_default() += 1;
         }
     }
-    let mut owners = HashMap::new();
-    let mut groups = Vec::new();
+
+    let lifting = BinaryLiftingTable::build(&nodes);
+    let mut lca_lifting_steps = 0usize;
+    let mut spec_member_lookups = 0usize;
+
+    let mut claimed_part_ids = HashMap::<RawSyntaxNodeId, usize>::new();
+    let mut groups: Vec<PreparedCompound<'_>> = Vec::new();
     let mut applied = Vec::new();
     let mut unapplied = Vec::new();
+
     for (spec_index, spec) in specs.iter().enumerate() {
         match prepare_compound(
             spec,
             source,
-            &normal,
+            &stream,
+            &normal_stream_indices,
             &by_range,
             &zei_group_lengths,
-            &owners,
+            &claimed_part_ids,
+            &mut spec_member_lookups,
         ) {
-            Ok(indices) => {
-                let first = normal[indices[0]];
-                let mut common_len = first.path.len();
-                for &index in &indices[1..] {
-                    common_len = first.path[..common_len]
-                        .iter()
-                        .zip(&normal[index].path)
-                        .take_while(|(left, right)| left == right)
-                        .count();
+            Ok(normal_indices) => {
+                let member_stream_indices: Vec<usize> = normal_indices
+                    .into_iter()
+                    .map(|ni| normal_stream_indices[ni])
+                    .collect();
+                let first_leaf = &stream[member_stream_indices[0]];
+                let mut anchor = first_leaf.owner;
+                for &si in &member_stream_indices[1..] {
+                    let (next_anchor, h1) = lifting.lca(&nodes, anchor, stream[si].owner);
+                    anchor = next_anchor;
+                    lca_lifting_steps += h1;
                 }
-                for index in indices {
-                    owners.insert(normal[index].part.id, groups.len());
+                let (inherited_field_label, inherited_field_index) = if first_leaf.owner == anchor {
+                    (first_leaf.field_label, first_leaf.field_index)
+                } else {
+                    let (branch, h2) =
+                        lifting.direct_branch_below(&nodes, anchor, first_leaf.owner);
+                    lca_lifting_steps += h2;
+                    (
+                        nodes[branch.index].field_label,
+                        nodes[branch.index].field_index,
+                    )
+                };
+                let group_idx = groups.len();
+                for &si in &member_stream_indices {
+                    claimed_part_ids.insert(stream[si].part.id, group_idx);
                 }
+                let compound_id = first_leaf.part.id;
+                let anchor_depth = nodes[anchor.index].depth;
                 groups.push(PreparedCompound {
                     spec,
-                    anchor: first.path[common_len - 1],
-                    anchor_depth: common_len - 1,
-                    id: first.part.id,
-                    parts: Vec::new(),
-                    node_ids: vec![first.part.id],
-                    node_types: Vec::new(),
-                    ref_markers: Vec::new(),
+                    #[cfg(any(test, feature = "fixture-test-support"))]
+                    spec_index,
+                    anchor,
+                    anchor_depth,
+                    inherited_field_label,
+                    inherited_field_index,
+                    id: compound_id,
+                    member_stream_indices,
+                    node_ids: MetadataBag::single(compound_id),
+                    node_types: MetadataBag::empty(),
+                    ref_markers: MetadataBag::empty(),
                 });
                 applied.push(new!(AppliedGentufaCompound {
-                    block_id: format!("n{}", first.part.id.0),
-                    spec: spec.clone()
+                    block_id: block_id_for(compound_id),
+                    spec: spec.clone(),
                 }));
             }
             Err(reason) => unapplied.push(GentufaCompoundNonApplication { spec_index, reason }),
         }
     }
-    // The borrowed index is gone before the tree is consumed. Only stable IDs survive.
+
     drop(by_range);
-    drop(normal);
-    drop(leaves);
-    let mut anchors: HashMap<RawSyntaxNodeId, Vec<usize>> = HashMap::new();
-    for (index, group) in groups.iter().enumerate() {
-        anchors.entry(group.anchor).or_default().push(index);
+
+    // Step 3: Determine donor survival & emptied-donor metadata transfer in one bottom-up pass.
+    // `stream_claim[si]` is `Some((group_idx, is_first_member))` for claimed members.
+    let mut stream_claim: Vec<Option<(usize, bool)>> = vec![None; stream.len()];
+    for (group_idx, group) in groups.iter().enumerate() {
+        for (pos, &si) in group.member_stream_indices.iter().enumerate() {
+            stream_claim[si] = Some((group_idx, pos == 0));
+        }
     }
-    let mut shared_donors = HashMap::new();
-    let root = rewrite_node(
-        root,
-        source,
-        &owners,
-        &anchors,
-        &mut groups,
-        &mut shared_donors,
-    )
-    .into_data()
-    .node
-    .expect("the root is an insertion anchor or retains non-members");
+
+    let mut survives = vec![false; nodes.len()];
+    let mut touches: Vec<Option<DonorTouch>> = vec![None; nodes.len()];
+    for (si, leaf) in stream.iter().enumerate() {
+        match stream_claim[si] {
+            None => {
+                survives[leaf.owner.index] = true;
+            }
+            Some((group_idx, _)) => {
+                touches[leaf.owner.index] = merge_donor_touch(
+                    touches[leaf.owner.index],
+                    Some(new!(DonorTouch::Single { group_idx })),
+                    &groups,
+                );
+            }
+        }
+    }
+    for group in &groups {
+        survives[group.anchor.index] = true;
+    }
+    for (idx, rec) in nodes.iter().enumerate() {
+        if rec.keep_structural_host {
+            survives[idx] = true;
+        }
+    }
+
+    // Bottom-up propagation in reverse preorder (`nodes.len() - 1` down to `0`).
+    // To preserve left-to-right donor metadata order when children empty into a group or shared host,
+    // first propagate `survives` & `touches` from children to parents, then process emptied children in forward order.
+    for idx in (0..nodes.len()).rev() {
+        let mut s = survives[idx];
+        let mut t = touches[idx];
+        for &child_id in &nodes[idx].direct_children {
+            s |= survives[child_id.index];
+            t = merge_donor_touch(t, touches[child_id.index], &groups);
+        }
+        survives[idx] = s;
+        touches[idx] = t;
+    }
+
+    // Left-to-right postorder donor metadata transfer for emptied nodes (`!survives[idx]`).
+    let mut postorder = Vec::with_capacity(nodes.len());
+    {
+        let mut stack = vec![(FlatNodeId::new(0), false)];
+        while let Some((nid, expanded)) = stack.pop() {
+            if expanded {
+                postorder.push(nid);
+            } else {
+                stack.push((nid, true));
+                for &cid in nodes[nid.index].direct_children.iter().rev() {
+                    stack.push((cid, false));
+                }
+            }
+        }
+    }
+
+    let mut metadata_comparisons = 0usize;
+    let mut metadata_moves = 0usize;
+    let mut shared_donors: HashMap<
+        FlatNodeId,
+        Vec<(
+            MetadataBag<RawSyntaxNodeId>,
+            MetadataBag<String>,
+            MetadataBag<ReferenceMarker>,
+        )>,
+    > = HashMap::new();
+    for nid in &postorder {
+        if survives[nid.index] {
+            if let Some(donors) = shared_donors.remove(nid) {
+                let mut rec_data =
+                    std::mem::replace(&mut nodes[nid.index], placeholder_flat_node()).into_data();
+                for (d_ids, d_types, d_refs) in donors {
+                    rec_data.node_ids.append(d_ids, &mut metadata_moves);
+                    rec_data.node_types.append(d_types, &mut metadata_moves);
+                    rec_data.ref_markers.append(d_refs, &mut metadata_moves);
+                }
+                rec_data.keep_structural_host = true;
+                nodes[nid.index] = FlatNodeRecord::from_data(rec_data);
+            }
+            continue;
+        }
+        if let Some(touch) = touches[nid.index] {
+            let mut rec_data =
+                std::mem::replace(&mut nodes[nid.index], placeholder_flat_node()).into_data();
+            let donor_ids =
+                std::mem::replace(&mut rec_data.node_ids, MetadataBag::single(rec_data.id));
+            let donor_types = std::mem::replace(&mut rec_data.node_types, MetadataBag::empty());
+            let donor_refs = std::mem::replace(&mut rec_data.ref_markers, MetadataBag::empty());
+            nodes[nid.index] = FlatNodeRecord::from_data(rec_data);
+            match touch.as_data() {
+                data!(DonorTouch::Single { group_idx }) => {
+                    let group = &mut groups[*group_idx];
+                    group.node_ids.append(donor_ids, &mut metadata_moves);
+                    group.node_types.append(donor_types, &mut metadata_moves);
+                    group.ref_markers.append(donor_refs, &mut metadata_moves);
+                }
+                data!(DonorTouch::Multiple {
+                    shallowest_anchor,
+                    ..
+                }) => {
+                    shared_donors.entry(*shallowest_anchor).or_default().push((
+                        donor_ids,
+                        donor_types,
+                        donor_refs,
+                    ));
+                }
+            }
+        }
+    }
+    let _ = &mut metadata_comparisons;
     assert!(
         shared_donors.is_empty(),
         "every shared donor reached its surviving insertion ancestor"
     );
-    (root, applied, unapplied)
+
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    if let Some(ref mut trace_vec) = trace_out {
+        for group in &groups {
+            trace_vec.push(new!(AppliedCompoundTrace {
+                compound_block_id: block_id_for(group.id),
+                compound_part_id: group.id,
+                spec_index: group.spec_index,
+                anchor_raw_id: nodes[group.anchor.index].id,
+                inherited_field_label: group.inherited_field_label,
+                inherited_field_index: group.inherited_field_index,
+                member_part_ids: group
+                    .member_stream_indices
+                    .iter()
+                    .map(|&si| stream[si].part.id)
+                    .collect(),
+            }));
+        }
+    }
+
+    // Step 4: Single stream scan (`design.md:148`).
+    // Seed the root as encountered. At a first member, encounter its compound at its anchor.
+    // At later members, do nothing. At a surviving leaf, encounter that leaf at its owner.
+    let mut encountered = vec![false; nodes.len()];
+    encountered[0] = true;
+    let mut chain_stack: Vec<FlatNodeId> = Vec::new();
+    let mut surviving_edge_links = 0usize;
+
+    for si in 0..stream.len() {
+        match stream_claim[si] {
+            Some((group_idx, true)) => {
+                let anchor = groups[group_idx].anchor;
+                link_unencountered_ancestors(
+                    anchor,
+                    &mut encountered,
+                    &mut nodes,
+                    &mut chain_stack,
+                    &mut surviving_edge_links,
+                );
+                let mut anchor_data =
+                    std::mem::replace(&mut nodes[anchor.index], placeholder_flat_node())
+                        .into_data();
+                anchor_data
+                    .rebuilt_items
+                    .push(new!(FlatRebuiltItem::Compound(group_idx)));
+                nodes[anchor.index] = FlatNodeRecord::from_data(anchor_data);
+                surviving_edge_links += 1;
+            }
+            Some((_, false)) => {}
+            None => {
+                let owner = stream[si].owner;
+                link_unencountered_ancestors(
+                    owner,
+                    &mut encountered,
+                    &mut nodes,
+                    &mut chain_stack,
+                    &mut surviving_edge_links,
+                );
+                let mut owner_data =
+                    std::mem::replace(&mut nodes[owner.index], placeholder_flat_node()).into_data();
+                owner_data
+                    .rebuilt_items
+                    .push(new!(FlatRebuiltItem::Leaf(si)));
+                nodes[owner.index] = FlatNodeRecord::from_data(owner_data);
+                surviving_edge_links += 1;
+            }
+        }
+    }
+
+    // Ensure any surviving structural-host-only branch (if any had zero leaves/compounds beneath it)
+    // is also linked in original child order.
+    for idx in 1..nodes.len() {
+        if survives[idx] && !encountered[idx] {
+            link_unencountered_ancestors(
+                FlatNodeId::new(idx),
+                &mut encountered,
+                &mut nodes,
+                &mut chain_stack,
+                &mut surviving_edge_links,
+            );
+        }
+    }
+
+    // Build materialized `BlockTreeNode`s for each applied compound group.
+    let mut built_compounds: Vec<Option<BlockTreeNode>> = groups
+        .into_iter()
+        .map(|mut group| {
+            let display_text = group
+                .member_stream_indices
+                .iter()
+                .map(|&si| stream[si].part.display_text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let token_kind =
+                (group.spec.kind == GentufaCompoundKind::CmavoSequence).then_some(WordKind::Cmavo);
+            let part = new!(BlockLeafPart {
+                id: group.id,
+                range: Some(group.spec.range),
+                role: GentufaBlockRole::Normal,
+                error_index: None,
+                token_kind,
+                word_key: None,
+                raw_text: source_text_for_range(source, Some(group.spec.range)),
+                display_text,
+                origin: new!(BlockLeafOrigin::Compound {
+                    kind: group.spec.kind,
+                }),
+                columns: group.spec.columns,
+            });
+            let item = new!(BlockChildItem::Leaf {
+                field_label: None,
+                field_index: None,
+                part,
+            });
+            Some(
+                generated_block_tree_node_from_bags(
+                    group.id,
+                    group.inherited_field_label,
+                    group.inherited_field_index,
+                    std::mem::take(&mut group.node_ids),
+                    "Compound".to_owned(),
+                    GentufaBlockRole::Normal,
+                    None,
+                    token_kind,
+                    std::mem::take(&mut group.ref_markers),
+                    std::mem::take(&mut group.node_types),
+                    vec![item],
+                    source,
+                    None,
+                )
+                .expect("compound has positive source coverage"),
+            )
+        })
+        .collect();
+
+    let mut stream_slots: Vec<Option<FlatLeafOccurrence>> = stream.into_iter().map(Some).collect();
+    let mut built_nodes: Vec<Option<BlockTreeNode>> = (0..nodes.len()).map(|_| None).collect();
+
+    // Bottom-up iterative reconstruction in postorder.
+    for nid in postorder {
+        if !encountered[nid.index] {
+            continue;
+        }
+        let rec_data =
+            std::mem::replace(&mut nodes[nid.index], placeholder_flat_node()).into_data();
+        let mut items = Vec::with_capacity(rec_data.rebuilt_items.len());
+        for rebuilt in rec_data.rebuilt_items {
+            match rebuilt.into_data() {
+                data!(FlatRebuiltItem::Node(child_id)) => {
+                    let child_node = built_nodes[child_id.index]
+                        .take()
+                        .expect("postorder builds child before parent");
+                    items.push(new!(BlockChildItem::Node(child_node)));
+                }
+                data!(FlatRebuiltItem::Compound(group_idx)) => {
+                    let comp_node = built_compounds[group_idx]
+                        .take()
+                        .expect("each compound inserted once");
+                    items.push(new!(BlockChildItem::Node(comp_node)));
+                }
+                data!(FlatRebuiltItem::Leaf(si)) => {
+                    let leaf_occ = stream_slots[si]
+                        .take()
+                        .expect("each surviving leaf inserted once")
+                        .into_data();
+                    items.push(new!(BlockChildItem::Leaf {
+                        field_label: leaf_occ.field_label,
+                        field_index: leaf_occ.field_index,
+                        part: leaf_occ.part,
+                    }));
+                }
+            }
+        }
+        let span = generated_block_source_range(&items);
+        let summary = generated_block_leaf_summary(&items);
+        let leaf_word = summary.leaf_word.map(str::to_owned);
+        let leaf_token_kind = summary.token_kind;
+        let rebuilt_node = new!(BlockTreeNode {
+            keep_structural_host: rec_data.keep_structural_host,
+            id: rec_data.id,
+            field_label: rec_data.field_label,
+            field_index: rec_data.field_index,
+            node_ids: rec_data.node_ids,
+            label: rec_data.label,
+            role: rec_data.role,
+            error_index: rec_data.error_index,
+            token_kind: leaf_token_kind.or(rec_data.token_kind),
+            ref_markers: rec_data.ref_markers,
+            span,
+            items,
+            node_types: rec_data.node_types,
+            ancestors: Vec::new(),
+            depth: 0,
+            raw_text: source_text_for_range(source, span),
+            leaf_word,
+            computed_gloss: rec_data.computed_gloss,
+        });
+        built_nodes[nid.index] = Some(rebuilt_node);
+    }
+
+    let _ = (
+        flatten_node_visits,
+        flatten_leaf_visits,
+        lca_lifting_steps,
+        spec_member_lookups,
+        surviving_edge_links,
+        metadata_comparisons,
+        metadata_moves,
+        built_compounds.len(),
+    );
+    #[cfg(not(any(test, feature = "fixture-test-support")))]
+    let _ = unapplied.len();
+    #[cfg(any(test, feature = "fixture-test-support"))]
+    if let Some(work) = work_out.as_mut() {
+        work.flatten_node_visits += flatten_node_visits;
+        work.flatten_leaf_visits += flatten_leaf_visits;
+        work.lca_lifting_steps += lca_lifting_steps;
+        work.spec_member_lookups += spec_member_lookups;
+        work.surviving_edge_links += surviving_edge_links;
+        work.metadata_comparisons += metadata_comparisons;
+        work.metadata_moves += metadata_moves;
+    }
+
+    let rebuilt_root = built_nodes[0]
+        .take()
+        .expect("root is an insertion anchor or retains non-members");
+    (rebuilt_root, applied, unapplied)
+}
+
+#[requires(target.index < encountered.len() && encountered.len() == nodes.len() && encountered[0])]
+#[ensures(encountered[target.index] && stack.is_empty())]
+fn link_unencountered_ancestors(
+    mut target: FlatNodeId,
+    encountered: &mut [bool],
+    nodes: &mut [FlatNodeRecord],
+    stack: &mut Vec<FlatNodeId>,
+    surviving_edge_links: &mut usize,
+) {
+    stack.clear();
+    while !encountered[target.index] {
+        stack.push(target);
+        target = nodes[target.index]
+            .parent
+            .expect("root 0 is pre-seeded as encountered");
+    }
+    while let Some(child_id) = stack.pop() {
+        encountered[child_id.index] = true;
+        let parent_id = nodes[child_id.index]
+            .parent
+            .expect("non-root child has parent");
+        let mut parent_data =
+            std::mem::replace(&mut nodes[parent_id.index], placeholder_flat_node()).into_data();
+        parent_data
+            .rebuilt_items
+            .push(new!(FlatRebuiltItem::Node(child_id)));
+        nodes[parent_id.index] = FlatNodeRecord::from_data(parent_data);
+        *surviving_edge_links += 1;
+    }
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|indices| indices.len() == spec.members.len()) || ret.is_err())]
+#[allow(clippy::too_many_arguments)]
 fn prepare_compound(
     spec: &GentufaCompoundSpec,
     source: &str,
-    leaves: &[&IndexedLeaf<'_>],
+    stream: &[FlatLeafOccurrence],
+    normal_stream_indices: &[usize],
     by_range: &BTreeMap<(usize, usize), Vec<usize>>,
     zei_group_lengths: &HashMap<RawSyntaxNodeId, usize>,
     owners: &HashMap<RawSyntaxNodeId, usize>,
+    spec_member_lookups: &mut usize,
 ) -> Result<Vec<usize>, GentufaCompoundNonApplicationReason> {
     use GentufaCompoundNonApplicationReason as Reason;
     if source
@@ -304,16 +1081,17 @@ fn prepare_compound(
     let mut indices = Vec::with_capacity(spec.members.len());
     let mut zei_group = None;
     for member in &spec.members {
+        *spec_member_lookups += 1;
         let Some(indices_at_range) =
             by_range.get(&(member.range.byte_start, member.range.byte_end))
         else {
             return Err(Reason::MissingOrAmbiguousMember);
         };
-        let [index] = indices_at_range.as_slice() else {
+        let [normal_idx] = indices_at_range.as_slice() else {
             return Err(Reason::MissingOrAmbiguousMember);
         };
-        let part = leaves[*index].part;
-        if part.range != member.range {
+        let part = &stream[normal_stream_indices[*normal_idx]].part;
+        if part.range != Some(member.range) {
             return Err(Reason::SourceRangeMismatch);
         }
         if !part.role.is_normal()
@@ -327,7 +1105,7 @@ fn prepare_compound(
         match (member.expectation.as_data(), part.origin.as_data()) {
             (
                 data!(GentufaCompoundExpectation::Cmavo {
-                    canonical: expected
+                    canonical: expected,
                 }),
                 data!(BlockLeafOrigin::PlainCmavo { canonical }),
             ) if expected == canonical => {}
@@ -335,7 +1113,7 @@ fn prepare_compound(
                 data!(GentufaCompoundExpectation::ZeiMember),
                 data!(BlockLeafOrigin::CompositeMember {
                     group,
-                    kind: CompositeKind::Zei
+                    kind: CompositeKind::Zei,
                 }),
             ) => {
                 if zei_group.is_some_and(|previous| previous != *group) {
@@ -347,11 +1125,11 @@ fn prepare_compound(
         }
         if indices
             .last()
-            .is_some_and(|previous| *previous + 1 != *index)
+            .is_some_and(|previous| *previous + 1 != *normal_idx)
         {
             return Err(Reason::NonConsecutiveMembers);
         }
-        indices.push(*index);
+        indices.push(*normal_idx);
     }
     if let Some(group) = zei_group
         && zei_group_lengths.get(&group) != Some(&indices.len())
@@ -360,7 +1138,7 @@ fn prepare_compound(
     }
     if indices
         .iter()
-        .map(|index| leaves[*index].part.columns.get())
+        .map(|&ni| stream[normal_stream_indices[ni]].part.columns.get())
         .sum::<usize>()
         != spec.columns.get()
     {
@@ -369,201 +1147,10 @@ fn prepare_compound(
     Ok(indices)
 }
 
-#[invariant(node.is_some() || !removed_groups.is_empty())]
-struct RewrittenNode {
-    node: Option<BlockTreeNode>,
-    removed_groups: HashSet<usize>,
-}
-
-/// A suspended node owns its remaining children and completed child results.
-/// The structural-host flag travels separately until children are restored:
-/// a validated structural host cannot temporarily have no children.
-#[invariant(node.children.is_empty() && !node.keep_structural_host)]
-struct RewriteFrame {
-    node: BlockTreeNode,
-    remaining_children: std::vec::IntoIter<BlockTreeNode>,
-    rewritten_children: Vec<BlockTreeNode>,
-    touched: HashSet<usize>,
-    keep_structural_host: bool,
-}
-
-#[bityzba::expensive_requires(owners.values().all(|index| *index < groups.len()))]
-#[ensures(ret.node.id == old(node.id))]
-#[ensures(ret.remaining_children.len() == old(node.children.len()))]
-fn enter_rewrite_node(
-    node: BlockTreeNode,
-    owners: &HashMap<RawSyntaxNodeId, usize>,
-    groups: &mut [PreparedCompound<'_>],
-) -> RewriteFrame {
-    let mut node = node.into_data();
-    let mut touched = HashSet::new();
-    node.leaf_parts = node
-        .leaf_parts
-        .into_iter()
-        .filter_map(|part| {
-            if let Some(&group) = owners.get(&part.id) {
-                groups[group].parts.push(part);
-                touched.insert(group);
-                None
-            } else {
-                Some(part)
-            }
-        })
-        .collect();
-    let children = std::mem::take(&mut node.children);
-    let keep_structural_host = std::mem::take(&mut node.keep_structural_host);
-    new!(RewriteFrame {
-        node: BlockTreeNode::from_data(node),
-        rewritten_children: Vec::with_capacity(children.len()),
-        remaining_children: children.into_iter(),
-        touched,
-        keep_structural_host,
-    })
-}
-
-/// Consume only emptied donor paths. Surviving ancestors retain their own identities.
-#[requires(true)]
-#[ensures(ret.node.is_some() || !ret.removed_groups.is_empty())]
-fn rewrite_node(
-    node: BlockTreeNode,
-    source: &str,
-    owners: &HashMap<RawSyntaxNodeId, usize>,
-    anchors: &HashMap<RawSyntaxNodeId, Vec<usize>>,
-    groups: &mut [PreparedCompound<'_>],
-    shared_donors: &mut HashMap<RawSyntaxNodeId, Vec<BlockTreeNode>>,
-) -> RewrittenNode {
-    // Descend in the original order and finish each child before entering its
-    // next sibling. Both member collection and shared-donor routing depend on
-    // this ordering; a flat reverse-order traversal would change those effects.
-    let mut pending = vec![enter_rewrite_node(node, owners, groups).into_data()];
-    loop {
-        let frame = pending.last_mut().expect("root rewrite is pending");
-        if let Some(child) = frame.remaining_children.next() {
-            pending.push(enter_rewrite_node(child, owners, groups).into_data());
-            continue;
-        }
-        let frame = RewriteFrame::from_data(pending.pop().expect("finished rewrite frame"));
-        let rewritten = finish_rewrite_node(frame, source, anchors, groups, shared_donors);
-        let Some(parent) = pending.last_mut() else {
-            return rewritten;
-        };
-        let rewritten = rewritten.into_data();
-        if let Some(child) = rewritten.node {
-            parent.rewritten_children.push(child);
-        }
-        parent.touched.extend(rewritten.removed_groups);
-    }
-}
-
-#[requires(frame.remaining_children.len() == 0)]
-#[bityzba::expensive_requires(frame.touched.iter().all(|index| *index < groups.len()))]
-#[bityzba::expensive_requires(anchors.values().flatten().all(|index| *index < groups.len()))]
-#[ensures(ret.node.is_some() || !ret.removed_groups.is_empty())]
-fn finish_rewrite_node(
-    frame: RewriteFrame,
-    source: &str,
-    anchors: &HashMap<RawSyntaxNodeId, Vec<usize>>,
-    groups: &mut [PreparedCompound<'_>],
-    shared_donors: &mut HashMap<RawSyntaxNodeId, Vec<BlockTreeNode>>,
-) -> RewrittenNode {
-    let frame = frame.into_data();
-    let mut node = frame.node.into_data();
-    let touched = frame.touched;
-    node.children = frame.rewritten_children;
-    node.keep_structural_host = frame.keep_structural_host;
-    for &index in anchors.get(&node.id).into_iter().flatten() {
-        let group = &mut groups[index];
-        group.parts.sort_by_key(|part| part.range.byte_start);
-        let display_text = group
-            .parts
-            .iter()
-            .map(|part| part.display_text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let token_kind =
-            (group.spec.kind == GentufaCompoundKind::CmavoSequence).then_some(WordKind::Cmavo);
-        let part = new!(BlockLeafPart {
-            id: group.id,
-            range: group.spec.range,
-            role: GentufaBlockRole::Normal,
-            error_index: None,
-            token_kind,
-            word_key: None,
-            raw_text: source_text_for_range(source, Some(group.spec.range)),
-            display_text,
-            origin: new!(BlockLeafOrigin::Compound {
-                kind: group.spec.kind
-            }),
-            columns: group.spec.columns
-        });
-        let compound = generated_block_tree_node_from_parts(
-            group.id,
-            None,
-            std::mem::take(&mut group.node_ids),
-            "Compound".to_owned(),
-            GentufaBlockRole::Normal,
-            None,
-            token_kind,
-            std::mem::take(&mut group.ref_markers),
-            std::mem::take(&mut group.node_types),
-            Vec::new(),
-            vec![part],
-            source,
-            None,
-        )
-        .expect("compound has positive source coverage");
-        node.children.push(compound);
-    }
-    if let Some(donors) = shared_donors.remove(&node.id) {
-        for donor in donors {
-            let donor = donor.into_data();
-            extend_unique_node_ids(&mut node.node_ids, donor.node_ids);
-            extend_unique_strings(&mut node.node_types, donor.node_types);
-            extend_unique_ref_markers(&mut node.ref_markers, donor.ref_markers);
-        }
-        node.keep_structural_host = true;
-    }
-    if node.children.is_empty() && node.leaf_parts.is_empty() && !touched.is_empty() {
-        if touched.len() == 1 {
-            let group = &mut groups[*touched.iter().next().expect("one donor group")];
-            extend_unique_node_ids(&mut group.node_ids, node.node_ids);
-            extend_unique_strings(&mut group.node_types, node.node_types);
-            extend_unique_ref_markers(&mut group.ref_markers, node.ref_markers);
-        } else {
-            // Every participating insertion anchor is on this emptied node's
-            // ancestor path. The shallowest is their LCA and owns the shared
-            // identity; assigning it to any one compound would be arbitrary.
-            let target = touched
-                .iter()
-                .map(|index| &groups[*index])
-                .min_by_key(|group| group.anchor_depth)
-                .expect("multiple donor groups")
-                .anchor;
-            shared_donors
-                .entry(target)
-                .or_default()
-                .push(BlockTreeNode::from_data(node));
-        }
-        return new!(RewrittenNode {
-            node: None,
-            removed_groups: touched,
-        });
-    }
-    if !touched.is_empty() {
-        let summary = generated_block_leaf_summary(&node.children, &node.leaf_parts);
-        node.leaf_word = summary.leaf_word.map(str::to_owned);
-        node.token_kind = summary.token_kind;
-        node.span = generated_block_source_range(&node.children, &node.leaf_parts);
-        node.raw_text = source_text_for_range(source, node.span);
-    }
-    new!(RewrittenNode {
-        node: Some(BlockTreeNode::from_data(node)),
-        removed_groups: touched,
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[invariant(projected.applied.len() == 1 && projected.applied[0].spec == *spec)]
@@ -865,8 +1452,20 @@ mod tests {
         parts: Vec<BlockLeafPart>,
         source: &str,
     ) -> BlockTreeNode {
+        let mut items = Vec::with_capacity(parts.len() + children.len());
+        for part in parts {
+            items.push(new!(BlockChildItem::Leaf {
+                field_label: None,
+                field_index: None,
+                part,
+            }));
+        }
+        for child in children {
+            items.push(new!(BlockChildItem::Node(child)));
+        }
         generated_block_tree_node_from_parts(
             RawSyntaxNodeId(id),
+            None,
             None,
             vec![RawSyntaxNodeId(id)],
             "Fixture".to_owned(),
@@ -875,8 +1474,7 @@ mod tests {
             None,
             Vec::new(),
             vec!["Fixture".to_owned()],
-            children,
-            parts,
+            items,
             source,
             None,
         )
@@ -895,7 +1493,7 @@ mod tests {
             let word = word.bare_word().unwrap();
             new!(BlockLeafPart {
                 id: RawSyntaxNodeId(index),
-                range: range_from_span(word.span()),
+                range: Some(range_from_span(word.span())),
                 role: GentufaBlockRole::Normal,
                 error_index: None,
                 token_kind: Some(WordKind::Cmavo),
@@ -918,7 +1516,7 @@ mod tests {
                 .with_data(data! { keep_structural_host: true });
         }
 
-        let (mut root, applied, unapplied) = rewrite_compounds(root, source, &[spec]);
+        let (mut root, applied, unapplied) = rewrite_compounds(root, source, &[spec], None, None);
         assert!(unapplied.is_empty());
         assert_eq!(applied.len(), 1);
         // Consume the chain iteratively too: recursive Drop must not disguise
@@ -927,24 +1525,44 @@ mod tests {
             let mut node = root.into_data();
             assert_eq!(node.id, RawSyntaxNodeId(20 + depth));
             assert!(node.keep_structural_host);
-            assert!(node.leaf_parts.is_empty());
-            assert_eq!(node.children.len(), 1);
-            root = node.children.pop().unwrap();
+            assert_eq!(node.items.len(), 1);
+            let data!(BlockChildItem::Node(child)) = node.items.pop().unwrap().into_data() else {
+                panic!("expected single child node");
+            };
+            root = child;
         }
         let node = root.into_data();
         assert_eq!(node.id, RawSyntaxNodeId(10));
         assert!(node.keep_structural_host);
-        assert!(node.leaf_parts.is_empty());
-        assert_eq!(node.children.len(), 2);
-        assert_eq!(node.children[0].id, RawSyntaxNodeId(12));
-        assert_eq!(node.children[0].leaf_parts[0].display_text, "ca");
-        let compound = &node.children[1];
+        assert_eq!(node.items.len(), 2);
+        let data!(BlockChildItem::Node(compound)) = node.items[0].as_data() else {
+            panic!("expected compound at first-member slot 0");
+        };
         assert_eq!(
             node_compound_kind(compound),
             Some(GentufaCompoundKind::CmavoSequence)
         );
-        assert_eq!(compound.leaf_parts[0].display_text, "ba pu");
+        let data!(BlockChildItem::Leaf {
+            part: comp_part,
+            ..
+        }) = compound.items[0].as_data()
+        else {
+            panic!("expected compound leaf");
+        };
+        assert_eq!(comp_part.display_text, "ba pu");
         assert!(compound.node_ids.contains(&RawSyntaxNodeId(11)));
+        let data!(BlockChildItem::Node(survivor_node)) = node.items[1].as_data() else {
+            panic!("expected survivor at slot 1");
+        };
+        assert_eq!(survivor_node.id, RawSyntaxNodeId(12));
+        let data!(BlockChildItem::Leaf {
+            part: surv_part,
+            ..
+        }) = survivor_node.items[0].as_data()
+        else {
+            panic!("expected survivor leaf");
+        };
+        assert_eq!(surv_part.display_text, "ca");
     }
 
     #[test]
@@ -1180,10 +1798,25 @@ mod tests {
             markers.push(marker.clone());
             node.ref_markers.push(marker);
         }
-        node.children = node
-            .children
+        node.items = node
+            .items
             .into_iter()
-            .map(|child| mark_shared_donors(child, range, markers))
+            .map(|item| match item.into_data() {
+                data!(BlockChildItem::Node(child)) => {
+                    new!(BlockChildItem::Node(mark_shared_donors(
+                        child, range, markers
+                    )))
+                }
+                data!(BlockChildItem::Leaf {
+                    field_label,
+                    field_index,
+                    part,
+                }) => new!(BlockChildItem::Leaf {
+                    field_label,
+                    field_index,
+                    part,
+                }),
+            })
             .collect();
         BlockTreeNode::from_data(node)
     }
@@ -1276,10 +1909,8 @@ mod tests {
         retained: &mut Vec<ReferenceMarker>,
     ) -> BlockTreeNode {
         let mut node = node.into_data();
-        let role = node
-            .leaf_parts
-            .iter()
-            .find_map(|part| match part.origin.as_data() {
+        let role = node.items.iter().find_map(|item| match item.as_data() {
+            data!(BlockChildItem::Leaf { part, .. }) => match part.origin.as_data() {
                 data!(BlockLeafOrigin::PlainCmavo { canonical }) if canonical == "pa" => {
                     Some(ReferenceMarkerRole::Reference)
                 }
@@ -1287,8 +1918,15 @@ mod tests {
                     Some(ReferenceMarkerRole::Referent)
                 }
                 _ => None,
-            });
-        let retains_elided = node.leaf_parts.iter().any(|part| part.role.is_elided());
+            },
+            _ => None,
+        });
+        let retains_elided = node.items.iter().any(|item| {
+            matches!(
+                item.as_data(),
+                data!(BlockChildItem::Leaf { part, .. }) if part.role.is_elided()
+            )
+        });
         if role.is_some() || retains_elided {
             let marker = ReferenceMarker {
                 role: role.unwrap_or(ReferenceMarkerRole::Reference),
@@ -1310,10 +1948,23 @@ mod tests {
             }
             node.ref_markers.push(marker);
         }
-        node.children = node
-            .children
+        node.items = node
+            .items
             .into_iter()
-            .map(|child| mark_donors(child, moved, retained))
+            .map(|item| match item.into_data() {
+                data!(BlockChildItem::Node(child)) => {
+                    new!(BlockChildItem::Node(mark_donors(child, moved, retained)))
+                }
+                data!(BlockChildItem::Leaf {
+                    field_label,
+                    field_index,
+                    part,
+                }) => new!(BlockChildItem::Leaf {
+                    field_label,
+                    field_index,
+                    part,
+                }),
+            })
             .collect();
         BlockTreeNode::from_data(node)
     }
