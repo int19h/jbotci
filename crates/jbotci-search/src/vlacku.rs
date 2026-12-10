@@ -23,7 +23,11 @@ use jbotci_phonetic::{
 };
 use regex_automata::{
     nfa::thompson::{self, NFA as ThompsonNfa, State as ThompsonState, WhichCaptures},
-    util::primitives::StateID,
+    util::{
+        look::LookMatcher,
+        primitives::StateID,
+        syntax::{self as regex_automata_syntax, Config as RegexSyntaxConfig},
+    },
 };
 
 /// Maximum unpolled work units inside chunked vlacku loops.
@@ -4279,8 +4283,24 @@ fn thompson_nfa_graph_is_well_formed(nfa: &ThompsonNfa) -> bool {
         && thompson_nfa_graph_is_well_formed(nfa)
 )]
 #[derive(Debug, Clone)]
-struct CompiledRegex {
+struct PolledThompsonRegex {
     nfa: ThompsonNfa,
+}
+
+impl PolledThompsonRegex {
+    #[requires(true)]
+    #[ensures(ret > 0)]
+    fn state_count(&self) -> usize {
+        self.nfa.states().len()
+    }
+}
+
+#[invariant(::Thompson(polled) => polled.state_count() > 0)]
+#[invariant(::Literal(stock) => !stock.as_str().is_empty())]
+#[derive(Debug, Clone)]
+enum CompiledRegex {
+    Thompson(PolledThompsonRegex),
+    Literal(regex::Regex),
 }
 
 #[cfg(test)]
@@ -4306,18 +4326,6 @@ fn compile_exact_pattern_cancellable(
         Ok(compile_regex_pattern_cancellable(pattern, cancellation)?.map(ExactPattern::Regex))
     } else {
         Ok(compile_glob_pattern_cancellable(pattern, cancellation)?.map(ExactPattern::Glob))
-    }
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn format_thompson_build_error(pattern: &str, error: &thompson::BuildError) -> String {
-    if let Some(limit) = error.size_limit() {
-        format!(
-            "Invalid regex pattern `{pattern}`: Compiled regex exceeds size limit of {limit} bytes."
-        )
-    } else {
-        format!("Invalid regex pattern `{pattern}`: {error}")
     }
 }
 
@@ -4349,49 +4357,90 @@ fn compile_regex_pattern_cancellable(
     // by contrast, always describe the whole word.) Case-insensitive by default;
     // the caller can override with an inline `(?-i)` flag.
     //
-    // Longest unpolled call in `vlacku`: parsing `(?i){body}` with
-    // `regex-syntax` (Unicode and UTF-8 enabled) and building the upstream
-    // `thompson::NFA` under the default 10 MiB `nfa_size_limit` of
-    // `regex::Regex` (including the reverse-NFA 10 MiB admission check that
-    // `regex::Regex` performs for its hybrid DFA). Work is linear in the
-    // caller-supplied pattern plus the fixed 10 MiB NFA size limit:
-    // O(|pattern| + REGEX_COMPILE_SIZE_LIMIT). Untrusted server callers also
+    // Longest unpolled call in `vlacku`: calling stock `regex::Regex::new` on
+    // `(?i){body}` as the authoritative admission decision (preserving main's
+    // exact admission set and error text), followed when accepted by parsing
+    // `Hir` and running `Core::new`'s forward (`WhichCaptures::All`,
+    // `reverse(false)`) and reverse (`WhichCaptures::None`, `reverse(true)`)
+    // `thompson::Compiler` builds under the 10 MiB `nfa_size_limit`. Total work
+    // is linear in the caller-supplied pattern plus the fixed engine size
+    // limits (`nfa_size_limit` = 10 MiB, `onepass_size_limit` = 1 MiB,
+    // `dfa_size_limit` = 40 KiB / `dfa_state_limit` = 30):
+    // O(|pattern| + fixed_engine_size_limits). Untrusted server callers also
     // cap source text at 4,000 UTF-16 units.
     let pattern_source = format!("(?i){body}");
-    let hir = match regex_syntax::ParserBuilder::new()
-        .utf8(true)
-        .build()
-        .parse(&pattern_source)
-    {
-        Ok(hir) => hir,
+    let stock = match regex::Regex::new(&pattern_source) {
+        Ok(stock) => stock,
         Err(error) => {
             return Ok(Err(format!("Invalid regex pattern `{pattern}`: {error}")));
         }
     };
+    let hir =
+        regex_automata_syntax::parse_with(&pattern_source, &RegexSyntaxConfig::new().utf8(true))
+            .expect("stock Regex::new accepted pattern_source under the identical syntax::Config");
+    let mut lookm = LookMatcher::new();
+    lookm.set_line_terminator(b'\n');
     let forward_config = thompson::Config::new()
         .utf8(true)
         .reverse(false)
         .nfa_size_limit(Some(REGEX_COMPILE_SIZE_LIMIT))
         .shrink(false)
-        .which_captures(WhichCaptures::All);
-    let nfa = match thompson::Compiler::new()
-        .configure(forward_config.clone())
-        .build_from_hir(&hir)
-    {
-        Ok(nfa) => nfa,
-        Err(error) => return Ok(Err(format_thompson_build_error(pattern, &error))),
-    };
+        .which_captures(WhichCaptures::All)
+        .look_matcher(lookm);
     let reverse_config = forward_config
+        .clone()
         .reverse(true)
         .which_captures(WhichCaptures::None);
-    if let Err(error) = thompson::Compiler::new()
-        .configure(reverse_config)
-        .build_from_hir(&hir)
+    let compiled = match thompson::Compiler::new()
+        .configure(forward_config)
+        .build_many_from_hir(&[&hir])
     {
-        return Ok(Err(format_thompson_build_error(pattern, &error)));
-    }
+        Ok(nfa)
+            if thompson::Compiler::new()
+                .configure(reverse_config)
+                .build_many_from_hir(&[&hir])
+                .is_ok() =>
+        {
+            new!(CompiledRegex::Thompson(new!(PolledThompsonRegex { nfa })))
+        }
+        Ok(_) | Err(_) => {
+            // Upstream proof (`regex` 1.13.2 `src/builders.rs:50-85`,
+            // `regex-automata` 0.4.19 `src/meta/strategy.rs:81-191, 465-550`):
+            // `Regex::new` returns `Ok` only via a literal strategy
+            // (`Pre::from_prefixes` at line 118 or
+            // `Pre::from_alternation_literals` at line 138) or via `Core::new`
+            // at line 158. `Core::new` runs the identical forward and reverse
+            // `thompson::Compiler` builds under the 10 MiB `nfa_size_limit`,
+            // and no post-NFA step in `Core::new` or `strategy::new` can turn
+            // an NFA `BuildError` into `Ok`. Therefore, when `Regex::new`
+            // accepts and either Thompson build fails, `stock` necessarily
+            // selected a `Pre<P>` literal strategy.
+            //
+            // Per-entry search bound (`regex-automata` 0.4.19
+            // `src/meta/strategy.rs:392-419`, `src/util/prefilter/*.rs`,
+            // `aho-corasick` 1.1.5 `src/automaton.rs:1285-1360`,
+            // `src/nfa/contiguous.rs:186-247, 479`, `src/dfa.rs:218-226`,
+            // `src/packed/teddy/builder.rs:113`, `memchr` 2.8.3
+            // `src/memmem/mod.rs:94-96`):
+            // - `Pre::from_prefixes` only accepts exact prefix sets of <= 250
+            //   needles of <= 100 bytes each (`regex-syntax` 0.8.12
+            //   `src/hir/literal.rs:160-167, 620-626`), using `Memchr`,
+            //   `Memchr2`, `Memchr3`, `Memmem` (Two-Way / Rabin-Karp), `Teddy`
+            //   (<= 64 needles of <= 100 bytes), `ByteSet`, or `AhoCorasick`
+            //   `DFA` (1 table lookup per byte).
+            // - `Pre::from_alternation_literals` (>= 3,000 plain literals) uses
+            //   `AhoCorasick` `ContiguousNFA` with `prefilter(false)`,
+            //   traversing at most `|target|` failure links and `2 * |target|`
+            //   state probes of <= 127 sparse byte-class entries (or 1 dense
+            //   table lookup) across `target`.
+            // Thus `stock.is_match(target)` costs O(|target|) time per entry
+            // (linear in the headword length), with raw-entry polling before
+            // each entry and a stage work poll on entering `search.regex-match`.
+            new!(CompiledRegex::Literal(stock))
+        }
+    };
     cancellation.check_exit()?;
-    Ok(Ok(new!(CompiledRegex { nfa })))
+    Ok(Ok(compiled))
 }
 
 #[requires(true)]
@@ -4431,206 +4480,235 @@ impl CompiledRegex {
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "search.regex-match",
         ));
-        let bytes = target.as_bytes();
-        let state_count = self.nfa.states().len();
-        let start_anchored = self.nfa.start_anchored();
-        let utf8_mode = self.nfa.is_utf8();
-        let mut work = 0usize;
-        scratch.with_mut(|data| {
-            data.regex_curr.clear();
-            data.regex_next.clear();
-            data.regex_stack.clear();
-            while data.regex_visited_gen.len() < state_count {
-                let step = (state_count - data.regex_visited_gen.len()).min(VLACKU_POLL_CHUNK);
-                if poll_work_chunk(&mut work, step, cancellation)? {
-                    #[cfg(test)]
-                    record_regex_match_chunk();
-                }
-                data.regex_visited_gen
-                    .extend(std::iter::repeat_n(0u32, step));
+        match self.as_data() {
+            data!(CompiledRegex::Thompson(polled)) => {
+                match_thompson_nfa_cancellable(&polled.nfa, target, scratch, cancellation)
             }
+            data!(CompiledRegex::Literal(stock)) => {
+                cancellation.check()?;
+                #[cfg(test)]
+                record_regex_match_chunk();
+                Ok(stock.is_match(target))
+            }
+        }
+    }
+}
 
-            let mut curr_gen: Option<u32> = None;
-            for at in 0..=bytes.len() {
+#[requires(
+    !nfa.states().is_empty()
+        && nfa.start_anchored().as_usize() < nfa.states().len()
+        && nfa.start_unanchored().as_usize() < nfa.states().len()
+)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn match_thompson_nfa_cancellable(
+    nfa: &ThompsonNfa,
+    target: &str,
+    scratch: &mut PatternScratch,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    let bytes = target.as_bytes();
+    let state_count = nfa.states().len();
+    let start_anchored = nfa.start_anchored();
+    let utf8_mode = nfa.is_utf8();
+    let mut work = 0usize;
+    scratch.with_mut(|data| {
+        data.regex_curr.clear();
+        data.regex_next.clear();
+        data.regex_stack.clear();
+        while data.regex_visited_gen.len() < state_count {
+            let step = (state_count - data.regex_visited_gen.len()).min(VLACKU_POLL_CHUNK);
+            if poll_work_chunk(&mut work, step, cancellation)? {
+                #[cfg(test)]
+                record_regex_match_chunk();
+            }
+            data.regex_visited_gen
+                .extend(std::iter::repeat_n(0u32, step));
+        }
+
+        let mut curr_gen: Option<u32> = None;
+        for at in 0..=bytes.len() {
+            if poll_work_chunk(&mut work, 1, cancellation)? {
+                #[cfg(test)]
+                record_regex_match_chunk();
+            }
+            let boundary = target.is_char_boundary(at);
+            if boundary {
+                let generation = match curr_gen {
+                    Some(existing) => existing,
+                    None => next_regex_generation(
+                        &mut data.regex_generation,
+                        &mut data.regex_visited_gen[..state_count],
+                        &mut work,
+                        cancellation,
+                    )?,
+                };
+                epsilon_closure_cancellable(
+                    nfa,
+                    start_anchored,
+                    bytes,
+                    at,
+                    generation,
+                    &mut data.regex_visited_gen[..state_count],
+                    &mut data.regex_stack,
+                    &mut data.regex_curr,
+                    &mut work,
+                    cancellation,
+                )?;
+            }
+            if data.regex_curr.is_empty() {
+                curr_gen = None;
+                continue;
+            }
+            let next_gen = next_regex_generation(
+                &mut data.regex_generation,
+                &mut data.regex_visited_gen[..state_count],
+                &mut work,
+                cancellation,
+            )?;
+            for index in 0..data.regex_curr.len() {
                 if poll_work_chunk(&mut work, 1, cancellation)? {
                     #[cfg(test)]
                     record_regex_match_chunk();
                 }
-                let boundary = target.is_char_boundary(at);
-                if boundary {
-                    let generation = match curr_gen {
-                        Some(existing) => existing,
-                        None => next_regex_generation(
-                            &mut data.regex_generation,
-                            &mut data.regex_visited_gen[..state_count],
-                            &mut work,
-                            cancellation,
-                        )?,
-                    };
-                    self.epsilon_closure_cancellable(
-                        start_anchored,
-                        bytes,
-                        at,
-                        generation,
-                        &mut data.regex_visited_gen[..state_count],
-                        &mut data.regex_stack,
-                        &mut data.regex_curr,
-                        &mut work,
-                        cancellation,
-                    )?;
+                let sid = data.regex_curr[index];
+                match *nfa.state(sid) {
+                    ThompsonState::Match { .. } => {
+                        if !utf8_mode || boundary {
+                            return Ok(true);
+                        }
+                    }
+                    ThompsonState::ByteRange { ref trans } => {
+                        if at < bytes.len() && trans.matches_byte(bytes[at]) {
+                            epsilon_closure_cancellable(
+                                nfa,
+                                trans.next,
+                                bytes,
+                                at + 1,
+                                next_gen,
+                                &mut data.regex_visited_gen[..state_count],
+                                &mut data.regex_stack,
+                                &mut data.regex_next,
+                                &mut work,
+                                cancellation,
+                            )?;
+                        }
+                    }
+                    ThompsonState::Sparse(ref sparse) => {
+                        if at < bytes.len()
+                            && let Some(next_sid) = sparse.matches_byte(bytes[at])
+                        {
+                            epsilon_closure_cancellable(
+                                nfa,
+                                next_sid,
+                                bytes,
+                                at + 1,
+                                next_gen,
+                                &mut data.regex_visited_gen[..state_count],
+                                &mut data.regex_stack,
+                                &mut data.regex_next,
+                                &mut work,
+                                cancellation,
+                            )?;
+                        }
+                    }
+                    ThompsonState::Dense(ref dense) => {
+                        if at < bytes.len()
+                            && let Some(next_sid) = dense.matches_byte(bytes[at])
+                        {
+                            epsilon_closure_cancellable(
+                                nfa,
+                                next_sid,
+                                bytes,
+                                at + 1,
+                                next_gen,
+                                &mut data.regex_visited_gen[..state_count],
+                                &mut data.regex_stack,
+                                &mut data.regex_next,
+                                &mut work,
+                                cancellation,
+                            )?;
+                        }
+                    }
+                    ThompsonState::Fail
+                    | ThompsonState::Look { .. }
+                    | ThompsonState::Union { .. }
+                    | ThompsonState::BinaryUnion { .. }
+                    | ThompsonState::Capture { .. } => {}
                 }
-                if data.regex_curr.is_empty() {
-                    curr_gen = None;
-                    continue;
+            }
+            std::mem::swap(&mut data.regex_curr, &mut data.regex_next);
+            data.regex_next.clear();
+            curr_gen = (!data.regex_curr.is_empty()).then_some(next_gen);
+        }
+        Ok(false)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[requires(
+    seed.as_usize() < nfa.states().len()
+        && at <= bytes.len()
+        && visited_gen.len() == nfa.states().len()
+)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn epsilon_closure_cancellable(
+    nfa: &ThompsonNfa,
+    seed: StateID,
+    bytes: &[u8],
+    at: usize,
+    generation: u32,
+    visited_gen: &mut [u32],
+    stack: &mut Vec<StateID>,
+    target_set: &mut Vec<StateID>,
+    work: &mut usize,
+    cancellation: &CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    stack.clear();
+    stack.push(seed);
+    while let Some(sid) = stack.pop() {
+        if poll_work_chunk(work, 1, cancellation)? {
+            #[cfg(test)]
+            record_regex_match_chunk();
+        }
+        let index = sid.as_usize();
+        if visited_gen[index] == generation {
+            continue;
+        }
+        visited_gen[index] = generation;
+        match *nfa.state(sid) {
+            ThompsonState::Fail => {}
+            ThompsonState::Match { .. }
+            | ThompsonState::ByteRange { .. }
+            | ThompsonState::Sparse(_)
+            | ThompsonState::Dense(_) => {
+                target_set.push(sid);
+            }
+            ThompsonState::Look { look, next } => {
+                if nfa.look_matcher().matches(look, bytes, at) {
+                    stack.push(next);
                 }
-                let next_gen = next_regex_generation(
-                    &mut data.regex_generation,
-                    &mut data.regex_visited_gen[..state_count],
-                    &mut work,
-                    cancellation,
-                )?;
-                for index in 0..data.regex_curr.len() {
-                    if poll_work_chunk(&mut work, 1, cancellation)? {
+            }
+            ThompsonState::Capture { next, .. } => {
+                stack.push(next);
+            }
+            ThompsonState::BinaryUnion { alt1, alt2 } => {
+                stack.push(alt2);
+                stack.push(alt1);
+            }
+            ThompsonState::Union { ref alternates } => {
+                for chunk in alternates.chunks(VLACKU_POLL_CHUNK).rev() {
+                    if poll_work_chunk(work, chunk.len(), cancellation)? {
                         #[cfg(test)]
                         record_regex_match_chunk();
                     }
-                    let sid = data.regex_curr[index];
-                    match *self.nfa.state(sid) {
-                        ThompsonState::Match { .. } => {
-                            if !utf8_mode || boundary {
-                                return Ok(true);
-                            }
-                        }
-                        ThompsonState::ByteRange { ref trans } => {
-                            if at < bytes.len() && trans.matches_byte(bytes[at]) {
-                                self.epsilon_closure_cancellable(
-                                    trans.next,
-                                    bytes,
-                                    at + 1,
-                                    next_gen,
-                                    &mut data.regex_visited_gen[..state_count],
-                                    &mut data.regex_stack,
-                                    &mut data.regex_next,
-                                    &mut work,
-                                    cancellation,
-                                )?;
-                            }
-                        }
-                        ThompsonState::Sparse(ref sparse) => {
-                            if at < bytes.len()
-                                && let Some(next_sid) = sparse.matches_byte(bytes[at])
-                            {
-                                self.epsilon_closure_cancellable(
-                                    next_sid,
-                                    bytes,
-                                    at + 1,
-                                    next_gen,
-                                    &mut data.regex_visited_gen[..state_count],
-                                    &mut data.regex_stack,
-                                    &mut data.regex_next,
-                                    &mut work,
-                                    cancellation,
-                                )?;
-                            }
-                        }
-                        ThompsonState::Dense(ref dense) => {
-                            if at < bytes.len()
-                                && let Some(next_sid) = dense.matches_byte(bytes[at])
-                            {
-                                self.epsilon_closure_cancellable(
-                                    next_sid,
-                                    bytes,
-                                    at + 1,
-                                    next_gen,
-                                    &mut data.regex_visited_gen[..state_count],
-                                    &mut data.regex_stack,
-                                    &mut data.regex_next,
-                                    &mut work,
-                                    cancellation,
-                                )?;
-                            }
-                        }
-                        ThompsonState::Fail
-                        | ThompsonState::Look { .. }
-                        | ThompsonState::Union { .. }
-                        | ThompsonState::BinaryUnion { .. }
-                        | ThompsonState::Capture { .. } => {}
-                    }
-                }
-                std::mem::swap(&mut data.regex_curr, &mut data.regex_next);
-                data.regex_next.clear();
-                curr_gen = (!data.regex_curr.is_empty()).then_some(next_gen);
-            }
-            Ok(false)
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[requires(
-        seed.as_usize() < self.nfa.states().len()
-            && at <= bytes.len()
-            && visited_gen.len() == self.nfa.states().len()
-    )]
-    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
-    fn epsilon_closure_cancellable(
-        &self,
-        seed: StateID,
-        bytes: &[u8],
-        at: usize,
-        generation: u32,
-        visited_gen: &mut [u32],
-        stack: &mut Vec<StateID>,
-        target_set: &mut Vec<StateID>,
-        work: &mut usize,
-        cancellation: &CancellationToken,
-    ) -> Result<(), jbotci_interrupt::Interrupted> {
-        stack.clear();
-        stack.push(seed);
-        while let Some(sid) = stack.pop() {
-            if poll_work_chunk(work, 1, cancellation)? {
-                #[cfg(test)]
-                record_regex_match_chunk();
-            }
-            let index = sid.as_usize();
-            if visited_gen[index] == generation {
-                continue;
-            }
-            visited_gen[index] = generation;
-            match *self.nfa.state(sid) {
-                ThompsonState::Fail => {}
-                ThompsonState::Match { .. }
-                | ThompsonState::ByteRange { .. }
-                | ThompsonState::Sparse(_)
-                | ThompsonState::Dense(_) => {
-                    target_set.push(sid);
-                }
-                ThompsonState::Look { look, next } => {
-                    if self.nfa.look_matcher().matches(look, bytes, at) {
-                        stack.push(next);
-                    }
-                }
-                ThompsonState::Capture { next, .. } => {
-                    stack.push(next);
-                }
-                ThompsonState::BinaryUnion { alt1, alt2 } => {
-                    stack.push(alt2);
-                    stack.push(alt1);
-                }
-                ThompsonState::Union { ref alternates } => {
-                    for chunk in alternates.chunks(VLACKU_POLL_CHUNK).rev() {
-                        if poll_work_chunk(work, chunk.len(), cancellation)? {
-                            #[cfg(test)]
-                            record_regex_match_chunk();
-                        }
-                        for &alt in chunk.iter().rev() {
-                            stack.push(alt);
-                        }
+                    for &alt in chunk.iter().rev() {
+                        stack.push(alt);
                     }
                 }
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 #[requires(pattern.starts_with('/'))]
@@ -9922,7 +10000,10 @@ mod tests {
     fn a_stage_trigger_stops_glob_normalization() {
         let dictionary = jbotci_dictionary_data::english();
         let stage = jbotci_interrupt::CancellationStage::new("search.glob-normalize");
-        let queries = [
+        // Sub-operation 1 (`glob_pattern_parts_cancellable`): > 512 raw input
+        // characters so both trigger modes trip inside wildcard/literal
+        // tokenization before `normalize_lookup_pattern_cancellable` starts.
+        let tokenization_queries = [
             ("repeated words", format!("{}*", "klama ".repeat(150))),
             (
                 "ignored zbalermorna suffix",
@@ -9930,7 +10011,7 @@ mod tests {
             ),
         ];
 
-        for (label, query) in &queries {
+        for (label, query) in &tokenization_queries {
             let request = [VlackuRequest::valsi(query.as_str())];
             reset_vlacku_stage_counters();
             let clear =
@@ -9987,6 +10068,70 @@ mod tests {
                     "{label}"
                 );
             }
+        }
+
+        // Sub-operation 2 (`normalize_lookup_pattern_cancellable`): 202 < 256
+        // raw characters finish `glob_pattern_parts_cancellable` with zero
+        // polls, then trip inside canonical lookup normalization before token
+        // emission or dictionary scanning starts.
+        {
+            let mark_query = format!("a{}*", "\u{0301}".repeat(200));
+            let request = [VlackuRequest::valsi(mark_query.as_str())];
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                assert!(
+                    observer.trigger_fired(),
+                    "lookup-normalization sub-op trigger must fire"
+                );
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "lookup-normalization sub-op work must see the root flag"
+                );
+                assert_eq!(
+                    super::take_glob_normalize_chunks(),
+                    0,
+                    "must finish tokenization (< 256 chars) and stop inside normalize_lookup_pattern_cancellable before token emission"
+                );
+                assert_eq!(super::take_pattern_entries_tested(), 0);
+                assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+            }
+        }
+
+        // Sub-operation 3 (`tokens` emission loop): 241 < 256 raw characters
+        // (`a` + 120 `?*` pairs) finish both `glob_pattern_parts_cancellable`
+        // (`work = 241`) and `normalize_lookup_pattern_cancellable` (241 parts,
+        // 1 literal char) with zero polls, then trip on the first poll inside
+        // the `for part in &keyed` token-conversion loop.
+        {
+            let emit_query = format!("a{}", "?*".repeat(120));
+            let request = [VlackuRequest::valsi(emit_query.as_str())];
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+            assert!(
+                observer.trigger_fired(),
+                "token-emission sub-op trigger must fire"
+            );
+            assert!(
+                observer.work_saw(stage, &token),
+                "token-emission sub-op work must see the root flag"
+            );
+            assert_eq!(super::take_glob_normalize_chunks(), 0);
+            assert_eq!(super::take_pattern_entries_tested(), 0);
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
     }
 
@@ -10264,48 +10409,66 @@ mod tests {
     #[ensures(true)]
     fn a_stage_trigger_stops_glob_dp() {
         let dictionary = jbotci_dictionary_data::english();
-        let query = format!("{}*", "?".repeat(300));
-        let request = [VlackuRequest::valsi(query.as_str())];
         let stage = jbotci_interrupt::CancellationStage::new("search.glob-dp");
+        let dp_queries = [
+            (
+                "single-char wildcard DP rows",
+                format!("{}*", "?".repeat(300)),
+            ),
+            ("alternating ? and * AnyMany DP rows", "?*".repeat(150)),
+        ];
 
-        reset_vlacku_stage_counters();
-        let clear =
-            super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
-                .expect("clear glob DP completes");
-        assert!(!clear.cards.is_empty());
-        assert!(super::take_glob_dp_chunks() >= 2);
-
-        for after_first_clear in [false, true] {
+        for (label, query) in &dp_queries {
+            let request = [VlackuRequest::valsi(query.as_str())];
             reset_vlacku_stage_counters();
-            let source = CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            if after_first_clear {
-                observer.arm_after_first_clear(&source, stage);
-            } else {
-                observer.arm_at_first_work(&source, stage);
-            }
-            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
-            let dp_chunks = super::take_glob_dp_chunks();
-            let entries = super::take_pattern_entries_tested();
-            assert!(observer.trigger_fired(), "glob-dp trigger must fire");
-            assert!(
-                observer.work_saw(stage, &token),
-                "glob-dp work must see the root flag"
-            );
-            assert_eq!(entries, 1, "must stop inside the first entry's DP table");
-            if after_first_clear {
-                assert_eq!(
-                    dp_chunks, 1,
-                    "after-first-clear completes one DP chunk and stops"
+            let clear =
+                super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                    .expect("clear glob DP completes");
+            assert!(!clear.cards.is_empty(), "{label}");
+            assert!(super::take_glob_dp_chunks() >= 2, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                let dp_chunks = super::take_glob_dp_chunks();
+                let entries = super::take_pattern_entries_tested();
+                assert!(
+                    observer.trigger_fired(),
+                    "{label}: glob-dp trigger must fire"
                 );
-            } else {
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: glob-dp work must see the root flag"
+                );
                 assert_eq!(
-                    dp_chunks, 0,
-                    "at-first-work stops before completing the first DP chunk"
+                    entries, 1,
+                    "{label}: must stop inside the first entry's DP table"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        dp_chunks, 1,
+                        "{label}: after-first-clear completes one DP chunk and stops"
+                    );
+                } else {
+                    assert_eq!(
+                        dp_chunks, 0,
+                        "{label}: at-first-work stops before completing the first DP chunk"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
                 );
             }
-            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
     }
 
@@ -10376,6 +10539,72 @@ mod tests {
                     "{label}"
                 );
             }
+        }
+
+        // Also test the `CompiledRegex::Literal` fallback (> 3,000 plain
+        // 160-byte literals exceeding the 10 MiB NFA limit) inside
+        // `search.regex-match`.
+        let large_literal_pattern = format!(
+            "/(?-i:{})/",
+            (0..3_200)
+                .map(|idx| {
+                    let mut state = (idx as u64)
+                        .wrapping_add(1)
+                        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    let mut out = String::with_capacity(160);
+                    for _ in 0..10 {
+                        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                        let mut z = state;
+                        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                        z ^= z >> 31;
+                        use std::fmt::Write as _;
+                        let _ = write!(&mut out, "{z:016x}");
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let literal_request = [VlackuRequest::valsi(large_literal_pattern.as_str())];
+        let valsi_stage = jbotci_interrupt::CancellationStage::new("search.valsi-pattern");
+        for after_first_clear in [false, true] {
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result =
+                super::run_vlacku_requests(dictionary, &literal_request, &options_with(&token));
+            let match_chunks = super::take_regex_match_chunks();
+            let entries = super::take_pattern_entries_tested();
+            assert!(
+                observer.trigger_fired(),
+                "literal regex-match trigger must fire"
+            );
+            assert_eq!(entries, 1, "literal regex search stops before entry 1");
+            if after_first_clear {
+                // `CompiledRegex::Literal` executes one O(|headword|) match per
+                // entry after its stage poll; once entry 0's poll trips the
+                // flag, `search.valsi-pattern`'s raw-entry poll stops before
+                // entry 1 enters `is_match_cancellable`.
+                assert!(
+                    observer.work_saw(valsi_stage, &token),
+                    "raw-entry poll stops immediately after entry 0's literal match"
+                );
+                assert_eq!(match_chunks, 1);
+            } else {
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "literal regex-match work must see the root flag"
+                );
+                assert_eq!(match_chunks, 0);
+            }
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
     }
 
@@ -11132,9 +11361,180 @@ mod tests {
             }
         }
         let sampled_dict_keys = dictionary.pattern_index().iter().step_by(37).count();
+
+        // Literal-strategy admission and match parity for both upstream
+        // bypasses before `Core::new` (`Pre::from_prefixes` and
+        // `Pre::from_alternation_literals` in `regex-automata`
+        // `meta/strategy.rs`).
+        let splitmix_hex_160 = |seed_index: usize| -> String {
+            let mut state = (seed_index as u64)
+                .wrapping_add(1)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut out = String::with_capacity(160);
+            for _ in 0..10 {
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^= z >> 31;
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "{z:016x}");
+            }
+            out
+        };
+
+        // 1. `Pre::from_prefixes` sub-strategies:
+        //    - Memchr (1 single-byte literal)
+        //    - Memchr2 / Memchr3 (2 and 3 single-byte literals)
+        //    - Memmem (1 multi-byte case-exact literal)
+        //    - Teddy (<= 64 multi-byte exact literals, including default (?i) fold)
+        //    - ByteSet (10 single-byte exact literals)
+        //    - AhoCorasick DFA (120 exact 12-byte literals: > 64 so Teddy declines,
+        //      <= 250 so Extractor stays exact, <= 500 so Aho-Corasick picks DFA)
+        let prefix_ac_dfa_body = format!(
+            "(?-i:{})",
+            (0..120)
+                .map(|idx| splitmix_hex_160(idx)[..12].to_owned())
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let prefix_literal_patterns = vec![
+            ("Memchr", "/(?-i:q)/".to_owned()),
+            ("Memchr2", "/(?-i:q|x)/".to_owned()),
+            ("Memchr3", "/(?-i:q|x|z)/".to_owned()),
+            ("Memmem", "/(?-i:klamapramibajra)/".to_owned()),
+            ("Teddy folded", "/klama|bajra/".to_owned()),
+            ("ByteSet", "/(?-i:[abcdefghij])/".to_owned()),
+            ("AhoCorasick DFA", format!("/{prefix_ac_dfa_body}/")),
+        ];
+        let mut prefix_targets = targets.clone();
+        prefix_targets.push("zzklamapramibajrazz".to_owned());
+        prefix_targets.push(splitmix_hex_160(0)[..12].to_owned());
+        prefix_targets.push(splitmix_hex_160(119)[..12].to_owned());
+        for (label, raw) in &prefix_literal_patterns {
+            let body = &raw[1..raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}"))
+                .unwrap_or_else(|err| panic!("{label} reference compile failed: {err}"));
+            let compiled = compile_regex_pattern_cancellable(raw, &CancellationToken::never())
+                .expect("clear token")
+                .unwrap_or_else(|err| panic!("{label} compile failed: {err}"));
+            assert!(
+                matches!(compiled.as_data(), data!(CompiledRegex::Thompson(_))),
+                "{label} stays within the 10 MiB Thompson NFA budget"
+            );
+            for sample in &prefix_targets {
+                let got = compiled
+                    .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(got, reference.is_match(sample), "{label} on {sample:?}");
+            }
+        }
+
+        // 2. `Pre::from_alternation_literals`: > 3,000 case-exact 160-byte
+        //    literals whose Thompson NFA representation exceeds 30 MiB (> 10 MiB
+        //    limit), accepted by stock `Regex::new` via Aho-Corasick
+        //    `ContiguousNFA` and handled via `CompiledRegex::Literal`.
+        let large_literals = (0..3_200).map(splitmix_hex_160).collect::<Vec<_>>();
+        let large_alt_body = format!("(?-i:{})", large_literals.join("|"));
+        let large_alt_raw = format!("/{large_alt_body}/");
+        let ref_large_alt = regex::Regex::new(&format!("(?i){large_alt_body}"))
+            .expect("stock Regex::new accepts > 3,000-literal alternation via Aho-Corasick");
+        let compiled_large_alt =
+            compile_regex_pattern_cancellable(&large_alt_raw, &CancellationToken::never())
+                .expect("clear token")
+                .expect("vlacku accepts > 3,000-literal alternation matching stock Regex::new");
+        assert!(
+            matches!(
+                compiled_large_alt.as_data(),
+                data!(CompiledRegex::Literal(_))
+            ),
+            "> 3,000-literal 160-byte alternation exceeds 10 MiB NFA limit and takes Literal fallback"
+        );
+        let mut mutated_first = large_literals[0].clone();
+        mutated_first.replace_range(
+            159..160,
+            if mutated_first.ends_with('0') {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        let large_alt_samples = [
+            String::new(),
+            "klama".to_owned(),
+            large_literals[0].clone(),
+            large_literals[1_600].clone(),
+            large_literals[3_199].clone(),
+            format!("prefix-{}!suffix", large_literals[2_048]),
+            large_literals[0][..159].to_owned(),
+            mutated_first,
+        ];
+        for sample in &large_alt_samples {
+            let got = compiled_large_alt
+                .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                .expect("clear token");
+            assert_eq!(
+                got,
+                ref_large_alt.is_match(sample),
+                "large literal alternation mismatch on len={}",
+                sample.len()
+            );
+        }
+        // Public `run_vlacku_requests` coverage on both zero-match and
+        // dictionary-matching > 3,000-literal alternations (Valsi and Rafsi).
+        let zero_match_valsi = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::valsi(&large_alt_raw)],
+            &VlackuSearchOptions::default(),
+        )
+        .expect("clear token");
+        assert_eq!(zero_match_valsi.outcome, VlackuOutcome::ValidMissing);
+        assert!(zero_match_valsi.cards.is_empty());
+
+        let mut dict_literals = large_literals.clone();
+        dict_literals[1_500] = "klama".to_owned();
+        dict_literals[2_500] = "kla".to_owned();
+        let dict_large_raw = format!("/(?-i:{})/", dict_literals.join("|"));
+        let hit_valsi = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::valsi(&dict_large_raw)],
+            &VlackuSearchOptions::default().with_data(data! { count: 5 }),
+        )
+        .expect("clear token");
+        assert_eq!(hit_valsi.outcome, VlackuOutcome::Found);
+        assert!(!hit_valsi.cards.is_empty());
+        let hit_rafsi = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::rafsi(&dict_large_raw)],
+            &VlackuSearchOptions::default().with_data(data! { count: 5 }),
+        )
+        .expect("clear token");
+        assert_eq!(hit_rafsi.outcome, VlackuOutcome::Found);
+        assert!(!hit_rafsi.cards.is_empty());
+
+        // Controls: adding an explicit capture or start anchor disables the
+        // upstream literal bypass, forcing `Core::new` where both stock
+        // `Regex::new` and `compile_regex_pattern_cancellable` reject at the
+        // 10 MiB NFA limit with identical error text.
+        for control_prefix in ["()", "^"] {
+            let control_body = format!("{control_prefix}{large_alt_body}");
+            let control_raw = format!("/{control_body}/");
+            let ref_err = regex::Regex::new(&format!("(?i){control_body}"))
+                .expect_err("Core::new rejects > 30 MiB NFA under 10 MiB limit");
+            let actual_err =
+                compile_regex_pattern_cancellable(&control_raw, &CancellationToken::never())
+                    .expect("clear token")
+                    .expect_err("vlacku rejects control pattern matching stock Regex::new");
+            assert_eq!(
+                actual_err,
+                format!("Invalid regex pattern `{control_raw}`: {ref_err}")
+            );
+        }
+
         println!(
-            "REGEX_PARITY_SUMMARY: patterns={} synthetic_and_generated_targets={} sampled_dict_keys={} total_feature_pairs={}",
+            "REGEX_PARITY_SUMMARY: patterns={} prefix_literal_patterns={} large_literal_alts=3200 synthetic_and_generated_targets={} sampled_dict_keys={} total_feature_pairs={}",
             valid_patterns.len(),
+            prefix_literal_patterns.len(),
             targets.len(),
             sampled_dict_keys,
             valid_patterns.len() * (targets.len() + sampled_dict_keys)
