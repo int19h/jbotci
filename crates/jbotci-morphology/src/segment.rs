@@ -147,6 +147,8 @@ pub enum LookupStep {
 
 /// Transcribe one literal run of a lookup with the converter of the parser.
 ///
+const LOOKUP_TRANSCRIBE_CHUNK: usize = 256;
+
 /// The run is one text, so a pair such as a base letter and its combining
 /// mark, or a shorthand mark and its payload, converts as one unit. A stress
 /// mark gives no step. The walk is `walk_converter_units` with separators, as
@@ -155,23 +157,55 @@ pub enum LookupStep {
 #[requires(true)]
 #[ensures(true)]
 pub fn transcribe_lookup_run(run: &str, mut on_step: impl FnMut(LookupStep)) {
+    transcribe_lookup_run_cancellable(
+        run,
+        &jbotci_interrupt::CancellationToken::never(),
+        &mut on_step,
+    )
+    .expect("a never-cancelled token never interrupts lookup transcription");
+}
+
+/// Cooperatively cancellable form of [`transcribe_lookup_run`], polling
+/// `cancellation` every [`LOOKUP_TRANSCRIBE_CHUNK`] units across canonical
+/// decomposition, mark ordering, composition, and converter walking.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+pub fn transcribe_lookup_run_cancellable(
+    run: &str,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    mut on_step: impl FnMut(LookupStep),
+) -> Result<(), jbotci_interrupt::Interrupted> {
     thread_local! {
         // A key is made for every completion label, so the default options,
         // which build a compiled dialect, are made once for each thread.
         static LOOKUP_OPTIONS: MorphologyOptions = MorphologyOptions::default();
     }
-    LOOKUP_OPTIONS.with(|options| transcribe_lookup_run_with(run, options, &mut on_step));
+    LOOKUP_OPTIONS.with(|options| {
+        transcribe_lookup_run_with_cancellable(run, options, cancellation, &mut on_step)
+    })
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn transcribe_lookup_run_with(
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn transcribe_lookup_run_with_cancellable(
     run: &str,
     options: &MorphologyOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
     on_step: &mut impl FnMut(LookupStep),
-) {
-    let units = canonical_converter_units(run.chars().enumerate(), options);
-    let _ = walk_converter_units::<std::convert::Infallible>(&units, options, true, |step| {
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    let mut work = 0usize;
+    let units = canonical_converter_units_cancellable(
+        run.chars().enumerate(),
+        options,
+        cancellation,
+        &mut work,
+    )?;
+    walk_converter_units::<jbotci_interrupt::Interrupted>(&units, options, true, |step| {
+        work += 1;
+        if work >= LOOKUP_TRANSCRIBE_CHUNK {
+            work = 0;
+            cancellation.check()?;
+        }
         match step.into_data() {
             data!(ConverterStep::Letter { value, .. }) => on_step(new!(LookupStep::Letter(value))),
             data!(ConverterStep::Stress { .. }) => {}
@@ -185,7 +219,7 @@ fn transcribe_lookup_run_with(
             data!(ConverterStep::Unread { value, .. }) => on_step(new!(LookupStep::Unread(value))),
         }
         Ok(())
-    });
+    })
 }
 
 /// One converter input character and the source characters it covers.
@@ -231,6 +265,25 @@ pub(crate) fn canonical_converter_units(
     chars: impl IntoIterator<Item = (usize, char)>,
     options: &MorphologyOptions,
 ) -> Vec<ConverterUnit> {
+    let mut work = 0usize;
+    canonical_converter_units_cancellable(
+        chars,
+        options,
+        &jbotci_interrupt::CancellationToken::never(),
+        &mut work,
+    )
+    .expect("a never-cancelled token never interrupts converter unit normalization")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[bityzba::expensive_ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|units| units.iter().all(|unit| !is_separator(unit.value) || unit.value == unit.source_value)), "a decomposition never creates a separator")]
+fn canonical_converter_units_cancellable(
+    chars: impl IntoIterator<Item = (usize, char)>,
+    options: &MorphologyOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    work: &mut usize,
+) -> Result<Vec<ConverterUnit>, jbotci_interrupt::Interrupted> {
     use unicode_normalization::char::{
         canonical_combining_class, compose, decompose_canonical, is_combining_mark,
     };
@@ -238,6 +291,11 @@ pub(crate) fn canonical_converter_units(
     let mut pieces = Vec::new();
     let mut parts = Vec::new();
     for (index, source_value) in chars {
+        *work += 1;
+        if *work >= LOOKUP_TRANSCRIBE_CHUNK {
+            *work = 0;
+            cancellation.check()?;
+        }
         parts.clear();
         decompose_canonical(source_value, |value| parts.push(value));
         let decompose =
@@ -262,19 +320,38 @@ pub(crate) fn canonical_converter_units(
     }
     let mut run_start = 0;
     while run_start < pieces.len() {
+        *work += 1;
+        if *work >= LOOKUP_TRANSCRIBE_CHUNK {
+            *work = 0;
+            cancellation.check()?;
+        }
         if canonical_combining_class(pieces[run_start].value) == 0 {
             run_start += 1;
             continue;
         }
-        let run_end = (run_start..pieces.len())
-            .find(|index| canonical_combining_class(pieces[*index].value) == 0)
-            .unwrap_or(pieces.len());
+        let mut run_end = run_start + 1;
+        while run_end < pieces.len() {
+            *work += 1;
+            if *work >= LOOKUP_TRANSCRIBE_CHUNK {
+                *work = 0;
+                cancellation.check()?;
+            }
+            if canonical_combining_class(pieces[run_end].value) == 0 {
+                break;
+            }
+            run_end += 1;
+        }
         pieces[run_start..run_end].sort_by_key(|piece| canonical_combining_class(piece.value));
         run_start = run_end;
     }
     let mut units = Vec::with_capacity(pieces.len());
     let mut cursor = 0;
     while cursor < pieces.len() {
+        *work += 1;
+        if *work >= LOOKUP_TRANSCRIBE_CHUNK {
+            *work = 0;
+            cancellation.check()?;
+        }
         let mut base = pieces[cursor];
         cursor += 1;
         if canonical_combining_class(base.value) != 0 {
@@ -284,6 +361,11 @@ pub(crate) fn canonical_converter_units(
         let mut kept = Vec::new();
         let mut last_kept_class = 0;
         while cursor < pieces.len() && canonical_combining_class(pieces[cursor].value) != 0 {
+            *work += 1;
+            if *work >= LOOKUP_TRANSCRIBE_CHUNK {
+                *work = 0;
+                cancellation.check()?;
+            }
             let mark = pieces[cursor];
             cursor += 1;
             let class = canonical_combining_class(mark.value);
@@ -310,7 +392,7 @@ pub(crate) fn canonical_converter_units(
         units.push(base);
         units.extend(kept);
     }
-    units
+    Ok(units)
 }
 
 /// The combining mark that changes the unit before it: the breve marks a
