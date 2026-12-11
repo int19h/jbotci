@@ -390,8 +390,14 @@ impl WorkCounter {
         Ok("")
     }
 
-    /// Append `source` onto `target` in UTF-8 character-boundary chunks of at
-    /// most [`Self::CHUNK`] bytes, polling `cancellation` on each chunk.
+    /// Append `source` onto `target` in UTF-8 character-boundary slices of up
+    /// to [`Self::CHUNK`] + 3 (259) bytes — rounding a proposed [`Self::CHUNK`]
+    /// split forward by at most three UTF-8 continuation bytes to reach the
+    /// next `char` boundary — and charge each copied slice's full byte length
+    /// to [`Self::poll`]. A short final slice whose accumulated
+    /// [`Self::pending`] total stays below [`Self::CHUNK`] finishes without
+    /// polling `cancellation` here; callers rely on their surrounding loop or
+    /// exit polls.
     #[requires(true)]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
     pub fn push_str(
@@ -414,8 +420,14 @@ impl WorkCounter {
         Ok(())
     }
 
-    /// Copy `source` into an owned `String`, polling `cancellation` in chunks
-    /// of [`Self::CHUNK`] bytes (and charging at least 1 unit when empty).
+    /// Copy `source` into an owned `String` by charging its byte length (at
+    /// least 1 unit when empty) to [`Self::poll`], delegating to
+    /// [`Self::push_str`] in UTF-8 character-boundary slices of at most
+    /// [`Self::CHUNK`] + 3 (259) bytes when `source.len() > Self::CHUNK`. A
+    /// short `source` or short final slice whose accumulated [`Self::pending`]
+    /// total stays below [`Self::CHUNK`] finishes without polling
+    /// `cancellation` here; callers rely on their surrounding loop or exit
+    /// polls.
     #[requires(true)]
     #[ensures(
         ret.as_ref().is_ok_and(|copied| copied.len() == source.len())
@@ -556,5 +568,18 @@ mod tests {
         let mut stopped = WorkCounter::new();
         assert_eq!(stopped.trim_str(&padded, &cancelled), Err(Interrupted));
         assert_eq!(stopped.clone_str(&long_utf8, &cancelled), Err(Interrupted));
+
+        // 255 ASCII bytes followed by 4-byte U+1F600 rounds the first slice to
+        // 259 (`CHUNK + 3`) bytes, charges all 259 bytes (`pending == 3`), and
+        // finishes a 4-byte trailing slice with `pending == 7` without polling
+        // a second time.
+        let boundary_259 = format!("{}\u{1F600}tail", "a".repeat(WorkCounter::CHUNK - 1));
+        let mut boundary_work = WorkCounter::new();
+        let mut out = String::new();
+        boundary_work
+            .push_str(&mut out, &boundary_259, &never)
+            .unwrap();
+        assert_eq!(out, boundary_259);
+        assert_eq!(boundary_work.pending(), 7);
     }
 }
