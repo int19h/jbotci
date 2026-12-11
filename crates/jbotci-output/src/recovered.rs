@@ -1028,8 +1028,11 @@ pub fn compact_recovered_syntax_json_string_with_limits(
     limit: ByteLimit,
     projection_limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value =
-        crate::compact_json_value_with_limit(recovered.parse_tree.as_ref(), projection_limit)?;
+    let mut value = crate::compact_json_value_with_limit_and_elision(
+        recovered.parse_tree.as_ref(),
+        projection_limit,
+        options.show_elided,
+    )?;
     if options.show_elided {
         json::insert_generated_model_elided_terminators(&mut value, options);
     }

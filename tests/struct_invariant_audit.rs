@@ -2582,10 +2582,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "structural head/links pair generic over both components, so every combination is valid by construction; chain traversal is audited by the jbotci-tree walker tests and the chain-link split tests in the Gentufa and output renderers",
     ),
     (
-        "crates/jbotci-tree/src/lib.rs:FieldRef",
-        "tree field metadata is generated from static model definitions",
-    ),
-    (
         "crates/jbotci-tree/src/lib.rs:LeafNode",
         "tree macro test fixture intentionally has no extra field invariant",
     ),

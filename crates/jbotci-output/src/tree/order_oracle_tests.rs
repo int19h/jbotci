@@ -21,8 +21,9 @@ use super::fixture_test_support::{
     IndependentGrammarTrace,
     tree_oracle::{verify_rendered_and_traced_tree, verify_tree_value_against_trace},
     verify_direct_recovered_json_order, verify_direct_recovered_json_string,
-    verify_recovered_json_round_trip, verify_rendered_pretty_tree_text_schema,
-    verify_strict_and_recovered_json_parity, verify_strict_tree_grammar_order,
+    verify_recovered_json_and_tree_elided_leaves, verify_recovered_json_round_trip,
+    verify_rendered_pretty_tree_text_schema, verify_strict_and_recovered_json_parity,
+    verify_strict_json_and_tree_elided_leaves, verify_strict_tree_grammar_order,
     verify_tree_grammar_order,
 };
 use super::provenance::TreeProvenanceTable;
@@ -1515,4 +1516,332 @@ fn reverse_keys_of_constructor(val: &mut Value, target_ctor: &str, done: &mut bo
         }
         _ => {}
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn replace_null_tagged_elided_sumti_in_raw_json(
+    value: &mut Value,
+    replacement: &Value,
+    replaced: &mut bool,
+) {
+    if *replaced {
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                replace_null_tagged_elided_sumti_in_raw_json(item, replacement, replaced);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(slot) = map.get_mut("TaggedElidedSumti")
+                && slot.is_null()
+            {
+                *slot = replacement.clone();
+                *replaced = true;
+                return;
+            }
+            for child in map.values_mut() {
+                replace_null_tagged_elided_sumti_in_raw_json(child, replacement, replaced);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn renders_bare_tag_ku_in_all_formats() {
+    on_large_stack(|| {
+        let elided_json_opts = JsonRenderOptions {
+            indent: Indentation::compact(),
+            show_elided: true,
+            ..JsonRenderOptions::default()
+        };
+        let elided_tree_opts = TreeRenderOptions {
+            show_spans: true,
+            show_elided: true,
+            ..TreeRenderOptions::default()
+        };
+        let elided_bracket_opts = BracketRenderOptions {
+            show_elided: true,
+            ..BracketRenderOptions::default()
+        };
+
+        let (ba_strict, ba_recovered) = parse_strict_and_recovered_default("mi klama ba");
+        assert_eq!(
+            crate::pretty_generated_model_brackets_with_options(
+                &ba_strict,
+                "mi klama ba",
+                elided_bracket_opts,
+            )
+            .expect("strict brackets"),
+            "(mi [kláma {ba ku} vau])"
+        );
+        assert_eq!(
+            crate::pretty_recovered_syntax_brackets_with_options(
+                &ba_recovered,
+                "mi klama ba",
+                elided_bracket_opts,
+            )
+            .expect("recovered brackets"),
+            "(mi [kláma {ba ku} vau])"
+        );
+        let ba_strict_tree = crate::pretty_generated_model_tree_with_options(
+            &ba_strict,
+            "mi klama ba",
+            elided_tree_opts,
+        )
+        .expect("strict tree");
+        assert!(
+            ba_strict_tree.contains("sumti: Cmavo @[11‥11) \"ku\""),
+            "{ba_strict_tree}"
+        );
+        let ba_recovered_tree = crate::pretty_recovered_syntax_tree_with_options(
+            &ba_recovered,
+            "mi klama ba",
+            elided_tree_opts,
+        )
+        .expect("recovered tree");
+        assert_eq!(ba_recovered_tree, ba_strict_tree);
+        let ba_strict_json =
+            crate::compact_generated_model_json_string_with_options(&ba_strict, elided_json_opts)
+                .expect("strict json");
+        assert!(
+            ba_strict_json.contains(
+                r#""sumti":{"TaggedElidedSumti":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ku","span":[11,11],"elided":true}}}}}"#
+            ),
+            "{ba_strict_json}"
+        );
+
+        let damaged_ba = parse_recovered_default("mi klama ba toi");
+        assert!(!damaged_ba.errors.is_empty());
+        let damaged_ba_brackets = crate::pretty_recovered_syntax_brackets_with_options(
+            &damaged_ba,
+            "mi klama ba toi",
+            elided_bracket_opts,
+        )
+        .expect("damaged brackets");
+        assert_eq!(damaged_ba_brackets, "(mi [kláma {(ba ‼toi‼) ku} vau])");
+        verify_recovered_json_and_tree_elided_leaves(
+            &damaged_ba,
+            "mi klama ba toi",
+            elided_json_opts,
+        )
+        .expect("damaged bare tag ku parity");
+
+        let (explicit, _) = parse_strict_and_recovered_default("mi klama ba ku");
+        let explicit_json =
+            crate::compact_generated_model_json_string_with_options(&explicit, elided_json_opts)
+                .expect("explicit ku JSON");
+        assert_eq!(explicit_json.matches(r#""phonemes":"ku""#).count(), 1);
+        assert!(
+            explicit_json.contains(r#""phonemes":"ku","span":[12,14]"#),
+            "{explicit_json}"
+        );
+    });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn one_field_products_preserve_elided_terminators() {
+    on_large_stack(|| {
+        let elided_json_opts = JsonRenderOptions {
+            indent: Indentation::compact(),
+            show_elided: true,
+            ..JsonRenderOptions::default()
+        };
+        let plain_json_opts = JsonRenderOptions {
+            indent: Indentation::compact(),
+            show_elided: false,
+            ..JsonRenderOptions::default()
+        };
+        // TaggedElidedSumti owns its terminator. The other cases cover
+        // one-field products whose payload or chain links own a terminator.
+        let cases: &[(&str, &str, &str)] = &[
+            ("mi klama ba", "TaggedElidedSumti", "ku"),
+            ("mi klama fa", "TaggedElidedSumti", "ku"),
+            ("klama pu", "TaggedElidedSumti", "ku"),
+            ("mi cu naku naku klama", "ExpPrefixedSimpleBridiTail", "vau"),
+            ("li pa", "NumberMekso", "boi"),
+            ("mi broda xi pe'o su'i pa re", "ExpNumberMex", "boi"),
+            ("be lo mlatu", "LinkedSumtiFragment", "be'o"),
+            (
+                "mi klama soi do cadzu je .i ti tavla",
+                "ExpSoiAdverbialTerm",
+                "se'u",
+            ),
+            (
+                "mi klama gi'e bajra",
+                "BridiTailWithPossibleTailTerms",
+                "vau",
+            ),
+        ];
+
+        for &(source, expected_ctor, expected_elided) in cases {
+            let (strict, recovered) = parse_strict_and_recovered_default(source);
+            let elided_json =
+                compact_recovered_syntax_json_string_with_options(&recovered, elided_json_opts)
+                    .expect("elided json");
+            assert!(
+                elided_json.contains(&format!(r#""{expected_ctor}""#)),
+                "expected constructor `{expected_ctor}` in `{source}` JSON: {elided_json}"
+            );
+            assert!(
+                elided_json.contains(&format!(r#""phonemes":"{expected_elided}""#)),
+                "expected elided `{expected_elided}` in `{source}` JSON: {elided_json}"
+            );
+            for opts in [plain_json_opts, elided_json_opts] {
+                verify_strict_json_and_tree_elided_leaves(&strict, source, opts)
+                    .unwrap_or_else(|e| panic!("strict elided parity failed for `{source}`: {e}"));
+                verify_recovered_json_and_tree_elided_leaves(&recovered, source, opts)
+                    .unwrap_or_else(|e| {
+                        panic!("recovered elided parity failed for `{source}`: {e}")
+                    });
+                verify_strict_and_recovered_json_parity(&strict, &recovered, opts).unwrap_or_else(
+                    |e| panic!("strict/recovered parity failed for `{source}`: {e}"),
+                );
+                verify_strict_tree_grammar_order(
+                    &strict,
+                    source,
+                    TreeRenderOptions {
+                        show_spans: true,
+                        show_elided: opts.show_elided,
+                        ..TreeRenderOptions::default()
+                    },
+                )
+                .unwrap_or_else(|e| panic!("tree oracle failed for `{source}`: {e}"));
+            }
+        }
+    });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn bare_tag_newtype_elision_keeps_recovery_order() {
+    on_large_stack(|| {
+        let elided_json_opts = JsonRenderOptions {
+            indent: Indentation::compact(),
+            show_elided: true,
+            ..JsonRenderOptions::default()
+        };
+        let ba_recovered = parse_recovered_default("mi klama ba");
+        // A prefix error precedes the absent field. A trailing error follows it.
+        let ba_toi_words = segment_words_with_modifiers("mi klama ba toi").expect("ba toi");
+        let toi_tok = Token::bare(ba_toi_words[3].clone());
+        let toi_span = match ba_toi_words[3].as_data() {
+            data!(WordLike::PlainWord(w)) => (*w.span()).clone(),
+            _ => panic!("expected plain word toi"),
+        };
+        let err_json = serde_json::json!({
+            "Error": {
+                "kind": "skipped-tokens",
+                "error_index": 0,
+                "tokens": [toi_tok],
+            }
+        });
+        let diag = SyntaxError::Parse {
+            kind: SyntaxErrorKind::UnexpectedCmavo,
+            byte_start: toi_span.byte_start,
+            byte_end: toi_span.byte_end,
+            reason: "synthetic skipped toi".to_owned(),
+            expected: vec!["ku".to_owned()],
+            expectations: Vec::new(),
+            contexts: Vec::new(),
+        };
+
+        let mut raw_prefixed =
+            serde_json::to_value(ba_recovered.parse_tree.as_ref()).expect("serialize ba tree");
+        let mut did_replace_prefixed = false;
+        replace_null_tagged_elided_sumti_in_raw_json(
+            &mut raw_prefixed,
+            &serde_json::json!({
+                "prefix": [err_json],
+                "value": null,
+            }),
+            &mut did_replace_prefixed,
+        );
+        assert!(did_replace_prefixed);
+        let tree_prefixed: recovered::TextSyntax =
+            serde_json::from_value(raw_prefixed).expect("deserialize prefixed TaggedElidedSumti");
+        let rec_prefixed = new!(RecoveredSyntaxParse {
+            parse_tree: Box::new(tree_prefixed),
+            errors: vec![diag.clone()],
+            warnings: Vec::new(),
+        });
+
+        let mut raw_trailing =
+            serde_json::to_value(ba_recovered.parse_tree.as_ref()).expect("serialize ba tree");
+        let mut did_replace_trailing = false;
+        replace_null_tagged_elided_sumti_in_raw_json(
+            &mut raw_trailing,
+            &serde_json::json!({
+                "maybe_ku": null,
+                "trailing": [err_json],
+            }),
+            &mut did_replace_trailing,
+        );
+        assert!(did_replace_trailing);
+        let tree_trailing: recovered::TextSyntax =
+            serde_json::from_value(raw_trailing).expect("deserialize trailing TaggedElidedSumti");
+        let rec_trailing = new!(RecoveredSyntaxParse {
+            parse_tree: Box::new(tree_trailing),
+            errors: vec![diag],
+            warnings: Vec::new(),
+        });
+
+        for recovered in [&rec_prefixed, &rec_trailing] {
+            verify_direct_recovered_json_order(recovered, elided_json_opts)
+                .expect("elided ku and recovery item order");
+            verify_recovered_json_and_tree_elided_leaves(
+                recovered,
+                "mi klama ba toi",
+                elided_json_opts,
+            )
+            .expect("bare tag ku parity");
+        }
+    });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn json_oracle_rejects_elided_leaves_under_wrong_keys() {
+    on_large_stack(|| {
+        let elided_json_opts = JsonRenderOptions {
+            indent: Indentation::compact(),
+            show_elided: true,
+            ..JsonRenderOptions::default()
+        };
+        let ba_recovered = parse_recovered_default("mi klama ba");
+        // A changed key leaves the sequence of tokens and spans intact.
+        let (_, li_pa_rec) = parse_strict_and_recovered_default("li pa");
+        let li_pa_elided_json =
+            compact_recovered_syntax_json_string_with_options(&li_pa_rec, elided_json_opts)
+                .expect("li pa elided json");
+        let wrong_boi_key_json = li_pa_elided_json.replacen(r#""boi":"#, r#""wrong_boi":"#, 1);
+        assert_ne!(wrong_boi_key_json, li_pa_elided_json);
+        let err_wrong_boi =
+            verify_direct_recovered_json_string(&li_pa_rec, &wrong_boi_key_json, elided_json_opts)
+                .expect_err("elided leaf under wrong field key must fail placement oracle");
+        assert!(err_wrong_boi.contains("boi"), "{err_wrong_boi}");
+
+        let ba_elided_rec_json =
+            compact_recovered_syntax_json_string_with_options(&ba_recovered, elided_json_opts)
+                .expect("mi klama ba elided json");
+        let wrong_ku_key_json =
+            ba_elided_rec_json.replacen(r#""TaggedElidedSumti":"#, r#""WrongElidedVariant":"#, 1);
+        assert_ne!(wrong_ku_key_json, ba_elided_rec_json);
+        let err_wrong_ku = verify_direct_recovered_json_string(
+            &ba_recovered,
+            &wrong_ku_key_json,
+            elided_json_opts,
+        )
+        .expect_err("elided ku under wrong variant key must fail placement oracle");
+        assert!(err_wrong_ku.contains("TaggedElidedSumti"), "{err_wrong_ku}");
+    });
 }
