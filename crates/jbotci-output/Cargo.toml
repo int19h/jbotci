@@ -14,7 +14,7 @@ fixture-test-support = []
 
 [dependencies]
 jbotci-budget.workspace = true
-annotate-snippets.workspace = true
+annotate-snippets = { workspace = true, features = ["jbotci-indexed"] }
 bityzba.workspace = true
 jbotci-diagnostics.workspace = true
 jbotci-interrupt.workspace = true
@@ -37,6 +37,7 @@ roxmltree.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+annotate-snippets = { workspace = true, features = ["indexed-work"] }
 jbotci-budget = { workspace = true, features = ["test_work_counter"] }
 jbotci-dialect.workspace = true
 jbotci-dictionary-data.workspace = true

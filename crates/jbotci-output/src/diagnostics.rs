@@ -12,10 +12,14 @@ use jbotci_diagnostics::{
     Diagnostic, DiagnosticDetailMode, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote,
     DiagnosticTextRole, DiagnosticTextSegment,
 };
+use jbotci_source::IndexedSource;
 use owo_colors::OwoColorize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{GlyphStyle, OutputError};
+
+mod source_view;
+use source_view::TerminalSource;
 
 pub const DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH: usize = 80;
 
@@ -82,27 +86,30 @@ fn diagnostic_line_count(source: &str) -> usize {
     }
 }
 
-#[requires(true)]
-#[ensures(!unlimited || !ret)]
-#[ensures(remaining == usize::MAX -> !ret)]
-fn diagnostic_source_exceeds_budget(source: &str, remaining: usize, unlimited: bool) -> bool {
-    if unlimited || remaining == usize::MAX {
-        return false;
-    }
-    if source.len() > remaining {
-        return true;
-    }
-    match diagnostic_line_count(source).checked_mul(DIAGNOSTIC_LINE_RECORD_BYTES) {
-        Some(bytes) => bytes > remaining,
-        None => true,
-    }
-}
-
 #[requires(!source_label.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn render_diagnostics_with_limit(
     source_label: &str,
     source: &str,
+    diagnostics: &[Diagnostic],
+    options: DiagnosticRenderOptions,
+    limit: ByteLimit,
+) -> Result<String, OutputError> {
+    render_indexed_diagnostics_with_limit(
+        source_label,
+        &IndexedSource::borrowed(source),
+        diagnostics,
+        options,
+        limit,
+    )
+}
+
+/// Render diagnostics against the source used to construct their spans.
+#[requires(!source_label.is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+pub fn render_indexed_diagnostics_with_limit(
+    source_label: &str,
+    source: &IndexedSource<'_>,
     diagnostics: &[Diagnostic],
     options: DiagnosticRenderOptions,
     limit: ByteLimit,
@@ -114,11 +121,22 @@ pub fn render_diagnostics_with_limit(
     let mut output = OutputBudget::new(limit).writer();
     let source_label = crate::styled::escape_terminal_field(source_label);
     let unlimited = limit.get() == usize::MAX;
+    let mut line_record_bytes = None;
+    let projection = TerminalSource::new(source);
+    let source_text = source.text();
     for diagnostic in diagnostics {
         let remaining =
             ByteLimit::new(output.remaining()).ok_or_else(|| OutputError::Limit { limit })?;
-        if diagnostic_source_exceeds_budget(source, remaining.get(), unlimited) {
-            return Err(OutputError::Limit { limit });
+        if !unlimited {
+            if source_text.len() > remaining.get() {
+                return Err(OutputError::Limit { limit });
+            }
+            let line_bytes = line_record_bytes.get_or_insert_with(|| {
+                diagnostic_line_count(source_text).checked_mul(DIAGNOSTIC_LINE_RECORD_BYTES)
+            });
+            if line_bytes.is_none_or(|bytes| bytes > remaining.get()) {
+                return Err(OutputError::Limit { limit });
+            }
         }
         let message = crate::styled::escape_terminal_field(&diagnostic.message);
         let code = crate::styled::escape_terminal_field(&diagnostic.code);
@@ -134,7 +152,7 @@ pub fn render_diagnostics_with_limit(
             .collect::<Vec<_>>();
         let group = diagnostic_group(
             source_label.as_ref(),
-            source,
+            source_text,
             diagnostic,
             &label_messages,
             message.as_ref(),
@@ -144,7 +162,7 @@ pub fn render_diagnostics_with_limit(
             remaining,
         )?;
         renderer
-            .render_into(&[group], &mut output, remaining.get())
+            .render_indexed_into(&[group], &projection, &mut output, remaining.get())
             .map_err(|_| OutputError::Limit { limit })?;
         if output.last_byte() != Some(b'\n') {
             output
@@ -580,6 +598,106 @@ mod tests {
     use jbotci_source::SourceId;
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fixed_width_morphology_warnings_keep_bounded_layout_work() {
+        use jbotci_morphology::{
+            MorphologyOptions, segment_words_with_modifiers_with_options_and_source_id_attempt,
+        };
+
+        for copies in [1_000, 2_000, 4_000, 8_000] {
+            for word in ["tamza ", "tamza\n"] {
+                let text = word.repeat(copies);
+                let source = IndexedSource::borrowed(&text);
+                let attempt = segment_words_with_modifiers_with_options_and_source_id_attempt(
+                    &text,
+                    &MorphologyOptions::default(),
+                    None,
+                );
+                assert!(attempt.result.is_ok());
+                assert_eq!(attempt.warnings.len(), copies);
+                assert_eq!(source.scalar_count(), 6 * copies);
+                let projection = TerminalSource::new(&source);
+                let renderer = diagnostic_renderer(DiagnosticRenderOptions::default());
+                let mut labels = 0;
+                for warning in &attempt.warnings {
+                    let diagnostic = warning.to_indexed_diagnostic(None, &source).unwrap();
+                    labels += diagnostic.labels.len();
+                    let messages = diagnostic
+                        .labels
+                        .iter()
+                        .map(|label| Cow::Borrowed(label.message.as_str()))
+                        .collect::<Vec<_>>();
+                    let group = diagnostic_group(
+                        "<input>",
+                        &text,
+                        &diagnostic,
+                        &messages,
+                        &diagnostic.message,
+                        &diagnostic.code,
+                        &[],
+                        DiagnosticRenderOptions::default(),
+                        ByteLimit::new(usize::MAX).unwrap(),
+                    )
+                    .unwrap();
+                    renderer
+                        .render_indexed_into(&[group], &projection, &mut String::new(), usize::MAX)
+                        .unwrap();
+                }
+                let work = &projection.work;
+                assert_eq!(labels, 2 * copies);
+                assert_eq!(work.source_rows.get(), copies);
+                let visible_source_bytes = if word.ends_with('\n') { 5 } else { 6 } * copies;
+                assert_eq!(work.source_bytes.get(), visible_source_bytes);
+                assert!(work.rows.get() <= 8 * copies);
+                assert!(work.run_writes.get() <= 128 * copies);
+                assert!(work.copied_bytes.get() <= 80 * copies);
+                assert!(work.emitted_cells.get() <= 512 * copies);
+                eprintln!(
+                    "warnings={copies} multiline={} indexed_scalars={} labels={labels} converted_endpoints={} projected_bytes={} source_rows={} layout_rows={} run_writes={} copied_bytes={} emitted_cells={}",
+                    word.ends_with('\n'),
+                    source.scalar_count(),
+                    labels * 2,
+                    work.source_bytes.get(),
+                    work.source_rows.get(),
+                    work.rows.get(),
+                    work.run_writes.get(),
+                    work.copied_bytes.get(),
+                    work.emitted_cells.get()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indexed_middle_elision_keeps_the_legacy_layout_limit() {
+        for decorations in [DecorStyle::Ascii, DecorStyle::Unicode] {
+            let text = "a".repeat(200);
+            let indexed = IndexedSource::borrowed(&text);
+            let projection = TerminalSource::new(&indexed);
+            let snippet = Snippet::source(text.as_str())
+                .path("source")
+                .annotation(AnnotationKind::Primary.span(0..200).label("L"));
+            let groups = [Group::with_title(Level::ERROR.primary_title("sample")).element(snippet)];
+            let renderer = Renderer::plain().decor_style(decorations).term_width(20);
+            for limit in 1..500 {
+                let mut legacy = String::new();
+                let mut actual = String::new();
+                let expected_result = renderer.render_into(&groups, &mut legacy, limit);
+                let actual_result =
+                    renderer.render_indexed_into(&groups, &projection, &mut actual, limit);
+                assert_eq!(
+                    (actual_result, actual),
+                    (expected_result, legacy),
+                    "layout limit {limit}"
+                );
+            }
+        }
+    }
 
     #[requires(true)]
     #[ensures(!ret.labels.is_empty())]

@@ -39,3 +39,13 @@ cargo metadata --offline --manifest-path crates/vendor/annotate-snippets/Cargo.t
 ```
 
 Cargo keeps every locked version from the root lock that still satisfies the manifest, adds the vendored dev-only dependencies, and drops unused packages. Verify that every shared package still matches the root lock with `python3 -m unittest tools.tests.test_vendored_locks -v`.
+
+## Indexed causes
+
+`Renderer::render_indexed_into` accepts a source index for folded graphical causes.
+The caller supplies the original text and implements `IndexedCause` for that text.
+The renderer still calculates the margins and draws the annotations.
+It stores long runs as ranges until the final write.
+The layout limit still applies before middle elision.
+The original entry points continue to accept plain source text.
+The `jbotci-indexed` feature enables the contract attributes that jbotci uses.

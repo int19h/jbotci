@@ -3,7 +3,7 @@
 //! `JBOTCI_BASELINE` names the comparison binary.
 //! That binary is the renderer this branch is based on.
 //! The test does not guess a binary. An old binary can draw a different fold mark.
-//! Every compared case must match that stderr byte for byte.
+//! Every compared case must match its exit status and both output streams.
 //! Any byte mismatch or raw C0 control leak fails the sweep.
 
 #[allow(unused_imports)]
@@ -18,6 +18,14 @@ use std::thread;
 struct SweepCase {
     name: String,
     text: String,
+}
+
+#[invariant(true)]
+#[derive(PartialEq, Eq)]
+struct SweepOutput {
+    status: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: String,
 }
 
 #[expensive_invariant(failed.iter().all(|tag| !tag.is_empty()))]
@@ -124,45 +132,51 @@ fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
     for case in cases {
         let mut equal_runs = 0usize;
         let mut compared = false;
-        for ascii in [false, true] {
-            for color in [false, true] {
-                totals.inputs += 1;
-                let mode = mode_name(ascii, color);
-                let tag = format!("{} {mode}", case.name);
-                let head = render_head(&case.text, ascii, color);
-                if control_leak(&head, color) {
-                    totals.control_leaks += 1;
+        for detailed in [false, true] {
+            for ascii in [false, true] {
+                for color in [false, true] {
+                    totals.inputs += 1;
+                    let mode = mode_name(ascii, color);
+                    let detail = if detailed { "detailed" } else { "summary" };
+                    let tag = format!("{} {mode} {detail}", case.name);
+                    let head = render_head(&case.text, ascii, color, detailed);
+                    if control_leak(&head.stderr, color) {
+                        totals.control_leaks += 1;
+                        remember(&mut totals.failed, &tag);
+                        note(
+                            &mut totals.notes,
+                            format!("{tag}: raw terminal control in head stderr"),
+                        );
+                    }
+                    let Some(binary) = baseline else {
+                        continue;
+                    };
+                    compared = true;
+                    let main = render_baseline(binary, &case.text, ascii, color, detailed);
+                    if head == main {
+                        equal_runs += 1;
+                        continue;
+                    }
+                    totals.parity_failures += 1;
                     remember(&mut totals.failed, &tag);
                     note(
                         &mut totals.notes,
-                        format!("{tag}: raw terminal control in head stderr"),
+                        format!(
+                            "{tag}: exit {:?} vs {:?}, stdout equal {}\nHEAD stderr:\n{}\nBASE stderr:\n{}",
+                            head.status,
+                            main.status,
+                            head.stdout == main.stdout,
+                            clip(&head.stderr),
+                            clip(&main.stderr),
+                        ),
                     );
                 }
-                let Some(binary) = baseline else {
-                    continue;
-                };
-                compared = true;
-                let main_text = render_baseline(binary, &case.text, ascii, color);
-                if head == main_text {
-                    equal_runs += 1;
-                    continue;
-                }
-                totals.parity_failures += 1;
-                remember(&mut totals.failed, &tag);
-                note(
-                    &mut totals.notes,
-                    format!(
-                        "{tag}: byte mismatch\nHEAD:\n{}\nMAIN:\n{}",
-                        clip(&head),
-                        clip(&main_text)
-                    ),
-                );
             }
         }
         if !compared {
             continue;
         }
-        if equal_runs == 4 {
+        if equal_runs == 8 {
             totals.byte_equal += 1;
         }
     }
@@ -860,7 +874,7 @@ fn baseline_binary() -> Option<PathBuf> {
 
 #[requires(true)]
 #[ensures(true)]
-fn render_head(text: &str, ascii: bool, color: bool) -> String {
+fn render_head(text: &str, ascii: bool, color: bool, detailed: bool) -> SweepOutput {
     let color_arg = if color {
         "--color=always"
     } else {
@@ -870,10 +884,13 @@ fn render_head(text: &str, ascii: bool, color: bool) -> String {
     if ascii {
         args.push("--ascii");
     }
+    if detailed {
+        args.push("--detailed-errors");
+    }
     let cli = Cli::try_parse_from(args).expect("sweep args parse");
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    run_cli_with_stdin_and_width(
+    let status = run_cli_with_stdin_and_width(
         cli,
         &mut stdout,
         &mut stderr,
@@ -882,12 +899,26 @@ fn render_head(text: &str, ascii: bool, color: bool) -> String {
         text,
     )
     .expect("head render");
-    String::from_utf8(stderr).expect("head stderr is utf-8")
+    SweepOutput {
+        status: Some(match status {
+            CliStatus::Success => 0,
+            CliStatus::Failure => 1,
+            other => panic!("unexpected gentufa status {other:?}"),
+        }),
+        stdout,
+        stderr: String::from_utf8(stderr).expect("head stderr is UTF-8"),
+    }
 }
 
 #[requires(binary.is_file())]
 #[ensures(true)]
-fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> String {
+fn render_baseline(
+    binary: &Path,
+    text: &str,
+    ascii: bool,
+    color: bool,
+    detailed: bool,
+) -> SweepOutput {
     let mut command = Command::new(binary);
     command.arg(if color {
         "--color=always"
@@ -898,8 +929,11 @@ fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> Strin
     if ascii {
         command.arg("--ascii");
     }
+    if detailed {
+        command.arg("--detailed-errors");
+    }
     command.stdin(Stdio::piped());
-    command.stdout(Stdio::null());
+    command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     command.env_remove("FORCE_COLOR");
     command.env_remove("NO_COLOR");
@@ -912,7 +946,11 @@ fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> Strin
         stdin.write_all(text.as_bytes()).expect("baseline write");
     }
     let output = child.wait_with_output().expect("baseline wait");
-    String::from_utf8(output.stderr).expect("baseline stderr is utf-8")
+    SweepOutput {
+        status: output.status.code(),
+        stdout: output.stdout,
+        stderr: String::from_utf8(output.stderr).expect("baseline stderr is UTF-8"),
+    }
 }
 
 #[requires(true)]

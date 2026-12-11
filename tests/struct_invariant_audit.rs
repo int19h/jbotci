@@ -1938,6 +1938,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The operation creates the analysis and its source together.",
     ),
     (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:CellBoundaries",
+        "Cell cuts can fall between two different scalar boundaries.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:NormalizedBoundary",
+        "The row gives each scalar boundary its meaning.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:TerminalWork",
+        "The counters measure independent operations during a test.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:TerminalSource",
+        "The projection builds its rows from the same indexed source.",
+    ),
+    (
+        "crates/jbotci-source/src/window.rs:NormalizedScalarOffset",
+        "A row checks the range of every scalar lookup.",
+    ),
+    (
+        "crates/jbotci-source/src/window.rs:TerminalCellOffset",
+        "A row checks the range of every cell lookup.",
+    ),
+    (
         "crates/jbotci-source/src/indexed.rs:IndexedSource",
         "The handle wraps a shared immutable document.",
     ),

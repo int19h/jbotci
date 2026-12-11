@@ -14,7 +14,7 @@ use jbotci_output::{
     pretty_morphology_tree_with_limit, pretty_recovered_morphology_brackets_with_limit,
     pretty_recovered_morphology_raw_with_limit, pretty_recovered_morphology_tree_with_limit,
     pretty_recovered_syntax_raw_with_limit, pretty_recovered_syntax_text_with_limit,
-    pretty_recovered_syntax_tree_with_limit, render_diagnostics_with_limit,
+    pretty_recovered_syntax_tree_with_limit, render_indexed_diagnostics_with_limit,
 };
 
 #[requires(true)]
@@ -1529,9 +1529,9 @@ fn render_source_diagnostics_with_limit(
     diagnostic_terminal_width: usize,
     limit: ByteLimit,
 ) -> Result<String> {
-    render_diagnostics_with_limit(
+    render_indexed_diagnostics_with_limit(
         source_label,
-        source.text(),
+        source,
         diagnostics,
         new!(DiagnosticRenderOptions {
             color: color_enabled,

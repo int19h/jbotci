@@ -4,6 +4,7 @@ use alloc::{vec, vec::Vec};
 use core::cmp::{max, min};
 use core::ops::Range;
 
+use super::indexed::IndexedCause;
 use crate::renderer::{LineAnnotation, LineAnnotationType, char_width, num_overlap};
 use crate::{Annotation, AnnotationKind, Patch};
 
@@ -11,6 +12,8 @@ use crate::{Annotation, AnnotationKind, Patch};
 pub(crate) struct SourceMap<'a> {
     lines: Vec<LineInfo<'a>>,
     pub(crate) source: &'a str,
+    index: Option<&'a dyn IndexedCause>,
+    first_line: usize,
 }
 
 impl<'a> SourceMap<'a> {
@@ -27,6 +30,8 @@ impl<'a> SourceMap<'a> {
                     end_line_size: 0,
                 }],
                 source,
+                index: None,
+                first_line: line_start,
             };
         }
 
@@ -51,10 +56,34 @@ impl<'a> SourceMap<'a> {
         Self {
             lines: mapping,
             source,
+            index: None,
+            first_line: line_start,
         }
     }
 
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::requires(true))]
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::ensures(true))]
+    pub(crate) fn indexed(index: &'a dyn IndexedCause, first_line: usize) -> Self {
+        Self {
+            lines: Vec::new(),
+            source: index.text(),
+            index: Some(index),
+            first_line,
+        }
+    }
+
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::requires(true))]
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::ensures(true))]
+    pub(crate) fn indexed_line(&self, line: usize) -> Option<(&'a dyn IndexedCause, usize)> {
+        self.index.map(|index| (index, line - self.first_line))
+    }
+
     pub(crate) fn get_line(&self, idx: usize) -> Option<&'a str> {
+        if let Some(index) = self.index {
+            return idx
+                .checked_sub(self.first_line)
+                .and_then(|line| index.line_text(line));
+        }
         self.lines
             .iter()
             .find(|l| l.line_index == idx)
@@ -62,6 +91,27 @@ impl<'a> SourceMap<'a> {
     }
 
     pub(crate) fn span_to_locations(&self, span: Range<usize>) -> (Loc, Loc) {
+        if let Some(index) = self.index {
+            let location = |byte, is_start| {
+                let result = index.location(byte, is_start);
+                Loc {
+                    line: self.first_line + result.line,
+                    char: result.scalar,
+                    display: result.display,
+                    byte,
+                }
+            };
+            let start = location(span.start, true);
+            if span.start == span.end {
+                return (start, start);
+            }
+            let mut end = location(span.end, false);
+            if start.line != end.line && index.past_line_content(span.end) {
+                end.char += 1;
+                end.display += 1;
+            }
+            return (start, end);
+        }
         let start_info = self
             .lines
             .iter()
@@ -303,15 +353,22 @@ impl<'a> SourceMap<'a> {
                 };
                 let until = (ann.start.line..middle)
                     .rev()
-                    .filter_map(|line| self.get_line(line).map(|s| (line + 1, s)))
-                    .find(|(_, s)| filter(s))
-                    .map_or(ann.start.line, |(line, _)| line);
+                    .find(|line| {
+                        self.indexed_line(*line).map_or_else(
+                            || self.get_line(*line).is_some_and(filter),
+                            |(index, row)| index.line(row).shows_in_multiline_tail,
+                        )
+                    })
+                    .map_or(ann.start.line, |line| line + 1);
                 for line in ann.start.line + 1..until {
                     // Every `|` that joins the beginning of the span (`___^`) to the end (`|__^`).
                     self.add_annotation_to_file(&mut annotated_line_infos, line, ann.as_line());
                 }
                 let line_end = ann.end.line - 1;
-                let end_is_empty = self.get_line(line_end).is_some_and(|s| !filter(s));
+                let end_is_empty = self.indexed_line(line_end).map_or_else(
+                    || self.get_line(line_end).is_some_and(|s| !filter(s)),
+                    |(index, row)| !index.line(row).shows_in_multiline_tail,
+                );
                 if middle < line_end && !end_is_empty {
                     self.add_annotation_to_file(&mut annotated_line_infos, line_end, ann.as_line());
                 }
@@ -338,13 +395,9 @@ impl<'a> SourceMap<'a> {
         {
             line_info.annotations.push(line_ann);
         } else {
-            let info = self
-                .lines
-                .iter()
-                .find(|l| l.line_index == line_index)
-                .unwrap();
+            let text = self.get_line(line_index).expect("annotation line exists");
             annotated_line_infos.push(AnnotatedLineInfo {
-                line: info.line,
+                line: text,
                 line_index,
                 annotations: vec![line_ann],
                 keep: false,
@@ -360,13 +413,9 @@ impl<'a> SourceMap<'a> {
         {
             line_info.keep = true;
         } else {
-            let info = self
-                .lines
-                .iter()
-                .find(|l| l.line_index == line_index)
-                .unwrap();
+            let text = self.get_line(line_index).expect("annotation line exists");
             annotated_line_infos.push(AnnotatedLineInfo {
-                line: info.line,
+                line: text,
                 line_index,
                 annotations: vec![],
                 keep: true,

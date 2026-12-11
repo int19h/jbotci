@@ -5,11 +5,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 mod indexed;
+mod window;
 
 pub use indexed::{
     ByteOffset, IndexedSource, LineConvention, LineView, ScalarOffset, SourceOffsetError,
     SourceOffsets, Utf16Offset, validate_byte_offset,
 };
+
+pub use window::{NormalizedScalarOffset, TerminalCellOffset, WindowPiece, WindowPlan};
 
 /// Stable identifier for an input source.
 #[invariant(true)]
