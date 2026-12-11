@@ -16,7 +16,8 @@ pub use grammar_trace::{
 };
 pub use json_oracle::{
     JsonOrderAuditStats, OrderedJsonValue, parse_ordered_json, verify_direct_recovered_json_order,
-    verify_direct_recovered_json_string, verify_strict_and_recovered_json_parity,
+    verify_direct_recovered_json_string, verify_recovered_json_round_trip,
+    verify_strict_and_recovered_json_parity,
 };
 pub use tree_oracle::{
     TreeOrderAuditStats, verify_rendered_pretty_tree_text_schema, verify_strict_tree_grammar_order,

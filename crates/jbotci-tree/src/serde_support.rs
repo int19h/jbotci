@@ -20,8 +20,7 @@ use serde::ser::{Serialize, SerializeSeq, SerializeStruct, Serializer};
 use vec1::Vec1;
 
 use crate::{
-    NodeTrailing, PrefixedField, Recovered, RecoveredField, RecoveredPrefix, RecoveryError,
-    with_tree_stack,
+    NodeTrailing, PrefixedField, Recovered, RecoveredField, RecoveryError, with_tree_stack,
 };
 
 impl<E: Serialize> Serialize for RecoveryError<E> {
@@ -59,22 +58,6 @@ impl<E: Serialize> Serialize for RecoveryErrorRef<'_, E> {
     }
 }
 
-/// Borrowed slice serializer writing `[RecoveryErrorRef(&e), ...]`.
-#[invariant(true)]
-struct RecoveryErrorSliceRef<'a, E>(&'a [E]);
-
-impl<E: Serialize> Serialize for RecoveryErrorSliceRef<'_, E> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for item in self.0 {
-            seq.serialize_element(&RecoveryErrorRef(item))?;
-        }
-        seq.end()
-    }
-}
-
 impl<T: Serialize, E: Serialize> Serialize for Recovered<T, E> {
     #[requires(true)]
     #[ensures(true)]
@@ -82,13 +65,6 @@ impl<T: Serialize, E: Serialize> Serialize for Recovered<T, E> {
         with_tree_stack(|| match self {
             Self::Valid(value) => value.serialize(serializer),
             Self::Error(item) => RecoveryErrorRef(item).serialize(serializer),
-            Self::Prefix(prefix) => {
-                let mut state = serializer.serialize_struct("RecoveredPrefix", 2)?;
-                state
-                    .serialize_field("prefix", &RecoveryErrorSliceRef(prefix.errors.as_slice()))?;
-                state.serialize_field("value", &prefix.value)?;
-                state.end()
-            }
         })
     }
 }
@@ -242,7 +218,7 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Visitor<'de> for RecoveredVi
     #[requires(true)]
     #[ensures(true)]
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a recovered value, error node, or prefixed value")
+        formatter.write_str("a recovered value or error node")
     }
 
     #[requires(true)]
@@ -348,21 +324,6 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Visitor<'de> for RecoveredVi
                 return Err(de::Error::unknown_field(&extra, &["Error"]));
             }
             return Ok(Recovered::error(item));
-        }
-        if first_key == "prefix" {
-            let wrapped = map.next_value::<Vec1<RecoveryError<E>>>()?;
-            let errors = wrapped.mapped(RecoveryError::into_item);
-            let Some(second_key) = map.next_key::<String>()? else {
-                return Err(de::Error::missing_field("value"));
-            };
-            if second_key != "value" {
-                return Err(de::Error::unknown_field(&second_key, &["prefix", "value"]));
-            }
-            let value = map.next_value::<Box<T>>()?;
-            if let Some(extra) = map.next_key::<String>()? {
-                return Err(de::Error::unknown_field(&extra, &["prefix", "value"]));
-            }
-            return Ok(Recovered::Prefix(RecoveredPrefix { errors, value }));
         }
         T::deserialize(PreloadedMapDeserializer {
             first_key: Some(first_key),

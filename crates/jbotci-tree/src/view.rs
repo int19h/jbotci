@@ -7,11 +7,9 @@ use crate::RecoveryError;
 
 /// A borrowed child selection. Only `Valid` supplies a valid child.
 #[invariant(::Valid(_) => true)]
-#[invariant(::Prefix(_) => true)]
 #[derive(Debug, Clone, Copy)]
 pub enum Slot<V> {
     Valid(V),
-    Prefix(V),
     Error,
 }
 
@@ -21,7 +19,7 @@ impl<V: Copy> Slot<V> {
     pub fn valid(self) -> Option<V> {
         match self {
             Self::Valid(value) => Some(value),
-            Self::Prefix(_) | Self::Error => None,
+            Self::Error => None,
         }
     }
 }

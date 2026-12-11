@@ -583,9 +583,9 @@ mod tests {
             ),
             (
                 "Node",
-                "Recovered::Prefix(Node(7))",
+                "Recovered::Valid(Node(7))",
                 "Arc<Recovered<Node>>",
-                "assert_eq!(*result, Recovered::Prefix(Node(7)));",
+                "assert_eq!(*result, Recovered::Valid(Node(7)));",
             ),
             (
                 "Node",
@@ -595,9 +595,9 @@ mod tests {
             ),
             (
                 "WithFreeModifiers<u8, Node>",
-                "WithFreeModifiers { value: Recovered::Valid(1u8), free_modifiers: vec![Recovered::Prefix(Node(7))] }",
+                "WithFreeModifiers { value: Recovered::Valid(1u8), free_modifiers: vec![Recovered::Valid(Node(7))] }",
                 "WithFreeModifiers<Recovered<u8>, Arc<Recovered<Node>>>",
-                "assert_eq!(result.value, Recovered::Valid(1)); assert_eq!(*result.free_modifiers[0], Recovered::Prefix(Node(7)));",
+                "assert_eq!(result.value, Recovered::Valid(1)); assert_eq!(*result.free_modifiers[0], Recovered::Valid(Node(7)));",
             ),
         ] {
             let source = syn::parse_str(source).unwrap();
@@ -618,7 +618,7 @@ mod tests {
         let program = quote! {
             use std::sync::Arc;
             #[derive(Clone, Debug, PartialEq)] struct Node(u8);
-            #[derive(Clone, Debug, PartialEq)] enum Recovered<T> { Valid(T), Prefix(T), Error }
+            #[derive(Clone, Debug, PartialEq)] enum Recovered<T> { Valid(T), Error }
             #[derive(Clone, Debug, PartialEq)] struct RecoveredField<T> { prefix: Vec<u8>, payload: T }
             impl<T> RecoveredField<T> {
                 fn map<U>(self, f: impl FnOnce(T) -> U) -> RecoveredField<U> {

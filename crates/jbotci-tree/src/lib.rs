@@ -328,22 +328,10 @@ fn zero_width_missing_marker(item: &impl RecoveryItemState) -> Option<MissingRec
 
 #[invariant(::Valid(_) => true)]
 #[invariant(::Error(_) => true)]
-#[invariant(::Prefix(_) => true)]
 #[derive(Debug, PrettyDebug, Clone, PartialEq, Eq)]
 pub enum Recovered<T, E> {
     Valid(Box<T>),
     Error(E),
-    Prefix(RecoveredPrefix<T, E>),
-}
-
-/// A recovered value parsed after one or more prefix recovery items.
-///
-/// The non-empty error-list invariant is encoded by `Vec1`.
-#[invariant(true)]
-#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecoveredPrefix<T, E> {
-    pub errors: Vec1<E>,
-    pub value: Box<T>,
 }
 
 #[contract_trait]
@@ -358,7 +346,6 @@ where
         match self {
             Self::Valid(value) => value.recovery_error_slots(),
             Self::Error(_) => 1,
-            Self::Prefix(prefix) => prefix.errors.len() + prefix.value.recovery_error_slots(),
         }
     }
 
@@ -369,14 +356,6 @@ where
             Self::Valid(value) => value.missing_error_slots(),
             Self::Error(item) => {
                 usize::from(item.recovery_item_kind() == RecoveryItemKind::Missing)
-            }
-            Self::Prefix(prefix) => {
-                prefix
-                    .errors
-                    .iter()
-                    .filter(|item| item.recovery_item_kind() == RecoveryItemKind::Missing)
-                    .count()
-                    + prefix.value.missing_error_slots()
             }
         }
     }
@@ -390,15 +369,6 @@ where
                 1,
                 usize::from(item.recovery_item_kind() == RecoveryItemKind::Missing),
             ),
-            Self::Prefix(prefix) => {
-                let prefix_missing = prefix
-                    .errors
-                    .iter()
-                    .filter(|item| item.recovery_item_kind() == RecoveryItemKind::Missing)
-                    .count();
-                RecoverySlotCounts::new(prefix.errors.len(), prefix_missing)
-                    + prefix.value.recovery_slot_counts()
-            }
         }
     }
 
@@ -743,25 +713,6 @@ impl<T, E> Recovered<T, E> {
         Self::Error(item)
     }
 
-    #[requires(!errors.is_empty())]
-    #[ensures(matches!(ret, Self::Prefix(_)))]
-    pub fn prefix(errors: Vec<E>, value: T) -> Self {
-        let errors =
-            Vec1::try_from_vec(errors).expect("precondition guarantees non-empty error list");
-        Self::Prefix(RecoveredPrefix {
-            errors,
-            value: Box::new(value),
-        })
-    }
-
-    #[requires(!errors.is_empty())]
-    #[ensures(matches!(ret, Self::Prefix(_)))]
-    pub fn prefix_boxed(errors: Vec<E>, value: Box<T>) -> Self {
-        let errors =
-            Vec1::try_from_vec(errors).expect("precondition guarantees non-empty error list");
-        Self::Prefix(RecoveredPrefix { errors, value })
-    }
-
     #[requires(true)]
     #[ensures(true)]
     pub fn try_into_valid_with<V>(
@@ -772,10 +723,6 @@ impl<T, E> Recovered<T, E> {
         match self {
             Self::Valid(value) => convert(*value, path),
             Self::Error(item) => Err(RecoveryConversionError::new(path.clone(), item)),
-            Self::Prefix(prefix) => {
-                let mut errors = prefix.errors.into_vec();
-                Err(RecoveryConversionError::new(path.clone(), errors.remove(0)))
-            }
         }
     }
 
@@ -789,10 +736,6 @@ impl<T, E> Recovered<T, E> {
         match self {
             Self::Valid(value) => convert(value, path),
             Self::Error(item) => Err(RecoveryConversionError::new(path.clone(), item)),
-            Self::Prefix(prefix) => {
-                let mut errors = prefix.errors.into_vec();
-                Err(RecoveryConversionError::new(path.clone(), errors.remove(0)))
-            }
         }
     }
 }
@@ -2219,22 +2162,23 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn recursive_walker_visits_recovered_prefix_errors_before_value() {
-        let tree = recovered::Recovered::prefix(
-            vec![RecoveryTreeItem::Missing, RecoveryTreeItem::Invalid],
-            recovered::LeafNode {
-                text: recovered::RecoveredField::clean(recovered::Recovered::valid(
-                    "leaf".to_owned(),
-                )),
-                trailing: recovered::NodeTrailing::empty(),
-            },
-        );
+    fn recursive_walker_visits_field_prefix_errors_before_value() {
+        let tree = recovered::LeafNode {
+            text: recovered::RecoveredField::prefixed(
+                vec1::vec1![
+                    recovered::RecoveryError::new(RecoveryTreeItem::Missing),
+                    recovered::RecoveryError::new(RecoveryTreeItem::Invalid),
+                ],
+                recovered::Recovered::valid("leaf".to_owned()),
+            ),
+            trailing: recovered::NodeTrailing::empty(),
+        };
         let mut walker = RecoveredRecordingWalker::default();
         recovered::TreeWalkable::walk_with(&tree, &mut walker);
 
         assert_eq!(
             walker.events.borrow().as_slice(),
-            ["error:Missing", "error:Invalid", "leaf", "atom:leaf",].as_slice()
+            ["leaf", "error:Missing", "error:Invalid", "atom:leaf"].as_slice()
         );
     }
 

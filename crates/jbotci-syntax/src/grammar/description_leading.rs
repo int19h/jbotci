@@ -535,7 +535,6 @@ fn trace_recovered_candidate(
         Some(field) if field.has_prefix() => "prefix",
         Some(field) => match field.payload().as_ref() {
             recovered::Recovered::Valid(_) => "valid",
-            recovered::Recovered::Prefix(_) => "prefix",
             recovered::Recovered::Error(_) => "error",
         },
     };
@@ -593,7 +592,7 @@ impl OutputRejection<recovered::Recovered<recovered::ExpFullSumtiDescriptionTail
         // whole wrapper is fail-closed in the same direction as the operand tier classifier.
         let slot = match value {
             recovered::Recovered::Valid(tail) => Some(&tail.leading_sumti),
-            recovered::Recovered::Prefix(_) | recovered::Recovered::Error(_) => None,
+            recovered::Recovered::Error(_) => None,
         };
         let origin = candidate_origin(value);
         let rejected = origin.is_none_or(origin_is_rejected);
@@ -949,8 +948,8 @@ mod tests {
         assert!(origin_is_rejected(ExpLeadingSumtiOrigin::Unproven));
     }
 
-    /// A `Prefix` wrapper or prefixed field carries a value but only after repaired input, so it
-    /// does not establish the extent's shape either.
+    /// A prefixed field carries a value only after repaired input, so it does not establish the
+    /// extent's shape either.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -959,20 +958,6 @@ mod tests {
             recovered::Recovered::Valid(grouped) => grouped.as_ref().clone(),
             _ => panic!("constructed value is valid"),
         };
-        let slot_prefixed = recovered::SumtiSyntax {
-            base_sumti: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::Prefix(
-                jbotci_tree::RecoveredPrefix {
-                    errors: vec1![recovery_placeholder()],
-                    value: Box::new(grouped.clone()),
-                },
-            ))),
-            vuho_attachment: recovered::RecoveredField::clean(None),
-            trailing: recovered::NodeTrailing::empty(),
-        };
-        assert_eq!(
-            leading_origin(valid(slot_prefixed.as_view()).unwrap()),
-            ExpLeadingSumtiOrigin::Unproven
-        );
         let field_prefixed = recovered::SumtiSyntax {
             base_sumti: recovered::RecoveredField::prefixed(
                 vec1![recovered::RecoveryError::new(recovery_placeholder())],

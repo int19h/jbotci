@@ -2107,7 +2107,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/link_payload.rs:RecoveredTarget",
-        "borrowed marker and payload fields deliberately admit all Valid, Prefix and Error combinations; the generated walker selects their parent association",
+        "borrowed marker and payload fields deliberately admit all Valid and Error combinations; the generated walker selects their parent association",
     ),
     (
         "crates/jbotci-syntax/src/grammar/link_payload.rs:RecoveredTargets",
@@ -2614,10 +2614,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tree macro test visitor stores traversal events",
     ),
     (
-        "crates/jbotci-tree/src/lib.rs:RecoveredPrefix",
-        "generic recovery prefix stores a non-empty Vec1 of typed recovery items plus a boxed recovered value",
-    ),
-    (
         "crates/jbotci-tree/src/lib.rs:RecoveredRecordingVisitor",
         "tree macro recovered test visitor stores traversal events",
     ),
@@ -2676,10 +2672,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/serde_support.rs:RecoveryErrorRef",
         "borrowed serializer adapter wraps one reference to E without cloning",
-    ),
-    (
-        "crates/jbotci-tree/src/serde_support.rs:RecoveryErrorSliceRef",
-        "borrowed slice serializer adapter wraps any slice of E elements",
     ),
     (
         "crates/jbotci-tree/src/serde_support.rs:ScalarDeserializer",

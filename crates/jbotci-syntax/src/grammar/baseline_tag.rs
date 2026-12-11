@@ -131,10 +131,6 @@ fn map_recovered<T, U>(
     match value {
         recovered::Recovered::Valid(value) => recovered::Recovered::valid(convert(*value)),
         recovered::Recovered::Error(error) => recovered::Recovered::error(error),
-        recovered::Recovered::Prefix(prefix) => recovered::Recovered::prefix_boxed(
-            prefix.errors.into_vec(),
-            Box::new(convert(*prefix.value)),
-        ),
     }
 }
 
