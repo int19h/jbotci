@@ -1336,6 +1336,53 @@ fn record_label_hosts(app: &mut AppTestDom) -> Vec<(ElementId, ElementId)> {
     hosts
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reference_labels_show_one_card_per_dictionary_entry() {
+    let mut app = gentufa_app_dom("/gentufa?text=");
+    let navigator = app.navigator();
+    let state = app.state();
+    let target = gentufa_route("/gentufa?text=mi+klaklama&dialect=%28%29&glosses=true");
+    app.dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+    let hosts = record_label_hosts(&mut app);
+
+    for role in [
+        ReferenceMarkerRole::Reference,
+        ReferenceMarkerRole::Referent,
+    ] {
+        let click_target = hosts
+            .iter()
+            .find_map(|&(host, click_target)| {
+                fire_label_event(&mut app.dom, "pointerenter", pointer_event("mouse"), host);
+                let hover = state.peek();
+                hover
+                    .pointer_hovered
+                    .as_ref()
+                    .filter(|marker| marker.role == role)
+                    .map(|_| click_target)
+            })
+            .expect("the sentence has a label for each reference role");
+        fire_label_event(&mut app.dom, "click", mouse_click_event(), click_target);
+        app.flush();
+        assert_eq!(
+            state.peek().cards_open.marker().map(|marker| marker.role),
+            Some(role)
+        );
+
+        let html = app.html();
+        let (_, overlay) = html
+            .split_once("id=\"reference-tooltip-overlay\"")
+            .expect("clicking the label opens its cards");
+        let headwords = overlay
+            .split("class=\"tooltip-word\"")
+            .skip(1)
+            .map(|anchor| anchor.split_once('>').unwrap().1.split_once('<').unwrap().0)
+            .collect::<Vec<_>>();
+        assert_eq!(headwords, ["klaklama", "klama"], "{role:?}");
+    }
+}
+
 /// Shared body of the shell reset cases. Start on `mi klama`,
 /// push `lo prenu cu klama`, then hover its rendered `->k`
 /// label with a real mouse `pointerenter`. With
