@@ -34,7 +34,8 @@ use jbotci_gentufa::{
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id;
 use jbotci_output::fixture_test_support::{
-    verify_direct_recovered_json_order, verify_strict_and_recovered_json_parity,
+    verify_direct_recovered_json_order, verify_recovered_json_and_tree_elided_leaves,
+    verify_strict_and_recovered_json_parity, verify_strict_json_and_tree_elided_leaves,
     verify_strict_tree_grammar_order, verify_tree_grammar_order,
 };
 use jbotci_output::{Indentation, JsonRenderOptions, TreeRenderOptions};
@@ -67,6 +68,7 @@ struct FixtureAuditOutcome {
     tree_syntax_nodes: usize,
     tree_no_single_primary_nodes: usize,
     applied_compound_layouts: usize,
+    elided_leaves_checked: usize,
 }
 
 impl FixtureAuditOutcome {
@@ -84,6 +86,7 @@ impl FixtureAuditOutcome {
             tree_syntax_nodes: 0,
             tree_no_single_primary_nodes: 0,
             applied_compound_layouts: 0,
+            elided_leaves_checked: 0,
         })
     }
 
@@ -106,6 +109,7 @@ impl FixtureAuditOutcome {
                 + other.tree_no_single_primary_nodes,
             applied_compound_layouts: self.applied_compound_layouts
                 + other.applied_compound_layouts,
+            elided_leaves_checked: self.elided_leaves_checked + other.elided_leaves_checked,
         })
     }
 }
@@ -241,6 +245,7 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                 tree_syntax_nodes: 0,
                 tree_no_single_primary_nodes: 0,
                 applied_compound_layouts: 0,
+                elided_leaves_checked: 0,
             }));
         }
     };
@@ -276,6 +281,7 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
     let mut tree_syntax_nodes = 0usize;
     let mut tree_no_single_primary_nodes = 0usize;
     let mut applied_compound_layouts = 0usize;
+    let mut elided_leaves_checked = 0usize;
     let mut saw_damaged_elision = false;
     let mut is_valid = false;
 
@@ -312,6 +318,11 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                     .map_err(|err| {
                     format!("strict/recovered JSON parity (elided={show_elided}): {err}")
                 })?;
+                elided_leaves_checked +=
+                    verify_strict_json_and_tree_elided_leaves(strict_tree, source, json_opts)
+                        .map_err(|err| {
+                            format!("strict JSON/tree elided leaves (elided={show_elided}): {err}")
+                        })?;
                 tested_modes += 1;
 
                 let block_opts = GentufaBlockOptions {
@@ -415,6 +426,13 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                 verify_direct_recovered_json_order(&recovered, json_opts).map_err(|err| {
                     format!("direct recovered JSON oracle (elided={show_elided}): {err}")
                 })?;
+                elided_leaves_checked +=
+                    verify_recovered_json_and_tree_elided_leaves(&recovered, source, json_opts)
+                        .map_err(|err| {
+                            format!(
+                                "recovered JSON/tree elided leaves (elided={show_elided}): {err}"
+                            )
+                        })?;
                 tested_modes += 1;
 
                 let block_opts = GentufaBlockOptions {
@@ -510,6 +528,7 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
         tree_syntax_nodes,
         tree_no_single_primary_nodes,
         applied_compound_layouts,
+        elided_leaves_checked,
     }))
 }
 
@@ -603,7 +622,7 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
         "CORPUS SUMMARY: total_inputs={total_inputs}, morphology_failures={}, blanks={}, \
          valid={}, damaged={}, damaged_with_elisions={}, dialect_fixtures={}, \
          tested_modes={}, applied_compound_layouts={}, tree_syntax_nodes={}, \
-         tree_no_single_primary_nodes={}",
+         tree_no_single_primary_nodes={}, elided_leaves_checked={}",
         summary.morphology_failure,
         summary.blank_input,
         summary.valid_fixture,
@@ -614,10 +633,15 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
         summary.applied_compound_layouts,
         summary.tree_syntax_nodes,
         summary.tree_no_single_primary_nodes,
+        summary.elided_leaves_checked,
     );
 
     assert!(summary.valid_fixture > 0, "expected valid fixtures");
     assert!(summary.damaged_fixture > 0, "expected damaged fixtures");
+    assert!(
+        summary.elided_leaves_checked > 0,
+        "expected non-zero elided leaves checked across corpus"
+    );
     assert!(
         summary.damaged_with_elision >= 1_800,
         "damaged-with-elision count {} fell below required floor 1,800",

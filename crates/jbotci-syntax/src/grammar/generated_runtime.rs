@@ -180,18 +180,6 @@ fn recovery_rule_evaluation_enabled(input: &mut InputRef<'_, '_>, rule: &'static
     input.state().recovery_rule_parser_enabled(instance)
 }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(true)]
-#[derive(Debug, Clone, Copy)]
-struct AcceptedConstructionTraceStart {
-    occurrence_start: usize,
-    emission_start: usize,
-    entered_struct_occurrence: bool,
-}
-
-#[cfg(not(any(test, feature = "fixture-test-support")))]
-type AcceptedConstructionTraceStart = ();
-
 /// Bookkeeping a rule keeps while its body runs.
 ///
 /// The exit helpers take it by reference, so it lives in linear memory and the rule's
@@ -207,7 +195,7 @@ struct RuleRun<'tokens, 'parse> {
     start_location: TokenLocation,
     memo_context: SyntaxMemoContext,
     warning_start: usize,
-    accepted_trace_start: AcceptedConstructionTraceStart,
+    accepted_trace_start: super::AcceptedConstructionTraceStart,
     start_byte: usize,
     track_recovery_branches: bool,
 }
@@ -420,24 +408,7 @@ fn rule_enter<'tokens, 'parse>(
         }
     }
     let warning_start = input.state().warning_count();
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    let accepted_trace_start: AcceptedConstructionTraceStart = {
-        let occurrence_start = input.state().accepted_rule_occurrence_count();
-        let emission_start = input.state().accepted_recovery_emission_count();
-        let entered_struct_occurrence =
-            super::generated::generated_model::syntax_grammar_rule_by_name(name)
-                .is_some_and(|rule| rule.kind == "struct");
-        if entered_struct_occurrence {
-            input.state().enter_accepted_struct_rule_occurrence(name);
-        }
-        AcceptedConstructionTraceStart {
-            occurrence_start,
-            emission_start,
-            entered_struct_occurrence,
-        }
-    };
-    #[cfg(not(any(test, feature = "fixture-test-support")))]
-    let accepted_trace_start: AcceptedConstructionTraceStart = ();
+    let accepted_trace_start = input.state().enter_rule_construction_trace(name);
     // A full-token byte start (see `ParserState::byte_offset_for_location`),
     // the same kind as error and trace spans (#1174).
     let start_byte = input.state().byte_offset_for_location(start_location);
@@ -492,16 +463,10 @@ fn rule_exit_success<'tokens, 'parse>(
         trace_rule_exit(input, construct, TraceEventKind::ConstructSuccess, span);
         input.state().pop_syntax_context();
     }
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    if run.accepted_trace_start.entered_struct_occurrence {
-        input.state().exit_accepted_struct_rule_occurrence(name);
-    }
     let warnings = input.state().warnings_since(run.warning_start);
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    let accepted_construction_trace = input.state().accepted_construction_trace_since(
-        run.accepted_trace_start.occurrence_start,
-        run.accepted_trace_start.emission_start,
-    );
+    let accepted_construction_trace = input
+        .state()
+        .finish_rule_construction_trace_success(name, run.accepted_trace_start);
     input.state().store_syntax_memo_success_with_emissions(
         name,
         run.start_location,
@@ -509,7 +474,6 @@ fn rule_exit_success<'tokens, 'parse>(
         end_location,
         super::SyntaxMemoValue::from_shared(memo_value),
         warnings,
-        #[cfg(any(test, feature = "fixture-test-support"))]
         accepted_construction_trace,
     );
     if run.track_recovery_branches {
@@ -621,23 +585,14 @@ pub(crate) fn with_synthetic_root_text_paragraphs_occurrence<'tokens, 'parse, T>
     input: &mut InputRef<'tokens, 'parse>,
     f: impl FnOnce(&mut InputRef<'tokens, 'parse>) -> Result<T, SyntaxParseError<'tokens>>,
 ) -> Result<T, SyntaxParseError<'tokens>> {
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    {
-        let checkpoint = input.save();
-        input.state().enter_accepted_struct_rule_occurrence("text");
-        let step_depth = input.state().push_active_struct_field_step("text", 6, None);
-        let result = f(input);
-        input.state().truncate_active_struct_field_steps(step_depth);
-        input.state().exit_accepted_struct_rule_occurrence("text");
-        if result.is_err() {
-            input.rewind(checkpoint);
-        }
-        result
-    }
-    #[cfg(not(any(test, feature = "fixture-test-support")))]
-    {
-        f(input)
-    }
+    let scope = input
+        .state()
+        .enter_synthetic_struct_field_trace("text", Some(6));
+    let result = f(input);
+    input
+        .state()
+        .exit_synthetic_struct_field_trace("text", scope, result.is_ok());
+    result
 }
 
 /// Record the synthetic target struct-rule occurrence when `.map_to(target)` converts an inner
@@ -655,45 +610,14 @@ where
     P: Parser<'tokens, I> + Clone + 'tokens,
 {
     custom::<_, _>(move |input: &mut InputRef<'tokens, '_>| {
-        #[cfg(any(test, feature = "fixture-test-support"))]
-        {
-            let first_stored_step =
-                super::generated::generated_model::syntax_grammar_rule_by_name(target_rule)
-                    .and_then(|rule| {
-                        (rule.kind == "struct").then(|| {
-                            rule.fields
-                                .iter()
-                                .filter(|f| f.kind == "field" || f.kind == "require")
-                                .position(|f| f.kind == "field")
-                        })
-                    })
-                    .flatten()
-                    .expect("mapped struct rule must have a stored field");
-            let checkpoint = input.save();
-            input
-                .state()
-                .enter_accepted_struct_rule_occurrence(target_rule);
-            let step_depth =
-                input
-                    .state()
-                    .push_active_struct_field_step(target_rule, first_stored_step, None);
-            let result = input.parse(&inner_parser);
-            input.state().truncate_active_struct_field_steps(step_depth);
-            input
-                .state()
-                .exit_accepted_struct_rule_occurrence(target_rule);
-            match result {
-                Ok(value) => Ok(value.into()),
-                Err(err) => {
-                    input.rewind(checkpoint);
-                    Err(err)
-                }
-            }
-        }
-        #[cfg(not(any(test, feature = "fixture-test-support")))]
-        {
-            input.parse(&inner_parser).map(Into::into)
-        }
+        let scope = input
+            .state()
+            .enter_synthetic_struct_field_trace(target_rule, None);
+        let result = input.parse(&inner_parser);
+        input
+            .state()
+            .exit_synthetic_struct_field_trace(target_rule, scope, result.is_ok());
+        result.map(Into::into)
     })
     .boxed()
 }
@@ -1023,7 +947,6 @@ where
     custom::<_, _>(
         #[inline(always)]
         move |input| {
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let occurrence_start = input.state().accepted_rule_occurrence_count();
             let start_location = ParserInput::cursor_location(input.cursor().inner());
             let instance = input.state().recovery_rule_instance(rule, start_location);
@@ -1033,17 +956,14 @@ where
                 field_index,
                 RecoveryCheckpointKind::FieldStart,
             );
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let step_depth = input
                 .state()
                 .push_active_struct_field_step(rule, field_index, None);
             let parsed = input.parse(&parser);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().truncate_active_struct_field_steps(step_depth);
             let value = match parsed {
                 Ok(v) => v,
                 Err(err) => {
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     input
                         .state()
                         .truncate_accepted_rule_occurrences(occurrence_start);
@@ -1078,7 +998,6 @@ where
     custom::<_, _>(
         #[inline(always)]
         move |input| {
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let occurrence_start = input.state().accepted_rule_occurrence_count();
             let mut values = Vec::new();
             loop {
@@ -1091,14 +1010,12 @@ where
                     field_index,
                     RecoveryCheckpointKind::FieldStart,
                 );
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 let step_depth = input.state().push_active_struct_field_step(
                     rule,
                     field_index,
                     Some(values.len()),
                 );
                 let parsed = input.parse(&parser);
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 input.state().truncate_active_struct_field_steps(step_depth);
                 match parsed {
                     Ok(output) => {
@@ -1120,7 +1037,6 @@ where
                     Err(error) => {
                         input.rewind(checkpoint);
                         if values.len() < min_count {
-                            #[cfg(any(test, feature = "fixture-test-support"))]
                             input
                                 .state()
                                 .truncate_accepted_rule_occurrences(occurrence_start);
@@ -1152,7 +1068,6 @@ where
     custom::<_, _>(
         #[inline(always)]
         move |input| {
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let occurrence_start = input.state().accepted_rule_occurrence_count();
             let mut values = Vec::new();
             loop {
@@ -1165,14 +1080,12 @@ where
                     field_index,
                     RecoveryCheckpointKind::FieldStart,
                 );
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 let step_depth = input.state().push_active_struct_field_step(
                     rule,
                     field_index,
                     Some(values.len()),
                 );
                 let parsed = input.parse(&parser);
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 input.state().truncate_active_struct_field_steps(step_depth);
                 match parsed {
                     Ok(output) => {
@@ -1182,7 +1095,6 @@ where
                             if !end_checkpoint.recovery_state_changed_since(&checkpoint) {
                                 input.rewind(checkpoint);
                                 if values.len() < min_count {
-                                    #[cfg(any(test, feature = "fixture-test-support"))]
                                     input
                                         .state()
                                         .truncate_accepted_rule_occurrences(occurrence_start);
@@ -1199,7 +1111,6 @@ where
                     Err(error) => {
                         input.rewind(checkpoint);
                         if values.len() < min_count {
-                            #[cfg(any(test, feature = "fixture-test-support"))]
                             input
                                 .state()
                                 .truncate_accepted_rule_occurrences(occurrence_start);
@@ -1229,12 +1140,10 @@ pub(crate) fn recovered_greedy_many_parser<'tokens, O: 'tokens>(
         loop {
             let checkpoint = input.save();
             let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let step_depth = input
                 .state()
                 .push_active_sequence_element_step(values.len());
             let parsed = input.parse(&parser);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().truncate_active_struct_field_steps(step_depth);
             match parsed {
                 Ok(output) => {
@@ -1281,10 +1190,8 @@ pub(crate) fn recovered_greedy_many1_parser<
             let first_checkpoint = input.save();
             let first_start_location =
                 ParserInput::cursor_location(first_checkpoint.cursor().inner());
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let step_depth = input.state().push_active_sequence_element_step(0);
             let first_parsed = input.parse(&parser);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().truncate_active_struct_field_steps(step_depth);
             let first = match first_parsed {
                 Ok(output) => {
@@ -1311,12 +1218,10 @@ pub(crate) fn recovered_greedy_many1_parser<
             loop {
                 let checkpoint = input.save();
                 let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 let step_depth = input
                     .state()
                     .push_active_sequence_element_step(values.len());
                 let parsed = input.parse(&parser);
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 input.state().truncate_active_struct_field_steps(step_depth);
                 match parsed {
                     Ok(output) => {
@@ -1349,10 +1254,8 @@ pub(crate) fn recovered_chain_zero_or_more_parser<'tokens, E: 'tokens, L: 'token
     link_parser: BoxedParser<'tokens, L>,
 ) -> BoxedParser<'tokens, jbotci_tree::Chain<E, Vec<L>>> {
     custom::<_, _>(move |input| {
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let first_depth = input.state().push_active_chain_element_step(0);
         let first_res = input.parse(&first_parser);
-        #[cfg(any(test, feature = "fixture-test-support"))]
         input
             .state()
             .truncate_active_struct_field_steps(first_depth);
@@ -1362,12 +1265,10 @@ pub(crate) fn recovered_chain_zero_or_more_parser<'tokens, E: 'tokens, L: 'token
         loop {
             let checkpoint = input.save();
             let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let link_depth = input
                 .state()
                 .push_active_chain_element_step(links.len() + 1);
             let link_res = input.parse(&link_parser);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().truncate_active_struct_field_steps(link_depth);
             match link_res {
                 Ok(link) => {
@@ -1405,10 +1306,8 @@ pub(crate) fn recovered_chain_one_or_more_parser<'tokens, E: 'tokens, L: 'tokens
     link_parser: BoxedParser<'tokens, L>,
 ) -> BoxedParser<'tokens, jbotci_tree::Chain<E, vec1::Vec1<L>>> {
     custom::<_, _>(move |input| {
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let first_depth = input.state().push_active_chain_element_step(0);
         let first_res = input.parse(&first_parser);
-        #[cfg(any(test, feature = "fixture-test-support"))]
         input
             .state()
             .truncate_active_struct_field_steps(first_depth);
@@ -1416,10 +1315,8 @@ pub(crate) fn recovered_chain_one_or_more_parser<'tokens, E: 'tokens, L: 'tokens
 
         let first_link_checkpoint = input.save();
         let first_link_start = ParserInput::cursor_location(first_link_checkpoint.cursor().inner());
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let first_link_depth = input.state().push_active_chain_element_step(1);
         let first_link_res = input.parse(&link_parser);
-        #[cfg(any(test, feature = "fixture-test-support"))]
         input
             .state()
             .truncate_active_struct_field_steps(first_link_depth);
@@ -1448,12 +1345,10 @@ pub(crate) fn recovered_chain_one_or_more_parser<'tokens, E: 'tokens, L: 'tokens
         loop {
             let checkpoint = input.save();
             let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let link_depth = input
                 .state()
                 .push_active_chain_element_step(links.len() + 1);
             let link_res = input.parse(&link_parser);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().truncate_active_struct_field_steps(link_depth);
             match link_res {
                 Ok(link) => {
@@ -1493,19 +1388,14 @@ where
     PB: Parser<'tokens, B> + Clone + 'tokens,
 {
     custom::<_, _>(move |input: &mut InputRef<'tokens, '_>| {
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let occurrence_start = input.state().accepted_rule_occurrence_count();
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let emission_start = input.state().accepted_recovery_emission_count();
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let left_depth = input.state().push_active_sequence_element_step(0);
         let left_res = input.parse(&left_parser);
-        #[cfg(any(test, feature = "fixture-test-support"))]
         input.state().truncate_active_struct_field_steps(left_depth);
         let left = match left_res {
             Ok(val) => val,
             Err(err) => {
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 {
                     input
                         .state()
@@ -1517,17 +1407,14 @@ where
                 return Err(err);
             }
         };
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let right_depth = input.state().push_active_sequence_element_step(1);
         let right_res = input.parse(&right_parser);
-        #[cfg(any(test, feature = "fixture-test-support"))]
         input
             .state()
             .truncate_active_struct_field_steps(right_depth);
         match right_res {
             Ok(right) => Ok((left, right)),
             Err(err) => {
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 {
                     input
                         .state()
@@ -2184,9 +2071,7 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| {
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let occurrence_start = input.state().accepted_rule_occurrence_count();
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let emission_start = input.state().accepted_recovery_emission_count();
         let checkpoint = input.save();
         let location = ParserInput::cursor_location(checkpoint.cursor().inner());
@@ -2216,7 +2101,6 @@ where
                     empty_slot.is_none(),
                     "absent-capable recovery slots never carry an abandoned recovery item"
                 );
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 input.state().record_accepted_recovery_emission(
                     rule,
                     field_index,
@@ -2233,7 +2117,6 @@ where
             // empty instead, so there is no empty slot to prefer here.
             Some((super::RecoveryFieldActionKind::SkipThrough, _, Some(resume_token_index))) => {
                 let item = skip_through(input, resume_token_index);
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 input.state().record_accepted_recovery_emission(
                     rule,
                     field_index,
@@ -2255,7 +2138,6 @@ where
             Some((super::RecoveryFieldActionKind::Resume, item, Some(resume_token_index))) => {
                 advance_to_location(input, resume_token_index);
                 if let Some(item) = item {
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     input.state().record_accepted_recovery_emission(
                         rule,
                         field_index,
@@ -2273,12 +2155,10 @@ where
         }
         let parse_checkpoint = input.save();
         let parse_start_location = ParserInput::cursor_location(parse_checkpoint.cursor().inner());
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let step_depth = input
             .state()
             .push_active_struct_field_step(rule, field_index, None);
         let parsed_value = input.parse(&parser);
-        #[cfg(any(test, feature = "fixture-test-support"))]
         input.state().truncate_active_struct_field_steps(step_depth);
         let value = match parsed_value {
             Ok(value) => value,
@@ -2288,7 +2168,6 @@ where
                     field_index,
                     parse_start_location,
                 ) {
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     {
                         input
                             .state()
@@ -2315,7 +2194,6 @@ where
                         Some(resume_token_index),
                     ) => {
                         advance_to_location(input, resume_token_index);
-                        #[cfg(any(test, feature = "fixture-test-support"))]
                         input.state().record_accepted_recovery_emission(
                             rule,
                             field_index,
@@ -2334,7 +2212,6 @@ where
                     (super::RecoveryFieldActionKind::Resume, item, Some(resume_token_index)) => {
                         advance_to_location(input, resume_token_index);
                         if let Some(item) = item {
-                            #[cfg(any(test, feature = "fixture-test-support"))]
                             input.state().record_accepted_recovery_emission(
                                 rule,
                                 field_index,
@@ -2344,20 +2221,17 @@ where
                             );
                             prefix.push(jbotci_tree::RecoveryError::new(item));
                         }
-                        #[cfg(any(test, feature = "fixture-test-support"))]
                         let retry_depth =
                             input
                                 .state()
                                 .push_active_struct_field_step(rule, field_index, None);
                         let retry_res = input.parse(&parser);
-                        #[cfg(any(test, feature = "fixture-test-support"))]
                         input
                             .state()
                             .truncate_active_struct_field_steps(retry_depth);
                         match retry_res {
                             Ok(retried) => retried,
                             Err(retry_err) => {
-                                #[cfg(any(test, feature = "fixture-test-support"))]
                                 {
                                     input
                                         .state()
@@ -2402,7 +2276,6 @@ where
             .trailing_recovery_field_action(instance, field_index, location)
         {
             advance_to_location(input, resume_token_index);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().record_accepted_recovery_emission(
                 rule,
                 field_index,
@@ -2437,9 +2310,7 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| {
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let occurrence_start = input.state().accepted_rule_occurrence_count();
-        #[cfg(any(test, feature = "fixture-test-support"))]
         let emission_start = input.state().accepted_recovery_emission_count();
         let mut values = Vec::new();
         loop {
@@ -2463,7 +2334,6 @@ where
             match action.map(super::RecoveryFieldAction::into_parts) {
                 Some((super::RecoveryFieldActionKind::Abandon, item, _resume_token_index)) => {
                     if let Some(item) = item {
-                        #[cfg(any(test, feature = "fixture-test-support"))]
                         input.state().record_accepted_recovery_emission(
                             rule,
                             field_index,
@@ -2483,7 +2353,6 @@ where
                     Some(resume_token_index),
                 )) => {
                     let item = skip_through(input, resume_token_index);
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     input.state().record_accepted_recovery_emission(
                         rule,
                         field_index,
@@ -2507,7 +2376,6 @@ where
                 Some((super::RecoveryFieldActionKind::Resume, item, Some(resume_token_index))) => {
                     advance_to_location(input, resume_token_index);
                     if let Some(item) = item {
-                        #[cfg(any(test, feature = "fixture-test-support"))]
                         input.state().record_accepted_recovery_emission(
                             rule,
                             field_index,
@@ -2525,13 +2393,11 @@ where
                 None => {}
             }
 
-            #[cfg(any(test, feature = "fixture-test-support"))]
             let step_depth =
                 input
                     .state()
                     .push_active_struct_field_step(rule, field_index, Some(values.len()));
             let parsed_elem = input.parse(&parser);
-            #[cfg(any(test, feature = "fixture-test-support"))]
             input.state().truncate_active_struct_field_steps(step_depth);
 
             match parsed_elem {
@@ -2581,7 +2447,6 @@ where
                                 Some(resume_token_index),
                             ) => {
                                 advance_to_location(input, resume_token_index);
-                                #[cfg(any(test, feature = "fixture-test-support"))]
                                 input.state().record_accepted_recovery_emission(
                                     rule,
                                     field_index,
@@ -2598,7 +2463,6 @@ where
                                 Some(resume_token_index),
                             ) => {
                                 advance_to_location(input, resume_token_index);
-                                #[cfg(any(test, feature = "fixture-test-support"))]
                                 input.state().record_accepted_recovery_emission(
                                     rule,
                                     field_index,
@@ -2648,7 +2512,6 @@ where
                     match action.map(super::RecoveryFieldAction::into_parts) {
                         Some((super::RecoveryFieldActionKind::Abandon, item, _)) => {
                             if let Some(item) = item {
-                                #[cfg(any(test, feature = "fixture-test-support"))]
                                 input.state().record_accepted_recovery_emission(
                                     rule,
                                     field_index,
@@ -2668,7 +2531,6 @@ where
                             Some(resume_token_index),
                         )) => {
                             let item = skip_through(input, resume_token_index);
-                            #[cfg(any(test, feature = "fixture-test-support"))]
                             input.state().record_accepted_recovery_emission(
                                 rule,
                                 field_index,
@@ -2691,7 +2553,6 @@ where
                         )) => {
                             advance_to_location(input, resume_token_index);
                             if let Some(item) = item {
-                                #[cfg(any(test, feature = "fixture-test-support"))]
                                 input.state().record_accepted_recovery_emission(
                                     rule,
                                     field_index,
@@ -2717,7 +2578,6 @@ where
                         input.state().record_diagnostic_candidate(error);
                         break;
                     }
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     {
                         input
                             .state()
@@ -2731,7 +2591,6 @@ where
             }
         }
         if values.len() < min_count {
-            #[cfg(any(test, feature = "fixture-test-support"))]
             {
                 input
                     .state()
