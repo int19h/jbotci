@@ -571,7 +571,8 @@ fn projected_recovered_generated_model_tree_value(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -588,7 +589,8 @@ pub(crate) fn recovered_generated_model_tree_value(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn recovered_generated_model_tree_value_with_provenance(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -1675,7 +1677,8 @@ where
     }
 
     #[requires(self.recovery_errors.is_some())]
-    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+    #[ensures(true)]
+    #[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn finish_recovered(self) -> Result<TreeValue, OutputError> {
         if let Some(error) = self.render_error {
             return Err(error);

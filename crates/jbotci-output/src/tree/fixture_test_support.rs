@@ -1,7 +1,7 @@
 //! Renderings and grammar-order verification oracles for unit tests and xtask-full corpus gates.
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_ensures, invariant, new, requires};
 use jbotci_syntax::{RecoveredSyntaxParse, generated_model::TextSyntax};
 
 pub mod grammar_trace;
@@ -39,7 +39,8 @@ pub struct FixtureSyntaxRenderings {
 }
 
 #[requires(!options.show_refs)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub fn fixture_syntax_renderings(
     strict: &TextSyntax,
     recovered: &RecoveredSyntaxParse,

@@ -58,7 +58,8 @@ enum RecoveredMorphologySequenceItem<'tree> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn recovery_item_from_span(
     error_index: usize,
     diagnostic_count: usize,
@@ -124,7 +125,8 @@ fn escaped_leaf_len(text: &str, room: usize, encoding: LeafEncoding) -> Option<u
 }
 
 #[requires(error_index < errors.len())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn morphology_recovery_item(
     error_index: usize,
     errors: &[MorphologyError],
@@ -165,7 +167,8 @@ fn morphology_recovery_item(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn syntax_recovery_item<E: RecoveryItemState + Serialize>(
     item: &E,
     errors: &[SyntaxError],
@@ -239,7 +242,8 @@ fn recovery_item_span(item: &impl RecoveryItemState) -> Option<SourceSpan> {
 }
 
 #[requires(recovered.errors.len() == recovered.error_regions.len())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn recovered_morphology_sequence<'tree>(
     recovered: &'tree RecoveredMorphologySegmentation,
     source: &str,
@@ -703,7 +707,8 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
     }
 
     #[requires(self.stack.is_empty())]
-    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+    #[ensures(true)]
+    #[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn finish(self) -> Result<sexpr::SExpr, OutputError> {
         if let Some(error) = self.render_error {
             return Err(error);

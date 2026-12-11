@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use base64::display::Base64Display;
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 use jbotci_interrupt::CancellationToken;
 #[cfg(test)]
 use jbotci_morphology::WordKind;
@@ -845,7 +845,8 @@ impl PositionedBlocks {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn grow_rows_for_leaf_labels<Tooltip, ReferenceTooltip>(
     row_heights: &mut [f32],
     blocks: &[GentufaBlock<Tooltip, ReferenceTooltip>],
@@ -889,7 +890,8 @@ fn block_has_incoming_references<Tooltip, ReferenceTooltip>(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn grow_rows_for_references<Tooltip, ReferenceTooltip>(
     row_heights: &mut [f32],
     column_widths: &[f32],
@@ -1103,7 +1105,8 @@ fn gloss_row_height<Tooltip, ReferenceTooltip>(
 }
 
 #[requires(!column_widths.is_empty())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn grow_columns_for_blocks<Tooltip, ReferenceTooltip>(
     column_widths: &mut [f32],
     blocks: &[GentufaBlock<Tooltip, ReferenceTooltip>],
