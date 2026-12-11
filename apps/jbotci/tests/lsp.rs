@@ -354,7 +354,7 @@ fn spawn_shutdown_watchdog<'scope, 'env>(
         let mut process = process
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let detail = process.stop_once();
+        let detail = process.stop_and_wait();
         process.join_readers_quiet();
         Some(match detail {
             Some(error) => format!(
@@ -1141,89 +1141,6 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn shutdown_is_orderly_during_background_confirmation() {
-    const URI: &str = "file:///confirmation-shutdown.jbo";
-    // This limit detects a hang. It does not measure speed.
-    // One debug run of this request, with the test alone, took 89 seconds.
-    const INITIAL_DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(300);
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-
-    let old_text = format!(
-        "{}do cadzu\nni'o\nmi ku i do",
-        "mi klama\nni'o\n".repeat(1_200),
-    );
-    let new_text = old_text.replacen("do cadzu", "do cadzu le zarci", 1);
-    let mut client = LspClient::spawn();
-    initialize(&mut client, "utf-16", true);
-    open_document_text(&mut client, URI, 1, &old_text);
-    let initial = client.request_until(
-        "textDocument/diagnostic",
-        json!({
-            "textDocument": { "uri": URI },
-            "identifier": "jbotci",
-            "previousResultId": null
-        }),
-        Instant::now() + INITIAL_DIAGNOSTICS_TIMEOUT,
-    );
-    let initial_id = initial["resultId"]
-        .as_str()
-        .expect("initial result id")
-        .to_owned();
-    client.notify(
-        "textDocument/didChange",
-        json!({
-            "textDocument": { "uri": URI, "version": 2 },
-            "contentChanges": [{ "text": new_text }]
-        }),
-    );
-    let provisional = client.request(
-        "textDocument/diagnostic",
-        json!({
-            "textDocument": { "uri": URI },
-            "identifier": "jbotci",
-            "previousResultId": initial_id
-        }),
-    );
-    assert!(
-        provisional["resultId"]
-            .as_str()
-            .is_some_and(|result_id| result_id.ends_with(":2:provisional"))
-    );
-
-    // The server publishes provisional diagnostics and completed confirmation.
-    // It sends no message when confirmation starts after the 200 ms debounce.
-    // This test assumes confirmation is active when it sends shutdown after 205 ms.
-    // The response deadline fails the test when shutdown is late.
-    // The same deadline bounds the shutdown write.
-    // The watchdog starts one second after that deadline.
-    thread::sleep(Duration::from_millis(205));
-    let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    thread::scope(|scope| {
-        let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
-            scope,
-            Arc::clone(&client.process),
-            SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-        );
-
-        assert_eq!(
-            client.request_until("shutdown", Value::Null, shutdown_deadline),
-            Value::Null
-        );
-        // The join is inspected first.
-        // A watchdog panic or timeout is reported even when the disarm send fails.
-        let send_result = disarm_sender.send(());
-        finish_lsp_watchdog(
-            watchdog.join(),
-            send_result,
-            "disarm confirmation shutdown watchdog",
-        );
-    });
-    client.exit_after_shutdown();
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn lsp_watchdog_panic_wins_over_a_closed_channel() {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
     let watchdog = thread::spawn(move || -> Option<String> {
@@ -1963,6 +1880,27 @@ fn a_panic_inside_the_client_reaps_the_child_and_joins_the_reader() {
     assert!(
         !child_is_zombie_of_this_process(pid),
         "the child is not a zombie of this test"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn strict_cleanup_joins_remaining_readers_before_reporting_a_panic() {
+    let client = LspClient::spawn();
+    let mut process = client.process.lock().unwrap();
+    process.kill_and_wait();
+    process.add_reader(thread::spawn(|| panic!("reader sentinel")));
+    let (finished, observed) = mpsc::channel();
+    process.add_reader(thread::spawn(move || finished.send(()).unwrap()));
+
+    let payload = std::panic::catch_unwind(AssertUnwindSafe(|| process.join_readers_strict()))
+        .expect_err("strict cleanup reports the reader panic");
+    assert!(process.joined_flag().load(Ordering::SeqCst));
+    assert_eq!(observed.try_recv(), Ok(()));
+    assert_eq!(
+        jbotci_interrupt::panic_message(payload.as_ref(), "the reader panicked"),
+        "reader sentinel"
     );
 }
 

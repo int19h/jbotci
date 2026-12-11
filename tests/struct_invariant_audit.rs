@@ -179,7 +179,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "xtask-common/src/stub_io.rs:StopOnceChild",
-        "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
+        "The stop attempt and wait outcome are separate observations. A child can exit before any stop signal.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:InterruptedChild",
+        "The fixture tracks the wait, poll, and signal calls independently. The real status arrives in its blocking wait.",
     ),
     (
         "xtask-common/src/stub_io.rs:HangFlag",

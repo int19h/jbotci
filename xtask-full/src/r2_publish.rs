@@ -1113,18 +1113,20 @@ mod tests {
         observe: F,
         signalled: bool,
         reaped: bool,
+        poll_failed: bool,
     }
 
     #[cfg(unix)]
     impl<F> ObservedChild<F> {
         #[requires(true)]
-        #[ensures(!ret.signalled && !ret.reaped)]
+        #[ensures(!ret.signalled && !ret.reaped && !ret.poll_failed)]
         pub(super) fn new(child: std::process::Child, observe: F) -> Self {
             Self {
                 child,
                 observe,
                 signalled: false,
                 reaped: false,
+                poll_failed: false,
             }
         }
     }
@@ -1139,6 +1141,9 @@ mod tests {
         }
 
         fn kill_group(&mut self) -> std::io::Result<()> {
+            if self.poll_failed {
+                return Ok(());
+            }
             let result = self.child.kill_group();
             self.signalled = result.is_ok();
             (self.observe)(ChildEvent::GroupSignal);
@@ -1149,6 +1154,12 @@ mod tests {
             let result = self.child.try_wait();
             if matches!(result, Ok(Some(_))) {
                 self.reaped = true;
+            }
+            if result
+                .as_ref()
+                .is_err_and(|error| error.kind() != std::io::ErrorKind::Interrupted)
+            {
+                self.poll_failed = true;
             }
             (self.observe)(ChildEvent::Poll);
             result
@@ -1161,14 +1172,20 @@ mod tests {
         #[ensures(true)]
         fn drop(&mut self) {
             if !self.signalled || !self.reaped {
-                let reap = jbotci_interrupt::reap_after_kill(
-                    &mut self.child,
-                    SystemClock.now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-                    !self.signalled,
-                    &SystemClock,
-                );
-                if !reap.is_reaped() {
-                    let _ = self.child.wait();
+                let reap = (!self.poll_failed).then(|| {
+                    jbotci_interrupt::reap_after_kill(
+                        &mut self.child,
+                        SystemClock.now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+                        !self.signalled,
+                        &SystemClock,
+                    )
+                });
+                let cleanup = xtask_common::stub_io::finish_child_reap(&mut self.child, reap);
+                if let Some(error) = cleanup.failure_text() {
+                    xtask_common::stub_io::report_child_cleanup_failure(
+                        "R2 child cleanup failed",
+                        &error,
+                    );
                 }
             }
         }

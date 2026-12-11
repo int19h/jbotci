@@ -763,7 +763,17 @@ impl DocumentStore {
                 }
                 tokio::time::sleep_until(debounce_deadline).await;
             }
-            let snapshot = match run_with_worker_permit(permits, move || prepared.confirm()).await {
+            #[cfg(test)]
+            let confirmation_hook = tests::CONFIRMATION_HOOK.take();
+            let snapshot = match run_with_worker_permit(permits, move || {
+                #[cfg(test)]
+                if let Some(hook) = confirmation_hook {
+                    hook();
+                }
+                prepared.confirm()
+            })
+            .await
+            {
                 Ok(snapshot) => Arc::new(snapshot),
                 Err(_) => return,
             };
@@ -1243,14 +1253,17 @@ pub(super) fn run() -> Result<()> {
         .enable_all()
         .build()
         .context("failed to create the LSP runtime")?;
+    #[cfg(not(test))]
     let result = runtime.block_on(run_server());
+    #[cfg(test)]
+    let result = runtime.block_on(run_server(None));
     runtime.shutdown_timeout(Duration::from_millis(100));
     result
 }
 
 #[requires(true)]
 #[ensures(true)]
-async fn run_server() -> Result<()> {
+async fn run_server(#[cfg(test)] transport: Option<tokio::io::DuplexStream>) -> Result<()> {
     let (server, _) = async_lsp::MainLoop::new_server(|client| {
         let mut router = Router::new(ServerState::new(client));
         router
@@ -1332,6 +1345,16 @@ async fn run_server() -> Result<()> {
             // A worker permit covers one blocking job.
             .service(lsp_admission::request_admission(router))
     });
+
+    #[cfg(test)]
+    if let Some(transport) = transport {
+        use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+        let (input, output) = tokio::io::split(transport);
+        return server
+            .run_buffered(input.compat(), output.compat_write())
+            .await
+            .context("LSP test transport failed");
+    }
 
     // Editors wire server stdio through pipes, but also through socket pairs,
     // ptys, or even regular files; async-lsp's zero-copy PipeStdin/PipeStdout
@@ -2159,6 +2182,152 @@ mod tests {
 
     use super::*;
     use tokio::sync::mpsc;
+
+    thread_local! {
+        pub(super) static CONFIRMATION_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[requires(message.is_object())]
+    #[ensures(true)]
+    async fn write_lsp_json(
+        writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+        message: serde_json::Value,
+    ) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let body = serde_json::to_vec(&message)?;
+        writer
+            .write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
+            .await?;
+        writer.write_all(&body).await?;
+        writer.flush().await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn shutdown_is_orderly_during_background_confirmation() {
+        const URI: &str = "file:///confirmation-shutdown.jbo";
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (input, mut output) = tokio::io::split(client);
+        let mut input = tokio::io::BufReader::new(input);
+        let (started, running) = tokio::sync::oneshot::channel();
+        // Dropping the sender releases the worker if the protocol test fails.
+        let (release, hold) = std::sync::mpsc::channel();
+
+        let client = async {
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {"capabilities": {"textDocument": {"diagnostic": {}}}}
+                }),
+            )
+            .await?;
+            let reply = read_lsp_json(&mut input)
+                .await
+                .context("initialize reply")?;
+            assert_eq!(reply["id"], 1);
+            assert!(reply["result"].is_object());
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "method": "initialized", "params": {}
+                }),
+            )
+            .await?;
+
+            let old_text = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                    "params": {"textDocument": {
+                        "uri": URI, "languageId": "lojban", "version": 1, "text": old_text
+                    }}
+                }),
+            )
+            .await?;
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
+                    "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                }),
+            )
+            .await?;
+            let reply = read_lsp_json(&mut input)
+                .await
+                .context("initial diagnostics")?;
+            assert_eq!(reply["id"], 2);
+            assert!(
+                reply["result"]["resultId"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with(":1:confirmed"))
+            );
+
+            // The first analysis finished. The next confirmation takes this hook.
+            CONFIRMATION_HOOK.set(Some(Box::new(move || {
+                let _ = started.send(());
+                let _ = hold.recv();
+            })));
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "method": "textDocument/didChange",
+                    "params": {"textDocument": {"uri": URI, "version": 2}, "contentChanges": [{
+                        "text": old_text.replacen("do cadzu", "do cadzu le zarci", 1)
+                    }]}
+                }),
+            )
+            .await?;
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic",
+                    "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                }),
+            )
+            .await?;
+            let reply = read_lsp_json(&mut input)
+                .await
+                .context("provisional diagnostics")?;
+            assert_eq!(reply["id"], 3);
+            assert!(
+                reply["result"]["resultId"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with(":2:provisional"))
+            );
+            running.await.context("confirmation worker starts")?;
+
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null
+                }),
+            )
+            .await?;
+            let reply = read_lsp_json(&mut input).await.context("shutdown reply")?;
+            assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 4, "result": null}));
+            write_lsp_json(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "method": "exit", "params": null
+                }),
+            )
+            .await?;
+            Ok(())
+        };
+        let protocol = async { tokio::try_join!(run_server(Some(server)), client) };
+        tokio::time::timeout(Duration::from_secs(30), protocol)
+            .await
+            .expect("the LSP test protocol finishes before the deadline")
+            .expect("the server responds and exits while confirmation is held");
+        release
+            .send(())
+            .expect("release the running confirmation worker");
+    }
 
     impl DocumentStore {
         #[requires(true)]
@@ -3162,7 +3331,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn read_lsp_json(
-        reader: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+        reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
     ) -> Option<serde_json::Value> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt};
         let mut content_length = None;
