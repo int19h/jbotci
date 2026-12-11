@@ -3402,8 +3402,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Private chunk node inside MetadataBag; iterative Drop drains children via mem::take while MetadataBag enforces the outer non-empty-head invariant.",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:AcceptedConstructionTraceStart",
+        "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedConstructionTraceStart",
         "Rule-entry trace cursor stores two 0-based vector lengths and whether the entered rule is a struct rule; every combination is valid.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:ConstructionTraceSink",
+        "Construction trace sink holds an enable flag together with active rule/field stacks and append-only occurrence and emission logs.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedParserConstructionTrace",

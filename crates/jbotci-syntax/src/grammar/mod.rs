@@ -537,7 +537,6 @@ fn observe_parse_stop_exit(
     }
 }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserRecoveryEmissionSite {
@@ -548,145 +547,827 @@ pub enum ParserRecoveryEmissionSite {
 }
 
 #[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AcceptedRuleParentLink {
-    pub parent_occurrence_id: usize,
-    pub parent_parser_field_index: usize,
-    pub parent_sequence_index: Option<usize>,
-}
+mod construction_trace_sink {
+    use super::*;
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(!rule.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcceptedRuleOccurrence {
-    pub rule: &'static str,
-    pub parent: Option<AcceptedRuleParentLink>,
-}
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct AcceptedConstructionTraceStart {
+        pub occurrence_start: usize,
+        pub emission_start: usize,
+        pub entered_struct_occurrence: bool,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(!rule.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcceptedParserRecoveryEmission {
-    pub owner_occurrence_id: Option<usize>,
-    pub rule: &'static str,
-    pub parser_field_index: usize,
-    pub sequence_index: Option<usize>,
-    pub site: ParserRecoveryEmissionSite,
-    pub item: SyntaxRecoveryItem,
-}
+    #[invariant(!*active || *occurrence_start <= (usize::MAX / 2))]
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct AcceptedConstructionTraceScope {
+        pub active: bool,
+        pub occurrence_start: usize,
+        pub emission_start: usize,
+        pub step_depth: usize,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(true)]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AcceptedParserConstructionTrace {
-    pub occurrences: Vec<AcceptedRuleOccurrence>,
-    pub emissions: Vec<AcceptedParserRecoveryEmission>,
-}
+    #[invariant(*accepted_recovery_emission_count <= (usize::MAX / 2))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::grammar) struct AcceptedConstructionTraceCheckpoint {
+        pub accepted_recovery_emission_count: usize,
+        pub accepted_rule_occurrence_count: usize,
+        pub active_struct_occurrence_count: usize,
+        pub active_struct_field_step_count: usize,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(!rule.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MemoAcceptedRuleOccurrence {
-    pub rule: &'static str,
-    pub internal_parent: Option<AcceptedRuleParentLink>,
-}
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct AcceptedRuleParentLink {
+        pub parent_occurrence_id: usize,
+        pub parent_parser_field_index: usize,
+        pub parent_sequence_index: Option<usize>,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(::None => true)]
-#[invariant(::InternalOffset(_) => true)]
-#[invariant(::CallerStruct => true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MemoEmissionOwner {
-    None,
-    InternalOffset(usize),
-    CallerStruct,
-}
+    #[invariant(!rule.is_empty())]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AcceptedRuleOccurrence {
+        pub rule: &'static str,
+        pub parent: Option<AcceptedRuleParentLink>,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(!rule.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MemoAcceptedRecoveryEmission {
-    pub owner: MemoEmissionOwner,
-    pub rule: &'static str,
-    pub parser_field_index: usize,
-    pub sequence_index: Option<usize>,
-    pub site: ParserRecoveryEmissionSite,
-    pub item: SyntaxRecoveryItem,
-}
+    #[invariant(!rule.is_empty())]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AcceptedParserRecoveryEmission {
+        pub owner_occurrence_id: Option<usize>,
+        pub rule: &'static str,
+        pub parser_field_index: usize,
+        pub sequence_index: Option<usize>,
+        pub site: ParserRecoveryEmissionSite,
+        pub item: SyntaxRecoveryItem,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(true)]
-#[derive(Debug, Clone, Default)]
-pub(super) struct MemoAcceptedConstructionTrace {
-    pub occurrences: Rc<[MemoAcceptedRuleOccurrence]>,
-    pub emissions: Rc<[MemoAcceptedRecoveryEmission]>,
-}
+    #[invariant(true)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct AcceptedParserConstructionTrace {
+        pub occurrences: Vec<AcceptedRuleOccurrence>,
+        pub emissions: Vec<AcceptedParserRecoveryEmission>,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[invariant(true)]
-#[derive(Debug, Clone, Default)]
-struct ActiveConstructionTraceCapture {
-    prepared_tokens: Vec<Token>,
-    trace: AcceptedParserConstructionTrace,
-}
+    #[invariant(!rule.is_empty())]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::grammar) struct MemoAcceptedRuleOccurrence {
+        pub rule: &'static str,
+        pub internal_parent: Option<AcceptedRuleParentLink>,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-thread_local! {
-    static ACTIVE_CONSTRUCTION_TRACE_CAPTURE: RefCell<Option<ActiveConstructionTraceCapture>> =
-        const { RefCell::new(None) };
-}
+    #[invariant(::None => true)]
+    #[invariant(::InternalOffset(_) => true)]
+    #[invariant(::CallerStruct => true)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::grammar) enum MemoEmissionOwner {
+        None,
+        InternalOffset(usize),
+        CallerStruct,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn with_captured_parse_construction_trace<R>(
-    f: impl FnOnce() -> R,
-) -> (R, Vec<Token>, AcceptedParserConstructionTrace) {
-    let prev = ACTIVE_CONSTRUCTION_TRACE_CAPTURE
-        .with(|cell| cell.replace(Some(ActiveConstructionTraceCapture::default())));
-    let result = f();
-    let captured = ACTIVE_CONSTRUCTION_TRACE_CAPTURE
-        .with(|cell| cell.replace(prev))
-        .expect("construction trace capture scope initialized");
-    (result, captured.prepared_tokens, captured.trace)
-}
+    #[invariant(!rule.is_empty())]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::grammar) struct MemoAcceptedRecoveryEmission {
+        pub owner: MemoEmissionOwner,
+        pub rule: &'static str,
+        pub parser_field_index: usize,
+        pub sequence_index: Option<usize>,
+        pub site: ParserRecoveryEmissionSite,
+        pub item: SyntaxRecoveryItem,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[requires(true)]
-#[ensures(true)]
-#[inline]
-fn capture_construction_trace_is_active() -> bool {
-    ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| cell.borrow().is_some())
-}
+    #[invariant(true)]
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct MemoAcceptedConstructionTrace {
+        occurrences: Rc<[MemoAcceptedRuleOccurrence]>,
+        emissions: Rc<[MemoAcceptedRecoveryEmission]>,
+    }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[requires(true)]
-#[ensures(true)]
-fn record_captured_prepared_tokens(tokens: &[Token]) {
-    ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| {
-        if let Some(active) = cell.borrow_mut().as_mut() {
-            active.prepared_tokens = tokens.to_vec();
+    #[invariant(true)]
+    #[derive(Debug, Clone, Default)]
+    struct ActiveConstructionTraceCapture {
+        prepared_tokens: Vec<Token>,
+        trace: AcceptedParserConstructionTrace,
+    }
+
+    thread_local! {
+        static ACTIVE_CONSTRUCTION_TRACE_CAPTURE: RefCell<Option<ActiveConstructionTraceCapture>> =
+            const { RefCell::new(None) };
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn with_captured_parse_construction_trace<R>(
+        f: impl FnOnce() -> R,
+    ) -> (R, Vec<Token>, AcceptedParserConstructionTrace) {
+        let prev = ACTIVE_CONSTRUCTION_TRACE_CAPTURE
+            .with(|cell| cell.replace(Some(ActiveConstructionTraceCapture::default())));
+        let result = f();
+        let captured = ACTIVE_CONSTRUCTION_TRACE_CAPTURE
+            .with(|cell| cell.replace(prev))
+            .expect("construction trace capture scope initialized");
+        (result, captured.prepared_tokens, captured.trace)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
+    pub(in crate::grammar) fn record_captured_prepared_tokens(tokens: &[Token]) {
+        ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| {
+            if let Some(active) = cell.borrow_mut().as_mut() {
+                active.prepared_tokens = tokens.to_vec();
+            }
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
+    pub(in crate::grammar) fn record_captured_construction_trace(
+        trace: AcceptedParserConstructionTrace,
+    ) {
+        ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| {
+            if let Some(active) = cell.borrow_mut().as_mut() {
+                active.trace = trace;
+            }
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
+    pub(in crate::grammar) fn record_degraded_root_construction_trace(
+        site: ParserRecoveryEmissionSite,
+        item: &SyntaxRecoveryItem,
+    ) {
+        record_captured_construction_trace(AcceptedParserConstructionTrace {
+            occurrences: vec![new!(AcceptedRuleOccurrence {
+                rule: "text",
+                parent: None,
+            })],
+            emissions: vec![new!(AcceptedParserRecoveryEmission {
+                owner_occurrence_id: Some(0),
+                rule: "text",
+                parser_field_index: 0,
+                sequence_index: None,
+                site,
+                item: item.clone(),
+            })],
+        });
+    }
+
+    #[invariant(true)]
+    #[derive(Debug, Clone, Default)]
+    pub(in crate::grammar) struct ConstructionTraceSink {
+        capture_construction_trace: bool,
+        accepted_recovery_emissions: Vec<AcceptedParserRecoveryEmission>,
+        accepted_rule_occurrences: Vec<AcceptedRuleOccurrence>,
+        active_struct_occurrences: Vec<(&'static str, usize)>,
+        active_struct_field_steps: Vec<AcceptedRuleParentLink>,
+    }
+
+    impl ConstructionTraceSink {
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn new_from_thread_local() -> Self {
+            Self {
+                capture_construction_trace: ACTIVE_CONSTRUCTION_TRACE_CAPTURE
+                    .with(|cell| cell.borrow().is_some()),
+                accepted_recovery_emissions: Vec::new(),
+                accepted_rule_occurrences: Vec::new(),
+                active_struct_occurrences: Vec::new(),
+                active_struct_field_steps: Vec::new(),
+            }
         }
-    });
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn disable(&mut self) {
+            self.capture_construction_trace = false;
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn into_accepted_trace(self) -> AcceptedParserConstructionTrace {
+            AcceptedParserConstructionTrace {
+                occurrences: self.accepted_rule_occurrences,
+                emissions: self.accepted_recovery_emissions,
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn save_checkpoint(&self) -> AcceptedConstructionTraceCheckpoint {
+            new!(AcceptedConstructionTraceCheckpoint {
+                accepted_recovery_emission_count: self.accepted_recovery_emissions.len(),
+                accepted_rule_occurrence_count: self.accepted_rule_occurrences.len(),
+                active_struct_occurrence_count: self.active_struct_occurrences.len(),
+                active_struct_field_step_count: self.active_struct_field_steps.len(),
+            })
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn rewind_checkpoint(
+            &mut self,
+            checkpoint: AcceptedConstructionTraceCheckpoint,
+        ) {
+            self.accepted_recovery_emissions
+                .truncate(checkpoint.accepted_recovery_emission_count);
+            self.accepted_rule_occurrences
+                .truncate(checkpoint.accepted_rule_occurrence_count);
+            self.active_struct_occurrences
+                .truncate(checkpoint.active_struct_occurrence_count);
+            self.active_struct_field_steps
+                .truncate(checkpoint.active_struct_field_step_count);
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn replay_memo(
+            &mut self,
+            memo_trace: &MemoAcceptedConstructionTrace,
+        ) {
+            if !self.capture_construction_trace {
+                return;
+            }
+            let base = self.accepted_rule_occurrences.len();
+            let caller_parent = self.active_struct_field_steps.last().copied();
+            for memo_occ in memo_trace.occurrences.iter() {
+                let parent = match memo_occ.internal_parent {
+                    Some(rel) => Some(AcceptedRuleParentLink {
+                        parent_occurrence_id: base + rel.parent_occurrence_id,
+                        parent_parser_field_index: rel.parent_parser_field_index,
+                        parent_sequence_index: rel.parent_sequence_index,
+                    }),
+                    None => caller_parent,
+                };
+                self.accepted_rule_occurrences
+                    .push(new!(AcceptedRuleOccurrence {
+                        rule: memo_occ.rule,
+                        parent,
+                    }));
+            }
+            for memo_em in memo_trace.emissions.iter() {
+                let owner_occurrence_id = match memo_em.owner {
+                    MemoEmissionOwner::None => None,
+                    MemoEmissionOwner::InternalOffset(offset) => Some(base + offset),
+                    MemoEmissionOwner::CallerStruct => {
+                        self.current_active_struct_occurrence_id(memo_em.rule)
+                    }
+                };
+                self.accepted_recovery_emissions
+                    .push(new!(AcceptedParserRecoveryEmission {
+                        owner_occurrence_id,
+                        rule: memo_em.rule,
+                        parser_field_index: memo_em.parser_field_index,
+                        sequence_index: memo_em.sequence_index,
+                        site: memo_em.site,
+                        item: memo_em.item.clone(),
+                    }));
+            }
+        }
+
+        #[requires(!name.is_empty())]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn enter_rule(
+            &mut self,
+            name: &'static str,
+        ) -> AcceptedConstructionTraceStart {
+            let occurrence_start = self.accepted_rule_occurrences.len();
+            let emission_start = self.accepted_recovery_emissions.len();
+            if !self.capture_construction_trace {
+                return AcceptedConstructionTraceStart {
+                    occurrence_start,
+                    emission_start,
+                    entered_struct_occurrence: false,
+                };
+            }
+            let entered_struct_occurrence =
+                generated::generated_model::syntax_grammar_rule_by_name(name)
+                    .is_some_and(|rule| rule.kind == "struct");
+            if entered_struct_occurrence {
+                self.enter_struct_rule_occurrence(name);
+            }
+            AcceptedConstructionTraceStart {
+                occurrence_start,
+                emission_start,
+                entered_struct_occurrence,
+            }
+        }
+
+        #[requires(!name.is_empty())]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn finish_rule_success(
+            &mut self,
+            name: &'static str,
+            start: AcceptedConstructionTraceStart,
+        ) -> MemoAcceptedConstructionTrace {
+            if start.entered_struct_occurrence {
+                self.exit_struct_rule_occurrence(name);
+            }
+            self.trace_since(start.occurrence_start, start.emission_start)
+        }
+
+        #[requires(!target_rule.is_empty())]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn enter_synthetic_struct_field(
+            &mut self,
+            target_rule: &'static str,
+            explicit_field_index: Option<usize>,
+        ) -> AcceptedConstructionTraceScope {
+            if !self.capture_construction_trace {
+                return new!(AcceptedConstructionTraceScope {
+                    active: false,
+                    occurrence_start: 0,
+                    emission_start: 0,
+                    step_depth: 0,
+                });
+            }
+            let field_index = explicit_field_index.unwrap_or_else(|| {
+                generated::generated_model::syntax_grammar_rule_by_name(target_rule)
+                    .and_then(|rule| {
+                        (rule.kind == "struct").then(|| {
+                            rule.fields
+                                .iter()
+                                .filter(|f| f.kind == "field" || f.kind == "require")
+                                .position(|f| f.kind == "field")
+                        })
+                    })
+                    .flatten()
+                    .expect("mapped struct rule must have a stored field")
+            });
+            let occurrence_start = self.accepted_rule_occurrences.len();
+            let emission_start = self.accepted_recovery_emissions.len();
+            self.enter_struct_rule_occurrence(target_rule);
+            let step_depth = self.push_struct_field_step(target_rule, field_index, None);
+            new!(AcceptedConstructionTraceScope {
+                active: true,
+                occurrence_start,
+                emission_start,
+                step_depth,
+            })
+        }
+
+        #[requires(!target_rule.is_empty())]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn exit_synthetic_struct_field(
+            &mut self,
+            target_rule: &'static str,
+            scope: AcceptedConstructionTraceScope,
+            succeeded: bool,
+        ) {
+            if scope.active {
+                self.truncate_struct_field_steps(scope.step_depth);
+                self.exit_struct_rule_occurrence(target_rule);
+                if !succeeded {
+                    self.truncate_rule_occurrences(scope.occurrence_start);
+                    self.truncate_recovery_emissions(scope.emission_start);
+                }
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(ret == self.accepted_recovery_emissions.len())]
+        #[inline]
+        pub(in crate::grammar) fn recovery_emission_count(&self) -> usize {
+            self.accepted_recovery_emissions.len()
+        }
+
+        #[requires(true)]
+        #[ensures(ret == self.accepted_rule_occurrences.len())]
+        #[inline]
+        pub(in crate::grammar) fn rule_occurrence_count(&self) -> usize {
+            self.accepted_rule_occurrences.len()
+        }
+
+        #[requires(!rule.is_empty())]
+        #[ensures(true)]
+        fn enter_struct_rule_occurrence(&mut self, rule: &'static str) {
+            if !self.capture_construction_trace {
+                return;
+            }
+            let occ_id = self.accepted_rule_occurrences.len();
+            let parent = self.active_struct_field_steps.last().copied();
+            self.accepted_rule_occurrences
+                .push(new!(AcceptedRuleOccurrence { rule, parent }));
+            self.active_struct_occurrences.push((rule, occ_id));
+        }
+
+        #[requires(!rule.is_empty())]
+        #[ensures(true)]
+        fn exit_struct_rule_occurrence(&mut self, rule: &'static str) {
+            if !self.capture_construction_trace {
+                return;
+            }
+            let popped = self.active_struct_occurrences.pop();
+            debug_assert!(
+                popped.is_some_and(|(popped_rule, _)| popped_rule == rule),
+                "mismatched struct rule occurrence exit for `{rule}`: popped={popped:?}"
+            );
+        }
+
+        #[requires(!rule.is_empty())]
+        #[ensures(true)]
+        fn current_active_struct_occurrence_id(&self, rule: &'static str) -> Option<usize> {
+            if !self.capture_construction_trace {
+                return None;
+            }
+            self.active_struct_occurrences
+                .iter()
+                .rev()
+                .find_map(|&(active_rule, occ_id)| (active_rule == rule).then_some(occ_id))
+        }
+
+        #[requires(!rule.is_empty())]
+        #[ensures(ret <= self.active_struct_field_steps.len())]
+        #[inline]
+        pub(in crate::grammar) fn push_struct_field_step(
+            &mut self,
+            rule: &'static str,
+            parser_field_index: usize,
+            sequence_index: Option<usize>,
+        ) -> usize {
+            let depth = self.active_struct_field_steps.len();
+            if let Some(occ_id) = self.current_active_struct_occurrence_id(rule) {
+                self.active_struct_field_steps.push(AcceptedRuleParentLink {
+                    parent_occurrence_id: occ_id,
+                    parent_parser_field_index: parser_field_index,
+                    parent_sequence_index: sequence_index,
+                });
+            }
+            depth
+        }
+
+        #[requires(true)]
+        #[ensures(ret <= self.active_struct_field_steps.len())]
+        #[inline]
+        pub(in crate::grammar) fn push_sequence_element_step(
+            &mut self,
+            sequence_index: usize,
+        ) -> usize {
+            let depth = self.active_struct_field_steps.len();
+            if !self.capture_construction_trace {
+                return depth;
+            }
+            if let Some(top) = self.active_struct_field_steps.last().copied()
+                && top.parent_sequence_index.is_none()
+            {
+                self.active_struct_field_steps.push(AcceptedRuleParentLink {
+                    parent_occurrence_id: top.parent_occurrence_id,
+                    parent_parser_field_index: top.parent_parser_field_index,
+                    parent_sequence_index: Some(sequence_index),
+                });
+            }
+            depth
+        }
+
+        #[requires(true)]
+        #[ensures(ret <= self.active_struct_field_steps.len())]
+        #[inline]
+        pub(in crate::grammar) fn push_chain_element_step(&mut self, chain_index: usize) -> usize {
+            let depth = self.active_struct_field_steps.len();
+            if !self.capture_construction_trace {
+                return depth;
+            }
+            if let Some(top) = self.active_struct_field_steps.last().copied() {
+                self.active_struct_field_steps.push(AcceptedRuleParentLink {
+                    parent_occurrence_id: top.parent_occurrence_id,
+                    parent_parser_field_index: top.parent_parser_field_index,
+                    parent_sequence_index: Some(chain_index),
+                });
+            }
+            depth
+        }
+
+        #[requires(len <= self.active_struct_field_steps.len())]
+        #[ensures(self.active_struct_field_steps.len() == len)]
+        #[inline]
+        pub(in crate::grammar) fn truncate_struct_field_steps(&mut self, len: usize) {
+            self.active_struct_field_steps.truncate(len);
+        }
+
+        #[requires(occurrence_start <= self.accepted_rule_occurrences.len())]
+        #[requires(emission_start <= self.accepted_recovery_emissions.len())]
+        #[ensures(true)]
+        fn trace_since(
+            &self,
+            occurrence_start: usize,
+            emission_start: usize,
+        ) -> MemoAcceptedConstructionTrace {
+            if !self.capture_construction_trace {
+                return MemoAcceptedConstructionTrace::default();
+            }
+            let occurrences: Vec<MemoAcceptedRuleOccurrence> = self.accepted_rule_occurrences
+                [occurrence_start..]
+                .iter()
+                .map(|occ| {
+                    let internal_parent = occ.parent.and_then(|parent| {
+                        parent
+                            .parent_occurrence_id
+                            .checked_sub(occurrence_start)
+                            .map(|rel_offset| AcceptedRuleParentLink {
+                                parent_occurrence_id: rel_offset,
+                                parent_parser_field_index: parent.parent_parser_field_index,
+                                parent_sequence_index: parent.parent_sequence_index,
+                            })
+                    });
+                    new!(MemoAcceptedRuleOccurrence {
+                        rule: occ.rule,
+                        internal_parent,
+                    })
+                })
+                .collect();
+            let emissions: Vec<MemoAcceptedRecoveryEmission> = self.accepted_recovery_emissions
+                [emission_start..]
+                .iter()
+                .map(|em| {
+                    let owner = match em.owner_occurrence_id {
+                        None => MemoEmissionOwner::None,
+                        Some(id) => match id.checked_sub(occurrence_start) {
+                            Some(offset) => MemoEmissionOwner::InternalOffset(offset),
+                            None => MemoEmissionOwner::CallerStruct,
+                        },
+                    };
+                    new!(MemoAcceptedRecoveryEmission {
+                        owner,
+                        rule: em.rule,
+                        parser_field_index: em.parser_field_index,
+                        sequence_index: em.sequence_index,
+                        site: em.site,
+                        item: em.item.clone(),
+                    })
+                })
+                .collect();
+            MemoAcceptedConstructionTrace {
+                occurrences: occurrences.into(),
+                emissions: emissions.into(),
+            }
+        }
+
+        #[requires(len <= self.accepted_recovery_emissions.len())]
+        #[ensures(self.accepted_recovery_emissions.len() == len)]
+        #[inline]
+        pub(in crate::grammar) fn truncate_recovery_emissions(&mut self, len: usize) {
+            self.accepted_recovery_emissions.truncate(len);
+        }
+
+        #[requires(len <= self.accepted_rule_occurrences.len())]
+        #[ensures(self.accepted_rule_occurrences.len() == len)]
+        #[inline]
+        pub(in crate::grammar) fn truncate_rule_occurrences(&mut self, len: usize) {
+            self.accepted_rule_occurrences.truncate(len);
+        }
+
+        #[requires(!rule.is_empty())]
+        #[ensures(true)]
+        #[inline]
+        pub(in crate::grammar) fn record_recovery_emission(
+            &mut self,
+            rule: &'static str,
+            parser_field_index: usize,
+            sequence_index: Option<usize>,
+            site: ParserRecoveryEmissionSite,
+            item: &SyntaxRecoveryItem,
+        ) {
+            if self.capture_construction_trace {
+                let owner_occurrence_id = self.current_active_struct_occurrence_id(rule);
+                self.accepted_recovery_emissions
+                    .push(new!(AcceptedParserRecoveryEmission {
+                        owner_occurrence_id,
+                        rule,
+                        parser_field_index,
+                        sequence_index,
+                        site,
+                        item: item.clone(),
+                    }));
+            }
+        }
+    }
 }
 
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[requires(true)]
-#[ensures(true)]
-fn record_captured_construction_trace(trace: AcceptedParserConstructionTrace) {
-    ACTIVE_CONSTRUCTION_TRACE_CAPTURE.with(|cell| {
-        if let Some(active) = cell.borrow_mut().as_mut() {
-            active.trace = trace;
+#[cfg(not(any(test, feature = "fixture-test-support")))]
+mod construction_trace_sink {
+    use super::*;
+
+    pub(crate) type AcceptedConstructionTraceStart = ();
+    pub(crate) type AcceptedConstructionTraceScope = ();
+    pub(in crate::grammar) type AcceptedConstructionTraceCheckpoint = ();
+    pub(crate) type MemoAcceptedConstructionTrace = ();
+    pub(crate) type AcceptedParserConstructionTrace = ();
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline(always)]
+    pub(in crate::grammar) fn record_captured_prepared_tokens(_tokens: &[Token]) {}
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline(always)]
+    pub(in crate::grammar) fn record_captured_construction_trace(
+        _trace: AcceptedParserConstructionTrace,
+    ) {
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline(always)]
+    pub(in crate::grammar) fn record_degraded_root_construction_trace(
+        _site: ParserRecoveryEmissionSite,
+        _item: &SyntaxRecoveryItem,
+    ) {
+    }
+
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub(in crate::grammar) struct ConstructionTraceSink;
+
+    impl ConstructionTraceSink {
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn new_from_thread_local() -> Self {
+            Self
         }
-    });
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn disable(&mut self) {}
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn into_accepted_trace(self) -> AcceptedParserConstructionTrace {}
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn save_checkpoint(&self) -> AcceptedConstructionTraceCheckpoint {}
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn rewind_checkpoint(
+            &mut self,
+            _checkpoint: AcceptedConstructionTraceCheckpoint,
+        ) {
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn replay_memo(
+            &mut self,
+            _memo_trace: &MemoAcceptedConstructionTrace,
+        ) {
+        }
+
+        #[requires(!_name.is_empty())]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn enter_rule(
+            &mut self,
+            _name: &'static str,
+        ) -> AcceptedConstructionTraceStart {
+        }
+
+        #[requires(!_name.is_empty())]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn finish_rule_success(
+            &mut self,
+            _name: &'static str,
+            _start: AcceptedConstructionTraceStart,
+        ) -> MemoAcceptedConstructionTrace {
+        }
+
+        #[requires(!_target_rule.is_empty())]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn enter_synthetic_struct_field(
+            &mut self,
+            _target_rule: &'static str,
+            _explicit_field_index: Option<usize>,
+        ) -> AcceptedConstructionTraceScope {
+        }
+
+        #[requires(!_target_rule.is_empty())]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn exit_synthetic_struct_field(
+            &mut self,
+            _target_rule: &'static str,
+            _scope: AcceptedConstructionTraceScope,
+            _succeeded: bool,
+        ) {
+        }
+
+        #[requires(true)]
+        #[ensures(ret == 0)]
+        #[inline(always)]
+        pub(in crate::grammar) fn recovery_emission_count(&self) -> usize {
+            0
+        }
+
+        #[requires(true)]
+        #[ensures(ret == 0)]
+        #[inline(always)]
+        pub(in crate::grammar) fn rule_occurrence_count(&self) -> usize {
+            0
+        }
+
+        #[requires(!_rule.is_empty())]
+        #[ensures(ret == 0)]
+        #[inline(always)]
+        pub(in crate::grammar) fn push_struct_field_step(
+            &mut self,
+            _rule: &'static str,
+            _parser_field_index: usize,
+            _sequence_index: Option<usize>,
+        ) -> usize {
+            0
+        }
+
+        #[requires(true)]
+        #[ensures(ret == 0)]
+        #[inline(always)]
+        pub(in crate::grammar) fn push_sequence_element_step(
+            &mut self,
+            _sequence_index: usize,
+        ) -> usize {
+            0
+        }
+
+        #[requires(true)]
+        #[ensures(ret == 0)]
+        #[inline(always)]
+        pub(in crate::grammar) fn push_chain_element_step(&mut self, _chain_index: usize) -> usize {
+            0
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn truncate_struct_field_steps(&mut self, _len: usize) {}
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn truncate_recovery_emissions(&mut self, _len: usize) {}
+
+        #[requires(true)]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn truncate_rule_occurrences(&mut self, _len: usize) {}
+
+        #[requires(!_rule.is_empty())]
+        #[ensures(true)]
+        #[inline(always)]
+        pub(in crate::grammar) fn record_recovery_emission(
+            &mut self,
+            _rule: &'static str,
+            _parser_field_index: usize,
+            _sequence_index: Option<usize>,
+            _site: ParserRecoveryEmissionSite,
+            _item: &SyntaxRecoveryItem,
+        ) {
+        }
+    }
 }
+
+#[cfg(not(any(test, feature = "fixture-test-support")))]
+pub(crate) use construction_trace_sink::AcceptedParserConstructionTrace;
+#[cfg(any(test, feature = "fixture-test-support"))]
+pub(crate) use construction_trace_sink::with_captured_parse_construction_trace;
+use construction_trace_sink::{
+    AcceptedConstructionTraceCheckpoint, AcceptedConstructionTraceScope,
+    AcceptedConstructionTraceStart, ConstructionTraceSink, MemoAcceptedConstructionTrace,
+    record_captured_construction_trace, record_captured_prepared_tokens,
+    record_degraded_root_construction_trace,
+};
+#[cfg(any(test, feature = "fixture-test-support"))]
+pub use construction_trace_sink::{
+    AcceptedParserConstructionTrace, AcceptedParserRecoveryEmission,
+    AcceptedParserRecoveryEmissionData, AcceptedRuleOccurrence, AcceptedRuleOccurrenceData,
+    AcceptedRuleParentLink,
+};
 
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub(super) struct ParserStateFinish {
     pub warnings: Vec<SyntaxWarning>,
-    #[cfg(any(test, feature = "fixture-test-support"))]
     pub accepted_construction_trace: AcceptedParserConstructionTrace,
     pub trace: Option<TraceReport>,
     pub unconsumed_recovery_directives: usize,
@@ -717,14 +1398,7 @@ impl ParserStateFinish {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParserCheckpoint {
     warning_count: usize,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    accepted_recovery_emission_count: usize,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    accepted_rule_occurrence_count: usize,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    active_struct_occurrence_count: usize,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    active_struct_field_step_count: usize,
+    construction_trace: AcceptedConstructionTraceCheckpoint,
     syntax_context_count: usize,
     syntax_rule_count: usize,
     recovery: Option<ParserRecoveryCheckpoint>,
@@ -1227,7 +1901,6 @@ impl BoundaryAbandonedRange {
 #[derive(Debug, Clone)]
 struct SyntaxMemoSideEffects<'tokens> {
     warnings: Rc<[SyntaxWarning]>,
-    #[cfg(any(test, feature = "fixture-test-support"))]
     accepted_construction_trace: MemoAcceptedConstructionTrace,
     recovery_checkpoint_observations: Option<Rc<SyntaxRecoveryCheckpointObservations>>,
     /// The rule stack of the caller that evaluated the rule; the rule stacks of the
@@ -1765,16 +2438,7 @@ pub(super) struct ParserState<'tokens> {
     root_diagnostic_observations: Vec<SyntaxDiagnosticObservation<'tokens>>,
     continuation_diagnostic_candidates: Vec<SyntaxParseError<'tokens>>,
     warnings: Vec<SyntaxWarning>,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    capture_construction_trace: bool,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    accepted_recovery_emissions: Vec<AcceptedParserRecoveryEmission>,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    accepted_rule_occurrences: Vec<AcceptedRuleOccurrence>,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    active_struct_occurrences: Vec<(&'static str, usize)>,
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    active_struct_field_steps: Vec<AcceptedRuleParentLink>,
+    construction_trace: ConstructionTraceSink,
     trace: TraceRecorder,
     active_syntax_contexts: Vec<SyntaxContextFrame>,
     active_syntax_rules: Vec<SyntaxRuleFrame>,
@@ -1847,10 +2511,7 @@ impl<'tokens> ParserState<'tokens> {
         state.continuation_cut = self.continuation_cut;
         state.continuation_time_limit = self.continuation_time_limit;
         state.cancellation = self.cancellation.clone();
-        #[cfg(any(test, feature = "fixture-test-support"))]
-        {
-            state.capture_construction_trace = false;
-        }
+        state.construction_trace.disable();
         state
     }
 
@@ -1881,16 +2542,7 @@ impl<'tokens> ParserState<'tokens> {
             root_diagnostic_observations: Vec::new(),
             continuation_diagnostic_candidates: Vec::new(),
             warnings: Vec::new(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            capture_construction_trace: capture_construction_trace_is_active(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            accepted_recovery_emissions: Vec::new(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            accepted_rule_occurrences: Vec::new(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            active_struct_occurrences: Vec::new(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            active_struct_field_steps: Vec::new(),
+            construction_trace: ConstructionTraceSink::new_from_thread_local(),
             trace,
             active_syntax_contexts: Vec::new(),
             active_syntax_rules: Vec::new(),
@@ -2885,7 +3537,6 @@ impl<'tokens> ParserState<'tokens> {
             end_location,
             value,
             warnings,
-            #[cfg(any(test, feature = "fixture-test-support"))]
             MemoAcceptedConstructionTrace::default(),
         )
     }
@@ -2909,7 +3560,6 @@ impl<'tokens> ParserState<'tokens> {
         end_location: TokenLocation,
         value: SyntaxMemoValue,
         warnings: Vec<SyntaxWarning>,
-        #[cfg(any(test, feature = "fixture-test-support"))]
         accepted_construction_trace: MemoAcceptedConstructionTrace,
     ) -> bool {
         // A child that stopped must not become a memo the rest of this attempt
@@ -2952,7 +3602,6 @@ impl<'tokens> ParserState<'tokens> {
             value,
             side_effects: SyntaxMemoSideEffects {
                 warnings: warnings.into(),
-                #[cfg(any(test, feature = "fixture-test-support"))]
                 accepted_construction_trace,
                 recovery_checkpoint_observations,
                 caller_rules: self.current_memo_rule_caller_rules(),
@@ -3156,44 +3805,8 @@ impl<'tokens> ParserState<'tokens> {
         side_effects: &SyntaxMemoSideEffects<'tokens>,
     ) {
         self.warnings.extend_from_slice(&side_effects.warnings);
-        #[cfg(any(test, feature = "fixture-test-support"))]
-        if self.capture_construction_trace {
-            let base = self.accepted_rule_occurrences.len();
-            let caller_parent = self.active_struct_field_steps.last().copied();
-            for memo_occ in side_effects.accepted_construction_trace.occurrences.iter() {
-                let parent = match memo_occ.internal_parent {
-                    Some(rel) => Some(AcceptedRuleParentLink {
-                        parent_occurrence_id: base + rel.parent_occurrence_id,
-                        parent_parser_field_index: rel.parent_parser_field_index,
-                        parent_sequence_index: rel.parent_sequence_index,
-                    }),
-                    None => caller_parent,
-                };
-                self.accepted_rule_occurrences
-                    .push(new!(AcceptedRuleOccurrence {
-                        rule: memo_occ.rule,
-                        parent,
-                    }));
-            }
-            for memo_em in side_effects.accepted_construction_trace.emissions.iter() {
-                let owner_occurrence_id = match memo_em.owner {
-                    MemoEmissionOwner::None => None,
-                    MemoEmissionOwner::InternalOffset(offset) => Some(base + offset),
-                    MemoEmissionOwner::CallerStruct => {
-                        self.current_active_struct_occurrence_id(memo_em.rule)
-                    }
-                };
-                self.accepted_recovery_emissions
-                    .push(new!(AcceptedParserRecoveryEmission {
-                        owner_occurrence_id,
-                        rule: memo_em.rule,
-                        parser_field_index: memo_em.parser_field_index,
-                        sequence_index: memo_em.sequence_index,
-                        site: memo_em.site,
-                        item: memo_em.item.clone(),
-                    }));
-            }
-        }
+        self.construction_trace
+            .replay_memo(&side_effects.accepted_construction_trace);
         if let Some(observations) = &side_effects.recovery_checkpoint_observations {
             self.replay_recovery_checkpoint_observations(observations);
         }
@@ -4094,11 +4707,7 @@ impl<'tokens> ParserState<'tokens> {
             .map(RecoveryCheckpointCollection::into_checkpoints);
         ParserStateFinish {
             warnings: deduped,
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            accepted_construction_trace: AcceptedParserConstructionTrace {
-                occurrences: self.accepted_rule_occurrences,
-                emissions: self.accepted_recovery_emissions,
-            },
+            accepted_construction_trace: self.construction_trace.into_accepted_trace(),
             trace,
             unconsumed_recovery_directives,
             recovery_directives,
@@ -4108,202 +4717,118 @@ impl<'tokens> ParserState<'tokens> {
         }
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
+    #[requires(!name.is_empty())]
+    #[ensures(true)]
+    #[inline]
+    pub(super) fn enter_rule_construction_trace(
+        &mut self,
+        name: &'static str,
+    ) -> AcceptedConstructionTraceStart {
+        self.construction_trace.enter_rule(name)
+    }
+
+    #[requires(!name.is_empty())]
+    #[ensures(true)]
+    #[inline]
+    pub(super) fn finish_rule_construction_trace_success(
+        &mut self,
+        name: &'static str,
+        start: AcceptedConstructionTraceStart,
+    ) -> MemoAcceptedConstructionTrace {
+        self.construction_trace.finish_rule_success(name, start)
+    }
+
+    #[requires(!target_rule.is_empty())]
+    #[ensures(true)]
+    #[inline]
+    pub(super) fn enter_synthetic_struct_field_trace(
+        &mut self,
+        target_rule: &'static str,
+        explicit_field_index: Option<usize>,
+    ) -> AcceptedConstructionTraceScope {
+        self.construction_trace
+            .enter_synthetic_struct_field(target_rule, explicit_field_index)
+    }
+
+    #[requires(!target_rule.is_empty())]
+    #[ensures(true)]
+    #[inline]
+    pub(super) fn exit_synthetic_struct_field_trace(
+        &mut self,
+        target_rule: &'static str,
+        scope: AcceptedConstructionTraceScope,
+        succeeded: bool,
+    ) {
+        self.construction_trace
+            .exit_synthetic_struct_field(target_rule, scope, succeeded);
+    }
+
     #[requires(true)]
-    #[ensures(ret == self.accepted_recovery_emissions.len())]
+    #[ensures(true)]
+    #[inline]
     pub(super) fn accepted_recovery_emission_count(&self) -> usize {
-        self.accepted_recovery_emissions.len()
+        self.construction_trace.recovery_emission_count()
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
     #[requires(true)]
-    #[ensures(ret == self.accepted_rule_occurrences.len())]
+    #[ensures(true)]
+    #[inline]
     pub(super) fn accepted_rule_occurrence_count(&self) -> usize {
-        self.accepted_rule_occurrences.len()
+        self.construction_trace.rule_occurrence_count()
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
     #[requires(!rule.is_empty())]
     #[ensures(true)]
-    pub(super) fn enter_accepted_struct_rule_occurrence(&mut self, rule: &'static str) {
-        if !self.capture_construction_trace {
-            return;
-        }
-        let occ_id = self.accepted_rule_occurrences.len();
-        let parent = self.active_struct_field_steps.last().copied();
-        self.accepted_rule_occurrences
-            .push(new!(AcceptedRuleOccurrence { rule, parent }));
-        self.active_struct_occurrences.push((rule, occ_id));
-    }
-
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(!rule.is_empty())]
-    #[ensures(true)]
-    pub(super) fn exit_accepted_struct_rule_occurrence(&mut self, rule: &'static str) {
-        if !self.capture_construction_trace {
-            return;
-        }
-        let popped = self.active_struct_occurrences.pop();
-        debug_assert!(
-            popped.is_some_and(|(popped_rule, _)| popped_rule == rule),
-            "mismatched struct rule occurrence exit for `{rule}`: popped={popped:?}"
-        );
-    }
-
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(!rule.is_empty())]
-    #[ensures(true)]
-    pub(super) fn current_active_struct_occurrence_id(&self, rule: &'static str) -> Option<usize> {
-        if !self.capture_construction_trace {
-            return None;
-        }
-        self.active_struct_occurrences
-            .iter()
-            .rev()
-            .find_map(|&(active_rule, occ_id)| (active_rule == rule).then_some(occ_id))
-    }
-
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(!rule.is_empty())]
-    #[ensures(ret <= self.active_struct_field_steps.len())]
+    #[inline]
     pub(super) fn push_active_struct_field_step(
         &mut self,
         rule: &'static str,
         parser_field_index: usize,
         sequence_index: Option<usize>,
     ) -> usize {
-        let depth = self.active_struct_field_steps.len();
-        if let Some(occ_id) = self.current_active_struct_occurrence_id(rule) {
-            self.active_struct_field_steps.push(AcceptedRuleParentLink {
-                parent_occurrence_id: occ_id,
-                parent_parser_field_index: parser_field_index,
-                parent_sequence_index: sequence_index,
-            });
-        }
-        depth
+        self.construction_trace
+            .push_struct_field_step(rule, parser_field_index, sequence_index)
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
     #[requires(true)]
-    #[ensures(ret <= self.active_struct_field_steps.len())]
-    pub(super) fn push_active_sequence_element_step(&mut self, sequence_index: usize) -> usize {
-        let depth = self.active_struct_field_steps.len();
-        if !self.capture_construction_trace {
-            return depth;
-        }
-        if let Some(top) = self.active_struct_field_steps.last().copied()
-            && top.parent_sequence_index.is_none()
-        {
-            self.active_struct_field_steps.push(AcceptedRuleParentLink {
-                parent_occurrence_id: top.parent_occurrence_id,
-                parent_parser_field_index: top.parent_parser_field_index,
-                parent_sequence_index: Some(sequence_index),
-            });
-        }
-        depth
-    }
-
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(true)]
-    #[ensures(ret <= self.active_struct_field_steps.len())]
-    pub(super) fn push_active_chain_element_step(&mut self, chain_index: usize) -> usize {
-        let depth = self.active_struct_field_steps.len();
-        if !self.capture_construction_trace {
-            return depth;
-        }
-        if let Some(top) = self.active_struct_field_steps.last().copied() {
-            self.active_struct_field_steps.push(AcceptedRuleParentLink {
-                parent_occurrence_id: top.parent_occurrence_id,
-                parent_parser_field_index: top.parent_parser_field_index,
-                parent_sequence_index: Some(chain_index),
-            });
-        }
-        depth
-    }
-
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(len <= self.active_struct_field_steps.len())]
-    #[ensures(self.active_struct_field_steps.len() == len)]
-    pub(super) fn truncate_active_struct_field_steps(&mut self, len: usize) {
-        self.active_struct_field_steps.truncate(len);
-    }
-
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(occurrence_start <= self.accepted_rule_occurrences.len())]
-    #[requires(emission_start <= self.accepted_recovery_emissions.len())]
     #[ensures(true)]
-    pub(super) fn accepted_construction_trace_since(
-        &self,
-        occurrence_start: usize,
-        emission_start: usize,
-    ) -> MemoAcceptedConstructionTrace {
-        if !self.capture_construction_trace {
-            return MemoAcceptedConstructionTrace::default();
-        }
-        let occurrences: Vec<MemoAcceptedRuleOccurrence> = self.accepted_rule_occurrences
-            [occurrence_start..]
-            .iter()
-            .map(|occ| {
-                let internal_parent = occ.parent.and_then(|parent| {
-                    parent
-                        .parent_occurrence_id
-                        .checked_sub(occurrence_start)
-                        .map(|rel_offset| AcceptedRuleParentLink {
-                            parent_occurrence_id: rel_offset,
-                            parent_parser_field_index: parent.parent_parser_field_index,
-                            parent_sequence_index: parent.parent_sequence_index,
-                        })
-                });
-                new!(MemoAcceptedRuleOccurrence {
-                    rule: occ.rule,
-                    internal_parent,
-                })
-            })
-            .collect();
-        let emissions: Vec<MemoAcceptedRecoveryEmission> = self.accepted_recovery_emissions
-            [emission_start..]
-            .iter()
-            .map(|em| {
-                let owner = match em.owner_occurrence_id {
-                    None => MemoEmissionOwner::None,
-                    Some(id) => match id.checked_sub(occurrence_start) {
-                        Some(offset) => MemoEmissionOwner::InternalOffset(offset),
-                        None => MemoEmissionOwner::CallerStruct,
-                    },
-                };
-                new!(MemoAcceptedRecoveryEmission {
-                    owner,
-                    rule: em.rule,
-                    parser_field_index: em.parser_field_index,
-                    sequence_index: em.sequence_index,
-                    site: em.site,
-                    item: em.item.clone(),
-                })
-            })
-            .collect();
-        MemoAcceptedConstructionTrace {
-            occurrences: occurrences.into(),
-            emissions: emissions.into(),
-        }
+    #[inline]
+    pub(super) fn push_active_sequence_element_step(&mut self, sequence_index: usize) -> usize {
+        self.construction_trace
+            .push_sequence_element_step(sequence_index)
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(len <= self.accepted_recovery_emissions.len())]
-    #[ensures(self.accepted_recovery_emissions.len() == len)]
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
+    pub(super) fn push_active_chain_element_step(&mut self, chain_index: usize) -> usize {
+        self.construction_trace.push_chain_element_step(chain_index)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
+    pub(super) fn truncate_active_struct_field_steps(&mut self, len: usize) {
+        self.construction_trace.truncate_struct_field_steps(len);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
     pub(super) fn truncate_accepted_recovery_emissions(&mut self, len: usize) {
-        self.accepted_recovery_emissions.truncate(len);
+        self.construction_trace.truncate_recovery_emissions(len);
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    #[requires(len <= self.accepted_rule_occurrences.len())]
-    #[ensures(self.accepted_rule_occurrences.len() == len)]
+    #[requires(true)]
+    #[ensures(true)]
+    #[inline]
     pub(super) fn truncate_accepted_rule_occurrences(&mut self, len: usize) {
-        self.accepted_rule_occurrences.truncate(len);
+        self.construction_trace.truncate_rule_occurrences(len);
     }
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
     #[requires(!rule.is_empty())]
     #[ensures(true)]
+    #[inline]
     pub(super) fn record_accepted_recovery_emission(
         &mut self,
         rule: &'static str,
@@ -4312,18 +4837,13 @@ impl<'tokens> ParserState<'tokens> {
         site: ParserRecoveryEmissionSite,
         item: &SyntaxRecoveryItem,
     ) {
-        if self.capture_construction_trace {
-            let owner_occurrence_id = self.current_active_struct_occurrence_id(rule);
-            self.accepted_recovery_emissions
-                .push(new!(AcceptedParserRecoveryEmission {
-                    owner_occurrence_id,
-                    rule,
-                    parser_field_index,
-                    sequence_index,
-                    site,
-                    item: item.clone(),
-                }));
-        }
+        self.construction_trace.record_recovery_emission(
+            rule,
+            parser_field_index,
+            sequence_index,
+            site,
+            item,
+        );
     }
 
     #[requires(!rule.is_empty())]
@@ -4510,14 +5030,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
     fn on_save<'parse>(&self, _cursor: &Cursor<'tokens, 'parse>) -> ParserCheckpoint {
         ParserCheckpoint {
             warning_count: self.warnings.len(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            accepted_recovery_emission_count: self.accepted_recovery_emissions.len(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            accepted_rule_occurrence_count: self.accepted_rule_occurrences.len(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            active_struct_occurrence_count: self.active_struct_occurrences.len(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
-            active_struct_field_step_count: self.active_struct_field_steps.len(),
+            construction_trace: self.construction_trace.save_checkpoint(),
             syntax_context_count: self.active_syntax_contexts.len(),
             syntax_rule_count: self.active_syntax_rules.len(),
             recovery: self.recovery_trial.as_ref().map(|trial| {
@@ -4555,17 +5068,8 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
             || None,
         );
         self.warnings.truncate(marker.inspector().warning_count);
-        #[cfg(any(test, feature = "fixture-test-support"))]
-        {
-            self.accepted_recovery_emissions
-                .truncate(marker.inspector().accepted_recovery_emission_count);
-            self.accepted_rule_occurrences
-                .truncate(marker.inspector().accepted_rule_occurrence_count);
-            self.active_struct_occurrences
-                .truncate(marker.inspector().active_struct_occurrence_count);
-            self.active_struct_field_steps
-                .truncate(marker.inspector().active_struct_field_step_count);
-        }
+        self.construction_trace
+            .rewind_checkpoint(marker.inspector().construction_trace);
         self.active_syntax_contexts
             .truncate(marker.inspector().syntax_context_count);
         self.active_syntax_rules
@@ -4948,7 +5452,6 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
-    #[cfg(any(test, feature = "fixture-test-support"))]
     record_captured_prepared_tokens(&tokens);
     let strict_attempt = {
         let _stage =
@@ -5023,7 +5526,6 @@ fn valid_syntax_recovery_attempt(
     options: &ParseOptions,
     trace: Option<TraceReport>,
 ) -> SyntaxRecoveryParseAttempt {
-    #[cfg(any(test, feature = "fixture-test-support"))]
     record_captured_construction_trace(AcceptedParserConstructionTrace::default());
     let mut warnings = parsed.warnings;
     add_generated_construct_warnings(
@@ -5599,7 +6101,6 @@ fn recovered_success(
     continuation_expectations: Vec<SyntaxExpectation>,
     continuation_cut_reached: bool,
 ) -> RecoveryParseOutcome {
-    #[cfg(any(test, feature = "fixture-test-support"))]
     record_captured_construction_trace(parsed.accepted_construction_trace);
     new!(RecoveryParseOutcome::Recovered {
         parse: new!(RecoveredSyntaxParse {
@@ -6490,21 +6991,10 @@ fn degraded_recovered_text(
     let mut tree = empty_recovered_text();
     let item = all_tokens_recovery_item(0, tokens)
         .unwrap_or_else(|| fallback_recovery_item(tokens, source, 0, &errors[0]));
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    record_captured_construction_trace(AcceptedParserConstructionTrace {
-        occurrences: vec![new!(AcceptedRuleOccurrence {
-            rule: "text",
-            parent: None,
-        })],
-        emissions: vec![new!(AcceptedParserRecoveryEmission {
-            owner_occurrence_id: Some(0),
-            rule: "text",
-            parser_field_index: 0,
-            sequence_index: None,
-            site: ParserRecoveryEmissionSite::DegradedRootTrailing,
-            item: item.clone(),
-        })],
-    });
+    record_degraded_root_construction_trace(
+        ParserRecoveryEmissionSite::DegradedRootTrailing,
+        &item,
+    );
     tree.trailing
         .push(generated::generated_model::recovered::RecoveryError::new(
             item,
@@ -9600,7 +10090,6 @@ mod tests {
                 value: SyntaxMemoValue::from_shared(Rc::new(())),
                 side_effects: SyntaxMemoSideEffects {
                     warnings: Rc::from([]),
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     accepted_construction_trace: MemoAcceptedConstructionTrace::default(),
                     recovery_checkpoint_observations: None,
                     caller_rules: SharedStack::empty(),

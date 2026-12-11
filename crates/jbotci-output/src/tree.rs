@@ -357,8 +357,37 @@ pub(crate) fn projected_generated_syntax_tree_value_with_index(
     leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
-    let value = generated_syntax_tree_value(tree, source, options, leaf_budget, syntax_index)?;
-    Ok(project_text_tree(collapse_value(value)))
+    projected_generated_syntax_tree_value_with_index_and_provenance(
+        tree,
+        source,
+        options,
+        leaf_budget,
+        syntax_index,
+        None,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn projected_generated_syntax_tree_value_with_index_and_provenance(
+    tree: &GeneratedTextSyntax,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
+    mut provenance: Option<&mut provenance::TreeProvenanceTable>,
+) -> Result<TreeValue, OutputError> {
+    let value = generated_syntax_tree_value_with_provenance(
+        tree,
+        source,
+        options,
+        leaf_budget,
+        syntax_index,
+        provenance.as_deref_mut(),
+    )?;
+    Ok(project_text_tree(collapse_value_with_provenance(
+        value, provenance,
+    )))
 }
 
 #[requires(true)]
@@ -499,19 +528,14 @@ pub(crate) fn projected_generated_syntax_tree_value_with_provenance(
     leaf_budget: &crate::budget::OutputBudget,
     provenance: &mut provenance::TreeProvenanceTable,
 ) -> Result<TreeValue, OutputError> {
-    let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new_with_provenance(
+    projected_generated_syntax_tree_value_with_index_and_provenance(
+        tree,
         source,
         options,
         leaf_budget,
         None,
         Some(provenance),
-    );
-    tree.visit_in_order(&mut visitor);
-    let value = visitor.finish()?;
-    Ok(project_text_tree(collapse_value_with_provenance(
-        value,
-        Some(provenance),
-    )))
+    )
 }
 
 #[cfg(any(test, feature = "fixture-test-support"))]
@@ -524,23 +548,14 @@ pub(crate) fn projected_recovered_generated_model_tree_value_with_provenance(
     leaf_budget: &crate::budget::OutputBudget,
     provenance: &mut provenance::TreeProvenanceTable,
 ) -> Result<TreeValue, OutputError> {
-    let mut visitor =
-        SyntaxTreeBuilder::<RecoveredSyntaxRenderModel>::new_recovered_with_provenance(
-            source,
-            options,
-            leaf_budget,
-            &recovered.errors,
-            Some(provenance),
-        );
-    recovered.parse_tree.visit_in_order(&mut visitor);
-    let mut value = visitor.finish_recovered()?;
-    if options.show_elided && !recovered.errors.is_empty() {
-        assign_recovered_elided_spans(&mut value);
-    }
-    Ok(project_text_tree(collapse_value_with_provenance(
-        value,
+    recovered_generated_model_tree_value_with_provenance(
+        recovered,
+        source,
+        options,
+        leaf_budget,
         Some(provenance),
-    )))
+    )
+    .map(project_text_tree)
 }
 
 #[requires(true)]
@@ -563,18 +578,38 @@ pub(crate) fn recovered_generated_model_tree_value(
     options: TreeRenderOptions,
     leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
-    let mut visitor = SyntaxTreeBuilder::<RecoveredSyntaxRenderModel>::new_recovered(
+    recovered_generated_model_tree_value_with_provenance(
+        recovered,
         source,
         options,
         leaf_budget,
-        &recovered.errors,
-    );
+        None,
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn recovered_generated_model_tree_value_with_provenance(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    mut provenance: Option<&mut provenance::TreeProvenanceTable>,
+) -> Result<TreeValue, OutputError> {
+    let mut visitor =
+        SyntaxTreeBuilder::<RecoveredSyntaxRenderModel>::new_recovered_with_provenance(
+            source,
+            options,
+            leaf_budget,
+            &recovered.errors,
+            provenance.as_deref_mut(),
+        );
     recovered.parse_tree.visit_in_order(&mut visitor);
     let mut value = visitor.finish_recovered()?;
     if options.show_elided && !recovered.errors.is_empty() {
         assign_recovered_elided_spans(&mut value);
     }
-    Ok(collapse_value(value))
+    Ok(collapse_value_with_provenance(value, provenance))
 }
 
 #[requires(true)]
@@ -1167,18 +1202,20 @@ fn morphology_tree_value_with_provenance(
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_syntax_tree_value(
+fn generated_syntax_tree_value_with_provenance(
     tree: &GeneratedTextSyntax,
     source: &str,
     options: TreeRenderOptions,
     leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
+    provenance: Option<&mut provenance::TreeProvenanceTable>,
 ) -> Result<TreeValue, OutputError> {
-    let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new(
+    let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new_with_provenance(
         source,
         options,
         leaf_budget,
         syntax_index,
+        provenance,
     );
     tree.visit_in_order(&mut visitor);
     visitor.finish()
@@ -1600,17 +1637,6 @@ where
             recovery_projection: RecoveryProjection::default(),
             _model: std::marker::PhantomData,
         }
-    }
-
-    #[requires(true)]
-    #[ensures(ret.source == source)]
-    fn new_recovered(
-        source: &'source str,
-        options: TreeRenderOptions,
-        leaf_budget: &crate::budget::OutputBudget,
-        recovery_errors: &'index [SyntaxError],
-    ) -> Self {
-        Self::new_recovered_with_provenance(source, options, leaf_budget, recovery_errors, None)
     }
 
     #[requires(true)]
