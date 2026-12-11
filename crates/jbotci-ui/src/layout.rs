@@ -1469,21 +1469,20 @@ pub(super) fn use_vlacku_filter_handlers(
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-pub(super) type VlackuFiltersDismissal = DesktopDomBridge;
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_vlacku_filters_dismissal(
+pub(super) fn mount_vlacku_filters_dismissal(
+    slot: DesktopBridgeSlot,
     mount: DesktopMountId,
     controls: VlackuControlsState,
-) -> Option<VlackuFiltersDismissal> {
-    Some(DesktopDomBridge::install(
+) {
+    mount_bridge(
+        slot,
         "vlacku-filters",
         mount,
         include_str!("desktop/filters.js"),
         move |(): (), _| controls.close_filters(),
-    ))
+    );
 }
 
 /// The headless build has no document to listen on, and so never has anything to
@@ -4293,13 +4292,6 @@ pub(super) fn use_shell_dom_handlers(
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[invariant(true)]
-struct ShellDomHandlers {
-    _layout: DesktopDomBridge,
-    _tooltip: DesktopDomBridge,
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[invariant(true)]
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum DesktopLayoutEvent {
@@ -4322,38 +4314,36 @@ pub(super) fn use_shell_dom_handlers(
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
     reference_hover: Signal<ReferenceInteractionState>,
 ) -> impl FnMut() {
-    let slot = use_desktop_bridge_slot();
+    let layout_slot = use_desktop_bridge_slot();
+    let tooltip_slot = use_desktop_bridge_slot();
+    let overlay_pending = use_hook(|| Rc::new(Cell::new(false)));
     move || {
-        mount_bridge(slot, || {
-            let overlay_pending = Rc::new(Cell::new(false));
-            let layout = DesktopDomBridge::install(
-                "shell-layout",
-                mount,
-                include_str!("desktop/shell.js"),
-                move |message: DesktopLayoutEvent, _eval| {
-                    schedule_reference_overlay_remeasure(reference_hover, overlay_pending.clone());
-                    if matches!(message, DesktopLayoutEvent::Layout) {
-                        schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
-                        schedule_gentufa_block_reference_layout();
-                        schedule_gentufa_tree_layout();
-                        schedule_topbar_settings_layout_measure(
-                            topbar_settings_layout,
-                            topbar_settings_open,
-                            topbar_nav_layout,
-                        );
-                        update_vlacku_jvozba_availability(jvozba_available);
-                        update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
-                        schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
-                        schedule_vlacku_controls_layout_measure(vlacku_controls);
-                        schedule_vlacku_jvozba_pane_metrics_sync();
-                    }
-                },
-            );
-            ShellDomHandlers {
-                _layout: layout,
-                _tooltip: install_desktop_tooltip_bridge(mount),
-            }
-        })
+        let overlay_pending = overlay_pending.clone();
+        mount_bridge(
+            layout_slot,
+            "shell-layout",
+            mount,
+            include_str!("desktop/shell.js"),
+            move |message: DesktopLayoutEvent, _eval| {
+                schedule_reference_overlay_remeasure(reference_hover, overlay_pending.clone());
+                if matches!(message, DesktopLayoutEvent::Layout) {
+                    schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
+                    schedule_gentufa_block_reference_layout();
+                    schedule_gentufa_tree_layout();
+                    schedule_topbar_settings_layout_measure(
+                        topbar_settings_layout,
+                        topbar_settings_open,
+                        topbar_nav_layout,
+                    );
+                    update_vlacku_jvozba_availability(jvozba_available);
+                    update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
+                    schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
+                    schedule_vlacku_controls_layout_measure(vlacku_controls);
+                    schedule_vlacku_jvozba_pane_metrics_sync();
+                }
+            },
+        );
+        mount_desktop_tooltip_bridge(tooltip_slot, mount);
     }
 }
 
@@ -5893,14 +5883,15 @@ pub(super) struct DesktopTooltipPlacement {
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-fn install_desktop_tooltip_bridge(mount: DesktopMountId) -> DesktopDomBridge {
+fn mount_desktop_tooltip_bridge(slot: DesktopBridgeSlot, mount: DesktopMountId) {
     let handler = format!(
         "({{ root, listen, frame, send }}) => {{ const tooltipViewportMargin = {}; const tooltipHostGap = {}; {} }}",
         DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
         DICTIONARY_TOOLTIP_HOST_GAP_PX,
         include_str!("desktop/tooltip.js"),
     );
-    DesktopDomBridge::install(
+    mount_bridge(
+        slot,
         "shell-tooltip",
         mount,
         &handler,
@@ -5922,7 +5913,7 @@ fn install_desktop_tooltip_bridge(mount: DesktopMountId) -> DesktopDomBridge {
                 eprintln!("Desktop tooltip placement: {error}");
             }
         },
-    )
+    );
 }
 
 #[cfg(target_arch = "wasm32")]

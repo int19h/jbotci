@@ -476,15 +476,11 @@ fn use_vlacku_controls_observer(
 /// the layout leaves `Compact` (which closes it), and when the page goes away.
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn use_vlacku_filters_dismissal(
-    controls: VlackuControlsState,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))] mount: DesktopMountId,
-) {
+#[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
+pub(super) fn use_vlacku_filters_dismissal(controls: VlackuControlsState) {
     let mut dismissal = use_signal(|| None::<VlackuFiltersDismissal>);
     #[cfg(target_arch = "wasm32")]
     let install = use_vlacku_filter_handlers(controls);
-    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-    let install = move || install_vlacku_filters_dismissal(mount, controls);
     #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
     let install = move || install_vlacku_filters_dismissal(controls);
     use_effect(move || {
@@ -499,6 +495,20 @@ pub(super) fn use_vlacku_filters_dismissal(
     });
     use_drop(move || {
         let _ = dismissal.write().take();
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_vlacku_filters_dismissal(controls: VlackuControlsState, mount: DesktopMountId) {
+    let slot = use_desktop_bridge_slot();
+    use_effect(move || {
+        if controls.dropdown_is_open() {
+            mount_vlacku_filters_dismissal(slot, mount, controls);
+        } else {
+            clear_desktop_bridge(slot);
+        }
     });
 }
 
@@ -549,7 +559,11 @@ pub(super) fn render_vlacku_controls(
                         next.query = event.value();
                         next.count = VLACKU_WEB_DEFAULT_COUNT;
                         vlacku_draft_state.write().apply_state(next.clone());
-                        schedule_vlacku_search_commit(vlacku_committed_state, next);
+                        schedule_vlacku_search_commit(
+                            vlacku_committed_state,
+                            next,
+                            VLACKU_SEARCH_DEBOUNCE_MS,
+                        );
                     },
                 }
             }

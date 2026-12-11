@@ -1,14 +1,20 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use bityzba::{invariant, requires};
+use bityzba::{invariant, new, requires};
 use futures_channel::oneshot;
 use js_sys::{Function, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Document, Event, EventTarget, Window};
 
-#[invariant(true)]
+#[invariant(!name.is_empty() && *name == registration.name)]
 pub(super) struct DomListener {
+    name: &'static str,
+    registration: ListenerRegistration,
+}
+
+#[invariant(true)]
+struct ListenerRegistration {
     target: EventTarget,
     name: &'static str,
     capture: bool,
@@ -17,7 +23,7 @@ pub(super) struct DomListener {
 
 impl DomListener {
     #[requires(!name.is_empty())]
-    #[ensures(ret.as_ref().is_ok_and(|listener| listener.name == name && listener.capture == capture) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|listener| listener.name == name && listener.registration.capture == capture) || ret.is_err())]
     pub(super) fn attach(
         target: &EventTarget,
         name: &'static str,
@@ -30,16 +36,19 @@ impl DomListener {
             callback.as_ref().unchecked_ref(),
             capture,
         )?;
-        Ok(Self {
-            target: target.clone(),
+        Ok(new!(DomListener {
             name,
-            capture,
-            callback,
-        })
+            registration: ListenerRegistration {
+                target: target.clone(),
+                name,
+                capture,
+                callback,
+            },
+        }))
     }
 }
 
-impl Drop for DomListener {
+impl Drop for ListenerRegistration {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {

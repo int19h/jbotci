@@ -1335,7 +1335,11 @@ pub(super) fn render_cukta_search_controls(
                             view: CuktaWebView::Search(next),
                         };
                         cukta_draft_state.set(next_state.clone());
-                        schedule_cukta_search_commit(cukta_committed_state, next_state);
+                        schedule_cukta_search_commit(
+                            cukta_committed_state,
+                            next_state,
+                            CUKTA_SEARCH_DEBOUNCE_MS,
+                        );
                     },
                 }
             }

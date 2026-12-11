@@ -952,6 +952,22 @@ impl RouteTimers {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "web-lifecycle-tests"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn route_timer_slots_match() -> bool {
+    let timers = RouteTimers::default();
+    std::ptr::eq(timers.slot(RouteTimerSlot::VlackuUrl), &timers.vlacku_url)
+        && std::ptr::eq(
+            timers.slot(RouteTimerSlot::VlackuSearch),
+            &timers.vlacku_search,
+        )
+        && std::ptr::eq(
+            timers.slot(RouteTimerSlot::CuktaSearch),
+            &timers.cukta_search,
+        )
+}
+
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
@@ -1005,35 +1021,29 @@ pub(super) fn set_vlacku_state_immediate(
     committed_state.set(state);
 }
 
-#[requires(true)]
+#[requires(delay_ms >= 0)]
 #[ensures(true)]
 pub(super) fn schedule_vlacku_search_commit(
     mut committed_state: Signal<VlackuWebState>,
     state: VlackuWebState,
+    delay_ms: i32,
 ) {
     clear_vlacku_url_timer();
-    schedule_route_timer(
-        RouteTimerSlot::VlackuSearch,
-        VLACKU_SEARCH_DEBOUNCE_MS,
-        move || {
-            committed_state.set(state);
-        },
-    );
+    schedule_route_timer(RouteTimerSlot::VlackuSearch, delay_ms, move || {
+        committed_state.set(state);
+    });
 }
 
-#[requires(true)]
+#[requires(delay_ms >= 0)]
 #[ensures(true)]
 pub(super) fn schedule_cukta_search_commit(
     mut committed_state: Signal<CuktaWebState>,
     state: CuktaWebState,
+    delay_ms: i32,
 ) {
-    schedule_route_timer(
-        RouteTimerSlot::CuktaSearch,
-        CUKTA_SEARCH_DEBOUNCE_MS,
-        move || {
-            committed_state.set(state);
-        },
-    );
+    schedule_route_timer(RouteTimerSlot::CuktaSearch, delay_ms, move || {
+        committed_state.set(state);
+    });
 }
 
 #[requires(true)]

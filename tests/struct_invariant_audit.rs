@@ -2686,8 +2686,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "One browser registration pairs its ID with its callback. The pending flag changes on delivery.",
     ),
     (
-        "crates/jbotci-ui/src/browser_dom.rs:DomListener",
-        "The constructor checks the event name. The guard owns the registration and removes it on drop.",
+        "crates/jbotci-ui/src/browser_dom.rs:ListenerRegistration",
+        "The listener guard enforces the name. This record removes its registered callback on drop.",
     ),
     (
         "crates/jbotci-ui/src/browser_history.rs:ScrollPosition",
@@ -2698,12 +2698,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test target and counter can exist before the first request or mounted signal.",
     ),
     (
-        "crates/jbotci-ui/src/desktop_dom.rs:DesktopDomBridge",
-        "The constructor checks the name and pairs the reader with its own channel.",
-    ),
-    (
-        "crates/jbotci-ui/src/desktop_dom.rs:DesktopMountId",
-        "The private counter assigns the mount number.",
+        "crates/jbotci-ui/src/desktop_dom.rs:DesktopBridgeConnection",
+        "The bridge enforces the name. The connection owns the eval and its reader until it ends.",
     ),
     (
         "crates/jbotci-ui/src/desktop_dom.rs:DesktopShellMount",
@@ -2715,7 +2711,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/layout.rs:ShellDomHandlers",
-        "Each host groups the listener or bridge guards that it acquired. The field types fix the group size.",
+        "The array always holds nine registered listeners.",
     ),
     (
         "crates/jbotci-ui/src/routing.rs:RouteTimers",

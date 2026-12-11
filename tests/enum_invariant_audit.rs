@@ -3138,8 +3138,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test command scrolls to the fixture anchor and carries no data.",
     ),
     (
-        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Search",
-        "The test command accepts any query string, including an empty query.",
+        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::CancelCuktaSearch",
+        "The test command clears the Cukta search timer and carries no data.",
     ),
     (
         "crates/jbotci-ui/src/desktop_dom.rs:DesktopBridgeCommand::Placement",

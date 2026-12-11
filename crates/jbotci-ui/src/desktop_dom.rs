@@ -1,7 +1,8 @@
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bityzba::{invariant, requires};
-use dioxus::core::Task;
+use bityzba::{invariant, new, requires};
+use dioxus::core::{Runtime, Task};
 use dioxus::prelude::{CopyValue, ReadableExt, WritableExt, document, spawn, use_drop, use_hook};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -12,15 +13,17 @@ static NEXT_MOUNT: AtomicU64 = AtomicU64::new(0);
 
 // A native eval can reach the webview after a replacement. The attribute
 // identifies the specific element that asked to install the bridge.
-#[invariant(true)]
+#[invariant(*value < u64::MAX)]
 #[derive(Clone, Copy)]
-pub(super) struct DesktopMountId(u64);
+pub(super) struct DesktopMountId {
+    value: u64,
+}
 
 impl std::fmt::Display for DesktopMountId {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.value.fmt(f)
     }
 }
 
@@ -28,13 +31,13 @@ impl std::fmt::Display for DesktopMountId {
 #[ensures(true)]
 pub(super) fn use_desktop_mount_id() -> DesktopMountId {
     use_hook(|| {
-        DesktopMountId(
-            NEXT_MOUNT
+        new!(DesktopMountId {
+            value: NEXT_MOUNT
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                     next.checked_add(1)
                 })
                 .expect("desktop mount IDs exhausted"),
-        )
+        })
     })
 }
 
@@ -56,17 +59,26 @@ enum DesktopBridgeMessage<M> {
     Failed(String),
 }
 
-#[invariant(true)]
+#[invariant(!name.is_empty() && *name == connection.name)]
 pub(super) struct DesktopDomBridge {
     name: &'static str,
-    eval: document::Eval,
-    reader: Task,
+    connection: DesktopBridgeConnection,
 }
+
+#[invariant(true)]
+struct DesktopBridgeConnection {
+    name: &'static str,
+    eval: document::Eval,
+    reader: Cell<Option<Task>>,
+}
+
+pub(super) type DesktopBridgeSlot = CopyValue<Option<DesktopDomBridge>>;
 
 impl DesktopDomBridge {
     #[requires(!name.is_empty())]
     #[ensures(ret.name == name)]
-    pub(super) fn install<M: DeserializeOwned + 'static>(
+    fn install<M: DeserializeOwned + 'static>(
+        mut slot: DesktopBridgeSlot,
         name: &'static str,
         mount: DesktopMountId,
         handler: &str,
@@ -79,51 +91,99 @@ impl DesktopDomBridge {
         let eval = document::eval(&script);
         let mut incoming = eval;
         let reader = spawn(async move {
-            loop {
+            let reported_failure = loop {
                 match incoming.recv::<DesktopBridgeMessage<M>>().await {
                     Ok(DesktopBridgeMessage::Event(message)) => on_message(message, eval),
                     Ok(DesktopBridgeMessage::Failed(error)) => {
                         eprintln!("Desktop DOM bridge {name}: {error}");
-                        break;
+                        break true;
                     }
                     Err(error) => {
                         eprintln!("Desktop DOM bridge {name}: {error}");
-                        break;
+                        break false;
                     }
+                }
+            };
+            let current_reader = Runtime::current().current_task();
+            let bridge = {
+                let mut installed = slot.write();
+                if installed
+                    .as_ref()
+                    .is_some_and(|bridge| bridge.connection.reader.get() == current_reader)
+                {
+                    installed.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(bridge) = bridge {
+                // Let the reader return normally. A Failed message already ends the script.
+                bridge.connection.reader.take();
+                if !reported_failure {
+                    bridge.connection.stop();
                 }
             }
         });
-        Self { name, eval, reader }
+        new!(DesktopDomBridge {
+            name,
+            connection: DesktopBridgeConnection {
+                name,
+                eval,
+                reader: Cell::new(Some(reader)),
+            },
+        })
     }
 }
 
-impl Drop for DesktopDomBridge {
+impl DesktopBridgeConnection {
     #[requires(true)]
     #[ensures(true)]
-    fn drop(&mut self) {
-        self.reader.cancel();
+    fn stop(&self) {
         if let Err(error) = self.eval.send(DesktopBridgeCommand::Stop) {
             eprintln!("Desktop DOM bridge {}: {error}", self.name);
         }
     }
 }
 
+impl Drop for DesktopBridgeConnection {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.cancel();
+            self.stop();
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn use_desktop_bridge_slot<T: 'static>() -> CopyValue<Option<T>> {
-    let mut slot = use_hook(|| CopyValue::new(None));
-    use_drop(move || drop(slot.write().take()));
+pub(super) fn use_desktop_bridge_slot() -> DesktopBridgeSlot {
+    let slot = use_hook(|| CopyValue::new(None));
+    use_drop(move || clear_desktop_bridge(slot));
     slot
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn mount_bridge<T: 'static>(
-    mut slot: CopyValue<Option<T>>,
-    install: impl FnOnce() -> T,
+pub(super) fn clear_desktop_bridge(mut slot: DesktopBridgeSlot) {
+    let bridge = slot.write().take();
+    drop(bridge);
+}
+
+#[requires(!name.is_empty())]
+#[ensures(true)]
+pub(super) fn mount_bridge<M: DeserializeOwned + 'static>(
+    mut slot: DesktopBridgeSlot,
+    name: &'static str,
+    mount: DesktopMountId,
+    handler: &str,
+    on_message: impl FnMut(M, document::Eval) + 'static,
 ) {
     if slot.peek().is_none() {
-        slot.set(Some(install()));
+        slot.set(Some(DesktopDomBridge::install(
+            slot, name, mount, handler, on_message,
+        )));
     }
 }
 
@@ -138,13 +198,11 @@ pub(super) fn use_desktop_page_observer(
     let slot = use_desktop_bridge_slot();
     let on_resize = dioxus::prelude::use_callback(move |()| on_resize());
     dioxus::prelude::use_callback(move |()| {
-        mount_bridge(slot, || {
-            let handler = format!(
-                "(bridge) => {{ {}\n{boxes} }}",
-                include_str!("desktop/observe.js")
-            );
-            DesktopDomBridge::install(name, mount, &handler, move |(), _| on_resize.call(()))
-        });
+        let handler = format!(
+            "(bridge) => {{ {}\n{boxes} }}",
+            include_str!("desktop/observe.js")
+        );
+        mount_bridge(slot, name, mount, &handler, move |(), _| on_resize.call(()));
     })
 }
 

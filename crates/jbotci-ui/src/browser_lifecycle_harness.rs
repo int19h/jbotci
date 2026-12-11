@@ -4,14 +4,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
-use bityzba::{invariant, new, requires};
+use bityzba::{data, invariant, new, requires};
 use dioxus::prelude::*;
 use wasm_bindgen::prelude::*;
 use web_sys::{Event as BrowserEvent, EventTarget};
 
 use super::browser_dom::DomListener;
 use super::platform;
-use super::{JbotciRoute, VlackuControlsState, VlackuWebState, WebRoute};
+use super::{
+    CuktaWebSearchState, CuktaWebState, CuktaWebView, ElementResizeObserver, JbotciRoute,
+    VLACKU_SEARCH_DEBOUNCE_MS, VlackuControlsState, VlackuWebState, WebRoute,
+};
 
 type Renderer = Pin<Box<dyn Future<Output = ()>>>;
 
@@ -24,13 +27,17 @@ struct PassRequest {
 }
 
 #[invariant(::Passes(_) => true)]
-#[invariant(::Search(_) => true)]
+#[invariant(::Search { delay_ms, .. } => *delay_ms >= 0)]
+#[invariant(::CuktaSearch { delay_ms, .. } => *delay_ms >= 0)]
+#[invariant(::CancelCuktaSearch => true)]
 #[invariant(::Push => true)]
 #[invariant(::CancelPush => true)]
 #[invariant(::Scroll => true)]
 enum Request {
     Passes(PassRequest),
-    Search(String),
+    Search { query: String, delay_ms: i32 },
+    CuktaSearch { query: String, delay_ms: i32 },
+    CancelCuktaSearch,
     Push,
     CancelPush,
     Scroll,
@@ -41,6 +48,7 @@ struct SchedulerProbe {
     target: EventTarget,
     request: Cell<Option<Request>>,
     committed: Cell<Option<Signal<VlackuWebState>>>,
+    cukta_committed: Cell<Option<Signal<CuktaWebState>>>,
     bodies: Rc<Cell<u32>>,
 }
 
@@ -97,6 +105,8 @@ fn scheduler_root() -> Element {
     let probe = use_context::<Rc<SchedulerProbe>>();
     let committed = use_signal(VlackuWebState::default);
     probe.committed.set(Some(committed));
+    let cukta_committed = use_signal(CuktaWebState::default);
+    probe.cukta_committed.set(Some(cukta_committed));
     let push = use_callback(|route: JbotciRoute| {
         let window = web_sys::window().unwrap();
         window
@@ -107,8 +117,8 @@ fn scheduler_root() -> Element {
     });
     let on_request = use_callback({
         let probe = probe.clone();
-        move |_: BrowserEvent| match probe.request.take().expect("scheduled request") {
-            Request::Passes(request) => {
+        move |_: BrowserEvent| match probe.request.take().expect("scheduled request").into_data() {
+            data!(Request::Passes(request)) => {
                 let bodies = probe.bodies.clone();
                 platform::schedule_layout_passes(request.delay_ms, request.frames, move || {
                     let bodies = bodies.clone();
@@ -123,22 +133,36 @@ fn scheduler_root() -> Element {
                     }
                 });
             }
-            Request::Search(query) => {
+            data!(Request::Search { query, delay_ms }) => {
                 super::schedule_vlacku_search_commit(
                     committed,
                     VlackuWebState {
                         query,
                         ..VlackuWebState::default()
                     },
+                    delay_ms,
                 );
             }
-            Request::Push => {
+            data!(Request::CuktaSearch { query, delay_ms }) => {
+                super::schedule_cukta_search_commit(
+                    cukta_committed,
+                    CuktaWebState {
+                        view: CuktaWebView::Search(CuktaWebSearchState {
+                            query,
+                            ..CuktaWebSearchState::default()
+                        }),
+                    },
+                    delay_ms,
+                );
+            }
+            data!(Request::CancelCuktaSearch) => super::clear_cukta_search_timer(),
+            data!(Request::Push) => {
                 let target =
                     JbotciRoute::from_web_route(WebRoute::Vlacku(VlackuWebState::default()), false);
                 super::schedule_route_push(push, target, 450, Some(70));
             }
-            Request::CancelPush => super::clear_vlacku_url_timer(),
-            Request::Scroll => super::scroll_to_cukta_href("#probe"),
+            data!(Request::CancelPush) => super::clear_vlacku_url_timer(),
+            data!(Request::Scroll) => super::scroll_to_cukta_href("#probe"),
         }
     });
     let mut listener = use_hook(|| CopyValue::new(None::<DomListener>));
@@ -160,6 +184,7 @@ pub fn mount_scheduler() {
         target: EventTarget::new().expect("probe event target"),
         request: Cell::new(None),
         committed: Cell::new(None),
+        cukta_committed: Cell::new(None),
         bodies: Rc::new(Cell::new(0)),
     });
     PROBE.with_borrow_mut(|slot| *slot = Some(probe.clone()));
@@ -175,11 +200,11 @@ pub fn mount_scheduler() {
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn schedule_passes(delay_ms: i32, frames: u8, block_body: bool) {
-    dispatch(Request::Passes(new!(PassRequest {
+    dispatch(new!(Request::Passes(new!(PassRequest {
         delay_ms,
         frames,
         block_body,
-    })));
+    }))));
 }
 
 #[requires(true)]
@@ -199,7 +224,52 @@ fn dispatch(request: Request) {
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn search(query: String) {
-    dispatch(Request::Search(query));
+    search_after(query, VLACKU_SEARCH_DEBOUNCE_MS);
+}
+
+#[requires(delay_ms >= 0)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn search_after(query: String, delay_ms: i32) {
+    dispatch(new!(Request::Search { query, delay_ms }));
+}
+
+#[requires(delay_ms >= 0)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn cukta_search_after(query: String, delay_ms: i32) {
+    dispatch(new!(Request::CuktaSearch { query, delay_ms }));
+}
+
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn cancel_cukta_search() {
+    dispatch(new!(Request::CancelCuktaSearch));
+}
+
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn committed_cukta_query() -> String {
+    let committed = PROBE.with_borrow(|slot| {
+        slot.as_ref()
+            .expect("scheduler probe")
+            .cukta_committed
+            .get()
+            .expect("Cukta committed signal")
+    });
+    match &committed.peek().view {
+        CuktaWebView::Search(search) => search.query.clone(),
+        _ => String::new(),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn route_timer_slots_match() -> bool {
+    super::route_timer_slots_match()
 }
 
 #[requires(true)]
@@ -222,21 +292,21 @@ pub fn committed_query() -> String {
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn queue_route_push() {
-    dispatch(Request::Push);
+    dispatch(new!(Request::Push));
 }
 
 #[requires(true)]
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn cancel_route_push() {
-    dispatch(Request::CancelPush);
+    dispatch(new!(Request::CancelPush));
 }
 
 #[requires(true)]
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn queue_anchor_scroll() {
-    dispatch(Request::Scroll);
+    dispatch(new!(Request::Scroll));
 }
 
 #[requires(true)]
@@ -264,4 +334,42 @@ pub fn mount_dropdown() {
 #[wasm_bindgen]
 pub fn pass_bodies() -> u32 {
     PROBE.with_borrow(|probe| probe.as_ref().expect("scheduler probe").bodies.get())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn resize_probe() -> Element {
+    let mut observer = use_hook(|| CopyValue::new(None));
+    use_drop(move || drop(observer.write().take()));
+    let resize = use_callback(|(): ()| {});
+    rsx! {
+        div {
+            id: "resize-probe",
+            onmounted: move |_| {
+                let document = web_sys::window().unwrap().document().unwrap();
+                let root = document.get_element_by_id("resize-probe").unwrap();
+                let child = root.first_element_child().unwrap();
+                observer.set(Some(ElementResizeObserver::attach(root.clone(), &[&root, &child], resize)
+                    .expect("probe resize observer")));
+            },
+            span {}
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn mount_resize_probe() {
+    let config =
+        dioxus::web::Config::new().history(Rc::new(dioxus::history::MemoryHistory::default()));
+    mount_renderer(VirtualDom::new(resize_probe), config);
+}
+
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn mount_history_probe() {
+    let (dom, config) = super::browser_history::early_history_probe();
+    mount_renderer(dom, config);
 }

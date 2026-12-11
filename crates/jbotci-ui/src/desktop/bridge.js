@@ -1,6 +1,9 @@
 async function runBridge(name, mountId, install) {
     const root = document.querySelector(`[data-jbotci-mount="${mountId}"]`);
-    if (!root) return;
+    if (!root?.isConnected) {
+        dioxus.send({ type: "failed", value: "The bridge root is absent" });
+        return;
+    }
 
     const key = Symbol.for("jbotci.domBridges");
     const bridges = window[key] ??= new Map();
@@ -34,7 +37,6 @@ async function runBridge(name, mountId, install) {
         frames.add(id);
     };
     const post = (message) => {
-        if (!active()) return;
         try {
             dioxus.send(message);
         } catch (error) {
@@ -42,7 +44,9 @@ async function runBridge(name, mountId, install) {
             dispose();
         }
     };
-    const send = (value) => post({ type: "event", value });
+    const send = (value) => {
+        if (active()) post({ type: "event", value });
+    };
     const watch = (observer) => {
         observers.push(observer);
         return observer;

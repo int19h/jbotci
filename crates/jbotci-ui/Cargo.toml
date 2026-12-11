@@ -20,11 +20,16 @@ desktop = [
     "dep:rfd",
     "jbotci-embeddings/native-llama",
 ]
+desktop-lifecycle-tests = ["desktop"]
 mobile = ["dioxus/mobile"]
 
 [[example]]
 name = "browser_lifecycle"
 required-features = ["web-lifecycle-tests"]
+
+[[example]]
+name = "desktop_lifecycle"
+required-features = ["desktop-lifecycle-tests"]
 
 [dependencies]
 arboard = { workspace = true, optional = true }

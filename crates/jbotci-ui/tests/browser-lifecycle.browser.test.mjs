@@ -81,10 +81,25 @@ test("the browser history releases pending scroll frames and its popstate listen
       lifecycle.pump();
       record();
       lifecycle.unmount();
-      return results;
+
+      let earlyUpdates = 0;
+      window.addEventListener("probe-history-update", () => earlyUpdates++);
+      document.querySelector("#main").replaceChildren();
+      lifecycle.mount_history_probe();
+      dispatch(505);
+      record();
+      frame();
+      lifecycle.pump();
+      record();
+      lifecycle.unmount();
+      dispatch(606);
+      frame();
+      record();
+      return { results, earlyUpdates };
     }, moduleUrl);
 
-    assert.deepEqual(readings, [
+    assert.equal(readings.earlyUpdates, 1);
+    assert.deepEqual(readings.results, [
       { queued: 1, writes: [] },
       { queued: 0, writes: [[0, 101]] },
       { queued: 1, writes: [] },
@@ -92,6 +107,9 @@ test("the browser history releases pending scroll frames and its popstate listen
       { queued: 0, writes: [] },
       { queued: 1, writes: [] },
       { queued: 0, writes: [[0, 404]] },
+      { queued: 1, writes: [] },
+      { queued: 0, writes: [[0, 505]] },
+      { queued: 0, writes: [] },
     ]);
     assert.deepEqual(errors, []);
   } finally {
@@ -453,6 +471,102 @@ test("settled shell resize work grows with the number of events", { skip: !modul
       return measurements;
     }, moduleUrl);
     assert.deepEqual(measurements, [1, 16, 64, 256].map((n) => ({ jobs: 5 * n, waits: 11 * n, left: 0 })));
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("dropping the virtual DOM disconnects resize observations and keeps search slots independent", { skip: !moduleUrl }, async () => {
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new URL("/settings", moduleUrl).href);
+    const result = await page.evaluate(async (url) => {
+      const lifecycle = await import(url);
+      await lifecycle.default();
+      const timers = new Map();
+      let nextId = 1;
+      let now = 0;
+      window.setTimeout = (callback, delay) => {
+        const id = nextId++;
+        timers.set(id, { callback, at: now + delay });
+        return id;
+      };
+      window.clearTimeout = (id) => timers.delete(id);
+      const advance = (delta) => {
+        now += delta;
+        for (const [id, timer] of timers) {
+          if (timer.at <= now) {
+            timers.delete(id);
+            timer.callback();
+          }
+        }
+        lifecycle.pump();
+      };
+      const searches = [];
+      const record = () => searches.push([
+        lifecycle.committed_query(), lifecycle.committed_cukta_query(), timers.size,
+      ]);
+      lifecycle.mount_scheduler();
+      lifecycle.search_after("klama", 25);
+      lifecycle.cukta_search_after("sumti", 50);
+      record();
+      advance(25);
+      record();
+      advance(25);
+      record();
+      lifecycle.search_after("bajra", 25);
+      lifecycle.cukta_search_after("bridi", 50);
+      record();
+      lifecycle.cancel_cukta_search();
+      record();
+      advance(50);
+      record();
+      lifecycle.unmount();
+      document.querySelector("#main").replaceChildren();
+
+      const watched = new Set();
+      let disconnects = 0;
+      const NativeResizeObserver = window.ResizeObserver;
+      window.ResizeObserver = class extends NativeResizeObserver {
+        observe(element, ...options) {
+          super.observe(element, ...options);
+          watched.add(element);
+        }
+        disconnect() {
+          super.disconnect();
+          disconnects++;
+          watched.clear();
+        }
+      };
+      lifecycle.mount_resize_probe();
+      const beforeDrop = watched.size;
+      lifecycle.unmount();
+      return {
+        searches, namedSlots: lifecycle.route_timer_slots_match(),
+        beforeDrop, afterDrop: watched.size, disconnects,
+      };
+    }, moduleUrl);
+    assert.deepEqual(result.searches, [
+      ["", "", 2],
+      ["klama", "", 1],
+      ["klama", "sumti", 0],
+      ["klama", "sumti", 2],
+      ["klama", "sumti", 1],
+      ["bajra", "sumti", 0],
+    ]);
+    assert.equal(result.namedSlots, true, "route timers must use their named slots");
+    assert.equal(result.beforeDrop, 2, "the probe must observe both elements");
+    assert.equal(result.afterDrop, 0, "resize observations remain after drop");
+    assert.equal(result.disconnects, 1, "drop must disconnect the observer once");
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
