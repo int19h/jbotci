@@ -7,8 +7,8 @@ use jbotci_morphology::{RecoveredMorphologySegmentation, WordLike};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::SyntaxRecoveryParse;
 use jbotci_web_core::{
-    GentufaSourceAnalysis, GentufaWebOptions, analyze_gentufa_morphology_source,
-    complete_gentufa_source_analysis,
+    GentufaSourceAnalysis, GentufaWebOptions, analyze_gentufa_morphology_indexed,
+    complete_gentufa_indexed_analysis,
 };
 
 use crate::{LineIndex, PositionEncoding, PositionRange};
@@ -69,27 +69,28 @@ impl DocumentSnapshot {
     #[ensures(ret.version == version)]
     #[ensures(ret.text.as_ref() == ret.line_index.text())]
     pub fn new(text: String, version: i64) -> Self {
+        let line_index = LineIndex::new(Arc::from(text));
         let options = GentufaWebOptions::default();
-        let morphology = analyze_gentufa_morphology_source(
-            &text,
+        let morphology = analyze_gentufa_morphology_indexed(
+            line_index.indexed_source(),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("the built-in default dialect must always compile");
-        let analysis = complete_gentufa_source_analysis(
-            &text,
+        let analysis = complete_gentufa_indexed_analysis(
+            line_index.indexed_source(),
             &options,
             morphology,
             &jbotci_interrupt::CancellationToken::never(),
         );
-        Self::from_analysis(Arc::from(text), version, analysis)
+        Self::from_analysis(line_index, version, analysis)
     }
 
     #[requires(true)]
     #[ensures(ret.version == version)]
     #[ensures(ret.text.as_ref() == ret.line_index.text())]
     pub(super) fn from_analysis(
-        text: Arc<str>,
+        line_index: LineIndex,
         version: i64,
         analysis: GentufaSourceAnalysis,
     ) -> Self {
@@ -99,7 +100,7 @@ impl DocumentSnapshot {
         let diagnostics = analysis.diagnostics;
         let word_spans = word_spans(&words.words);
         let semantic_tokens = semantic_tokens::build_semantic_tokens(&words.words, &word_spans);
-        let line_index = LineIndex::new(Arc::clone(&text));
+        let text = line_index.shared_text();
         let structure_fragments = build_decoration_fragments(&parse, &text);
         let tree_regions = TreeRegionProjection::build(&parse, &words.words, &line_index);
         new!(DocumentSnapshot {

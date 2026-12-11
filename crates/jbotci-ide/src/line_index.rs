@@ -102,6 +102,14 @@ impl LineIndex {
     }
 
     #[requires(true)]
+    #[ensures(std::ptr::eq(ret.as_ref(), self.text()))]
+    pub(crate) fn shared_text(&self) -> Arc<str> {
+        self.source
+            .shared_text()
+            .expect("an editor index owns its text")
+    }
+
+    #[requires(true)]
     #[ensures(ret.len() == self.byte_len())]
     pub fn text(&self) -> &str {
         self.source.text()

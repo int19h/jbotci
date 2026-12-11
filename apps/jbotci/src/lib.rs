@@ -245,10 +245,9 @@ use jbotci_search::vlacku::{
     dictionary_entry_passes_vlacku_entry_filters, dictionary_entry_passes_vlacku_filters,
     format_vote_display, normalize_word_type_filter, parse_word_type_filter, run_vlacku_requests,
 };
-use jbotci_source::SourceId;
+use jbotci_source::{IndexedSource, SourceId};
 use jbotci_syntax::{
     ParseOptions, SYNTAX_TRACE_FILTERS, SyntaxRecoveryParse, SyntaxRecoveryParseData,
-    parse_syntax_tree_with_recovery_with_source_and_options_attempt,
 };
 use jbotci_web_core::{
     GentufaBlocksProjectionOptions, generated_model_gentufa_blocks_projection,
@@ -1498,7 +1497,7 @@ fn input_source_label(file: Option<&PathBuf>, stdin: bool) -> String {
 #[ensures(!diagnostics.is_empty() -> (!ret.is_err() && ret.as_ref().is_ok_and(|text| !text.is_empty())))]
 fn render_source_diagnostics(
     source_label: &str,
-    source: &str,
+    source: &IndexedSource<'_>,
     diagnostics: &[Diagnostic],
     color_enabled: bool,
     diagnostic_detail: DiagnosticDetailMode,
@@ -1522,7 +1521,7 @@ fn render_source_diagnostics(
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 fn render_source_diagnostics_with_limit(
     source_label: &str,
-    source: &str,
+    source: &IndexedSource<'_>,
     diagnostics: &[Diagnostic],
     color_enabled: bool,
     diagnostic_detail: DiagnosticDetailMode,
@@ -1532,7 +1531,7 @@ fn render_source_diagnostics_with_limit(
 ) -> Result<String> {
     render_diagnostics_with_limit(
         source_label,
-        source,
+        source.text(),
         diagnostics,
         new!(DiagnosticRenderOptions {
             color: color_enabled,
@@ -1550,13 +1549,13 @@ fn render_source_diagnostics_with_limit(
 fn morphology_warning_diagnostics(
     warnings: &[MorphologyWarning],
     source_id: Option<SourceId>,
-    source: &str,
+    source: &IndexedSource<'_>,
 ) -> Vec<Diagnostic> {
     warnings
         .iter()
         .map(|warning| {
             warning
-                .to_diagnostic(source_id.clone(), source)
+                .to_indexed_diagnostic(source_id.clone(), source)
                 .expect("morphology warning offsets belong to the parser source")
         })
         .collect()

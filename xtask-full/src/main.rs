@@ -44,7 +44,7 @@ use jbotci_semantics::references::{
     FixturePlaceSlot, FixtureReferenceTarget, FixtureSpanKey, ReferenceFixtureProjection,
     analyze_generated_references,
 };
-use jbotci_source::SourceId;
+use jbotci_source::{IndexedSource, SourceId};
 use jbotci_syntax::{
     ParseOptions, SyntaxError, SyntaxWarning,
     parse_syntax_tree_generated_model_with_source_and_options,
@@ -12075,10 +12075,12 @@ fn syntax_warning_diagnostic_expectation_items(
     source: &str,
     warnings: &[SyntaxWarning],
 ) -> Vec<fixtures::DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(source);
     warnings
         .iter()
         .map(|warning| {
-            let diagnostic = warning.to_diagnostic(Some(SourceId("<fixture>".to_owned())), source);
+            let diagnostic = warning
+                .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source);
             fixtures::DiagnosticExpectation::from_diagnostic(source, &diagnostic)
         })
         .collect()
@@ -12112,11 +12114,12 @@ fn morphology_warning_diagnostic_expectation_items(
     source: &str,
     warnings: &[MorphologyWarning],
 ) -> Vec<fixtures::DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(source);
     warnings
         .iter()
         .map(|warning| {
             let diagnostic = warning
-                .to_diagnostic(Some(SourceId("<fixture>".to_owned())), source)
+                .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                 .expect("morphology warning offsets belong to the fixture source");
             fixtures::DiagnosticExpectation::from_diagnostic(source, &diagnostic)
         })
@@ -15091,15 +15094,18 @@ fn recovered_syntax_diagnostic_expectation_items(
     source: &str,
     recovered: &jbotci_syntax::RecoveredSyntaxParse,
 ) -> Vec<fixtures::DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(source);
     recovered
         .warnings
         .iter()
         .map(|warning| {
-            let diagnostic = warning.to_diagnostic(Some(SourceId("<fixture>".to_owned())), source);
+            let diagnostic = warning
+                .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source);
             fixtures::DiagnosticExpectation::from_diagnostic(source, &diagnostic)
         })
         .chain(recovered.errors.iter().map(|error| {
-            let diagnostic = error.to_diagnostic(Some(SourceId("<fixture>".to_owned())), source);
+            let diagnostic = error
+                .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source);
             fixtures::DiagnosticExpectation::from_diagnostic(source, &diagnostic)
         }))
         .collect()
@@ -15311,18 +15317,19 @@ fn recovered_morphology_diagnostic_expectation_items(
     source: &str,
     recovered: &jbotci_morphology::RecoveredMorphologySegmentation,
 ) -> Vec<fixtures::DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(source);
     let mut diagnostics = recovered
         .warnings
         .iter()
         .map(|warning| {
             let diagnostic = warning
-                .to_diagnostic(Some(SourceId("<fixture>".to_owned())), source)
+                .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                 .expect("morphology warning offsets belong to the fixture source");
             fixtures::DiagnosticExpectation::from_diagnostic(source, &diagnostic)
         })
         .chain(recovered.errors.iter().map(|error| {
             let diagnostic = error
-                .to_diagnostic(Some(SourceId("<fixture>".to_owned())), source)
+                .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                 .expect("morphology error offsets belong to the fixture source");
             fixtures::DiagnosticExpectation::from_diagnostic(source, &diagnostic)
         }))

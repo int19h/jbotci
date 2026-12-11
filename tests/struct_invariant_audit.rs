@@ -1934,6 +1934,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
     ),
     (
+        "apps/jbotci-server/src/discord/operations.rs:VlaseiOutcome",
+        "The operation creates the analysis and its source together.",
+    ),
+    (
         "crates/jbotci-source/src/indexed.rs:IndexedSource",
         "The handle wraps a shared immutable document.",
     ),

@@ -87,11 +87,11 @@ use bityzba::{contract_trait, data, expensive_invariant, invariant, new, require
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity,
     DiagnosticSpanError, DiagnosticStyledNote, DiagnosticTextRole, DiagnosticTextSegment,
-    TraceOptions, TracePhase, TraceReport, source_span_from_char_offsets,
+    TraceOptions, TracePhase, TraceReport,
 };
 use jbotci_dialect::{DialectDefinition, DialectFeature};
 use jbotci_interrupt::CancellationToken;
-use jbotci_source::{SourceId, SourceLocationError, SourceSpan};
+use jbotci_source::{IndexedSource, ScalarOffset, SourceId, SourceLocationError, SourceSpan};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
@@ -2033,6 +2033,16 @@ impl MorphologyWarning {
         source_id: Option<SourceId>,
         source: &str,
     ) -> Result<Diagnostic, DiagnosticSpanError> {
+        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|diagnostic| !diagnostic.code.is_empty()) || ret.is_err())]
+    pub fn to_indexed_diagnostic(
+        &self,
+        source_id: Option<SourceId>,
+        source: &IndexedSource<'_>,
+    ) -> Result<Diagnostic, DiagnosticSpanError> {
         let (severity, message) = match self.kind {
             MorphologyWarningKind::IgnoredCharacters => {
                 let count = self
@@ -2546,6 +2556,16 @@ impl MorphologyError {
         source_id: Option<SourceId>,
         source: &str,
     ) -> Result<Diagnostic, DiagnosticSpanError> {
+        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|diagnostic| !diagnostic.code.is_empty()) || ret.is_err())]
+    pub fn to_indexed_diagnostic(
+        &self,
+        source_id: Option<SourceId>,
+        source: &IndexedSource<'_>,
+    ) -> Result<Diagnostic, DiagnosticSpanError> {
         match self {
             Self::Invalid {
                 kind,
@@ -2580,7 +2600,7 @@ impl MorphologyError {
                 delimiter,
                 context,
             } => {
-                let source_end = source.chars().count();
+                let source_end = source.scalar_count();
                 Ok(morphology_diagnostic(
                     source_id.clone(),
                     source,
@@ -2614,7 +2634,7 @@ impl MorphologyError {
                 None,
             ),
             Self::SourceSpan(error) => {
-                let span = source_span_from_char_offsets(source_id, source, 0, 0)?;
+                let span = source.span_from_scalars(source_id, ScalarOffset(0), ScalarOffset(0))?;
                 Ok(Diagnostic::new(
                     DiagnosticSeverity::Error,
                     DiagnosticPhase::Morphology,
@@ -2628,7 +2648,7 @@ impl MorphologyError {
             // Last resort if a caller forgot to match `is_interrupted` first.
             // The code is not an invalid-word code.
             Self::Interrupted => {
-                let span = source_span_from_char_offsets(source_id, source, 0, 0)?;
+                let span = source.span_from_scalars(source_id, ScalarOffset(0), ScalarOffset(0))?;
                 Ok(Diagnostic::new(
                     DiagnosticSeverity::Error,
                     DiagnosticPhase::Morphology,
@@ -2722,7 +2742,7 @@ struct MorphologyDiagnosticDetails {
 #[ensures(ret.as_ref().is_ok_and(|diagnostic| !diagnostic.code.is_empty()) || ret.is_err())]
 fn morphology_diagnostic(
     source_id: Option<SourceId>,
-    source: &str,
+    source: &IndexedSource<'_>,
     details: MorphologyDiagnosticDetails,
     char_start: usize,
     char_end: usize,
@@ -2730,14 +2750,17 @@ fn morphology_diagnostic(
     context: Option<&MorphologyContext>,
 ) -> Result<Diagnostic, DiagnosticSpanError> {
     let details = details.into_data();
-    let span = source_span_from_char_offsets(source_id.clone(), source, char_start, char_end)?;
+    let span = source.span_from_scalars(
+        source_id.clone(),
+        ScalarOffset(char_start),
+        ScalarOffset(char_end),
+    )?;
     let mut labels = vec![DiagnosticLabel::new(span, label.to_owned(), true)];
     if let Some(context) = context {
-        let context_span = source_span_from_char_offsets(
-            source_id.clone(),
-            source,
-            context.char_start,
-            context.char_end,
+        let context_span = source.span_from_scalars(
+            source_id,
+            ScalarOffset(context.char_start),
+            ScalarOffset(context.char_end),
         )?;
         labels.push(DiagnosticLabel::new(
             context_span,

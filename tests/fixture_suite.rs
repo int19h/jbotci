@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bityzba::{contract_trait, data, ensures, invariant, new, requires};
 use jbotci_diagnostics::Diagnostic;
 use jbotci_output::TextLayout;
-use jbotci_source::SourceId;
+use jbotci_source::{IndexedSource, SourceId};
 use support::fixtures::{
     BracketExpectations, CllSelector, CommandOutputExpectation, DiagnosticExpectation,
     ExpectationStatus, Expectations, Facet, FacetResult, FixtureBackend, FixtureError,
@@ -197,18 +197,19 @@ fn recovered_morphology_preserves_strict_first_error_for_failure_fixtures()
         .into_data()
         .result
         .into_data();
+        let indexed_source = IndexedSource::borrowed(&fixture.test_case.lojban);
         let mut old_diagnostics = strict
             .warnings
             .iter()
             .map(|warning| {
                 warning
-                    .to_diagnostic(source_id.clone(), &fixture.test_case.lojban)
+                    .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source")
             })
             .collect::<Vec<_>>();
         old_diagnostics.push(
             strict_error
-                .to_diagnostic(source_id.clone(), &fixture.test_case.lojban)
+                .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                 .expect("morphology error offsets belong to the fixture source"),
         );
         let mut new_diagnostics = capped
@@ -216,13 +217,13 @@ fn recovered_morphology_preserves_strict_first_error_for_failure_fixtures()
             .iter()
             .map(|warning| {
                 warning
-                    .to_diagnostic(source_id.clone(), &fixture.test_case.lojban)
+                    .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source")
             })
             .collect::<Vec<_>>();
         new_diagnostics.extend(capped.errors.iter().map(|error| {
             error
-                .to_diagnostic(source_id.clone(), &fixture.test_case.lojban)
+                .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                 .expect("morphology error offsets belong to the fixture source")
         }));
         assert_eq!(
@@ -1296,22 +1297,23 @@ fn recovered_syntax_first_error_fixture_range(
             "first recovered syntax error differs for fixture {}",
             fixture.test_case.id,
         );
+        let indexed_source = IndexedSource::borrowed(&fixture.test_case.lojban);
         let mut old_diagnostics = morphology
             .warnings
             .iter()
             .map(|warning| {
                 warning
-                    .to_diagnostic(source_id.clone(), &fixture.test_case.lojban)
+                    .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source")
             })
             .collect::<Vec<_>>();
-        old_diagnostics.push(strict.to_diagnostic(source_id.clone(), &fixture.test_case.lojban));
+        old_diagnostics.push(strict.to_indexed_diagnostic(source_id.clone(), &indexed_source));
         let mut new_diagnostics = morphology
             .warnings
             .iter()
             .map(|warning| {
                 warning
-                    .to_diagnostic(source_id.clone(), &fixture.test_case.lojban)
+                    .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source")
             })
             .collect::<Vec<_>>();
@@ -1319,13 +1321,13 @@ fn recovered_syntax_first_error_fixture_range(
             recovered
                 .errors
                 .iter()
-                .map(|error| error.to_diagnostic(source_id.clone(), &fixture.test_case.lojban)),
+                .map(|error| error.to_indexed_diagnostic(source_id.clone(), &indexed_source)),
         );
         new_diagnostics.extend(
             recovered
                 .warnings
                 .iter()
-                .map(|warning| warning.to_diagnostic(source_id.clone(), &fixture.test_case.lojban)),
+                .map(|warning| warning.to_indexed_diagnostic(source_id.clone(), &indexed_source)),
         );
         assert_eq!(
             render_fixture_diagnostics(&fixture.test_case.lojban, &new_diagnostics),
@@ -2235,6 +2237,7 @@ fn assert_morphology_expectation(
             Some(SourceId("<fixture>".to_owned())),
         );
     let data = attempt.into_data();
+    let indexed_source = IndexedSource::borrowed(&test_case.lojban);
     let mut diagnostics = data
         .warnings
         .iter()
@@ -2242,7 +2245,7 @@ fn assert_morphology_expectation(
             DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
                 &warning
-                    .to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban)
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source"),
             )
         })
@@ -2257,7 +2260,7 @@ fn assert_morphology_expectation(
             diagnostics.push(DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
                 &error
-                    .to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban)
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                     .expect("morphology error offsets belong to the fixture source"),
             ));
         }
@@ -2416,6 +2419,7 @@ fn recovered_morphology_diagnostics(
     test_case: &TestCase,
     recovered: &jbotci_morphology::RecoveredMorphologySegmentation,
 ) -> Vec<DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(&test_case.lojban);
     let mut diagnostics = recovered
         .warnings
         .iter()
@@ -2423,7 +2427,7 @@ fn recovered_morphology_diagnostics(
             DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
                 &warning
-                    .to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban)
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source"),
             )
         })
@@ -2431,7 +2435,7 @@ fn recovered_morphology_diagnostics(
             DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
                 &error
-                    .to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban)
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                     .expect("morphology error offsets belong to the fixture source"),
             )
         }))
@@ -2523,13 +2527,14 @@ fn morphology_warning_diagnostics_from_warnings(
     test_case: &TestCase,
     warnings: &[jbotci_morphology::MorphologyWarning],
 ) -> Vec<DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(&test_case.lojban);
     warnings
         .iter()
         .map(|warning| {
             DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
                 &warning
-                    .to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban)
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source)
                     .expect("morphology warning offsets belong to the fixture source"),
             )
         })
@@ -2543,19 +2548,22 @@ fn recovered_syntax_diagnostics(
     test_case: &TestCase,
     recovered: &jbotci_syntax::RecoveredSyntaxParse,
 ) -> Vec<DiagnosticExpectation> {
+    let indexed_source = IndexedSource::borrowed(&test_case.lojban);
     recovered
         .warnings
         .iter()
         .map(|warning| {
             DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
-                &warning.to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban),
+                &warning
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source),
             )
         })
         .chain(recovered.errors.iter().map(|error| {
             DiagnosticExpectation::from_diagnostic(
                 &test_case.lojban,
-                &error.to_diagnostic(Some(SourceId("<fixture>".to_owned())), &test_case.lojban),
+                &error
+                    .to_indexed_diagnostic(Some(SourceId("<fixture>".to_owned())), &indexed_source),
             )
         }))
         .collect()

@@ -1491,8 +1491,8 @@ pub fn char_offset_for_byte_offset(
 }
 
 #[requires(true)]
-#[ensures(true)]
-#[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|text| source.contains(text) || text.is_empty()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() == span.byte_len()) || ret.is_err())]
+#[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|text| source.get(span.byte_start..span.byte_end) == Some(text.as_str())) || ret.is_err())]
 pub fn source_text_for_span(
     source: &str,
     span: &SourceSpan,

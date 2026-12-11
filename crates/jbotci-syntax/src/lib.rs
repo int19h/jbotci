@@ -33,7 +33,7 @@ use std::{cmp::Ordering, num::NonZeroUsize, time::Duration};
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity,
-    DiagnosticStyledNote, DiagnosticTextRole, DiagnosticTextSegment, source_span_from_byte_offsets,
+    DiagnosticStyledNote, DiagnosticTextRole, DiagnosticTextSegment,
 };
 pub use jbotci_diagnostics::{
     TraceEventKind, TraceFilter, TraceLevel, TraceOptions, TracePhase, TraceReplayOutcome,
@@ -42,7 +42,7 @@ pub use jbotci_diagnostics::{
 use jbotci_dialect::DialectDefinition;
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
-use jbotci_source::{SourceId, SourceSpan};
+use jbotci_source::{ByteOffset, IndexedSource, ScalarOffset, SourceId, SourceSpan};
 use jbotci_tree::TreeVisitor;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -2375,9 +2375,20 @@ impl SyntaxError {
     #[requires(true)]
     #[ensures(!ret.code.is_empty())]
     pub fn to_diagnostic(&self, source_id: Option<SourceId>, source: &str) -> Diagnostic {
+        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.code.is_empty())]
+    pub fn to_indexed_diagnostic(
+        &self,
+        source_id: Option<SourceId>,
+        source: &IndexedSource<'_>,
+    ) -> Diagnostic {
         match self {
             Self::NotImplemented => {
-                let span = source_span_from_byte_offsets(source_id, source, 0, 0)
+                let span = source
+                    .span_from_bytes(source_id, ByteOffset(0), ByteOffset(0))
                     .expect("the start of a source string is always a valid source span");
                 Diagnostic::new(
                     DiagnosticSeverity::Error,
@@ -2394,14 +2405,14 @@ impl SyntaxError {
                 )
             }
             Self::InvalidPreparedTokenOrder(error) => {
-                let span = source_span_from_byte_offsets(
-                    source_id.clone(),
-                    source,
-                    error.byte_start,
-                    error.byte_start,
-                )
-                .or_else(|_| source_span_from_byte_offsets(source_id, source, 0, 0))
-                .expect("the start of a source string is a valid source span");
+                let span = source
+                    .span_from_bytes(
+                        source_id.clone(),
+                        ByteOffset(error.byte_start),
+                        ByteOffset(error.byte_start),
+                    )
+                    .or_else(|_| source.span_from_bytes(source_id, ByteOffset(0), ByteOffset(0)))
+                    .expect("the start of a source string is a valid source span");
                 Diagnostic::new(
                     DiagnosticSeverity::Error,
                     DiagnosticPhase::Syntax,
@@ -2425,22 +2436,22 @@ impl SyntaxError {
                 expectations,
                 contexts,
             } => {
-                let span = source_span_from_byte_offsets(
-                    source_id.clone(),
-                    source,
-                    *byte_start,
-                    *byte_end,
-                )
-                .expect("syntax errors store offsets derived from the same source text");
+                let span = source
+                    .span_from_bytes(
+                        source_id.clone(),
+                        ByteOffset(*byte_start),
+                        ByteOffset(*byte_end),
+                    )
+                    .expect("syntax errors store offsets derived from the same source text");
                 let mut labels = vec![DiagnosticLabel::new(span, reason.clone(), true)];
                 for context in contexts {
-                    let context_span = source_span_from_byte_offsets(
-                        source_id.clone(),
-                        source,
-                        context.byte_start,
-                        context.byte_end,
-                    )
-                    .expect("syntax contexts store offsets derived from the same source text");
+                    let context_span = source
+                        .span_from_bytes(
+                            source_id.clone(),
+                            ByteOffset(context.byte_start),
+                            ByteOffset(context.byte_end),
+                        )
+                        .expect("syntax contexts store offsets derived from the same source text");
                     labels.push(DiagnosticLabel::new(
                         context_span,
                         format!("while parsing {}", context.construct),
@@ -2462,7 +2473,8 @@ impl SyntaxError {
             // The code is not a syntax-error code, so a later reader can still
             // tell a cancelled parse apart from "no parse".
             Self::Interrupted => {
-                let span = source_span_from_byte_offsets(source_id, source, 0, 0)
+                let span = source
+                    .span_from_bytes(source_id, ByteOffset(0), ByteOffset(0))
                     .expect("the start of a source string is always a valid source span");
                 Diagnostic::new(
                     DiagnosticSeverity::Error,
@@ -3074,8 +3086,19 @@ impl SyntaxWarning {
     #[requires(true)]
     #[ensures(!ret.code.is_empty())]
     pub fn to_diagnostic(&self, source_id: Option<SourceId>, source: &str) -> Diagnostic {
+        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.code.is_empty())]
+    pub fn to_indexed_diagnostic(
+        &self,
+        source_id: Option<SourceId>,
+        source: &IndexedSource<'_>,
+    ) -> Diagnostic {
         let (byte_start, byte_end) = warning_byte_selection(self);
-        let span = source_span_from_byte_offsets(source_id, source, byte_start, byte_end)
+        let span = source
+            .span_from_bytes(source_id, ByteOffset(byte_start), ByteOffset(byte_end))
             .expect("syntax warnings store offsets derived from the same source text");
         let message = warning_message(self);
         Diagnostic::new(
@@ -3093,13 +3116,8 @@ impl SyntaxWarning {
 #[requires(true)]
 #[ensures(ret.0 <= ret.1)]
 fn warning_byte_selection(warning: &SyntaxWarning) -> (usize, usize) {
-    let mut spans = warning.anchor.source_spans();
-    spans.sort_by_key(|span| span.byte_start);
-    let Some(first) = spans.first() else {
-        return (0, 0);
-    };
-    let last = spans.last().expect("first span exists");
-    (first.byte_start, last.byte_end)
+    warning_anchor_extremes(&warning.anchor, |span| span.byte_start)
+        .map_or((0, 0), |(first, last)| (first.byte_start, last.byte_end))
 }
 
 #[invariant(!source_label.is_empty())]
@@ -3130,15 +3148,15 @@ pub fn syntax_warning_display(
 ) -> Result<SyntaxWarningDisplay, PreparedTokenOrderError> {
     grammar::validate_prepared_token_order(words)?;
     let (selection_start, selection_length) = warning_selection(warning);
-    let (line, column) = char_offset_to_line_column(source, selection_start);
+    let location = IndexedSource::borrowed(source).lf_location(ScalarOffset(selection_start));
     let experimental_cmavo = experimental_cmavo_text(warning);
     let message = warning_message(warning);
     Ok(new!(SyntaxWarningDisplay {
         source_label: source_label.to_owned(),
         kind: warning.kind,
         message: message,
-        line: line,
-        column: column,
+        line: location.line,
+        column: location.column,
         selection_start: selection_start,
         selection_length: selection_length,
         experimental_cmavo: experimental_cmavo,
@@ -3147,37 +3165,40 @@ pub fn syntax_warning_display(
 }
 
 #[requires(true)]
-#[ensures(ret.0 >= 1 && ret.1 >= 1)]
-fn char_offset_to_line_column(source: &str, char_offset: usize) -> (usize, usize) {
-    let mut line = 1usize;
-    let mut column = 1usize;
-    for (index, ch) in source.chars().enumerate() {
-        if index == char_offset {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    (line, column)
+#[ensures(true)]
+fn warning_selection(warning: &SyntaxWarning) -> (usize, usize) {
+    warning_anchor_extremes(&warning.anchor, |span| span.char_start).map_or(
+        (0, 0),
+        |(first, last)| {
+            (
+                first.char_start,
+                last.char_end.saturating_sub(first.char_start),
+            )
+        },
+    )
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn warning_selection(warning: &SyntaxWarning) -> (usize, usize) {
-    let mut spans = warning.anchor.source_spans();
-    spans.sort_by_key(|span| span.char_start);
-    let Some(first) = spans.first() else {
-        return (0, 0);
-    };
-    let last = spans.last().expect("first span exists");
-    (
-        first.char_start,
-        last.char_end.saturating_sub(first.char_start),
-    )
+#[ensures(ret.as_ref().is_none_or(|(first, last)| start(first) <= start(last)))]
+fn warning_anchor_extremes(
+    anchor: &Token,
+    start: impl Fn(&SourceSpan) -> usize,
+) -> Option<(&SourceSpan, &SourceSpan)> {
+    let mut first = None;
+    let mut last = None;
+    anchor
+        .as_indicators()
+        .visit_source_attributions(&mut |span, _| {
+            let offset = start(span);
+            // A stable sort keeps the first minimum and the last maximum.
+            if first.is_none_or(|old| offset < start(old)) {
+                first = Some(span);
+            }
+            if last.is_none_or(|old| offset >= start(old)) {
+                last = Some(span);
+            }
+        });
+    first.zip(last)
 }
 
 #[requires(true)]
@@ -3330,7 +3351,7 @@ pub fn parse_syntax_tree_recovered_with_source_and_options_attempt(
 ) -> RecoveredSyntaxParseAttempt {
     grammar::parse_recovered_generated_model_syntax_tree_with_source_attempt(
         words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         options,
     )
 }
@@ -3369,6 +3390,24 @@ pub fn parse_syntax_entry_with_recovery_with_source_and_options_attempt(
     source: &str,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
+    parse_syntax_entry_with_recovery_indexed(
+        entry,
+        words,
+        &IndexedSource::borrowed(source),
+        options,
+    )
+}
+
+/// Parse one grammar entry with recovery against an indexed document.
+#[requires(true)]
+#[ensures(true)]
+#[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
+pub fn parse_syntax_entry_with_recovery_indexed(
+    entry: SyntaxParseEntry,
+    words: &[WordLike],
+    source: &IndexedSource<'_>,
+    options: &ParseOptions,
+) -> SyntaxRecoveryParseAttempt {
     grammar::parse_generated_model_syntax_tree_with_recovery_attempt(
         entry,
         words,
@@ -3405,6 +3444,17 @@ pub fn parse_syntax_entry_with_source_and_options_attempt(
 pub fn parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
     tokens: &[Token],
     source: &str,
+    options: &ParseOptions,
+) -> SyntaxRecoveryParseAttempt {
+    parse_syntax_tokens_with_recovery_indexed(tokens, &IndexedSource::borrowed(source), options)
+}
+
+/// Parse prepared tokens against an indexed document.
+#[requires(true)]
+#[ensures(true)]
+pub fn parse_syntax_tokens_with_recovery_indexed(
+    tokens: &[Token],
+    source: &IndexedSource<'_>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
     grammar::parse_generated_model_syntax_tokens_with_recovery_attempt(

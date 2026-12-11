@@ -235,7 +235,7 @@ fn trace_selection_strict_success_keeps_the_strict_report() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &options.with_cancellation(&tripped),
     );
     assert_eq!(recovered.trace, strict.trace);
@@ -275,7 +275,7 @@ fn trace_selection_degraded_tree_reports_failure_without_trials() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &options,
     );
     let data!(SyntaxRecoveryParse::Recovered { parse }) = recovered.result.as_data() else {
@@ -717,7 +717,7 @@ fn trace_selection_interrupted_strict_parse_keeps_its_report() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &traced_options().with_cancellation(&tripped),
     );
     assert!(matches!(
@@ -777,7 +777,7 @@ fn trace_selection_interrupted_tracked_retry_replaces_the_strict_report() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &traced_options().with_cancellation(&tripped),
     );
     assert!(matches!(
