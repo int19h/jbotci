@@ -16,10 +16,11 @@ use llama_cpp_4::model::{AddBos, LlamaModel};
 use crate::{
     EmbeddingBackend, EmbeddingError, EmbeddingModelSpec, QueryEmbedding, SetupOptions,
     SetupProgress, SetupProgressCallback, SetupProgressPhase, SetupReport, UsePrecomputed,
-    build_embedding_pack_with_reuse, default_index_root, default_model_root,
-    download_precomputed_embedding_pack_with_progress, ensure_model_file_with_progress,
-    model_file_path, model_spec, normalize_vector, reuse_existing_embedding_pack_with_progress,
-    semantic_cukta_output, semantic_vlacku_hits, validate_native_reuse_source_with_adoption,
+    build_native_pack, default_index_root, default_model_root, download_precomputed_native_pack,
+    ensure_model_file_with_progress, model_file_path, model_spec, native_corpus_identity,
+    native_pack_id, normalize_vector, read_current_pack_destination,
+    reuse_existing_embedding_pack_with_progress, semantic_cukta_output, semantic_vlacku_hits,
+    validate_native_reuse_source_with_adoption,
 };
 
 const N_BATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
@@ -350,9 +351,18 @@ fn setup_embeddings_with_progress_inner(
             message: error.to_string(),
         })?;
     let cll_chunks = jbotci_cll::cll_search_all_chunks(cll_site);
+    let rebuild = source.is_some();
 
-    if source.is_none()
-        && !options.force
+    if rebuild {
+        let identity = native_corpus_identity(dictionary, cll_chunks);
+        read_current_pack_destination(
+            &index_root,
+            &spec,
+            &identity,
+            &native_pack_id(&spec, &identity),
+            options.force,
+        )?;
+    } else if !options.force
         && let Some(mut report) = reuse_existing_embedding_pack_with_progress(
             dictionary,
             cll_chunks,
@@ -379,30 +389,32 @@ fn setup_embeddings_with_progress_inner(
         options.skip_validation,
         progress,
     )?;
-    match if source.is_some() {
+    match if rebuild {
         UsePrecomputed::Never
     } else {
         options.use_precomputed
     } {
         UsePrecomputed::Always => {
-            let mut report = download_precomputed_embedding_pack_with_progress(
+            let mut report = download_precomputed_native_pack(
                 dictionary,
                 cll_chunks,
                 &index_root,
                 &spec,
                 &options.precomputed_base_url,
+                options.force,
                 progress,
             )?;
             report.model_path = Some(model_path);
             return Ok(report);
         }
         UsePrecomputed::Auto => {
-            match download_precomputed_embedding_pack_with_progress(
+            match download_precomputed_native_pack(
                 dictionary,
                 cll_chunks,
                 &index_root,
                 &spec,
                 &options.precomputed_base_url,
+                options.force,
                 progress,
             ) {
                 Ok(mut report) => {
@@ -428,15 +440,16 @@ fn setup_embeddings_with_progress_inner(
         "Loading embedding model with llama.cpp.",
     ));
     let mut backend = NativeLlamaEmbeddingBackend::load(&spec, &model_path)?;
-    let mut report = build_embedding_pack_with_reuse(
+    let mut report = build_native_pack(
         &mut backend,
         dictionary,
         cll_chunks,
         &index_root,
         &spec,
-        options.force || source.is_some(),
+        options.force,
         source,
         (!options.skip_validation).then(|| spec.native_sha256.clone()),
+        rebuild,
         progress,
     )?;
     report.model_path = Some(model_path);

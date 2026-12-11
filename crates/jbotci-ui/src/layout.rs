@@ -3405,16 +3405,12 @@ pub(super) fn native_embedding_remove_json_result(model_key: String) -> Result<S
     };
     let model_root = jbotci_embeddings::default_model_root().map_err(|error| error.to_string())?;
     let model_path = jbotci_embeddings::model_file_path(&model_root, &spec);
+    let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
+    jbotci_embeddings::remove_cached_embedding_index(&index_root, &model_key)
+        .map_err(|error| error.to_string())?;
     if let Some(model_dir) = model_path.parent() {
         remove_dir_if_exists(model_dir)?;
     }
-    let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
-    let model_index_dir = index_root
-        .join(jbotci_embeddings::INDEX_BASE_VERSION)
-        .join("models")
-        .join(&model_key);
-    remove_dir_if_exists(&model_index_dir)?;
-    remove_model_from_native_catalog(&index_root, &model_key)?;
     native_embedding_status_json_result()
 }
 
@@ -3709,29 +3705,6 @@ pub(super) fn native_embedding_search_setup_error(
         }
         other => other.to_string(),
     }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) fn remove_model_from_native_catalog(
-    index_root: &Path,
-    model_key: &str,
-) -> Result<(), String> {
-    let catalog_path =
-        jbotci_embeddings::catalog_path(index_root).map_err(|error| error.to_string())?;
-    if !catalog_path.is_file() {
-        return Ok(());
-    }
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("failed to read `{}`: {error}", catalog_path.display()))?;
-    let mut catalog: jbotci_embeddings::EmbeddingCatalog = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("failed to parse `{}`: {error}", catalog_path.display()))?;
-    catalog.models.retain(|model| model.model_key != model_key);
-    let bytes = serde_json::to_vec_pretty(&catalog)
-        .map_err(|error| format!("failed to serialize `{}`: {error}", catalog_path.display()))?;
-    std::fs::write(&catalog_path, bytes)
-        .map_err(|error| format!("failed to write `{}`: {error}", catalog_path.display()))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]

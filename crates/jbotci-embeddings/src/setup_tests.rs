@@ -1860,10 +1860,11 @@ fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
     };
     for (contents, diagnostic) in tests::corrupt_historical_manifest_cases(&old) {
         fs::write(&old_manifest_path, &contents).unwrap();
+        let before = tests::snapshot_pack_files(index.path());
         let error = native::setup_embeddings(&options).unwrap_err();
         assert!(matches!(error, EmbeddingError::Json { .. }));
         assert!(error.to_string().contains(diagnostic), "{error}");
-        assert_eq!(fs::read_to_string(&old_manifest_path).unwrap(), contents);
+        assert_eq!(tests::snapshot_pack_files(index.path()), before);
         assert!(server.progress.lock().unwrap().requests.is_empty());
     }
     write_json_file(&old_manifest_path, &old).unwrap();
@@ -1876,6 +1877,120 @@ fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
     server
         .shutdown()
         .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn explicit_setup_reuse_does_not_replace_a_rejected_destination() {
+    let source = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let manifest = current_fixture(source.path(), &spec);
+    let path = pack_root(index.path(), &spec.model_key, &manifest.pack_id).join("manifest.json");
+    ensure_parent_dir(&path).unwrap();
+    fs::write(path.with_file_name("sentinel"), b"destination bytes").unwrap();
+    write_catalog(index.path(), &spec, &manifest.pack_id).unwrap();
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        reuse_index_dir: Some(source.path().to_owned()),
+        use_precomputed: UsePrecomputed::Never,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        ..SetupOptions::default()
+    };
+    for historical in [false, true] {
+        for field in ["model_key", "pack_id", "dimensions"] {
+            let mut corrupt = serde_json::to_value(&manifest).unwrap();
+            if historical {
+                corrupt.as_object_mut().unwrap().remove("vector_space");
+            }
+            corrupt[field] = serde_json::json!("broken");
+            write_json_file(&path, &corrupt).unwrap();
+            let before = tests::snapshot_pack_files(index.path());
+            let error = native::setup_embeddings(&options).unwrap_err();
+            if field == "dimensions" {
+                assert!(matches!(error, EmbeddingError::Json { .. }), "{error}");
+            } else {
+                assert!(
+                    matches!(error, EmbeddingError::InvalidIndex { .. }),
+                    "{error}"
+                );
+                assert!(error.to_string().contains("identity differ"), "{error}");
+            }
+            assert_eq!(tests::snapshot_pack_files(index.path()), before, "{field}");
+            assert!(fs::read_dir(models.path()).unwrap().next().is_none());
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn setup_installs_into_empty_catalog_and_keeps_other_models() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let selected = [
+        model_spec("f2llm-v2-80m-q4-k-m-320").unwrap(),
+        model_spec("f2llm-v2-160m-q4-k-m-640").unwrap(),
+    ];
+    for spec in &selected {
+        current_fixture(remote.path(), spec);
+        let path = model_file_path(models.path(), spec);
+        ensure_parent_dir(&path).unwrap();
+        File::create(path)
+            .unwrap()
+            .set_len(spec.native_size_bytes)
+            .unwrap();
+    }
+    let path = catalog_path(index.path()).unwrap();
+    write_json_file(
+        &path,
+        &EmbeddingCatalog {
+            schema_version: INDEX_SCHEMA_VERSION,
+            models: vec![],
+        },
+    )
+    .unwrap();
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let mut options = SetupOptions {
+        force: false,
+        use_precomputed: UsePrecomputed::Always,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    for spec in &selected {
+        options.model_key.clone_from(&spec.model_key);
+        let error = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap_err();
+        assert!(matches!(
+            error,
+            EmbeddingError::MissingCompatiblePack { .. }
+        ));
+        assert_eq!(
+            native::setup_embeddings(&options).unwrap().index_source,
+            SetupIndexSource::DownloadedPrecomputed
+        );
+    }
+    let (first_dir, first) =
+        read_latest_pack_manifest(index.path(), &selected[0].model_key).unwrap();
+    validate_pack_dir(&first_dir).unwrap();
+    remove_cached_embedding_index(index.path(), &selected[1].model_key).unwrap();
+    assert_eq!(
+        native::setup_embeddings(&options).unwrap().index_source,
+        SetupIndexSource::DownloadedPrecomputed
+    );
+    assert_eq!(
+        read_latest_pack_manifest(index.path(), &selected[0].model_key)
+            .unwrap()
+            .1,
+        first
+    );
+    server.shutdown().unwrap();
 }
 
 #[test]
@@ -1962,12 +2077,11 @@ fn public_setup_updates_one_corpus_without_force_and_repairs_damaged_candidates(
             if changed == VLACKU_CORPUS_ID && !damaged {
                 let path = catalog_path(index.path()).unwrap();
                 let original: EmbeddingCatalog = read_json_file(&path).unwrap();
-                for corruption in ["schema", "model", "path", "missing", "identity"] {
+                for corruption in ["schema", "path", "missing", "identity"] {
                     let mut catalog = original.clone();
                     let mut manifest = old.clone();
                     match corruption {
                         "schema" => catalog.schema_version += 1,
-                        "model" => catalog.models.clear(),
                         "path" => catalog.models[0].manifest_url = "../manifest.json".to_owned(),
                         "identity" => manifest.pack_id.push_str("-wrong"),
                         "missing" => {}

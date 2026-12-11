@@ -2980,6 +2980,7 @@ fn seed_native_reuse_index(
     let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
     let manifest = &reuse.manifest;
     let target = jbotci_embeddings::pack_root(destination, model, &manifest.pack_id);
+    jbotci_embeddings::validate_cached_pack_destination(destination, model, &manifest.pack_id)?;
     copy_dir_recursive(&reuse.pack_dir, &target, "native reuse source")?;
     jbotci_embeddings::write_catalog(destination, &spec, &manifest.pack_id)?;
     // Setup validates the copied bytes before exposing any reusable rows.
@@ -16019,6 +16020,23 @@ elif 'build-vector-pack.py' in args[0]:
         let validated =
             jbotci_embeddings::validate_native_reuse_source_with_adoption(&source, &spec, true)
                 .unwrap();
+        let target = jbotci_embeddings::pack_root(&destination, model, pack_id);
+        fs::create_dir_all(&target).unwrap();
+        let target_manifest = target.join("manifest.json");
+        let sentinel = target.join("sentinel");
+        fs::write(&sentinel, b"keep destination bytes").unwrap();
+        for field in ["model_key", "pack_id"] {
+            let mut rejected = serde_json::to_value(&validated.manifest).unwrap();
+            rejected.as_object_mut().unwrap().remove("vector_space");
+            rejected[field] = serde_json::json!("different");
+            let bytes = serde_json::to_vec(&rejected).unwrap();
+            fs::write(&target_manifest, &bytes).unwrap();
+            let error = seed_native_reuse_index(&validated, &destination, model).unwrap_err();
+            assert!(error.to_string().contains("identity differ"), "{error}");
+            assert_eq!(fs::read(&target_manifest).unwrap(), bytes);
+            assert_eq!(fs::read(&sentinel).unwrap(), b"keep destination bytes");
+        }
+        fs::remove_file(&target_manifest).unwrap();
         seed_native_reuse_index(&validated, &destination, model).expect("seed");
         fs::remove_dir_all(&source).unwrap();
         let reuse = jbotci_embeddings::validate_native_reuse_source_with_adoption(
