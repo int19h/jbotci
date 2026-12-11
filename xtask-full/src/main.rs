@@ -851,6 +851,9 @@ struct BuildGgufEmbeddingsArgs {
     models: Vec<String>,
     #[arg(long)]
     skip_validation: bool,
+    /// Rebuild the local embedding pack even if a pack already exists.
+    #[arg(long)]
+    force: bool,
     /// Replace the output directory if it already exists (refused by default).
     #[arg(long)]
     overwrite: bool,
@@ -1055,6 +1058,9 @@ struct PublishGgufEmbeddingsR2Args {
     skip_build: bool,
     #[arg(long)]
     skip_validation: bool,
+    /// Rebuild the local embedding pack even if a pack already exists.
+    #[arg(long, conflicts_with = "skip_build")]
+    force: bool,
     /// Replace the staged pack directory if it already exists (refused by
     /// default; irrelevant with `--skip-build`).
     #[arg(long)]
@@ -2976,11 +2982,17 @@ fn seed_native_reuse_index(
     reuse: &jbotci_embeddings::NativeReuseSource,
     destination: &Path,
     model: &str,
+    force: bool,
 ) -> Result<()> {
     let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
     let manifest = &reuse.manifest;
     let target = jbotci_embeddings::pack_root(destination, model, &manifest.pack_id);
-    jbotci_embeddings::validate_cached_pack_destination(destination, model, &manifest.pack_id)?;
+    jbotci_embeddings::validate_cached_pack_destination(
+        destination,
+        model,
+        &manifest.pack_id,
+        force,
+    )?;
     copy_dir_recursive(&reuse.pack_dir, &target, "native reuse source")?;
     jbotci_embeddings::write_catalog(destination, &spec, &manifest.pack_id)?;
     // Setup validates the copied bytes before exposing any reusable rows.
@@ -3075,11 +3087,10 @@ fn build_gguf_embeddings_with_setup(
     for model in &models {
         let model_index_dir = index_dir.join(model);
         // Setup checks checkpoint identity and shard hashes before resuming.
-        // Its forced rebuild replaces the selected final pack only on success.
         fs::create_dir_all(&model_index_dir)
             .with_context(|| format!("creating `{}`", model_index_dir.display()))?;
         if let Some(source) = validated_sources.remove(model) {
-            seed_native_reuse_index(&source, &model_index_dir, model)?;
+            seed_native_reuse_index(&source, &model_index_dir, model, args.force)?;
         }
         let report_path = model_index_dir.join("setup-report.json");
         match fs::remove_file(&report_path) {
@@ -3106,7 +3117,6 @@ fn build_gguf_embeddings_with_setup(
             .arg("--")
             .arg("setup")
             .arg("--embedding")
-            .arg("--force")
             .arg("--use-precomputed")
             .arg("never")
             .arg("--model")
@@ -3115,6 +3125,9 @@ fn build_gguf_embeddings_with_setup(
             .arg(&model_index_dir)
             .arg("--report-json")
             .arg(&report_path);
+        if args.force {
+            command.arg("--force");
+        }
         if let Some(model_dir) = &args.model_dir {
             command.arg("--model-dir").arg(absolute_path(model_dir)?);
         }
@@ -3199,6 +3212,7 @@ fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
             model_dir: args.model_dir,
             models: selected_models.to_vec(),
             skip_validation: args.skip_validation,
+            force: args.force,
             overwrite: args.overwrite,
             llama_backend: args.llama_backend,
         })?;
@@ -15541,7 +15555,7 @@ mod tests {
         let chunks = &site.search_chunks[..263];
         let mut saved_checkpoint = None;
         for attempt in 0..2 {
-            let cli = Cli::try_parse_from([
+            let mut arguments = vec![
                 "xtask-full",
                 "build-gguf-embeddings",
                 "--model",
@@ -15550,13 +15564,18 @@ mod tests {
                 index.to_str().unwrap(),
                 "--out-dir",
                 output.to_str().unwrap(),
-            ])
-            .unwrap();
+            ];
+            if attempt == 1 {
+                arguments.push("--force");
+            }
+            let cli = Cli::try_parse_from(arguments).unwrap();
             let Command::BuildGgufEmbeddings(args) = cli.command else {
                 unreachable!()
             };
             let result = build_gguf_embeddings_with_setup(args, |command| {
                 let argv = command.get_args().collect::<Vec<_>>();
+                let force = argv.iter().any(|arg| *arg == "--force");
+                assert_eq!(force, attempt == 1);
                 let position = argv.iter().position(|arg| *arg == "--index-dir").unwrap();
                 let model_index = Path::new(argv[position + 1]);
                 assert_eq!(model_index, index.join(model));
@@ -15574,7 +15593,7 @@ mod tests {
                     chunks,
                     model_index,
                     &spec,
-                    true,
+                    force,
                     None,
                     Some(spec.native_sha256.clone()),
                     &mut |_| {},
@@ -16031,13 +16050,14 @@ elif 'build-vector-pack.py' in args[0]:
             rejected[field] = serde_json::json!("different");
             let bytes = serde_json::to_vec(&rejected).unwrap();
             fs::write(&target_manifest, &bytes).unwrap();
-            let error = seed_native_reuse_index(&validated, &destination, model).unwrap_err();
+            let error =
+                seed_native_reuse_index(&validated, &destination, model, false).unwrap_err();
             assert!(error.to_string().contains("identity differ"), "{error}");
             assert_eq!(fs::read(&target_manifest).unwrap(), bytes);
             assert_eq!(fs::read(&sentinel).unwrap(), b"keep destination bytes");
         }
         fs::remove_file(&target_manifest).unwrap();
-        seed_native_reuse_index(&validated, &destination, model).expect("seed");
+        seed_native_reuse_index(&validated, &destination, model, false).expect("seed");
         fs::remove_dir_all(&source).unwrap();
         let reuse = jbotci_embeddings::validate_native_reuse_source_with_adoption(
             &destination,

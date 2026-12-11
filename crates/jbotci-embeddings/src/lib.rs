@@ -3975,8 +3975,9 @@ pub fn validate_cached_pack_destination(
     index_root: &Path,
     model_key: &str,
     pack_id: &str,
+    force: bool,
 ) -> Result<(), EmbeddingError> {
-    let destination = read_destination_pack(index_root, model_key, pack_id, false)?;
+    let destination = read_destination_pack(index_root, model_key, pack_id, force)?;
     if let Some(manifest) = &destination.manifest {
         validate_pack_files(&pack_root(index_root, model_key, pack_id), manifest)?;
     }
@@ -4013,7 +4014,7 @@ pub fn remove_cached_embedding_index(
                 if pack_id.ends_with(".tmp") || pack_id.ends_with(".downloadInProgress") {
                     continue;
                 }
-                validate_cached_pack_destination(index_root, model_key, pack_id)?;
+                validate_cached_pack_destination(index_root, model_key, pack_id, false)?;
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -5660,7 +5661,8 @@ mod tests {
                     validate_cached_pack_destination(
                         index.path(),
                         &spec.model_key,
-                        &initial.pack_id
+                        &initial.pack_id,
+                        false,
                     )
                     .is_err()
                 );

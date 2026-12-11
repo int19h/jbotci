@@ -300,6 +300,8 @@ Those packs record the complete identity, so later refreshes do not need legacy 
 The pack builders support parallel work and host-specific backends.
 The web builder uses ONNX Runtime on the CPU.
 The native GGUF builder uses llama.cpp.
+Use `--force` with `build-gguf-embeddings` or `publish-gguf-embeddings-r2` to replace an incompatible local pack.
+The `--overwrite` flag applies to the export directory.
 
 `build-f2llm-webgpu-assets --jobs 4` builds the four models concurrently.
 Each job receives an equal share of the cores unless `--threads-per-job` overrides that value.
