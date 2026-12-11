@@ -1838,11 +1838,8 @@ fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
     let mut old = serde_json::to_value(&desired).unwrap();
     old["pack_id"] = serde_json::json!(old_id);
     old.as_object_mut().unwrap().remove("vector_space").unwrap();
-    write_json_file(
-        &pack_root(index.path(), &spec.model_key, &old_id).join("manifest.json"),
-        &old,
-    )
-    .unwrap();
+    let old_manifest_path = pack_root(index.path(), &spec.model_key, &old_id).join("manifest.json");
+    ensure_parent_dir(&old_manifest_path).unwrap();
     write_catalog(index.path(), &spec, &old_id).unwrap();
 
     let model = model_file_path(models.path(), &spec);
@@ -1861,6 +1858,15 @@ fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
         precomputed_base_url: format!("http://{}", server.address),
         ..SetupOptions::default()
     };
+    for (contents, diagnostic) in tests::corrupt_historical_manifest_cases(&old) {
+        fs::write(&old_manifest_path, &contents).unwrap();
+        let error = native::setup_embeddings(&options).unwrap_err();
+        assert!(matches!(error, EmbeddingError::Json { .. }));
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(fs::read_to_string(&old_manifest_path).unwrap(), contents);
+        assert!(server.progress.lock().unwrap().requests.is_empty());
+    }
+    write_json_file(&old_manifest_path, &old).unwrap();
     let report = native::setup_embeddings(&options).unwrap();
     assert_eq!(report.index_source, SetupIndexSource::DownloadedPrecomputed);
     assert_eq!(report.pack_id, desired.pack_id);
