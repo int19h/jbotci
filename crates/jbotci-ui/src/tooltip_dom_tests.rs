@@ -1374,12 +1374,16 @@ fn reference_labels_show_one_card_per_dictionary_entry() {
         let (_, overlay) = html
             .split_once("id=\"reference-tooltip-overlay\"")
             .expect("clicking the label opens its cards");
-        let headwords = overlay
-            .split("class=\"tooltip-word\"")
-            .skip(1)
-            .map(|anchor| anchor.split_once('>').unwrap().1.split_once('<').unwrap().0)
-            .collect::<Vec<_>>();
-        assert_eq!(headwords, ["klaklama", "klama"], "{role:?}");
+        assert_eq!(
+            overlay.matches("class=\"tooltip-word\"").count(),
+            2,
+            "{role:?}"
+        );
+        let compound = anchor_open_with(overlay, "tooltip-word", "/vlacku/klaklama")
+            .expect("the compound card has a dictionary link");
+        let component = anchor_open_with(overlay, "tooltip-word", "/vlacku/klama")
+            .expect("the component card has a dictionary link");
+        assert!(compound < component, "{role:?}");
     }
 }
 
