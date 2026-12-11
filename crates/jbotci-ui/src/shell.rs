@@ -452,8 +452,17 @@ pub(super) fn AppShell() -> Element {
         cukta_edition_release_fits,
         toolbar_layout,
     );
-    #[cfg(not(target_arch = "wasm32"))]
-    install_browser_dom_handlers(
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount = use_desktop_mount_id();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    use_context_provider(move || DesktopShellMount(desktop_mount));
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount_attr = Some(desktop_mount.to_string());
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mount_attr: Option<String> = None;
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let mut mount_shell_dom_handlers = use_shell_dom_handlers(
+        desktop_mount,
         jvozba_available,
         topbar_settings_layout,
         topbar_settings_open,
@@ -1106,8 +1115,9 @@ pub(super) fn AppShell() -> Element {
         document::Link { rel: "shortcut icon", r#type: "image/png", href: "{favicon_href}" }
         document::Link { rel: "apple-touch-icon", href: "{apple_touch_icon_href}" }
         div { class: "{app_class}",
+            "data-jbotci-mount": desktop_mount_attr,
             onmounted: move |_| {
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
                 mount_shell_dom_handlers();
             },
             onclick: move |_| close_reference_cards(reference_hover, false),

@@ -184,3 +184,9 @@ pub(super) fn spawn_after_timeout(milliseconds: i32, action: impl FnOnce() + 'st
         });
     }
 }
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn eval_in_app_shell(script: &str) -> dioxus::document::Eval {
+    dioxus::document::eval(&format!("const jbotciShell = document;\n{script}"))
+}

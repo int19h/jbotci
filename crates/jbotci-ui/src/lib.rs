@@ -75,7 +75,9 @@ use wasm_bindgen::closure::Closure;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-use std::cell::{Cell, RefCell};
+#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -90,6 +92,8 @@ use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_arch = "wasm32")]
 mod browser_dom;
+#[cfg(target_arch = "wasm32")]
+use browser_dom::eval_in_app_shell;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod browser_history;
 #[cfg(all(target_arch = "wasm32", feature = "web-lifecycle-tests"))]
@@ -115,6 +119,10 @@ mod shell;
 use shell::*;
 mod reference_tooltip;
 use reference_tooltip::*;
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+mod desktop_dom;
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+use desktop_dom::*;
 mod layout;
 use layout::*;
 
@@ -423,9 +431,6 @@ fn browser_embedding_model_spec_json(
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static DESKTOP_DOM_HANDLERS_INSTALLED: OnceLock<()> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]

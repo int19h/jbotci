@@ -125,8 +125,8 @@ pub(super) fn focus_reference_tooltip_card(marker: &HoveredReference) -> bool {
     }
     #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
     spawn(async move {
-        let _ = document::eval(
-            "document.getElementById('reference-tooltip-overlay')?.focus({preventScroll:true});",
+        let _ = eval_in_app_shell(
+            "jbotciShell.querySelector('#reference-tooltip-overlay')?.focus({preventScroll:true});",
         )
         .await;
     });
@@ -138,8 +138,8 @@ pub(super) fn focus_reference_tooltip_card(marker: &HoveredReference) -> bool {
 #[ensures(true)]
 fn focus_reference_tooltip_anchor() {
     spawn(async move {
-        let _ = document::eval(
-            "document.querySelector('[data-reference-tooltip-anchor] .reference-tooltip-trigger')?.focus({preventScroll:true});",
+        let _ = eval_in_app_shell(
+            "jbotciShell.querySelector('[data-reference-tooltip-anchor] .reference-tooltip-trigger')?.focus({preventScroll:true});",
         ).await;
     });
 }
@@ -240,7 +240,7 @@ fn schedule_reference_tooltip_position() {
 #[ensures(true)]
 fn schedule_reference_tooltip_position() {
     spawn(async move {
-        let _ = document::eval(
+        let _ = eval_in_app_shell(
             "document.dispatchEvent(new Event('jbotci-position-reference-tooltip'));",
         )
         .await;

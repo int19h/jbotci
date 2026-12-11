@@ -98,3 +98,363 @@ test("the browser history releases pending scroll frames and its popstate listen
     await browser.close();
   }
 });
+
+test("layout passes run in the dispatching component scope", { skip: !moduleUrl }, async () => {
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new URL("/settings", moduleUrl).href);
+    const results = await page.evaluate(async (url) => {
+      const lifecycle = await import(url);
+      await lifecycle.default();
+      const timers = new Map();
+      const frames = new Map();
+      let nextId = 1;
+      let peak = 0;
+      function enqueue(queue, callback, delay) {
+        const id = nextId++;
+        queue.set(id, { callback, delay });
+        peak = Math.max(peak, timers.size + frames.size);
+        return id;
+      }
+      window.setTimeout = (callback, delay) => enqueue(timers, callback, delay);
+      window.clearTimeout = (id) => timers.delete(id);
+      window.requestAnimationFrame = (callback) => enqueue(frames, callback, 0);
+      window.cancelAnimationFrame = (id) => frames.delete(id);
+      const release = (queue) => {
+        const jobs = [...queue.values()];
+        queue.clear();
+        for (const { callback } of jobs) callback(performance.now());
+        lifecycle.pump();
+      };
+      const cases = [];
+      const start = (delay, frames, block = false) => {
+        lifecycle.mount_scheduler();
+        peak = 0;
+        lifecycle.schedule_passes(delay, frames, block);
+      };
+      const stop = () => {
+        const bodies = lifecycle.pass_bodies();
+        lifecycle.unmount();
+        cases.push({ bodies, timers: timers.size, frames: frames.size, peak });
+      };
+
+      for (const [delay, count] of [[30, 2], [0, 0], [0, 255]]) {
+        start(delay, count);
+        lifecycle.pump();
+        if ([...timers.values()][0]?.delay !== delay) throw new Error("Unexpected delay");
+        release(timers);
+        for (let i = 0; i < count; i++) release(frames);
+        stop();
+      }
+
+      start(30, 2);
+      stop();
+      start(30, 2);
+      lifecycle.pump();
+      stop();
+      start(30, 2);
+      lifecycle.pump();
+      release(timers);
+      stop();
+      start(30, 2);
+      lifecycle.pump();
+      release(timers);
+      release(frames);
+      stop();
+      start(30, 2, true);
+      lifecycle.pump();
+      release(timers);
+      if (typeof window.jbotciProbeResolveEval !== "function") throw new Error("The eval did not start");
+      if (frames.size !== 0) throw new Error("Queued a frame before the first body finished");
+      stop();
+      window.jbotciProbeResolveEval();
+      delete window.jbotciProbeResolveEval;
+      await Promise.resolve();
+      if (frames.size !== 0) throw new Error("The eval woke a dropped layout task");
+      return cases;
+    }, moduleUrl);
+
+    assert.deepEqual(results, [
+      { bodies: 3, timers: 0, frames: 0, peak: 1 },
+      { bodies: 1, timers: 0, frames: 0, peak: 1 },
+      { bodies: 256, timers: 0, frames: 0, peak: 1 },
+      { bodies: 0, timers: 0, frames: 0, peak: 0 },
+      { bodies: 0, timers: 0, frames: 0, peak: 1 },
+      { bodies: 1, timers: 0, frames: 0, peak: 1 },
+      { bodies: 2, timers: 0, frames: 0, peak: 1 },
+      { bodies: 1, timers: 0, frames: 0, peak: 1 },
+    ]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a shell releases its listeners and unfinished font work", { skip: !moduleUrl }, async () => {
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new URL("/settings", moduleUrl).href);
+    const mounts = await page.evaluate(async (url) => {
+      const lifecycle = await import(url);
+      await lifecycle.default();
+      const shellListeners = new Set();
+      const fontListeners = new Set();
+      const timers = new Set();
+      const frames = new Set();
+      let nextId = 1;
+      const add = EventTarget.prototype.addEventListener;
+      const remove = EventTarget.prototype.removeEventListener;
+      EventTarget.prototype.addEventListener = function (name, callback, options) {
+        const result = add.call(this, name, callback, options);
+        if (name === "settled") fontListeners.add(callback);
+        if ((this === window || this === document) &&
+            ["mouseover", "click", "focusin", "keydown", "resize", "load", "scroll"].includes(name)) {
+          shellListeners.add(callback);
+        }
+        return result;
+      };
+      EventTarget.prototype.removeEventListener = function (name, callback, options) {
+        const result = remove.call(this, name, callback, options);
+        shellListeners.delete(callback);
+        fontListeners.delete(callback);
+        return result;
+      };
+      window.setTimeout = () => {
+        const id = nextId++;
+        timers.add(id);
+        return id;
+      };
+      window.clearTimeout = (id) => timers.delete(id);
+      window.requestAnimationFrame = () => {
+        const id = nextId++;
+        frames.add(id);
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => frames.delete(id);
+      const countMounted = () => [shellListeners.size, fontListeners.size];
+      const countUnmounted = () => [shellListeners.size, fontListeners.size, timers.size, frames.size];
+      const samples = [];
+      for (let i = 0; i < 64; i++) {
+        let settle;
+        const ready = new Promise((resolve, reject) => { settle = i % 2 === 0 ? resolve : reject; });
+        Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
+        lifecycle.mount();
+        lifecycle.pump();
+        const before = countMounted();
+        if (i === 0) {
+          for (let update = 0; update < 64; update++) {
+            const shell = document.querySelector(".spa-shell");
+            const dark = !shell.classList.contains("theme-night");
+            const label = dark ? "Use dark theme" : "Use light theme";
+            document.querySelector(`button[aria-label="${label}"]`).click();
+            lifecycle.pump();
+            if (document.querySelector(".spa-shell") !== shell ||
+                !shell.classList.contains(dark ? "theme-night" : "theme-day") ||
+                shellListeners.size !== 9) {
+              throw new Error(`Unexpected shell render ${update}`);
+            }
+          }
+        }
+        window.dispatchEvent(new Event("resize"));
+        lifecycle.pump();
+        const after = countMounted();
+        lifecycle.unmount();
+        document.querySelector("#main").replaceChildren();
+        settle();
+        await Promise.resolve();
+        await Promise.resolve();
+        window.dispatchEvent(new Event("resize"));
+        samples.push({ before, after, unmounted: countUnmounted() });
+      }
+      return samples;
+    }, moduleUrl);
+    assert.equal(mounts.length, 64);
+    for (const [index, sample] of mounts.entries()) {
+      assert.deepEqual(sample.before, [9, 5], `mount ${index}`);
+      assert.deepEqual(sample.after, [9, 5], `resize on mount ${index}`);
+      assert.deepEqual(sample.unmounted, [0, 0, 0, 0], `drop on mount ${index}`);
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("debounces, deferred scroll and dropdown installation release their guards", { skip: !moduleUrl }, async () => {
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new URL("/settings", moduleUrl).href);
+    const readings = await page.evaluate(async (url) => {
+      const lifecycle = await import(url);
+      await lifecycle.default();
+      const timers = new Map();
+      const realAdd = EventTarget.prototype.addEventListener;
+      const realRemove = EventTarget.prototype.removeEventListener;
+      const added = new Set();
+      let attempt = 0;
+      let nextId = 1;
+      let time = 0;
+      let failAdd = true;
+      window.setTimeout = (callback, delay) => {
+        const id = nextId++;
+        timers.set(id, { callback, at: time + delay });
+        return id;
+      };
+      window.clearTimeout = (id) => timers.delete(id);
+      const advance = (delta) => {
+        time += delta;
+        for (const [id, timer] of timers) {
+          if (timer.at <= time) {
+            timers.delete(id);
+            timer.callback();
+          }
+        }
+        lifecycle.pump();
+      };
+      const reads = [];
+      lifecycle.mount_scheduler();
+      lifecycle.search("kla");
+      advance(100);
+      lifecycle.search("klama");
+      reads.push(timers.size);
+      advance(899);
+      reads.push(lifecycle.committed_query());
+      advance(1);
+      reads.push(lifecycle.committed_query());
+
+      const length = history.length;
+      lifecycle.queue_route_push();
+      lifecycle.queue_route_push();
+      reads.push(timers.size);
+      lifecycle.cancel_route_push();
+      advance(450);
+      reads.push(history.length - length);
+
+      const anchor = document.createElement("div");
+      anchor.id = "probe";
+      anchor.scrollIntoView = () => reads.push("stale scroll");
+      document.body.append(anchor);
+      lifecycle.queue_anchor_scroll();
+      lifecycle.pump();
+      reads.push(timers.size);
+      lifecycle.unmount();
+      reads.push(timers.size);
+
+      EventTarget.prototype.addEventListener = function (name, callback, options) {
+        if (this === document && options === true && ["pointerdown", "focusin", "keydown"].includes(name)) {
+          attempt++;
+          if (failAdd && attempt === 2) throw new Error("injected add failure");
+          added.add(callback);
+        }
+        return realAdd.call(this, name, callback, options);
+      };
+      EventTarget.prototype.removeEventListener = function (name, callback, options) {
+        added.delete(callback);
+        return realRemove.call(this, name, callback, options);
+      };
+      lifecycle.mount_dropdown();
+      reads.push(attempt, added.size);
+      document.dispatchEvent(new Event("pointerdown"));
+      lifecycle.unmount();
+      failAdd = false;
+      lifecycle.mount_dropdown();
+      reads.push(added.size);
+      lifecycle.unmount();
+      reads.push(added.size);
+      document.dispatchEvent(new Event("pointerdown"));
+      return reads;
+    }, moduleUrl);
+
+    assert.deepEqual(readings, [1, "", "klama", 1, 0, 1, 0, 2, 0, 3, 0]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("settled shell resize work grows with the number of events", { skip: !moduleUrl }, async () => {
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new URL("/settings", moduleUrl).href);
+    const measurements = await page.evaluate(async (url) => {
+      const lifecycle = await import(url);
+      await lifecycle.default();
+      Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) } });
+      const timers = new Map();
+      const frames = new Map();
+      let nextId = 1;
+      function enqueue(queue, callback) {
+        const id = nextId++;
+        queue.set(id, callback);
+        return id;
+      }
+      window.setTimeout = (callback) => enqueue(timers, callback);
+      window.clearTimeout = (id) => timers.delete(id);
+      window.requestAnimationFrame = (callback) => enqueue(frames, callback);
+      window.cancelAnimationFrame = (id) => frames.delete(id);
+      function release(queue) {
+        const pending = [...queue.values()];
+        queue.clear();
+        for (const callback of pending) callback(performance.now());
+        lifecycle.pump();
+        return pending.length;
+      }
+      const measurements = [];
+      for (const n of [1, 16, 64, 256]) {
+        lifecycle.mount();
+        lifecycle.pump();
+        while (timers.size || frames.size) {
+          release(timers);
+          release(frames);
+        }
+        for (let i = 0; i < n; i++) window.dispatchEvent(new Event("resize"));
+        lifecycle.pump();
+        const jobs = timers.size + frames.size;
+        const waits = release(timers) + release(frames) + release(frames);
+        for (let i = 0; i < n; i++) window.dispatchEvent(new Event("resize"));
+        lifecycle.pump();
+        lifecycle.unmount();
+        const left = timers.size + frames.size;
+        measurements.push({ jobs, waits, left });
+        document.querySelector("#main").replaceChildren();
+      }
+      return measurements;
+    }, moduleUrl);
+    assert.deepEqual(measurements, [1, 16, 64, 256].map((n) => ({ jobs: 5 * n, waits: 11 * n, left: 0 })));
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
