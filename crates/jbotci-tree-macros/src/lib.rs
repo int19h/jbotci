@@ -3124,7 +3124,6 @@ fn wrapper_trait_impls(
                     match self {
                         ::jbotci_tree::Recovered::Valid(value) => value.as_node_ref(),
                         ::jbotci_tree::Recovered::Error(_) => None,
-                        ::jbotci_tree::Recovered::Prefix(prefix) => prefix.value.as_node_ref(),
                     }
                 }
 
@@ -3135,12 +3134,6 @@ fn wrapper_trait_impls(
                     ::jbotci_tree::with_tree_stack_unit(|| match self {
                         ::jbotci_tree::Recovered::Valid(value) => value.visit_in_order(visitor),
                         ::jbotci_tree::Recovered::Error(item) => visitor.visit_recovered_error(item),
-                        ::jbotci_tree::Recovered::Prefix(prefix) => {
-                            for item in &prefix.errors {
-                                visitor.visit_recovered_error(item);
-                            }
-                            prefix.value.visit_in_order(visitor);
-                        }
                     })
                 }
 
@@ -3154,9 +3147,6 @@ fn wrapper_trait_impls(
                             value.path_to_node_from(target, path)
                         }
                         ::jbotci_tree::Recovered::Error(_) => false,
-                        ::jbotci_tree::Recovered::Prefix(prefix) => {
-                            prefix.value.path_to_node_from(target, path)
-                        }
                     }
                 }
 
@@ -3167,9 +3157,6 @@ fn wrapper_trait_impls(
                     match self {
                         ::jbotci_tree::Recovered::Valid(value) => value.node_at_path_steps(steps),
                         ::jbotci_tree::Recovered::Error(_) => None,
-                        ::jbotci_tree::Recovered::Prefix(prefix) => {
-                            prefix.value.node_at_path_steps(steps)
-                        }
                     }
                 }
             }
@@ -3846,12 +3833,6 @@ fn walk_wrapper_functions(
                     }
                     ::jbotci_tree::Recovered::Error(item) => {
                         walker.walk_recovered_error(item);
-                    }
-                    ::jbotci_tree::Recovered::Prefix(prefix) => {
-                        for item in &prefix.errors {
-                            walker.walk_recovered_error(item);
-                        }
-                        TreeWalkable::walk_with(&prefix.value, walker);
                     }
                 }
             }

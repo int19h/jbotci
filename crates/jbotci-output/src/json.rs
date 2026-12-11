@@ -407,11 +407,18 @@ fn struct_fields(constructor: &'static str, entries: Vec<JsonEntry>) -> Map<Stri
 #[requires(true)]
 #[ensures(true)]
 fn entries_to_object(entries: Vec<JsonEntry>) -> Map<String, Value> {
-    let mut object: Map<String, Value> = entries
-        .into_iter()
-        .filter_map(|entry| entry.label.map(|label| (label.to_owned(), entry.value)))
-        .collect();
-    if let Some(leading_indicators) = object.remove("leading_indicators") {
+    let mut object = Map::new();
+    let mut leading_indicators = None;
+    for entry in entries {
+        if let Some(label) = entry.label {
+            if label == "leading_indicators" {
+                leading_indicators = Some(entry.value);
+            } else {
+                object.insert(label.to_owned(), entry.value);
+            }
+        }
+    }
+    if let Some(leading_indicators) = leading_indicators {
         object.insert("leading_indicators".to_owned(), leading_indicators);
     }
     object
@@ -420,14 +427,30 @@ fn entries_to_object(entries: Vec<JsonEntry>) -> Map<String, Value> {
 #[requires(true)]
 #[ensures(true)]
 fn word_fields(entries: Vec<JsonEntry>) -> Map<String, Value> {
-    let mut fields = entries_to_object(entries);
-    let mut ordered = Map::new();
-    for label in ["span", "phonemes", "kind"] {
-        if let Some(value) = fields.remove(label) {
-            ordered.insert(label.to_owned(), value);
+    let mut span = None;
+    let mut phonemes = None;
+    let mut kind = None;
+    let mut rest = Vec::new();
+    for entry in entries {
+        match entry.label {
+            Some("span") => span = Some(entry.value),
+            Some("phonemes") => phonemes = Some(entry.value),
+            Some("kind") => kind = Some(entry.value),
+            Some(other) => rest.push((other.to_owned(), entry.value)),
+            None => {}
         }
     }
-    ordered.extend(fields);
+    let mut ordered = Map::new();
+    if let Some(value) = span {
+        ordered.insert("span".to_owned(), value);
+    }
+    if let Some(value) = phonemes {
+        ordered.insert("phonemes".to_owned(), value);
+    }
+    if let Some(value) = kind {
+        ordered.insert("kind".to_owned(), value);
+    }
+    ordered.extend(rest);
     ordered
 }
 

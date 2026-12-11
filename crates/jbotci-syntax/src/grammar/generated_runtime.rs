@@ -34,9 +34,9 @@ use crate::{
 /// reused as a recursive parser implementation.
 ///
 /// A valid outer slot can still contain recovery items in the node's fields;
-/// those remain intact. An outer error or prefix cannot be represented by the
-/// recursive node type itself, so it is returned to the containing recovery
-/// owner instead of being discarded.
+/// those remain intact. An outer error cannot be represented by the recursive
+/// node type itself, so it is returned to the containing recovery owner instead
+/// of being discarded.
 #[requires(!expected.is_empty())]
 #[ensures(true)]
 pub(crate) fn recovered_recursive_output<'tokens, T, P>(
@@ -52,7 +52,7 @@ where
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&parser) {
             Ok(jbotci_tree::Recovered::Valid(value)) => Ok(*value),
-            Ok(jbotci_tree::Recovered::Error(_) | jbotci_tree::Recovered::Prefix(_)) => {
+            Ok(jbotci_tree::Recovered::Error(_)) => {
                 input.rewind(before);
                 input.state().restore_diagnostics(diagnostic_snapshot);
                 Err(expected_found_named_at_current(input, expected.to_owned()))

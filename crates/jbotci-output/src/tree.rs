@@ -4328,10 +4328,11 @@ mod tests {
         )
         .expect("recovered JSON");
         let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        let paragraph = &value["Text"][0]["TextParagraphWithAdditionalNiho"]["additional_niho"][0];
+        let paragraph =
+            &value["paragraphs"]["TextParagraphWithAdditionalNiho"]["additional_niho"][0];
         assert_eq!(
-            paragraph["Paragraph"]["niho"],
-            serde_json::json!([{ "Cmavo": { "phonemes": "ni'o", "span": [9, 13] } }]),
+            paragraph["niho"],
+            serde_json::json!([{"Plain": {"PlainWord": {"Cmavo": {"phonemes": "ni'o", "span": [9, 13]}}}}]),
         );
     }
 
@@ -4399,15 +4400,18 @@ mod tests {
         )
         .expect("recovered JSON");
         let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        let vocative = &value[0]["CoiVocativeMarkerWords"];
+        let vocative = &value["leading_free_modifiers"][0]["VocativeFreeModifier"]["vocative_markers"]
+            ["CoiVocativeMarkerWords"];
         assert_eq!(
-            vocative["first_coi"]["Cmavo"],
+            vocative["first_coi"]["Plain"]["PlainWord"]["Cmavo"],
             serde_json::json!({"phonemes": "coĭ", "span": [0, 3]})
         );
-        assert_eq!(vocative["first_nai"]["Error"]["text"], "toi");
+        assert_eq!(vocative["first_nai"]["value"], serde_json::Value::Null);
+        let first_nai_err = &vocative["first_nai"]["prefix"][0]["Error"];
+        assert_eq!(first_nai_err["kind"], "skipped-tokens");
         assert_eq!(
-            vocative["first_nai"]["Error"]["span"],
-            serde_json::json!([4, 7])
+            first_nai_err["tokens"][0]["Plain"]["PlainWord"]["Cmavo"],
+            serde_json::json!({"phonemes": "toĭ", "span": [4, 7]})
         );
     }
 

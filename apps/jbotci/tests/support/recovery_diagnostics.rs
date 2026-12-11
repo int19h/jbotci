@@ -465,15 +465,36 @@ fn assert_recovered_tool_stdout(format: ToolGentufaFormat, stdout: &str) {
             let mut errors = Vec::new();
             collect_json_errors(&value, &mut errors);
             assert_eq!(errors.len(), 2);
+            assert_eq!(errors[0]["kind"], "skipped-tokens");
             assert_eq!(errors[0]["error_index"], 0);
-            assert_eq!(errors[0]["span"], serde_json::json!([3, 5]));
-            assert_eq!(errors[0]["diagnostic_code"], "syntax.unexpected-cmavo");
-            assert_eq!(errors[1]["error_index"], 1);
-            assert_eq!(errors[1]["span"], serde_json::json!([11, 13]));
-            assert_eq!(errors[1]["diagnostic_code"], "syntax.unexpected-cmavo");
             assert_eq!(
-                value["ParagraphStatementSequence"]["following"][1][2]["ParagraphStatement"]["value"]
-                    ["BridiWithLeadingTerms"]["bridi_tail"]["Gismu"]["phonemes"],
+                errors[0]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["span"],
+                serde_json::json!([3, 5])
+            );
+            assert_eq!(
+                errors[0]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
+                "ku"
+            );
+            assert_eq!(errors[1]["kind"], "skipped-tokens");
+            assert_eq!(errors[1]["error_index"], 1);
+            assert_eq!(
+                errors[1]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["span"],
+                serde_json::json!([11, 13])
+            );
+            assert_eq!(
+                errors[1]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["phonemes"],
+                "ku"
+            );
+            let following = &value["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["following"]
+                ["value"];
+            assert_eq!(following[1]["Error"]["error_index"], 1);
+            assert_eq!(
+                following[2]["statement"]["StatementOrFragmentStatement"]["StatementBase"]["BridiStatement"]
+                    ["BridiWithLeadingTerms"]["bridi_tail"]["BridiTailWithPossibleTailTerms"]["first"]
+                    ["first"]["first"]["SelbriSimpleBridiTail"]["selbri"]["UntaggedSelbri"]["CoSelbri"]
+                    ["leading_selbri"]["first_selbri"]["leading_selbri"]["leading_selbri"]["PlainBoTanruUnit"]
+                    ["leading_unit"]["base"]["base"]["base"]["WordTanruUnit"]["Plain"]["PlainWord"]
+                    ["Gismu"]["phonemes"],
                 "kláma"
             );
         }
@@ -509,4 +530,246 @@ fn collect_json_errors<'value>(
         | serde_json::Value::Number(_)
         | serde_json::Value::String(_) => {}
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples() {
+    let expected_mi_klama_toi = concat!(
+        r#"{"paragraphs":{"TextParagraphWithAdditionalNiho":{"first":{"initial":{"StatementOrFragmentStatement":{"#,
+        r#""StatementBase":{"BridiStatement":{"BridiWithLeadingTerms":{"leading_terms":[{"SumtiTerm":{"#,
+        r#""base_sumti":{"leading_sumti":{"leading_sumti":{"leading_sumti":{"SimpleSumti":{"base_sumti":{"#,
+        r#""SumtiBase":{"ProSumti":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[0,2]}}}}}}}}}}}}}],"#,
+        r#""bridi_tail":{"BridiTailWithPossibleTailTerms":{"first":{"first":{"first":{"SelbriSimpleBridiTail":{"#,
+        r#""selbri":{"UntaggedSelbri":{"CoSelbri":{"leading_selbri":{"first_selbri":{"leading_selbri":{"#,
+        r#""leading_selbri":{"PlainBoTanruUnit":{"leading_unit":{"base":{"base":{"base":{"WordTanruUnit":{"#,
+        r#""Plain":{"PlainWord":{"Gismu":{"phonemes":"kláma","span":[3,8]}}}}}}}}}}}}}}}},"terms":{"#,
+        r#""prefix":[{"Error":{"kind":"skipped-tokens","error_index":0,"tokens":[{"Plain":{"PlainWord":{"#,
+        r#""Cmavo":{"phonemes":"toĭ","span":[9,12]}}}}]}}],"value":[]}}}}}}}}}}}}}}}}"#,
+    );
+    let expected_lo_mlatu_kuho_ku = concat!(
+        r#"{"paragraphs":{"TextParagraphWithAdditionalNiho":{"first":{"initial":{"FragmentStatement":{"#,
+        r#""TermsFragment":{"terms":[{"SumtiTerm":{"base_sumti":{"leading_sumti":{"leading_sumti":{"#,
+        r#""leading_sumti":{"SimpleSumti":{"base_sumti":{"SumtiBase":{"DescriptorWithGadriSumti":{"#,
+        r#""description":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"lo","span":[0,2]}}}},"tail":{"#,
+        r#""leading_tail_elements":{},"tail":{"RelationDescriptionTail":{"selbri":{"UntaggedSelbri":{"#,
+        r#""CoSelbri":{"leading_selbri":{"first_selbri":{"leading_selbri":{"leading_selbri":{"PlainBoTanruUnit":{"#,
+        r#""leading_unit":{"base":{"base":{"base":{"WordTanruUnit":{"Plain":{"PlainWord":{"Gismu":{"#,
+        r#""phonemes":"mlátu","span":[3,8]}}}}}}}}}}}}}}}}}}},"ku":{"prefix":[{"Error":{"kind":"skipped-tokens","#,
+        r#""error_index":0,"tokens":[{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ku'o","span":[9,13]}}}}]}}],"#,
+        r#""value":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ku","span":[14,16]}}}}}}}}}}}}}}}]}}}}}}}"#,
+    );
+
+    // Control pair 1 (`mi klama` vs `mi klama toi`) and control pair 2 (`lo mlatu ku` vs `lo mlatu ku'o ku`).
+    let clean_1 = capture_cli(&[
+        "jbotci", "gentufa", "--turtai", "json", "--indent", "0", "mi klama",
+    ]);
+    assert_eq!(clean_1.status, CliStatus::Success);
+    assert!(clean_1.stderr.is_empty());
+
+    let damaged_1_compact = capture_cli(&[
+        "jbotci",
+        "gentufa",
+        "--turtai",
+        "json",
+        "--indent",
+        "0",
+        "mi klama toi",
+    ]);
+    assert_eq!(damaged_1_compact.status, CliStatus::Failure);
+    assert!(!damaged_1_compact.stderr.is_empty());
+    assert_eq!(damaged_1_compact.stdout.trim_end(), expected_mi_klama_toi);
+
+    // Default CLI indentation (`jbotci gentufa --turtai json "mi klama toi"`) parses to the exact same JSON value
+    // and matches MCP `run_tool_gentufa` byte-for-byte.
+    let damaged_1_default = capture_cli(&["jbotci", "gentufa", "--turtai", "json", "mi klama toi"]);
+    assert_eq!(damaged_1_default.status, CliStatus::Failure);
+    let v1_default: serde_json::Value =
+        serde_json::from_str(&damaged_1_default.stdout).expect("default CLI JSON");
+    let v1_compact: serde_json::Value =
+        serde_json::from_str(&damaged_1_compact.stdout).expect("compact CLI JSON");
+    assert_eq!(v1_default, v1_compact);
+    let clean_1_val: serde_json::Value =
+        serde_json::from_str(&clean_1.stdout).expect("clean control 1 JSON");
+    assert_eq!(
+        clean_1_val["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["StatementOrFragmentStatement"]
+            ["StatementBase"]["BridiStatement"]["BridiWithLeadingTerms"]["leading_terms"],
+        v1_compact["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["StatementOrFragmentStatement"]
+            ["StatementBase"]["BridiStatement"]["BridiWithLeadingTerms"]["leading_terms"],
+    );
+
+    let mcp_1 = run_tool_gentufa(ToolGentufaRequest {
+        text: "mi klama toi".to_owned(),
+        format: ToolGentufaFormat::Json,
+        dialect: None,
+        show_defs: false,
+        show_spans: false,
+        show_refs: Some(false),
+        show_elided: false,
+        show_glosses: false,
+        show_compounds: true,
+        decompose_lujvo: false,
+        indent: None,
+    })
+    .expect("MCP tool JSON");
+    assert_eq!(mcp_1.status, ToolStatus::Failure);
+    assert_eq!(
+        mcp_1.stdout_text().expect("UTF-8 MCP JSON"),
+        damaged_1_default.stdout
+    );
+
+    let clean_2 = capture_cli(&[
+        "jbotci",
+        "gentufa",
+        "--turtai",
+        "json",
+        "--indent",
+        "0",
+        "lo mlatu ku",
+    ]);
+    assert_eq!(clean_2.status, CliStatus::Success);
+    assert!(clean_2.stderr.is_empty());
+
+    let damaged_2_compact = capture_cli(&[
+        "jbotci",
+        "gentufa",
+        "--turtai",
+        "json",
+        "--indent",
+        "0",
+        "lo mlatu ku'o ku",
+    ]);
+    assert_eq!(damaged_2_compact.status, CliStatus::Failure);
+    assert!(!damaged_2_compact.stderr.is_empty());
+    assert_eq!(
+        damaged_2_compact.stdout.trim_end(),
+        expected_lo_mlatu_kuho_ku
+    );
+    let clean_2_val: serde_json::Value =
+        serde_json::from_str(&clean_2.stdout).expect("clean control 2 JSON");
+    let v2_compact: serde_json::Value =
+        serde_json::from_str(&damaged_2_compact.stdout).expect("compact damaged 2 JSON");
+    assert_eq!(
+        clean_2_val["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["FragmentStatement"]
+            ["TermsFragment"]["terms"][0]["SumtiTerm"]["base_sumti"]["leading_sumti"]["leading_sumti"]
+            ["leading_sumti"]["SimpleSumti"]["base_sumti"]["SumtiBase"]["DescriptorWithGadriSumti"]
+            ["tail"],
+        v2_compact["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["FragmentStatement"]
+            ["TermsFragment"]["terms"][0]["SumtiTerm"]["base_sumti"]["leading_sumti"]["leading_sumti"]
+            ["leading_sumti"]["SimpleSumti"]["base_sumti"]["SumtiBase"]["DescriptorWithGadriSumti"]
+            ["tail"],
+    );
+
+    // Other design examples through the public CLI:
+    // 1. Clean newtype (`zi zi`, transparent) vs trailing-damaged newtype (`zi ku'o zi`, `{zi, trailing}`).
+    let zi_clean = capture_cli(&[
+        "jbotci", "gentufa", "--turtai", "json", "--indent", "0", "zi zi",
+    ]);
+    assert_eq!(zi_clean.status, CliStatus::Success);
+    assert!(
+        zi_clean
+            .stdout
+            .contains(r#""ZiBeforeZiLeadingTermTagTense":{"Plain":"#),
+        "{}",
+        zi_clean.stdout
+    );
+    let zi_damaged = capture_cli(&[
+        "jbotci",
+        "gentufa",
+        "--turtai",
+        "json",
+        "--indent",
+        "0",
+        "zi ku'o zi",
+    ]);
+    assert_eq!(zi_damaged.status, CliStatus::Failure);
+    assert!(
+        zi_damaged
+            .stdout
+            .contains(r#""ZiBeforeZiLeadingTermTagTense":{"zi":{"Plain":"#)
+            && zi_damaged.stdout.contains(r#""trailing":[{"Error":"#),
+        "{}",
+        zi_damaged.stdout
+    );
+
+    // 2. Root node trailing on otherwise empty text (`toi` -> `{"trailing":[{"Error":...}]}`).
+    let toi_only = capture_cli(&[
+        "jbotci", "gentufa", "--turtai", "json", "--indent", "0", "toi",
+    ]);
+    assert_eq!(toi_only.status, CliStatus::Failure);
+    assert_eq!(
+        toi_only.stdout.trim_end(),
+        r#"{"trailing":[{"Error":{"kind":"skipped-tokens","error_index":0,"tokens":[{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"toĭ","span":[0,3]}}}}]}}]}"#,
+    );
+
+    // 3. Prefixed missing slot (`lu toi li'u toi`), error-only slot (`mi broda be be'o`),
+    //    repetition error element (`lu do toi li.u toi`), primary-field prefix (`mi tarti li ka broda`),
+    //    and shown elision inside prefixed absent terminator (`reverse it` with `--show-elided`).
+    for (input, expected_substring) in [
+        (
+            "lu toi li'u toi",
+            r#""value":{"Error":{"kind":"missing-required-field""#,
+        ),
+        (
+            "mi broda be be'o",
+            r#""first_link":{"Error":{"kind":"missing-required-field""#,
+        ),
+        (
+            "lu do toi li.u toi",
+            r#""value":[{"Error":{"kind":"missing-required-field""#,
+        ),
+        (
+            "mi tarti li ka broda",
+            r#""expression":{"prefix":[{"Error":{"kind":"skipped-tokens""#,
+        ),
+    ] {
+        let run = capture_cli(&[
+            "jbotci", "gentufa", "--turtai", "json", "--indent", "0", input,
+        ]);
+        assert_eq!(run.status, CliStatus::Failure, "{input}");
+        let _: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid CLI JSON");
+        assert!(
+            run.stdout.contains(expected_substring),
+            "{input}: expected {expected_substring} in {}",
+            run.stdout
+        );
+    }
+
+    let reverse_default = capture_cli(&[
+        "jbotci",
+        "gentufa",
+        "--turtai",
+        "json",
+        "--indent",
+        "0",
+        "reverse it",
+    ]);
+    assert_eq!(reverse_default.status, CliStatus::Failure);
+    assert!(
+        reverse_default
+            .stdout
+            .contains(r#""ku":{"prefix":[{"Error":"#)
+            && reverse_default.stdout.contains(r#""value":null}"#),
+        "{}",
+        reverse_default.stdout
+    );
+    let reverse_elided = capture_cli(&[
+        "jbotci",
+        "gentufa",
+        "--turtai",
+        "json",
+        "--indent",
+        "0",
+        "--show-elided",
+        "reverse it",
+    ]);
+    assert_eq!(reverse_elided.status, CliStatus::Failure);
+    assert!(
+        reverse_elided
+            .stdout
+            .contains(r#""value":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ku","span":[10,10],"elided":true}}}}"#),
+        "{}",
+        reverse_elided.stdout
+    );
 }

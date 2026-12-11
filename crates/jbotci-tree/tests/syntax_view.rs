@@ -99,20 +99,18 @@ fn projections_and_walks_borrow_without_allocation() {
         recovered::Recovered::Error(RecoveryTreeItem::Missing),
     )));
     let mut children = recovered.children.into_parts().1;
-    children.push(Arc::new(recovered::Recovered::Prefix(
-        jbotci_tree::RecoveredPrefix {
-            errors: vec1::vec1![RecoveryTreeItem::Missing],
-            value: Box::new(recovered::Choice::Named {
-                child: recovered::RecoveredField::clean(Arc::new(recovered::Recovered::valid(
-                    recovered::Child {
-                        number: recovered::RecoveredField::clean(recovered::Recovered::valid(
-                            String::from("nine"),
-                        )),
-                        trailing: recovered::NodeTrailing::empty(),
-                    },
-                ))),
-                trailing: recovered::NodeTrailing::empty(),
-            }),
+    children.push(Arc::new(recovered::Recovered::valid(
+        recovered::Choice::Named {
+            child: recovered::RecoveredField::prefixed(
+                vec1::vec1![recovered::RecoveryError::new(RecoveryTreeItem::Missing)],
+                Arc::new(recovered::Recovered::valid(recovered::Child {
+                    number: recovered::RecoveredField::clean(recovered::Recovered::valid(
+                        String::from("nine"),
+                    )),
+                    trailing: recovered::NodeTrailing::empty(),
+                })),
+            ),
+            trailing: recovered::NodeTrailing::empty(),
         },
     )));
     recovered.children = recovered::RecoveredField::clean(children);
@@ -173,8 +171,17 @@ fn projections_and_walks_borrow_without_allocation() {
     assert!(trailing.is_empty());
     assert!(optional.payload.unwrap().valid().is_none());
     assert_eq!(children.payload.len(), 2);
-    assert!(children.payload.get(1).unwrap().valid().is_none());
-    assert!(view::valid(children.payload.get(1).unwrap()).is_none());
+    let view::ChoiceView::Named {
+        child: second_child,
+        trailing: second_trailing,
+    } = children.payload.get(1).unwrap().valid().unwrap().get()
+    else {
+        panic!("recovered arm changed")
+    };
+    assert!(second_trailing.is_empty());
+    assert!(second_child.has_prefix());
+    assert!(second_child.valid().is_none());
+    assert!(view::valid(second_child).is_none());
     assert!(view::valid(strict.as_view()).is_some());
     let mut counter = Counter {
         atoms: 0,
@@ -187,10 +194,7 @@ fn projections_and_walks_borrow_without_allocation() {
         atoms: 0,
         errors: 0,
     };
-    assert!(view::walk::value(
-        &mut value_counter,
-        children.payload.get(1).unwrap()
-    ));
+    assert!(view::walk::value(&mut value_counter, second_child.payload));
     assert_eq!(value_counter.atoms, 1);
     assert_eq!(value_counter.errors, 0);
     let allocations = ALLOCATIONS.with(|count| count.replace(None)).unwrap();

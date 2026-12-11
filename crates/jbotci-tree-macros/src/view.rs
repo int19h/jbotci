@@ -722,7 +722,6 @@ pub(super) fn expand(
             pub fn slot<'tree, T, V: Copy>(value: &'tree super::recovered::Recovered<T>, project: impl FnOnce(&'tree T) -> V) -> Slot<V> {
                 match value {
                     super::recovered::Recovered::Valid(value) => Slot::Valid(project(value)),
-                    super::recovered::Recovered::Prefix(prefix) => Slot::Prefix(project(&prefix.value)),
                     super::recovered::Recovered::Error(_) => Slot::Error,
                 }
             }
@@ -795,7 +794,6 @@ pub(super) fn expand(
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
                     match self {
                         Slot::Valid(value) => value.walk_with(walker),
-                        Slot::Prefix(value) => { walker.walk_error(); value.walk_with(walker); },
                         Slot::Error => walker.walk_error(),
                     }
                 }
@@ -840,12 +838,12 @@ pub(super) fn expand(
             #(#definitions)*
             pub mod walk {
                 use super::*;
-                /// Visit a surviving value without counting its own prefix errors as child errors.
+                /// Visit a surviving slot value, returning false when the slot is an error.
                 #[bityzba::requires(true)]
                 #[bityzba::ensures(ret == !matches!(value, Slot::Error))]
                 pub fn value<'tree, V: Walkable<'tree>, W: Walker<'tree> + ?Sized>(walker: &mut W, value: Slot<V>) -> bool {
                     match value {
-                        Slot::Valid(value) | Slot::Prefix(value) => { value.walk_with(walker); true },
+                        Slot::Valid(value) => { value.walk_with(walker); true },
                         Slot::Error => false,
                     }
                 }
