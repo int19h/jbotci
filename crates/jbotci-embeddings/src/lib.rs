@@ -3922,14 +3922,15 @@ fn read_destination_pack(
         }));
     }
     let path = pack_root(index_root, model_key, pack_id).join("manifest.json");
-    if let Some(model) = catalog
-        .models
-        .iter()
-        .find(|model| model.model_key == model_key)
-    {
-        let selected = catalog_manifest_path(index_root, model)?;
+    for model in &catalog.models {
+        let selected = catalog_manifest_path(index_root, model);
+        let belongs_to_model = model.model_key == model_key;
+        if !belongs_to_model && !selected.as_ref().is_ok_and(|selected| selected == &path) {
+            continue;
+        }
+        let selected = selected?;
         if selected == path {
-            if model.latest_pack_id != pack_id {
+            if !belongs_to_model || model.latest_pack_id != pack_id {
                 return Err(EmbeddingError::InvalidIndex {
                     message: format!(
                         "embedding catalog and destination pack identity differ at `{}`",
@@ -4721,15 +4722,17 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
             validate_native_reuse_source_with_adoption(root, &spec, options.adopt_legacy_pack)
         })
         .transpose()?;
-    build_embedding_pack_with_reuse(
+    let rebuild = source.is_some();
+    build_native_pack(
         backend,
         dictionary,
         cll_search_all_chunks(cll_site),
         &index_root,
         &spec,
-        options.force || source.is_some(),
+        options.force,
         source,
         (!options.skip_validation).then(|| spec.native_sha256.clone()),
+        rebuild,
         progress,
     )
 }
@@ -4743,9 +4746,9 @@ mod tests {
 
     #[derive(Debug)]
     #[invariant(true)]
-    struct FakeBackend {
-        dimensions: usize,
-        calls: usize,
+    pub(super) struct FakeBackend {
+        pub(super) dimensions: usize,
+        pub(super) calls: usize,
     }
 
     #[derive(Debug)]
@@ -5584,6 +5587,7 @@ mod tests {
             for defect in [
                 "catalog-json",
                 "catalog-schema",
+                "catalog-model-key",
                 "catalog-pack-id",
                 "model_key",
                 "pack_id",
@@ -5596,6 +5600,9 @@ mod tests {
                 let mut candidate_catalog = catalog.clone();
                 match defect {
                     "catalog-schema" => candidate_catalog.schema_version += 1,
+                    "catalog-model-key" => {
+                        candidate_catalog.models[0].model_key = "other".to_owned()
+                    }
                     "catalog-pack-id" => {
                         candidate_catalog.models[0].latest_pack_id = "other".to_owned()
                     }
@@ -5662,6 +5669,20 @@ mod tests {
                 assert_eq!(backend.calls, 0, "{defect}");
             }
         }
+        let rebuilt = build_embedding_pack_with_reuse(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            true,
+            None,
+            Some(spec.native_sha256.clone()),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(rebuilt.index_source, SetupIndexSource::BuiltLocal);
+        validate_pack_dir(&root).unwrap();
     }
 
     #[test]

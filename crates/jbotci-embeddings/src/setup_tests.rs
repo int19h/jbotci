@@ -1900,6 +1900,10 @@ fn explicit_setup_reuse_does_not_replace_a_rejected_destination() {
         model_dir: Some(models.path().to_owned()),
         ..SetupOptions::default()
     };
+    let mut backend = tests::FakeBackend {
+        dimensions: spec.dimensions,
+        calls: 0,
+    };
     for historical in [false, true] {
         for field in ["model_key", "pack_id", "dimensions"] {
             let mut corrupt = serde_json::to_value(&manifest).unwrap();
@@ -1910,6 +1914,9 @@ fn explicit_setup_reuse_does_not_replace_a_rejected_destination() {
             write_json_file(&path, &corrupt).unwrap();
             let before = tests::snapshot_pack_files(index.path());
             let error = native::setup_embeddings(&options).unwrap_err();
+            let backend_error = setup_embeddings_with_backend(&mut backend, &options).unwrap_err();
+            assert_eq!(backend_error.to_string(), error.to_string(), "{field}");
+            assert_eq!(backend.calls, 0);
             if field == "dimensions" {
                 assert!(matches!(error, EmbeddingError::Json { .. }), "{error}");
             } else {
