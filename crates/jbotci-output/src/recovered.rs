@@ -1273,7 +1273,7 @@ mod tests {
         assert!(strict_tree.contains(replacement), "{strict_tree}");
         assert!(recovered_tree.contains(replacement), "{recovered_tree}");
 
-        let json = recovered_syntax_json(damaged_source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let quote = serde_json::json!({
             "ReplacementQuote": {"lehai": {"Cmavo": {"phonemes": "le'aĭ", "span": [0, 5]}}},
         });
@@ -1369,7 +1369,7 @@ mod tests {
 
     #[requires(true)]
     #[ensures(ret.as_object().is_some())]
-    fn recovered_syntax_json(_source: &str, recovered: &RecoveredSyntaxParse) -> Value {
+    fn recovered_syntax_json(recovered: &RecoveredSyntaxParse) -> Value {
         serde_json::from_str(
             &compact_recovered_syntax_json_string_with_options(
                 recovered,
@@ -1555,7 +1555,7 @@ mod tests {
             "{tree}"
         );
 
-        let json = recovered_syntax_json(source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let seq = &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"];
         assert_eq!(
             seq["initial"]["FragmentStatement"]["TermsFragment"]["terms"][0]["SumtiTerm"]["base_sumti"]
@@ -1709,7 +1709,7 @@ mod tests {
                 .span;
             assert_eq!(primary.byte_start..primary.byte_end, span);
 
-            let json = recovered_syntax_json(source, &recovered);
+            let json = recovered_syntax_json(&recovered);
             let mut errors = Vec::new();
             collect_error_objects(&json, &mut errors);
             assert_eq!(errors.len(), 1);
@@ -1782,7 +1782,7 @@ mod tests {
         assert!(mi < viska && viska < lo && lo < marker, "{tree}");
         assert_eq!(tree.matches("Error @[11‥11) \"\"").count(), 1, "{tree}");
 
-        let json = recovered_syntax_json(source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let bridi = &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["StatementOrFragmentStatement"]
             ["StatementBase"]["BridiStatement"]["BridiWithLeadingTerms"];
         assert_eq!(
@@ -2083,7 +2083,7 @@ mod tests {
             "{tree}"
         );
 
-        let json = recovered_syntax_json(source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let mut errors = Vec::new();
         collect_error_objects(&json, &mut errors);
         assert_eq!(errors.len(), 2);
