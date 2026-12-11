@@ -1,15 +1,16 @@
 //! Streaming duplicate-key-retaining JSON reader and schema-driven recovered-model JSON order oracle.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::sync::OnceLock;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{Cmavo, Phonemes, TreeNode as MorphologyTreeNode};
 use jbotci_syntax::generated_model::{
-    GENERATED_MODEL_FIELD_ORDERS, GeneratedModelConstructorShape, TextSyntax as StrictTextSyntax,
-    recovered,
+    GENERATED_MODEL_FIELD_SCHEMAS, GeneratedModelConstructorSchema, GeneratedModelConstructorShape,
+    GeneratedModelFieldSchema, TextSyntax as StrictTextSyntax, recovered,
 };
 use jbotci_syntax::tree::SyntaxRecoveryItemData;
 use jbotci_syntax::{
@@ -21,9 +22,13 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::grammar_trace::{find_syntax_field_by_index, find_syntax_schema};
-use crate::budget::ByteLimit;
+use crate::budget::{ByteLimit, OutputBudget};
+use crate::tree::{
+    TreeValue, projected_generated_syntax_tree_value_with_index,
+    projected_recovered_generated_model_tree_value,
+};
 use crate::{
-    JsonRenderOptions, compact_generated_model_json_string_with_options,
+    JsonRenderOptions, TreeRenderOptions, compact_generated_model_json_string_with_options,
     compact_recovered_syntax_json_string_with_options, json, render_compact_json_value_with_limit,
 };
 
@@ -1320,94 +1325,288 @@ fn verify_undamaged_json_contains_no_recovery_wrappers(
     }
 }
 
+#[invariant(!structs.is_empty() && !variants.is_empty())]
+struct OrderedSchemaIndex {
+    structs: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
+    variants: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
+}
+
 #[requires(true)]
 #[ensures(true)]
-fn insert_ordered_elided_terminators(value: &mut OrderedJsonValue, options: JsonRenderOptions) {
-    let mut data = value.clone().into_data();
-    match &mut data {
-        data!(OrderedJsonValue::Array { items }) => {
-            for item in items {
-                insert_ordered_elided_terminators(item, options);
-            }
-        }
-        data!(OrderedJsonValue::Object { entries }) => {
-            if entries.len() == 1 {
-                let ctor = entries[0].0.clone();
-                insert_ordered_elided_terminators(&mut entries[0].1, options);
-                let mut inner_data = entries[0].1.clone().into_data();
-                if let data!(OrderedJsonValue::Object {
-                    entries: field_entries,
-                }) = &mut inner_data
-                {
-                    insert_ordered_elided_terminator_fields(&ctor, field_entries, options);
-                    entries[0].1 = OrderedJsonValue::from_data(inner_data);
-                }
+fn ordered_schema_index() -> &'static OrderedSchemaIndex {
+    static INDEX: OnceLock<OrderedSchemaIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut structs = HashMap::new();
+        let mut variants = HashMap::new();
+        for schema in GENERATED_MODEL_FIELD_SCHEMAS {
+            if schema.enum_constructor.is_none() {
+                structs.insert(schema.constructor, schema);
             } else {
-                for (_, child) in entries {
-                    insert_ordered_elided_terminators(child, options);
-                }
+                variants.insert(schema.constructor, schema);
             }
         }
-        data!(OrderedJsonValue::Scalar { .. }) => {}
-    }
-    *value = OrderedJsonValue::from_data(data);
+        new!(OrderedSchemaIndex { structs, variants })
+    })
 }
 
 #[requires(!constructor.is_empty())]
 #[ensures(true)]
-fn insert_ordered_elided_terminator_fields(
+fn find_ordered_struct_schema(
     constructor: &str,
-    entries: &mut Vec<(String, OrderedJsonValue)>,
+) -> Option<&'static GeneratedModelConstructorSchema> {
+    ordered_schema_index().structs.get(constructor).copied()
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+fn find_ordered_variant_schema(
+    constructor: &str,
+) -> Option<&'static GeneratedModelConstructorSchema> {
+    ordered_schema_index().variants.get(constructor).copied()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn insert_ordered_elided_terminators(value: &mut OrderedJsonValue, options: JsonRenderOptions) {
+    let mut previous_end = None;
+    insert_ordered_elided_in_value(value, Some("Text"), &mut previous_end, options);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn insert_ordered_elided_in_value(
+    value: &mut OrderedJsonValue,
+    expected_struct: Option<&str>,
+    previous_end: &mut Option<usize>,
     options: JsonRenderOptions,
 ) {
-    let Some(order) = GENERATED_MODEL_FIELD_ORDERS
-        .iter()
-        .find(|o| o.constructor == constructor)
-        .map(|o| o.fields)
-    else {
+    if let data!(OrderedJsonValue::Object { entries }) = value.as_data()
+        && entries.len() == 1
+        && entries[0].0 == "Error"
+    {
+        advance_ordered_char_end(previous_end, value);
         return;
-    };
-    let mut original = std::mem::take(entries);
-    let mut rebuilt = Vec::new();
-    let mut previous_end: Option<usize> = None;
+    }
 
-    for (index, &field_name) in order.iter().enumerate() {
+    if let Some(struct_constructor) = expected_struct {
+        let Some(schema) = find_ordered_struct_schema(struct_constructor) else {
+            advance_ordered_char_end(previous_end, value);
+            return;
+        };
+        match schema.shape {
+            GeneratedModelConstructorShape::TupleNewtype => {
+                let field_schema = &schema.fields[0];
+                let is_trailing_wrapper = matches!(
+                    value.as_data(),
+                    data!(OrderedJsonValue::Object { entries })
+                        if entries.iter().any(|(k, _)| k == "trailing")
+                            && entries
+                                .iter()
+                                .all(|(k, _)| k == field_schema.name || k == "trailing")
+                );
+                if is_trailing_wrapper {
+                    let mut v_data = value.clone().into_data();
+                    if let data!(OrderedJsonValue::Object { entries }) = &mut v_data {
+                        if let Some((_, field_val)) =
+                            entries.iter_mut().find(|(k, _)| k == field_schema.name)
+                        {
+                            process_ordered_recovered_field_slot(
+                                field_val,
+                                field_schema,
+                                previous_end,
+                                options,
+                            );
+                        }
+                        if let Some((_, trailing_val)) =
+                            entries.iter().find(|(k, _)| k == "trailing")
+                        {
+                            advance_ordered_char_end(previous_end, trailing_val);
+                        }
+                    }
+                    *value = OrderedJsonValue::from_data(v_data);
+                } else if matches!(
+                    value.as_data(),
+                    data!(OrderedJsonValue::Object { entries }) if entries.is_empty()
+                ) && field_schema.is_optional
+                {
+                    // Compacted empty optional newtype (`TaggedElidedSumti(None)` -> `{}`).
+                } else {
+                    process_ordered_recovered_field_slot(
+                        value,
+                        field_schema,
+                        previous_end,
+                        options,
+                    );
+                }
+            }
+            GeneratedModelConstructorShape::NamedStruct => {
+                let mut v_data = value.clone().into_data();
+                if let data!(OrderedJsonValue::Object { entries }) = &mut v_data {
+                    insert_ordered_elided_in_schema_fields(
+                        schema.constructor,
+                        schema.fields,
+                        entries,
+                        previous_end,
+                        options,
+                    );
+                    *value = OrderedJsonValue::from_data(v_data);
+                } else {
+                    advance_ordered_char_end(previous_end, value);
+                }
+            }
+            GeneratedModelConstructorShape::DispatchVariant => {
+                advance_ordered_char_end(previous_end, value);
+            }
+        }
+        return;
+    }
+
+    let mut v_data = value.clone().into_data();
+    match &mut v_data {
+        data!(OrderedJsonValue::Object { entries }) => {
+            if entries.len() == 1 {
+                let ctor = entries[0].0.clone();
+                if let Some(variant_schema) = find_ordered_variant_schema(&ctor) {
+                    insert_ordered_elided_in_dispatch_variant(
+                        variant_schema,
+                        &mut entries[0].1,
+                        previous_end,
+                        options,
+                    );
+                    *value = OrderedJsonValue::from_data(v_data);
+                    return;
+                }
+            }
+            if let Some(end) = direct_ordered_span_end(entries) {
+                let is_elided = entries.iter().any(|(k, v)| {
+                    k == "elided"
+                        && matches!(
+                            v.as_data(),
+                            data!(OrderedJsonValue::Scalar {
+                                scalar: Value::Bool(true)
+                            })
+                        )
+                });
+                if !is_elided {
+                    *previous_end = Some(end);
+                }
+                return;
+            }
+            for (_, child) in entries {
+                insert_ordered_elided_in_value(child, None, previous_end, options);
+            }
+        }
+        data!(OrderedJsonValue::Array { items }) => {
+            for item in items {
+                insert_ordered_elided_in_value(item, None, previous_end, options);
+            }
+        }
+        data!(OrderedJsonValue::Scalar { .. }) => {}
+    }
+    *value = OrderedJsonValue::from_data(v_data);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn insert_ordered_elided_in_dispatch_variant(
+    variant_schema: &'static GeneratedModelConstructorSchema,
+    inner: &mut OrderedJsonValue,
+    previous_end: &mut Option<usize>,
+    options: JsonRenderOptions,
+) {
+    if variant_schema.fields.len() == 1 && variant_schema.fields[0].positional {
+        process_ordered_recovered_field_slot(
+            inner,
+            &variant_schema.fields[0],
+            previous_end,
+            options,
+        );
+        return;
+    }
+    if variant_schema.fields.len() == 1
+        && let Some(single_field) =
+            json::constructor_single_payload_field(variant_schema.constructor)
+    {
+        let field_schema = &variant_schema.fields[0];
+        let is_uncompacted_fields_obj = matches!(
+            inner.as_data(),
+            data!(OrderedJsonValue::Object { entries })
+                if (entries.iter().any(|(k, _)| k == single_field)
+                    || entries.iter().any(|(k, _)| k == "trailing"))
+                    && entries
+                        .iter()
+                        .all(|(k, _)| k == single_field || k == "trailing")
+        );
+        if is_uncompacted_fields_obj {
+            let mut inner_data = inner.clone().into_data();
+            if let data!(OrderedJsonValue::Object { entries }) = &mut inner_data {
+                insert_ordered_elided_in_schema_fields(
+                    variant_schema.constructor,
+                    variant_schema.fields,
+                    entries,
+                    previous_end,
+                    options,
+                );
+                *inner = OrderedJsonValue::from_data(inner_data);
+            }
+        } else {
+            process_ordered_recovered_field_slot(inner, field_schema, previous_end, options);
+        }
+        return;
+    }
+    let mut inner_data = inner.clone().into_data();
+    if let data!(OrderedJsonValue::Object { entries }) = &mut inner_data {
+        insert_ordered_elided_in_schema_fields(
+            variant_schema.constructor,
+            variant_schema.fields,
+            entries,
+            previous_end,
+            options,
+        );
+        *inner = OrderedJsonValue::from_data(inner_data);
+    } else {
+        advance_ordered_char_end(previous_end, inner);
+    }
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+fn insert_ordered_elided_in_schema_fields(
+    constructor: &str,
+    schema_fields: &'static [GeneratedModelFieldSchema],
+    entries: &mut Vec<(String, OrderedJsonValue)>,
+    previous_end: &mut Option<usize>,
+    options: JsonRenderOptions,
+) {
+    let mut original = std::mem::take(entries);
+    let trailing = original
+        .iter()
+        .position(|(k, _)| k == "trailing")
+        .map(|pos| original.remove(pos).1);
+    let mut deferred_leading_indicators = None;
+    let mut rebuilt = Vec::new();
+
+    for field_schema in schema_fields {
+        let field_name = field_schema.name;
         if let Some(pos) = original.iter().position(|(k, _)| k == field_name) {
             let (key, mut val) = original.remove(pos);
-            if val.is_prefixed_field() {
-                let mut p_data = val.into_data();
-                if let data!(OrderedJsonValue::Object { entries: pe }) = &mut p_data {
-                    advance_ordered_char_end(&mut previous_end, &pe[0].1);
-                    if matches!(
-                        pe[1].1.as_data(),
-                        data!(OrderedJsonValue::Scalar {
-                            scalar: Value::Null
-                        })
-                    ) {
-                        let field_ref = FieldRef::new(Some(field_name), index, false);
-                        if let (Some(cmavo), Some(char_end)) = (
-                            elidable_terminator_for_absent_field_ref(field_ref),
-                            previous_end,
-                        ) {
-                            pe[1].1 = ordered_elided_cmavo_token(cmavo, char_end, options);
-                        }
-                    } else {
-                        advance_ordered_char_end(&mut previous_end, &pe[1].1);
-                    }
-                }
-                val = OrderedJsonValue::from_data(p_data);
+            process_ordered_recovered_field_slot(&mut val, field_schema, previous_end, options);
+            if constructor == "Text" && field_name == "leading_indicators" {
+                deferred_leading_indicators = Some((key, val));
+            } else {
                 rebuilt.push((key, val));
-                continue;
             }
-            advance_ordered_char_end(&mut previous_end, &val);
-            rebuilt.push((key, val));
             continue;
         }
-        let field_ref = FieldRef::new(Some(field_name), index, false);
+        let field_ref = FieldRef::new(
+            (!field_schema.positional).then_some(field_name),
+            field_schema.model_index,
+            field_schema.primary,
+        );
         let Some(cmavo) = elidable_terminator_for_absent_field_ref(field_ref) else {
             continue;
         };
-        let Some(char_end) = previous_end else {
+        let Some(char_end) = *previous_end else {
             continue;
         };
         rebuilt.push((
@@ -1415,8 +1614,160 @@ fn insert_ordered_elided_terminator_fields(
             ordered_elided_cmavo_token(cmavo, char_end, options),
         ));
     }
-    rebuilt.extend(original);
+    for (key, mut val) in original {
+        insert_ordered_elided_in_value(&mut val, None, previous_end, options);
+        rebuilt.push((key, val));
+    }
+    if let Some(leading_indicators) = deferred_leading_indicators {
+        rebuilt.push(leading_indicators);
+    }
+    if let Some(trailing_val) = trailing {
+        advance_ordered_char_end(previous_end, &trailing_val);
+        rebuilt.push(("trailing".to_owned(), trailing_val));
+    }
     *entries = rebuilt;
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn process_ordered_recovered_field_slot(
+    slot: &mut OrderedJsonValue,
+    field_schema: &'static GeneratedModelFieldSchema,
+    previous_end: &mut Option<usize>,
+    options: JsonRenderOptions,
+) {
+    if slot.is_prefixed_field() {
+        let mut p_data = slot.clone().into_data();
+        if let data!(OrderedJsonValue::Object { entries: pe }) = &mut p_data {
+            advance_ordered_char_end(previous_end, &pe[0].1);
+            if matches!(
+                pe[1].1.as_data(),
+                data!(OrderedJsonValue::Scalar {
+                    scalar: Value::Null
+                })
+            ) {
+                let field_ref = FieldRef::new(
+                    (!field_schema.positional).then_some(field_schema.name),
+                    field_schema.model_index,
+                    field_schema.primary,
+                );
+                if let (Some(cmavo), Some(char_end)) = (
+                    elidable_terminator_for_absent_field_ref(field_ref),
+                    *previous_end,
+                ) {
+                    pe[1].1 = ordered_elided_cmavo_token(cmavo, char_end, options);
+                }
+            } else {
+                process_ordered_clean_field_payload(
+                    &mut pe[1].1,
+                    field_schema,
+                    previous_end,
+                    options,
+                );
+            }
+        }
+        *slot = OrderedJsonValue::from_data(p_data);
+        return;
+    }
+    process_ordered_clean_field_payload(slot, field_schema, previous_end, options);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn process_ordered_clean_field_payload(
+    payload: &mut OrderedJsonValue,
+    field_schema: &'static GeneratedModelFieldSchema,
+    previous_end: &mut Option<usize>,
+    options: JsonRenderOptions,
+) {
+    if let data!(OrderedJsonValue::Object { entries }) = payload.as_data()
+        && entries.len() == 1
+        && entries[0].0 == "Error"
+    {
+        advance_ordered_char_end(previous_end, payload);
+        return;
+    }
+    if field_schema.is_chain {
+        let mut c_data = payload.clone().into_data();
+        if let data!(OrderedJsonValue::Object { entries }) = &mut c_data {
+            if let Some((_, first)) = entries.iter_mut().find(|(k, _)| k == "first") {
+                insert_ordered_elided_in_value(
+                    first,
+                    field_schema.value_struct_constructor,
+                    previous_end,
+                    options,
+                );
+            }
+            if let Some((_, links_val)) = entries.iter_mut().find(|(k, _)| k == "links") {
+                let mut l_data = links_val.clone().into_data();
+                if let data!(OrderedJsonValue::Array { items }) = &mut l_data {
+                    for link in items {
+                        insert_ordered_elided_in_value(
+                            link,
+                            field_schema.chain_link_struct_constructor,
+                            previous_end,
+                            options,
+                        );
+                    }
+                    *links_val = OrderedJsonValue::from_data(l_data);
+                }
+            }
+            *payload = OrderedJsonValue::from_data(c_data);
+        } else {
+            advance_ordered_char_end(previous_end, payload);
+        }
+        return;
+    }
+    if field_schema.is_sequence {
+        let mut s_data = payload.clone().into_data();
+        if let data!(OrderedJsonValue::Array { items }) = &mut s_data {
+            for item in items {
+                process_ordered_single_element_payload(
+                    item,
+                    field_schema.has_with_free_modifiers,
+                    field_schema.value_struct_constructor,
+                    previous_end,
+                    options,
+                );
+            }
+            *payload = OrderedJsonValue::from_data(s_data);
+        } else {
+            advance_ordered_char_end(previous_end, payload);
+        }
+        return;
+    }
+    process_ordered_single_element_payload(
+        payload,
+        field_schema.has_with_free_modifiers,
+        field_schema.value_struct_constructor,
+        previous_end,
+        options,
+    );
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn process_ordered_single_element_payload(
+    element: &mut OrderedJsonValue,
+    has_with_free_modifiers: bool,
+    target_struct: Option<&str>,
+    previous_end: &mut Option<usize>,
+    options: JsonRenderOptions,
+) {
+    if has_with_free_modifiers {
+        let mut e_data = element.clone().into_data();
+        if let data!(OrderedJsonValue::Array { items }) = &mut e_data {
+            if let Some((base, modifiers)) = items.split_first_mut() {
+                insert_ordered_elided_in_value(base, target_struct, previous_end, options);
+                for modifier in modifiers {
+                    insert_ordered_elided_in_value(modifier, None, previous_end, options);
+                }
+            }
+            *element = OrderedJsonValue::from_data(e_data);
+            return;
+        }
+    }
+    insert_ordered_elided_in_value(element, target_struct, previous_end, options);
 }
 
 #[requires(true)]
@@ -2197,4 +2548,225 @@ fn spans_match_compact_wire_mirror(tree: &recovered::TextSyntax) -> bool {
     let mut collector = ModelRoundTripEventCollector::new(JsonRenderOptions::default());
     recovered::TreeNode::visit_in_order(tree, &mut collector);
     collector.into_data().all_wire_mirrored_spans
+}
+
+/// One rendered elided terminator leaf extracted from either JSON or pretty-tree projection (#1289).
+#[invariant(!phonemes.is_empty() && span.is_none_or(|(start, end)| start == end))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElidedLeafRecord {
+    pub phonemes: String,
+    pub span: Option<(usize, usize)>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_tree_value_elided_leaves(value: &TreeValue, out: &mut Vec<ElidedLeafRecord>) {
+    match value {
+        TreeValue::Node(node) => {
+            for entry in &node.entries {
+                collect_tree_value_elided_leaves(&entry.value, out);
+            }
+        }
+        TreeValue::Collection(items) => {
+            for item in items {
+                collect_tree_value_elided_leaves(item, out);
+            }
+        }
+        TreeValue::Syntax { value, .. } => collect_tree_value_elided_leaves(value, out),
+        TreeValue::Word {
+            phonemes,
+            span,
+            elided: true,
+            ..
+        } => {
+            out.push(new!(ElidedLeafRecord {
+                phonemes: phonemes.clone(),
+                span: *span,
+            }));
+        }
+        TreeValue::Word { .. }
+        | TreeValue::Verbatim { .. }
+        | TreeValue::Error { .. }
+        | TreeValue::Span { .. }
+        | TreeValue::Text(_) => {}
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_ordered_json_elided_leaves(
+    value: &OrderedJsonValue,
+    out: &mut Vec<ElidedLeafRecord>,
+) -> Result<(), String> {
+    match value.as_data() {
+        data!(OrderedJsonValue::Scalar { .. }) => Ok(()),
+        data!(OrderedJsonValue::Array { items }) => {
+            for item in items {
+                collect_ordered_json_elided_leaves(item, out)?;
+            }
+            Ok(())
+        }
+        data!(OrderedJsonValue::Object { entries }) => {
+            let is_elided = entries.iter().any(|(k, v)| {
+                k == "elided"
+                    && matches!(
+                        v.as_data(),
+                        data!(OrderedJsonValue::Scalar {
+                            scalar: Value::Bool(true)
+                        })
+                    )
+            });
+            if is_elided {
+                let Some((_, phonemes_val)) = entries.iter().find(|(k, _)| k == "phonemes") else {
+                    return Err("elided JSON object missing `phonemes` key".to_owned());
+                };
+                let data!(OrderedJsonValue::Scalar {
+                    scalar: Value::String(phonemes),
+                }) = phonemes_val.as_data()
+                else {
+                    return Err("elided JSON `phonemes` must be a string".to_owned());
+                };
+                if phonemes.is_empty() {
+                    return Err("elided JSON `phonemes` must not be empty".to_owned());
+                }
+                let span = if let Some((_, span_val)) = entries.iter().find(|(k, _)| k == "span") {
+                    let data!(OrderedJsonValue::Array { items }) = span_val.as_data() else {
+                        return Err("elided JSON `span` must be an array".to_owned());
+                    };
+                    if items.len() != 2 {
+                        return Err(format!(
+                            "elided JSON `span` must have 2 elements, found {}",
+                            items.len()
+                        ));
+                    }
+                    let (
+                        data!(OrderedJsonValue::Scalar {
+                            scalar: Value::Number(n0),
+                        }),
+                        data!(OrderedJsonValue::Scalar {
+                            scalar: Value::Number(n1),
+                        }),
+                    ) = (items[0].as_data(), items[1].as_data())
+                    else {
+                        return Err("elided JSON `span` bounds must be numbers".to_owned());
+                    };
+                    let s = usize::try_from(n0.as_u64().ok_or("non-u64 span start")?)
+                        .map_err(|e| e.to_string())?;
+                    let e = usize::try_from(n1.as_u64().ok_or("non-u64 span end")?)
+                        .map_err(|e| e.to_string())?;
+                    if s != e {
+                        return Err(format!(
+                            "elided JSON `span` must be zero-width, found [{s}, {e}]"
+                        ));
+                    }
+                    Some((s, e))
+                } else {
+                    None
+                };
+                out.push(new!(ElidedLeafRecord {
+                    phonemes: phonemes.clone(),
+                    span,
+                }));
+                return Ok(());
+            }
+            for (_, child) in entries {
+                collect_ordered_json_elided_leaves(child, out)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn compare_json_and_tree_elided_leaf_lists(
+    json_leaves: &[ElidedLeafRecord],
+    tree_leaves: &[ElidedLeafRecord],
+    show_elided: bool,
+) -> Result<usize, String> {
+    if !show_elided {
+        if !json_leaves.is_empty() || !tree_leaves.is_empty() {
+            return Err(format!(
+                "show_elided=false must emit zero elided leaves (json={}, tree={})",
+                json_leaves.len(),
+                tree_leaves.len()
+            ));
+        }
+        return Ok(0);
+    }
+    if json_leaves != tree_leaves {
+        return Err(format!(
+            "JSON elided leaves ({}) diverged from tree elided leaves ({}): json={json_leaves:?} != tree={tree_leaves:?}",
+            json_leaves.len(),
+            tree_leaves.len()
+        ));
+    }
+    Ok(json_leaves.len())
+}
+
+/// Compare the elided leaves of strict JSON against the elided leaves of the strict tree (#1289).
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_strict_json_and_tree_elided_leaves(
+    strict: &StrictTextSyntax,
+    source: &str,
+    options: JsonRenderOptions,
+) -> Result<usize, String> {
+    let json_text = compact_generated_model_json_string_with_options(strict, options)
+        .map_err(|err| format!("strict JSON render failed: {err}"))?;
+    let ordered = parse_ordered_json(&json_text)?;
+    let mut json_leaves = Vec::new();
+    collect_ordered_json_elided_leaves(&ordered, &mut json_leaves)?;
+
+    let tree_opts = TreeRenderOptions {
+        phonemes: options.phonemes,
+        show_spans: true,
+        show_elided: options.show_elided,
+        ..TreeRenderOptions::default()
+    };
+    let tree_val = projected_generated_syntax_tree_value_with_index(
+        strict,
+        source,
+        tree_opts,
+        &OutputBudget::unlimited(),
+        None,
+    )
+    .map_err(|err| format!("strict tree projection failed: {err}"))?;
+    let mut tree_leaves = Vec::new();
+    collect_tree_value_elided_leaves(&tree_val, &mut tree_leaves);
+
+    compare_json_and_tree_elided_leaf_lists(&json_leaves, &tree_leaves, options.show_elided)
+}
+
+/// Compare the elided leaves of recovered JSON against the elided leaves of the recovered tree (#1289).
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_recovered_json_and_tree_elided_leaves(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: JsonRenderOptions,
+) -> Result<usize, String> {
+    let json_text = compact_recovered_syntax_json_string_with_options(recovered, options)
+        .map_err(|err| format!("recovered JSON render failed: {err}"))?;
+    let ordered = parse_ordered_json(&json_text)?;
+    let mut json_leaves = Vec::new();
+    collect_ordered_json_elided_leaves(&ordered, &mut json_leaves)?;
+
+    let tree_opts = TreeRenderOptions {
+        phonemes: options.phonemes,
+        show_spans: true,
+        show_elided: options.show_elided,
+        ..TreeRenderOptions::default()
+    };
+    let tree_val = projected_recovered_generated_model_tree_value(
+        recovered,
+        source,
+        tree_opts,
+        &OutputBudget::unlimited(),
+    )
+    .map_err(|err| format!("recovered tree projection failed: {err}"))?;
+    let mut tree_leaves = Vec::new();
+    collect_tree_value_elided_leaves(&tree_val, &mut tree_leaves);
+
+    compare_json_and_tree_elided_leaf_lists(&json_leaves, &tree_leaves, options.show_elided)
 }
