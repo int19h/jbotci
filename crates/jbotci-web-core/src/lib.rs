@@ -1721,7 +1721,8 @@ fn source_text_for_metadata(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn dialect_definition(
     source: Option<&str>,
 ) -> Result<DialectDefinition, GentufaWebError> {
@@ -1860,7 +1861,8 @@ pub fn run_web_compute_request_json(request_json: &str) -> Result<String, WebCom
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub fn run_web_compute_request(
     request: WebComputeRequest,
 ) -> Result<WebComputeResponse, WebComputeError> {
