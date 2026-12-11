@@ -51,6 +51,9 @@ const REGEX_COMPILE_SIZE_LIMIT: usize = 10 * (1 << 20);
 const REGEX_STOCK_STEPS_PER_STATE_BYTE: usize = 28;
 const REGEX_STOCK_CORE_FWD_RATE: usize = 9;
 const REGEX_STOCK_REV_ANCHORED_REV_RATE: usize = 6;
+// One initialization (4 * S_rev) and at most five visits per state
+// at each of four reachable offsets in a fixed Unicode sequence.
+const REGEX_STOCK_FIXED_REVERSE_RATE: usize = 24;
 const REGEX_STOCK_REV_ANCHORED_FWD_RATE: usize = 2;
 const REGEX_STOCK_REV_SUFFIX_REV_RATE: usize = 11;
 const REGEX_STOCK_REV_SUFFIX_FWD_RATE: usize = 3;
@@ -1870,18 +1873,7 @@ fn cards_for_valsi_pattern(
             |entry, cancellation| {
                 #[cfg(test)]
                 record_pattern_entry_tested();
-                let matched = if regex.is_impossible_for_target(entry.word_key) {
-                    false
-                } else if regex.fits_stock_budget_for_target(entry.word_key) {
-                    regex.stock.is_match(entry.word_key)
-                } else {
-                    regex.is_match_above_budget_cancellable(
-                        entry.word_key,
-                        &mut scratch,
-                        cancellation,
-                    )?
-                };
-                if matched {
+                if regex.is_match_cancellable(entry.word_key, &mut scratch, cancellation)? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -1944,18 +1936,7 @@ fn cards_for_rafsi_pattern(
                         rafsi_work = 0;
                         cancellation.check()?;
                     }
-                    let matched = if regex.is_impossible_for_target(rafsi_key) {
-                        false
-                    } else if regex.fits_stock_budget_for_target(rafsi_key) {
-                        regex.stock.is_match(rafsi_key)
-                    } else {
-                        regex.is_match_above_budget_cancellable(
-                            rafsi_key,
-                            &mut scratch,
-                            cancellation,
-                        )?
-                    };
-                    if matched {
+                    if regex.is_match_cancellable(rafsi_key, &mut scratch, cancellation)? {
                         return Ok(dictionary.entry_for_index(entry.entry_index));
                     }
                 }
@@ -4826,15 +4807,38 @@ fn hir_max_reverse_inner_step_states(hir: &Hir) -> Option<usize> {
     max_prefix_states
 }
 
-/// Strategy-aware upper bound on worst-case counted NFA state evaluations and
-/// DFA/prefilter byte transitions per haystack position `P = target.len() + 1`
+/// Recognizes the HIR shape for the one-time charge on a reverse-anchored
+/// scan. From the end of valid UTF-8, each class consumes exactly one scalar
+/// and each literal consumes a fixed byte string aligned to scalar boundaries.
+/// Each occurrence therefore starts at just one position, or never starts.
+/// Concat and exact repetition visit each occurrence at most once.
+#[requires(true)]
+#[ensures(true)]
+fn hir_is_fixed_unicode_sequence(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(hir::Look::End) | HirKind::Class(HirClass::Unicode(_)) => {
+            true
+        }
+        HirKind::Class(HirClass::Bytes(class)) => class.is_ascii(),
+        HirKind::Literal(hir::Literal(bytes)) => std::str::from_utf8(bytes).is_ok(),
+        HirKind::Capture(capture) => hir_is_fixed_unicode_sequence(&capture.sub),
+        HirKind::Concat(children) => children.iter().all(hir_is_fixed_unicode_sequence),
+        HirKind::Repetition(rep) => {
+            rep.max == Some(rep.min) && hir_is_fixed_unicode_sequence(&rep.sub)
+        }
+        HirKind::Alternation(_) | HirKind::Look(_) => false,
+    }
+}
+
+/// Bounds the counted work of a stock search. The cost can include a
+/// one-time reverse scan charge in addition to a rate per haystack position `P = target.len() + 1`
 /// for `stock.is_match(target)` across every strategy that `strategy::new`
 /// (`regex-automata` 0.4.19 `src/meta/strategy.rs:81-191`) can select for
 /// `hir`. Updating `regex` or `regex-automata` requires re-verifying these
 /// strategy selection conditions and per-strategy rates.
 #[requires(true)]
-#[ensures(ret >= 5 * REGEX_STOCK_CORE_FWD_RATE)]
-fn hir_stock_steps_per_position(hir: &Hir) -> usize {
+#[ensures(ret.steps_per_position >= 5 * REGEX_STOCK_CORE_FWD_RATE)]
+fn hir_stock_work(hir: &Hir) -> RegexStockWork {
     let s_fwd = hir_root_fwd_step_states_upper_bound(hir);
     let props = hir.properties();
     let anchored_start = props.look_set_prefix().contains(hir::Look::Start);
@@ -4849,6 +4853,21 @@ fn hir_stock_steps_per_position(hir: &Hir) -> usize {
             let rev_anchored_rate = s_rev_full
                 .saturating_mul(REGEX_STOCK_REV_ANCHORED_REV_RATE)
                 .saturating_add(s_fwd.saturating_mul(REGEX_STOCK_REV_ANCHORED_FWD_RATE));
+            if hir_is_fixed_unicode_sequence(hir) {
+                let per_position = RegexStockWork::per_position(max_rate.max(rev_anchored_rate));
+                let per_search = new!(RegexStockWork {
+                    steps_per_position: max_rate,
+                    fixed_steps: s_rev_full.saturating_mul(REGEX_STOCK_FIXED_REVERSE_RATE),
+                });
+                // ReverseAnchored runs first. ReverseSuffix and ReverseInner
+                // also require a forward DFA or hybrid, so if ReverseAnchored
+                // cannot be built for this pattern, stock uses Core.
+                return if per_search.max_positions() > per_position.max_positions() {
+                    per_search
+                } else {
+                    per_position
+                };
+            }
             max_rate = max_rate.max(rev_anchored_rate);
         }
         if hir_can_use_reverse_suffix(hir) {
@@ -4866,7 +4885,7 @@ fn hir_stock_steps_per_position(hir: &Hir) -> usize {
             max_rate = max_rate.max(rev_inner_rate);
         }
     }
-    max_rate
+    RegexStockWork::per_position(max_rate)
 }
 
 /// Syntax-level upper bound on `hir_root_rev_step_states_upper_bound` for
@@ -4892,8 +4911,11 @@ fn hir_stock_steps_per_position(hir: &Hir) -> usize {
             Ok(hir) => {
                 fast_bound >= hir_root_rev_step_states_upper_bound(&hir)
                     && (hir.properties().explicit_captures_len() != 0
-                        || fast_bound.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE)
-                            >= hir_stock_steps_per_position(&hir))
+                        || RegexStockWork::per_position(
+                            fast_bound.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE),
+                        )
+                        .max_positions()
+                            <= hir_stock_work(&hir).max_positions())
                     && !hir
                         .properties()
                         .look_set()
@@ -5087,11 +5109,28 @@ fn fast_ascii_step_states_upper_bound(body: &str) -> Option<usize> {
     5usize.checked_add(root_expr)
 }
 
-#[inline]
-#[requires(steps_per_position > 0)]
-#[ensures(ret == REGEX_STOCK_MATCH_STEP_BUDGET / steps_per_position)]
-fn max_stock_positions_for_steps_per_position(steps_per_position: usize) -> usize {
-    REGEX_STOCK_MATCH_STEP_BUDGET / steps_per_position
+#[invariant(*steps_per_position > 0)]
+#[derive(Debug, Clone)]
+struct RegexStockWork {
+    steps_per_position: usize,
+    fixed_steps: usize,
+}
+
+impl RegexStockWork {
+    #[requires(steps_per_position > 0)]
+    #[ensures(ret.steps_per_position == steps_per_position && ret.fixed_steps == 0)]
+    fn per_position(steps_per_position: usize) -> Self {
+        new!(RegexStockWork {
+            steps_per_position,
+            fixed_steps: 0,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret <= REGEX_STOCK_MATCH_STEP_BUDGET)]
+    fn max_positions(&self) -> usize {
+        REGEX_STOCK_MATCH_STEP_BUDGET.saturating_sub(self.fixed_steps) / self.steps_per_position
+    }
 }
 
 #[invariant(
@@ -5108,19 +5147,18 @@ fn max_stock_positions_for_steps_per_position(steps_per_position: usize) -> usiz
 #[derive(Debug, Clone)]
 struct PolledThompsonRegex {
     nfa: ThompsonNfa,
-    min_match_len: Option<usize>,
+    min_match_len: usize,
 }
 
 #[invariant(
     !stock.as_str().is_empty()
-        && *steps_per_position > 0
-        && *max_stock_positions == max_stock_positions_for_steps_per_position(*steps_per_position)
+        && *max_stock_positions == stock_work.max_positions()
 )]
 #[derive(Debug, Clone)]
 struct CompiledRegex {
     stock: regex::Regex,
     hir: Option<Hir>,
-    steps_per_position: usize,
+    stock_work: RegexStockWork,
     max_stock_positions: usize,
     min_match_len_bound: usize,
     max_anchored_len_bound: usize,
@@ -5205,59 +5243,53 @@ fn compile_regex_pattern_cancellable(
             return Ok(Err(format!("Invalid regex pattern `{pattern}`: {error}")));
         }
     };
-    let (
-        hir,
-        steps_per_position,
-        min_match_len_bound,
-        max_anchored_len_bound,
-        can_split_utf8_empty,
-    ) = if let Some(fast_upper) =
-        fast_ascii_step_states_upper_bound(body).filter(|&upper| upper <= 768)
-    {
-        (
-            None,
-            fast_upper.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE),
-            0,
-            usize::MAX,
-            false,
-        )
-    } else {
-        let parsed_hir = regex_automata_syntax::parse_with(
-            &pattern_source,
-            &RegexSyntaxConfig::new().utf8(true),
-        )
-        .expect("stock Regex::new accepted pattern_source under the identical syntax::Config");
-        let steps_per_pos = hir_stock_steps_per_position(&parsed_hir);
-        let props = parsed_hir.properties();
-        let min_len = props.minimum_len();
-        let (min_bound, max_bound) = match min_len {
-            None => (usize::MAX, 0),
-            Some(min_bytes) => {
-                let max_bytes = if props.look_set_prefix().contains(hir::Look::Start)
-                    && props.look_set_suffix().contains(hir::Look::End)
-                {
-                    props.maximum_len().unwrap_or(usize::MAX)
-                } else {
-                    usize::MAX
-                };
-                (min_bytes, max_bytes)
-            }
+    let (hir, stock_work, min_match_len_bound, max_anchored_len_bound, can_split_utf8_empty) =
+        if let Some(fast_upper) =
+            fast_ascii_step_states_upper_bound(body).filter(|&upper| upper <= 768)
+        {
+            (
+                None,
+                RegexStockWork::per_position(
+                    fast_upper.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE),
+                ),
+                0,
+                usize::MAX,
+                false,
+            )
+        } else {
+            let parsed_hir = regex_automata_syntax::parse_with(
+                &pattern_source,
+                &RegexSyntaxConfig::new().utf8(true),
+            )
+            .expect("stock Regex::new accepted pattern_source under the identical syntax::Config");
+            let stock_work = hir_stock_work(&parsed_hir);
+            let props = parsed_hir.properties();
+            // An absent minimum is inconclusive. In regex-syntax 0.8.12,
+            // alternation and repetition can inherit it from an empty class
+            // even when another branch or zero repetitions can match.
+            let min_bound = props.minimum_len().unwrap_or(0);
+            let max_bound = if props.look_set_prefix().contains(hir::Look::Start)
+                && props.look_set_suffix().contains(hir::Look::End)
+            {
+                props.maximum_len().unwrap_or(usize::MAX)
+            } else {
+                usize::MAX
+            };
+            let split_empty =
+                min_bound == 0 && props.look_set().contains(hir::Look::WordAsciiNegate);
+            (
+                Some(parsed_hir),
+                stock_work,
+                min_bound,
+                max_bound,
+                split_empty,
+            )
         };
-        let split_empty =
-            min_len == Some(0) && props.look_set().contains(hir::Look::WordAsciiNegate);
-        (
-            Some(parsed_hir),
-            steps_per_pos,
-            min_bound,
-            max_bound,
-            split_empty,
-        )
-    };
-    let max_stock_positions = max_stock_positions_for_steps_per_position(steps_per_position);
+    let max_stock_positions = stock_work.max_positions();
     let compiled = new!(CompiledRegex {
         stock,
         hir,
-        steps_per_position,
+        stock_work,
         max_stock_positions,
         min_match_len_bound,
         max_anchored_len_bound,
@@ -5307,7 +5339,7 @@ fn build_polled_thompson_regex(
             &owned_hir
         }
     };
-    let min_match_len = hir.properties().minimum_len();
+    let min_match_len = hir.properties().minimum_len().unwrap_or(0);
     let mut lookm = LookMatcher::new();
     lookm.set_line_terminator(b'\n');
     let forward_config = thompson::Config::new()
@@ -5401,13 +5433,11 @@ fn next_regex_generation(
 }
 
 impl CompiledRegex {
-    /// Returns `true` when `Hir::properties` proves `target` cannot match
-    /// (`regex-automata` 0.4.19 `src/meta/regex.rs:2098-2137`, `regex-syntax`
-    /// 0.8.12 `src/hir/mod.rs:1990-2036`): uninhabited language (`minimum_len ==
-    /// None`), `target.len() < min_len`, or both-ends-anchored
-    /// `target.len() > max_len`. Checked before budget routing or `OnceLock`
-    /// NFA construction. Updating `regex-automata` or `regex-syntax` requires
-    /// re-verifying `minimum_len` / `maximum_len`.
+    /// Rejects targets outside the known HIR byte lengths before routing.
+    /// An absent minimum gives no lower bound. A maximum applies only to
+    /// patterns anchored at both ends (regex-automata 0.4.19,
+    /// src/meta/regex.rs:2098-2137, regex-syntax 0.8.12,
+    /// src/hir/mod.rs:2360-2378, 2503-2508, 2603-2609).
     #[inline]
     #[requires(true)]
     #[ensures(true)]
@@ -5427,8 +5457,8 @@ impl CompiledRegex {
         // (`lines 243-263`) retries by incrementing `input.start()` one byte at
         // a time. When that combination is absent (or `target` is pure ASCII),
         // `skip_splits` executes 0 retries, and
-        // `steps_per_position * (target.len() + 1) <= B` is equivalent to
-        // `target.len() < floor(B / steps_per_position)`. Updating
+        // The constructor subtracts any fixed work from B, then divides
+        // the remaining budget by the per-position rate. Updating
         // `regex-automata` requires a new read of `empty::skip_splits` for this
         // bound.
         (!self.can_split_utf8_empty || target.is_ascii()) && target.len() < self.max_stock_positions
@@ -5480,6 +5510,30 @@ impl CompiledRegex {
     ///   - `ReverseAnchored::is_match` (only when `!anchored_start &&
     ///     anchored_end`): 1 anchored reverse scan (`<= 6 * S_rev * P`) +
     ///     fallback (`<= 2 * S_fwd * P`).
+    ///     For an end-anchored fixed Unicode sequence, charge reverse work
+    ///     once. The reverse scan seeds only the anchored start
+    ///     (src/meta/strategy.rs:953-975, src/hybrid/search.rs:318-445).
+    ///     Exact repetitions compile separate copies of their child
+    ///     (src/nfa/thompson/compiler.rs:1344-1353). Valid UTF-8 gives each
+    ///     copy of a class one start offset. Its byte states occupy at most
+    ///     four consecutive offsets. The compiler patches the terminal
+    ///     epsilon to the next fragment, and suffix sharing stays within
+    ///     the class (compiler.rs:1526-1563). Literal bytes, assertions,
+    ///     class union roots, and the match state each have one offset.
+    ///     The reversed End assertion is Start, which the initial context
+    ///     handles. It cannot trigger another closure in determinize::next
+    ///     (src/util/determinize/mod.rs:92-351, 485-552).
+    ///     Charge a consuming state at each offset for its entry in the new
+    ///     state, insertion and evaluation in the current set, and two
+    ///     visits for seeding its successor's closure. Charge each epsilon
+    ///     edge followed in closure to its source, including duplicate
+    ///     visits to a destination (determinize/mod.rs:369-477). The union
+    ///     weight covers these edges: n edges cost at most twice the weight
+    ///     1 + max(0, n - 2). Epsilon states have one offset.
+    ///     The fixed charge is (4 + 4 * 5) * S_rev, with the first term for
+    ///     the initial closure and start state (hybrid/dfa.rs:2210-2240).
+    ///     The per-position Core rate also covers reverse byte transitions
+    ///     and the forward no-fail fallback.
     ///   - `ReverseSuffix::is_match` (only when `!anchored_start` and suffix
     ///     extraction has non-empty `longest_common_suffix`): prefilter
     ///     (`<= 2 * P`) + `<= H` reverse starts (`<= 2 * S_rev * H`) and
@@ -5521,7 +5575,6 @@ impl CompiledRegex {
             || self.polled_nfa().is_none()
     }
 
-    #[cfg(test)]
     #[inline]
     #[requires(true)]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
@@ -5576,25 +5629,16 @@ impl CompiledRegex {
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn match_thompson_nfa_cancellable(
     nfa: &ThompsonNfa,
-    min_match_len: Option<usize>,
+    min_match_len: usize,
     target: &str,
     scratch: &mut PatternScratch,
     cancellation: &CancellationToken,
 ) -> Result<bool, jbotci_interrupt::Interrupted> {
     let bytes = target.as_bytes();
-    // Mirror `RegexInfo::is_impossible` (`regex-automata` 0.4.19
-    // `src/meta/regex.rs:2113-2119`, `regex-syntax` 0.8.12
-    // `src/hir/mod.rs:1975-2002`): if the pattern has no matchable string
-    // (`None`) or requires more UTF-8 bytes than `target` contains, no match
-    // can exist. Updating `regex-automata` or `regex-syntax` requires a new
-    // read of `minimum_len` for this bound.
-    let Some(min_len) = min_match_len else {
-        cancellation.check()?;
-        #[cfg(test)]
-        record_regex_match_chunk();
-        return Ok(false);
-    };
-    if bytes.len() < min_len {
+    // The compiler maps an unknown minimum to zero, as permitted by
+    // regex-automata 0.4.19, src/meta/regex.rs:2113-2119. Use that lower
+    // bound to reject short targets and to stop seeding new start positions.
+    if bytes.len() < min_match_len {
         cancellation.check()?;
         #[cfg(test)]
         record_regex_match_chunk();
@@ -5623,7 +5667,7 @@ fn match_thompson_nfa_cancellable(
                 let boundary = target.is_char_boundary(at);
                 let can_seed = boundary
                     && (at == 0 || !always_start_anchored)
-                    && at.saturating_add(min_len) <= bytes.len();
+                    && at.saturating_add(min_match_len) <= bytes.len();
                 if can_seed {
                     let generation = match curr_gen {
                         Some(existing) => existing,
@@ -5649,7 +5693,8 @@ fn match_thompson_nfa_cancellable(
                 }
                 if data.regex_curr.is_empty() {
                     curr_gen = None;
-                    if (always_start_anchored && at > 0) || at.saturating_add(min_len) > bytes.len()
+                    if (always_start_anchored && at > 0)
+                        || at.saturating_add(min_match_len) > bytes.len()
                     {
                         break;
                     }
@@ -12253,6 +12298,17 @@ mod tests {
             "/$/",
             "/^$/",
             "/((?:)+)klama/",
+            // An empty class makes the HIR minimum inconclusive.
+            r"/klama|[a&&b]/",
+            r"/klama|[^\s\S]/",
+            r"/klama(?:[a&&b])?/",
+            r"/kla[^\s\S]*ma/",
+            r"/^klama(?:\P{any})*$/",
+            r"/^(kla|\P{any})ma$/",
+            r"/[a&&b]|^kla/",
+            r"/(?:[a&&b])*/",
+            r"/(?:[a&&b])?(?-u:\B)/",
+            r"/[a&&b]/",
             // Multi-byte dots, quantifiers, and byte classes
             "/[aeiou]{3,4}/",
             "/^.{1}$/",
@@ -12843,7 +12899,7 @@ mod tests {
         // fan-out and match `regex::Regex` on both sides of their tighter
         // routing boundary.
         for (rev_raw, suffix_hit, suffix_miss) in [
-            (r"/\w{3}$/", "éab", "éa!"),
+            (r"/\w{3,4}$/", "éab", "éa!"),
             (r"/(?-i:\w{3}000)/", "éa000", "éa001"),
             (r"/(?-i:\w{3}###)\w/", "éa###ž", "éa###!"),
         ] {
@@ -12889,13 +12945,10 @@ mod tests {
             }
         }
 
-        // Impossible-match pre-filter (`min_match_len`, `max_anchored_len`, and
-        // uninhabited `[a&&b]`) rejects before any lazy NFA build even on
-        // targets above `max_stock_positions`.
+        // Proven length bounds reject targets before the lazy NFA build.
         for (imp_raw, imp_target, ok_target) in [
             (r"/\w{180}$/", "a".repeat(179), "a".repeat(180)),
             (r"/^\w{5}$/", "a".repeat(21), "é".repeat(5)),
-            (r"/[a&&b]/", "a".repeat(5_000), String::new()),
         ] {
             let body = &imp_raw[1..imp_raw.len() - 1];
             let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
@@ -13003,8 +13056,9 @@ mod tests {
                 "fast ASCII bound {fast} < exact Hir bound {exact} for {fast_body:?}"
             );
             assert!(
-                fast.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE)
-                    >= hir_stock_steps_per_position(&hir),
+                RegexStockWork::per_position(fast.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE))
+                    .max_positions()
+                    <= hir_stock_work(&hir).max_positions(),
                 "fast ASCII rate < exact strategy rate for {fast_body:?}"
             );
         }
@@ -13013,6 +13067,134 @@ mod tests {
                 fast_ascii_step_states_upper_bound(bailout_body).is_none(),
                 "expected Hir fallback for {bailout_body:?}"
             );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_class_patterns_match_stock_on_both_routes() {
+        let mut scratch = PatternScratch::empty();
+        let cancellation = CancellationToken::never();
+        for body in [
+            r"klama|[a&&b]",
+            r"klama|[^\s\S]",
+            r"klama(?:[a&&b])?",
+            r"kla[^\s\S]*ma",
+            r"^klama(?:\P{any})*$",
+            r"^(kla|\P{any})ma$",
+            r"[a&&b]|^kla",
+            r"(?:[a&&b])*",
+            r"[a&&b]",
+        ] {
+            // The fail branch raises the structural bound without adding a
+            // match. It still fits the 10 MiB compiler limit.
+            for (body, expect_stock) in [
+                (body.to_owned(), true),
+                (format!("{body}|[a&&b](?-i:a){{180000}}"), false),
+            ] {
+                let raw = format!("/{body}/");
+                let compiled = compile_regex_pattern_cancellable(&raw, &cancellation)
+                    .unwrap()
+                    .unwrap();
+                let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+                for target in ["klama", "bajra"] {
+                    assert!(!compiled.is_impossible_for_target(target), "{raw}");
+                    assert_eq!(
+                        compiled.fits_stock_budget_for_target(target),
+                        expect_stock,
+                        "{raw}"
+                    );
+                    assert_eq!(
+                        compiled
+                            .is_match_cancellable(target, &mut scratch, &cancellation)
+                            .unwrap(),
+                        stock.is_match(target),
+                        "{raw} on {target:?}",
+                    );
+                }
+                if expect_stock {
+                    assert!(compiled.polled.get().is_none(), "{raw}");
+                } else {
+                    assert!(compiled.polled.get().is_some_and(Option::is_some), "{raw}");
+                }
+            }
+        }
+
+        let body = r"(?:[a&&b])?(?-u:\B)";
+        let compiled = compile_regex_pattern_cancellable(&format!("/{body}/"), &cancellation)
+            .unwrap()
+            .unwrap();
+        let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+        for (target, expect_stock) in [("klama", true), ("☃", false)] {
+            assert!(!compiled.is_impossible_for_target(target));
+            assert_eq!(compiled.fits_stock_budget_for_target(target), expect_stock);
+            assert_eq!(
+                compiled
+                    .is_match_cancellable(target, &mut scratch, &cancellation)
+                    .unwrap(),
+                stock.is_match(target),
+            );
+        }
+        assert!(compiled.polled.get().is_some_and(Option::is_some));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fixed_unicode_reverse_anchor_accounts_for_one_scan() {
+        let mut scratch = PatternScratch::empty();
+        let cancellation = CancellationToken::never();
+        for (body, suffix) in [
+            (r"\w{5}\d$", "éαअ𐐀a١".to_owned()),
+            (r"\w{10}\d$", format!("{}1", "é".repeat(10))),
+            (r"\w{12}$", "a".repeat(12)),
+            (r"\w{40}$", "éαअ𐐀a".repeat(8)),
+            (r"\p{L}{20}$", "éαअ𐐀a".repeat(4)),
+            (r"a(\w{20})$", format!("a{}", "éαअ𐐀a".repeat(4))),
+        ] {
+            let raw = format!("/{body}/");
+            let compiled = compile_regex_pattern_cancellable(&raw, &cancellation)
+                .unwrap()
+                .unwrap();
+            assert!(compiled.stock_work.fixed_steps > 0, "{raw}");
+            let positions = compiled.max_stock_positions;
+            assert!(positions > 369, "{raw} cutoff={positions}");
+            let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            for (target_len, expect_stock) in [(positions - 1, true), (positions, false)] {
+                let target = format!("{}{suffix}", "!".repeat(target_len - suffix.len()));
+                assert_eq!(
+                    compiled.fits_stock_budget_for_target(&target),
+                    expect_stock,
+                    "{raw}"
+                );
+                assert!(stock.is_match(&target), "{raw}");
+                let miss = "!".repeat(target_len);
+                for sample in [&target, &miss] {
+                    assert_eq!(
+                        compiled
+                            .is_match_cancellable(sample, &mut scratch, &cancellation)
+                            .unwrap(),
+                        stock.is_match(sample),
+                        "{raw} at {target_len} bytes",
+                    );
+                }
+                assert_eq!(compiled.polled.get().is_none(), expect_stock, "{raw}");
+            }
+        }
+
+        // These shapes can start one fragment at several positions or require
+        // more look-around. Keep the general per-position bound for them.
+        for body in [
+            r"\w{3,4}$",
+            r"(?:\w?){10}$",
+            r"(?:\w{5}|\w{6})\d$",
+            r"\b\w{10}$",
+        ] {
+            let compiled = compile_regex_pattern_cancellable(&format!("/{body}/"), &cancellation)
+                .unwrap()
+                .unwrap();
+            assert_eq!(compiled.stock_work.fixed_steps, 0, "{body}");
         }
     }
 
@@ -13066,7 +13248,7 @@ mod tests {
                 if builds == 0 {
                     let forward_states = 5 + 4 * n;
                     assert_eq!(
-                        compiled.steps_per_position,
+                        compiled.stock_work.steps_per_position,
                         (5 + reverse_calls) * REGEX_STOCK_REV_INNER_REV_RATE
                             + forward_states * REGEX_STOCK_REV_INNER_FWD_RATE,
                     );
