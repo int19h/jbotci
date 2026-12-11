@@ -483,6 +483,7 @@ fn worker_permit_limit() -> usize {
 async fn run_with_worker_permit<T, F>(
     permits: Arc<Semaphore>,
     job: F,
+    #[cfg(test)] collect_in_test: Option<std::sync::mpsc::Sender<tokio::task::JoinHandle<T>>>,
 ) -> Result<T, tokio::task::JoinError>
 where
     T: Send + 'static,
@@ -492,11 +493,21 @@ where
         .acquire_owned()
         .await
         .expect("LSP worker semaphore stays open");
-    tokio::task::spawn_blocking(move || {
+    let worker = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         job()
-    })
-    .await
+    });
+    #[cfg(test)]
+    let worker = if let Some(collector) = collect_in_test {
+        match collector.send(worker) {
+            // The lifecycle test now owns the join. The runtime cancels this waiter at exit.
+            Ok(()) => return std::future::pending().await,
+            Err(error) => error.0,
+        }
+    } else {
+        worker
+    };
+    worker.await
 }
 
 impl DocumentTable {
@@ -748,9 +759,12 @@ impl DocumentStore {
                 identity,
                 armed: true,
             };
-            let prepared = match run_with_worker_permit(Arc::clone(&permits), move || {
-                prepare(confirmed.as_deref(), text, i64::from(version))
-            })
+            let prepared = match run_with_worker_permit(
+                Arc::clone(&permits),
+                move || prepare(confirmed.as_deref(), text, i64::from(version)),
+                #[cfg(test)]
+                None,
+            )
             .await
             {
                 Ok(prepared) => prepared,
@@ -764,14 +778,27 @@ impl DocumentStore {
                 tokio::time::sleep_until(debounce_deadline).await;
             }
             #[cfg(test)]
-            let confirmation_hook = tests::CONFIRMATION_HOOK.take();
-            let snapshot = match run_with_worker_permit(permits, move || {
+            let (confirmation_hook, collector) = if version == tests::SHUTDOWN_CONFIRMATION_VERSION
+            {
+                (
+                    tests::CONFIRMATION_HOOK.take(),
+                    tests::CONFIRMATION_COLLECTOR.take(),
+                )
+            } else {
+                (None, None)
+            };
+            let snapshot = match run_with_worker_permit(
+                permits,
+                move || {
+                    #[cfg(test)]
+                    if let Some(hook) = confirmation_hook {
+                        hook();
+                    }
+                    prepared.confirm()
+                },
                 #[cfg(test)]
-                if let Some(hook) = confirmation_hook {
-                    hook();
-                }
-                prepared.confirm()
-            })
+                collector,
+            )
             .await
             {
                 Ok(snapshot) => Arc::new(snapshot),
@@ -1256,7 +1283,7 @@ pub(super) fn run() -> Result<()> {
     #[cfg(not(test))]
     let result = runtime.block_on(run_server());
     #[cfg(test)]
-    let result = runtime.block_on(run_server(None));
+    let result = runtime.block_on(run_server(tests::SERVER_TRANSPORT.take()));
     runtime.shutdown_timeout(Duration::from_millis(100));
     result
 }
@@ -1761,17 +1788,22 @@ async fn document_completion(
     let cancel_on_drop = CompletionCancellationGuard {
         cancellation: cancellation.clone(),
     };
-    let completion = run_with_worker_permit(worker_permits, move || {
-        let result = snapshot.completions_with_grammar_time_limit_and_cancellation(
-            char_offset,
-            grammar_time_limit,
-            &cancellation,
-        );
-        if cancellation.is_cancelled() {
-            return None;
-        }
-        Some(completion_result_to_lsp(&snapshot, encoding, result))
-    })
+    let completion = run_with_worker_permit(
+        worker_permits,
+        move || {
+            let result = snapshot.completions_with_grammar_time_limit_and_cancellation(
+                char_offset,
+                grammar_time_limit,
+                &cancellation,
+            );
+            if cancellation.is_cancelled() {
+                return None;
+            }
+            Some(completion_result_to_lsp(&snapshot, encoding, result))
+        },
+        #[cfg(test)]
+        None,
+    )
     .await
     .ok()
     .flatten();
@@ -2183,9 +2215,16 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc;
 
+    pub(super) const SHUTDOWN_CONFIRMATION_VERSION: i32 = 2;
+    type ConfirmationCollector = std::sync::mpsc::Sender<tokio::task::JoinHandle<DocumentSnapshot>>;
+
     thread_local! {
-        pub(super) static CONFIRMATION_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
-            const { std::cell::RefCell::new(None) };
+        pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>> =
+            const { std::cell::Cell::new(None) };
+        pub(super) static CONFIRMATION_COLLECTOR: std::cell::Cell<Option<ConfirmationCollector>> =
+            const { std::cell::Cell::new(None) };
+        pub(super) static SERVER_TRANSPORT: std::cell::Cell<Option<tokio::io::DuplexStream>> =
+            const { std::cell::Cell::new(None) };
     }
 
     #[requires(message.is_object())]
@@ -2204,122 +2243,133 @@ mod tests {
         writer.flush().await
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    async fn shutdown_confirmation_client(
+        client: &mut tokio::io::DuplexStream,
+        running: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<()> {
+        const URI: &str = "file:///confirmation-shutdown.jbo";
+        let (input, mut output) = tokio::io::split(client);
+        let mut input = tokio::io::BufReader::new(input);
+
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"capabilities": {"textDocument": {"diagnostic": {}}}}
+            }),
+        )
+        .await?;
+        let reply = read_lsp_json(&mut input)
+            .await
+            .context("initialize reply")?;
+        assert_eq!(reply["id"], 1);
+        assert!(reply["result"].is_object());
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "method": "initialized", "params": {}
+            }),
+        )
+        .await?;
+
+        let old_text = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {
+                    "uri": URI, "languageId": "lojban", "version": 1, "text": old_text
+                }}
+            }),
+        )
+        .await?;
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
+                "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+            }),
+        )
+        .await?;
+        let reply = read_lsp_json(&mut input)
+            .await
+            .context("initial diagnostics")?;
+        assert_eq!(reply["id"], 2);
+        assert!(
+            reply["result"]["resultId"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(":1:confirmed"))
+        );
+
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "method": "textDocument/didChange",
+                "params": {"textDocument": {"uri": URI, "version": SHUTDOWN_CONFIRMATION_VERSION},
+                "contentChanges": [{
+                    "text": old_text.replacen("do cadzu", "do cadzu le zarci", 1)
+                }]}
+            }),
+        )
+        .await?;
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic",
+                "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+            }),
+        )
+        .await?;
+        let reply = read_lsp_json(&mut input)
+            .await
+            .context("provisional diagnostics")?;
+        assert_eq!(reply["id"], 3);
+        assert!(
+            reply["result"]["resultId"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(":2:provisional"))
+        );
+        running.await.context("confirmation worker starts")?;
+
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null
+            }),
+        )
+        .await?;
+        let reply = read_lsp_json(&mut input).await.context("shutdown reply")?;
+        assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 4, "result": null}));
+        write_lsp_json(
+            &mut output,
+            json!({
+                "jsonrpc": "2.0", "method": "exit", "params": null
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "current_thread")]
     #[requires(true)]
     #[ensures(true)]
     async fn shutdown_is_orderly_during_background_confirmation() {
-        const URI: &str = "file:///confirmation-shutdown.jbo";
-        let (client, server) = tokio::io::duplex(64 * 1024);
-        let (input, mut output) = tokio::io::split(client);
-        let mut input = tokio::io::BufReader::new(input);
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
         let (started, running) = tokio::sync::oneshot::channel();
         // Dropping the sender releases the worker if the protocol test fails.
         let (release, hold) = std::sync::mpsc::channel();
-
-        let client = async {
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                    "params": {"capabilities": {"textDocument": {"diagnostic": {}}}}
-                }),
+        CONFIRMATION_HOOK.set(Some(Box::new(move || {
+            let _ = started.send(());
+            let _ = hold.recv();
+        })));
+        let protocol = async {
+            tokio::try_join!(
+                run_server(Some(server)),
+                shutdown_confirmation_client(&mut client, running)
             )
-            .await?;
-            let reply = read_lsp_json(&mut input)
-                .await
-                .context("initialize reply")?;
-            assert_eq!(reply["id"], 1);
-            assert!(reply["result"].is_object());
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "method": "initialized", "params": {}
-                }),
-            )
-            .await?;
-
-            let old_text = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "method": "textDocument/didOpen",
-                    "params": {"textDocument": {
-                        "uri": URI, "languageId": "lojban", "version": 1, "text": old_text
-                    }}
-                }),
-            )
-            .await?;
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
-                    "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
-                }),
-            )
-            .await?;
-            let reply = read_lsp_json(&mut input)
-                .await
-                .context("initial diagnostics")?;
-            assert_eq!(reply["id"], 2);
-            assert!(
-                reply["result"]["resultId"]
-                    .as_str()
-                    .is_some_and(|id| id.ends_with(":1:confirmed"))
-            );
-
-            // The first analysis finished. The next confirmation takes this hook.
-            CONFIRMATION_HOOK.set(Some(Box::new(move || {
-                let _ = started.send(());
-                let _ = hold.recv();
-            })));
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "method": "textDocument/didChange",
-                    "params": {"textDocument": {"uri": URI, "version": 2}, "contentChanges": [{
-                        "text": old_text.replacen("do cadzu", "do cadzu le zarci", 1)
-                    }]}
-                }),
-            )
-            .await?;
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic",
-                    "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
-                }),
-            )
-            .await?;
-            let reply = read_lsp_json(&mut input)
-                .await
-                .context("provisional diagnostics")?;
-            assert_eq!(reply["id"], 3);
-            assert!(
-                reply["result"]["resultId"]
-                    .as_str()
-                    .is_some_and(|id| id.ends_with(":2:provisional"))
-            );
-            running.await.context("confirmation worker starts")?;
-
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null
-                }),
-            )
-            .await?;
-            let reply = read_lsp_json(&mut input).await.context("shutdown reply")?;
-            assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 4, "result": null}));
-            write_lsp_json(
-                &mut output,
-                json!({
-                    "jsonrpc": "2.0", "method": "exit", "params": null
-                }),
-            )
-            .await?;
-            Ok(())
         };
-        let protocol = async { tokio::try_join!(run_server(Some(server)), client) };
         tokio::time::timeout(Duration::from_secs(30), protocol)
             .await
             .expect("the LSP test protocol finishes before the deadline")
@@ -2327,6 +2377,64 @@ mod tests {
         release
             .send(())
             .expect("release the running confirmation worker");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn runtime_shutdown_returns_while_confirmation_is_held() {
+        let client_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create the LSP client runtime");
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (returned, stopped) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let (collect, worker) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                SERVER_TRANSPORT.set(Some(server));
+                CONFIRMATION_COLLECTOR.set(Some(collect));
+                CONFIRMATION_HOOK.set(Some(Box::new(move || {
+                    let _ = started.send(());
+                    let _ = hold.recv();
+                })));
+                let result = run();
+                let _ = returned.send(());
+                result
+            });
+
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client_runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(30), async {
+                        shutdown_confirmation_client(&mut client, running).await?;
+                        stopped.await.context("LSP runtime returns")?;
+                        Ok::<_, anyhow::Error>(())
+                    })
+                    .await
+                    .context("the LSP runtime did not stop while confirmation was held")?
+                })
+            }));
+
+            // Release and join before reporting any protocol failure or panic.
+            drop(release);
+            drop(client);
+            let server_result = server.join();
+            let worker_result = worker
+                .try_recv()
+                .map(|worker| client_runtime.block_on(worker));
+            match outcome {
+                Ok(result) => result.expect("LSP exits before the confirmation worker is released"),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+            server_result
+                .expect("the LSP server thread does not panic")
+                .expect("run the LSP server");
+            worker_result
+                .expect("the test owns the confirmation worker")
+                .expect("the confirmation worker completes after release");
+        });
     }
 
     impl DocumentStore {
@@ -2783,12 +2891,16 @@ mod tests {
         let permits = Arc::new(Semaphore::new(1));
         let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let worker = tokio::spawn(run_with_worker_permit(Arc::clone(&permits), move || {
-            started_tx
-                .send(())
-                .expect("the test waits for worker start");
-            release_rx.recv().expect("the test releases the worker job");
-        }));
+        let worker = tokio::spawn(run_with_worker_permit(
+            Arc::clone(&permits),
+            move || {
+                started_tx
+                    .send(())
+                    .expect("the test waits for worker start");
+                release_rx.recv().expect("the test releases the worker job");
+            },
+            None,
+        ));
         wait_for_signal(started_rx, "worker did not start").await;
         assert_eq!(permits.available_permits(), 0);
         worker.abort();

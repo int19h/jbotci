@@ -1108,8 +1108,11 @@ mod tests {
     /// Record child observations and clean up the owned group if a test fails.
     #[cfg(unix)]
     #[invariant(true)]
-    pub(super) struct ObservedChild<F> {
-        child: std::process::Child,
+    pub(super) struct ObservedChild<
+        F: FnMut(ChildEvent),
+        C: xtask_common::stub_io::BlockingChild = std::process::Child,
+    > {
+        child: C,
         observe: F,
         signalled: bool,
         reaped: bool,
@@ -1117,10 +1120,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    impl<F> ObservedChild<F> {
+    impl<F: FnMut(ChildEvent), C: xtask_common::stub_io::BlockingChild> ObservedChild<F, C> {
         #[requires(true)]
         #[ensures(!ret.signalled && !ret.reaped && !ret.poll_failed)]
-        pub(super) fn new(child: std::process::Child, observe: F) -> Self {
+        pub(super) fn new(child: C, observe: F) -> Self {
             Self {
                 child,
                 observe,
@@ -1133,8 +1136,10 @@ mod tests {
 
     #[cfg(unix)]
     #[bityzba::contract_trait]
-    impl<F: FnMut(ChildEvent)> PollableChild for ObservedChild<F> {
-        type Status = std::process::ExitStatus;
+    impl<F: FnMut(ChildEvent), C: xtask_common::stub_io::BlockingChild> PollableChild
+        for ObservedChild<F, C>
+    {
+        type Status = C::Status;
 
         fn kill(&mut self) -> std::io::Result<()> {
             self.child.kill()
@@ -1167,16 +1172,17 @@ mod tests {
     }
 
     #[cfg(unix)]
-    impl<F> Drop for ObservedChild<F> {
+    impl<F: FnMut(ChildEvent), C: xtask_common::stub_io::BlockingChild> Drop for ObservedChild<F, C> {
         #[requires(true)]
         #[ensures(true)]
         fn drop(&mut self) {
             if !self.signalled || !self.reaped {
+                let signal_group = !self.signalled;
                 let reap = (!self.poll_failed).then(|| {
                     jbotci_interrupt::reap_after_kill(
-                        &mut self.child,
+                        self,
                         SystemClock.now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-                        !self.signalled,
+                        signal_group,
                         &SystemClock,
                     )
                 });
@@ -1193,20 +1199,84 @@ mod tests {
 
     #[cfg(unix)]
     #[invariant(true)]
-    struct GrandchildCleanup(PathBuf);
+    struct PipeHeldChild<'a> {
+        child: std::process::Child,
+        collected: &'a mut Option<std::process::ExitStatus>,
+    }
 
     #[cfg(unix)]
-    impl Drop for GrandchildCleanup {
+    #[bityzba::contract_trait]
+    impl PollableChild for PipeHeldChild<'_> {
+        type Status = std::process::ExitStatus;
+
+        fn kill_group(&mut self) -> std::io::Result<()> {
+            // Keep the real child alive until a wait closes its stdin.
+            Ok(())
+        }
+
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::io::Result<Option<Self::Status>> {
+            self.child.try_wait()
+        }
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl xtask_common::stub_io::BlockingChild for PipeHeldChild<'_> {
+        fn wait(&mut self) -> std::io::Result<Self::Status> {
+            let status = self.child.wait()?;
+            *self.collected = Some(status);
+            Ok(status)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for PipeHeldChild<'_> {
         #[requires(true)]
         #[ensures(true)]
         fn drop(&mut self) {
-            if let Ok(text) = fs::read_to_string(&self.0)
-                && let Ok(pid) = text.trim().parse::<i32>()
-                && pid > 1
-            {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
+            // A backstop for the fixture if ObservedChild skips its final wait.
+            if self.collected.is_none() {
+                let result = xtask_common::stub_io::finish_child_reap(&mut self.child, None);
+                if let Some(error) = result.failure_text() {
+                    xtask_common::stub_io::report_child_cleanup_failure(
+                        "R2 fixture cleanup failed",
+                        &error,
+                    );
+                }
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn observed_child_drop_collects_after_the_bounded_reap_misses() {
+        let child = spawn_bounded(
+            Command::new("sh")
+                .args(["-c", "read -r held; exit 42"])
+                .stdin(std::process::Stdio::piped()),
+        )
+        .unwrap();
+        let mut collected = None;
+        let mut owner = ObservedChild::new(
+            PipeHeldChild {
+                child,
+                collected: &mut collected,
+            },
+            |_| {},
+        );
+        assert!(owner.try_wait().unwrap().is_none());
+        drop(owner);
+        assert_eq!(
+            collected.and_then(|status| status.code()),
+            Some(42),
+            "ObservedChild must collect the real exit status in its final wait"
+        );
     }
 
     /// Own the reader until readback joins it or test cleanup takes over.
@@ -2623,7 +2693,8 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             .unwrap_or_else(|| PathBuf::from("target"));
         fs::create_dir_all(&root).unwrap();
         let temporary = Readback::new(&root).unwrap();
-        let grandchild = GrandchildCleanup(temporary.path.join("grandchild"));
+        // ObservedChild owns group cleanup. The file identifies the grandchild for the exit probe.
+        let grandchild_pid_file = temporary.path.join("grandchild");
         let timeout = Duration::from_secs(5);
         let clock = TestClock::new();
         let cutoff = clock.now() + timeout;
@@ -2634,19 +2705,19 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                     r#"sleep 300 & printf '%s' "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait"#,
                     "r2-tree-stub",
                 ])
-                .arg(&grandchild.0),
+                .arg(&grandchild_pid_file),
         )
         .unwrap();
         let leader = child.id();
         let mut child = ObservedChild::new(child, |event| {
-            if matches!(event, ChildEvent::Poll) && grandchild.0.is_file() {
+            if matches!(event, ChildEvent::Poll) && grandchild_pid_file.is_file() {
                 clock.advance_to(cutoff);
             }
         });
         let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
         assert_timeout_stage(&error, PublisherTimeoutStage::Command);
         assert!(child.signalled && child.reaped);
-        let grandchild_pid = fs::read_to_string(&grandchild.0)
+        let grandchild_pid = fs::read_to_string(&grandchild_pid_file)
             .unwrap()
             .trim()
             .parse()
@@ -2658,7 +2729,6 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 .expect("The grandchild survived the group signal");
             std::thread::sleep(pause);
         }
-        fs::remove_file(&grandchild.0).unwrap();
     }
 
     #[cfg(unix)]

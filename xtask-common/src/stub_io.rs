@@ -485,6 +485,10 @@ impl<S> ChildCleanup<S> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../tests/support/wait_after_interrupt.rs"]
+mod wait_after_interrupt;
+
 /// Keep a collected status, or wait without sending another signal.
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(true)]
@@ -496,12 +500,7 @@ pub fn finish_child_reap<C: BlockingChild>(
     let stop_error = reap.as_ref().and_then(|result| result.failure_text());
     let status = match reap.map(|result| result.into_data()) {
         Some(jbotci_interrupt::ReapAfterKillData::Reaped { status, .. }) => Ok(status),
-        _ => loop {
-            match child.wait() {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                result => break result,
-            }
-        },
+        _ => wait_after_interrupt::wait_after_interrupt(|| child.wait()),
     };
     new!(ChildCleanup { status, stop_error })
 }
