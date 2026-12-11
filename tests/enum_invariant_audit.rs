@@ -1574,6 +1574,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "VerifiedCorpus already proves identity and bytes and owns a validated LoadedCorpus. The variant adds no further constraint.",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Current",
+        "This variant carries decoded metadata for a later decision about compatibility.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Outdated",
+        "This variant carries two decoded identifiers for comparison with the catalog.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::Backend",
         "embedding error variant carries only an already formatted backend diagnostic message",
     ),
