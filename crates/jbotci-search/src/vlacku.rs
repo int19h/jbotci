@@ -63,17 +63,15 @@ const REGEX_STOCK_REV_INNER_FWD_RATE: usize = 17;
 ///
 /// The counted unit is NFA state evaluations (`PikeVM`, `BoundedBacktracker`,
 /// and lazy-DFA `determinize` active/closure state visits) plus full-DFA,
-/// `OnePass`, and prefilter byte transitions. It does not count bounded
-/// lazy-DFA cache maintenance in `regex-automata` 0.4.19
-/// `src/hybrid/dfa.rs:2257-2410` (hashing determinized state descriptions,
-/// copying `State` bytes, extending `cache.trans` rows, and `try_clear_cache` /
-/// `clear_cache` resets capped at `minimum_cache_clear_count = 3` before
-/// fallback) and is a structural work cap rather than a wall-clock guarantee.
-/// Choosing `2^23` bounds per-entry unpolled state evaluations by a fixed
-/// constant independent of dictionary size while keeping ordinary regexes
-/// (including `\w{n}`, `\p{L}{n}`, `[^x]{n}`, and `/(?:a?){200}a{200}q/`) on
-/// the stock engine across dictionary headwords, delegating larger products to
-/// the 256-step polled Thompson matcher.
+/// `OnePass`, and prefilter byte transitions. Lazy-DFA cache maintenance
+/// uses separate units. The 2 MiB cache capacity bounds the accounted data
+/// for one clear, and the efficiency check charges later clears to bytes searched.
+/// The budget gives a structural work cap, with no wall-clock guarantee.
+/// See `CompiledRegex::polled_nfa` for the cache accounting. Choosing `2^23`
+/// bounds per-entry unpolled state evaluations by a fixed constant independent of dictionary size while
+/// keeping ordinary regexes (including `\w{n}`, `\p{L}{n}`, `[^x]{n}`, and
+/// `/(?:a?){200}a{200}q/`) on the stock engine across dictionary headwords,
+/// delegating larger products to the 256-step polled Thompson matcher.
 const REGEX_STOCK_MATCH_STEP_BUDGET: usize = 1 << 23;
 
 pub const DEFAULT_VLACKU_RESULT_COUNT: usize = 20;
@@ -5341,11 +5339,18 @@ impl CompiledRegex {
     /// 1064-1076, 1166-1321, 1449-1467, 1570-1775, 1854-1870`):
     /// - Counted unit: NFA state evaluations (`PikeVM`, `BoundedBacktracker`,
     ///   and lazy-DFA `determinize` active/closure state visits) plus full-DFA,
-    ///   `OnePass`, and prefilter byte transitions. Bounded lazy-DFA cache
-    ///   maintenance in `src/hybrid/dfa.rs:2257-2410` (hashing state
-    ///   descriptions, copying `State`, extending `cache.trans`, and up to 3
-    ///   `try_clear_cache` / `clear_cache` resets before fallback) is separate
-    ///   from this count.
+    ///   `OnePass`, and prefilter byte transitions. The state-evaluation budget
+    ///   does not bound hashing, copying, or cache resets in those units.
+    ///   In regex-automata 0.4.19, the 2 MiB `hybrid_cache_capacity` bounds
+    ///   the accounted data per cache clear (`src/meta/regex.rs:3239`,
+    ///   `src/hybrid/dfa.rs:2772-2810`). A cache can clear more than three
+    ///   times. After the first three clears since a cache reset, each clear
+    ///   needs at least 10 searched bytes per stored state, or the lazy DFA
+    ///   gives up (`src/meta/wrappers.rs:589-590, 1113-1114`,
+    ///   `src/hybrid/dfa.rs:2360-2427`). A clear consumes that progress
+    ///   credit (`src/hybrid/dfa.rs:2457-2472`). Only the first clear per cache
+    ///   in a call can use credit from earlier calls. The bounded probe bytes
+    ///   in the current call pay for each later efficiency-checked clear.
     /// - Let `P = target.len() + 1` (`H = target.len()`), `S_fwd =
     ///   hir_root_fwd_step_states_upper_bound(hir)` (`>= 5`, charging 4 active
     ///   UTF-8 depth slots per non-ASCII `ClassUnicode` compiled by
