@@ -22,6 +22,7 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
   if (screenshots) await mkdir(screenshots, { recursive: true });
   try {
     for (const fixture of [
+      // Both parts of klaklama point to the same dictionary entry.
       { word: "klaklama", height: 400, cards: ["klaklama", "klama"] },
       { word: "klabajra", height: 400, cards: ["klabajra", "klama", "bajra"] },
       { word: "klabajra", height: 844, cards: ["klabajra", "klama", "bajra"] },
