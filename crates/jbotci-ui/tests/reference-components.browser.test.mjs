@@ -68,7 +68,15 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
             const rect = await root.boundingBox();
             await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
             await page.mouse.wheel(0, before.content);
-            await page.waitForFunction((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1, await root.elementHandle());
+            // Rounded scroll measurements can reach the threshold before the row is visible.
+            await page.waitForFunction((el) => {
+              if (el.scrollTop + el.clientHeight < el.scrollHeight - 1) return false;
+              const frame = el.getBoundingClientRect();
+              return [...el.querySelectorAll(".reference-resolution-tooltip")].every((row) => {
+                const rect = row.getBoundingClientRect();
+                return rect.top >= frame.top - 1 && rect.bottom <= frame.bottom + 1;
+              });
+            }, await root.elementHandle());
           }
           const reached = await root.evaluate((el) => {
             const frame = el.getBoundingClientRect();
