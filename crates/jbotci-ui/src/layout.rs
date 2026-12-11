@@ -3254,7 +3254,7 @@ pub(super) fn native_embedding_worker_search_json(
     }
 }
 
-#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "desktop")))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(!query.trim().is_empty())]
 #[requires(count > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
@@ -3476,7 +3476,7 @@ pub(super) fn native_cukta_target_filter(kind_filters: &[String]) -> jbotci_cll:
     }
 }
 
-#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "desktop")))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 pub(super) fn native_embedding_search_setup_error(

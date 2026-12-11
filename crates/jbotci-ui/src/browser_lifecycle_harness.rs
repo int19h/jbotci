@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
-use bityzba::{invariant, requires};
+use bityzba::{invariant, new, requires};
 use dioxus::prelude::*;
 use wasm_bindgen::prelude::*;
 use web_sys::{Event as BrowserEvent, EventTarget};
@@ -15,7 +15,7 @@ use super::{JbotciRoute, VlackuControlsState, VlackuWebState, WebRoute};
 
 type Renderer = Pin<Box<dyn Future<Output = ()>>>;
 
-#[invariant(true)]
+#[invariant(*delay_ms >= 0)]
 #[derive(Clone, Copy)]
 struct PassRequest {
     delay_ms: i32,
@@ -175,11 +175,11 @@ pub fn mount_scheduler() {
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn schedule_passes(delay_ms: i32, frames: u8, block_body: bool) {
-    dispatch(Request::Passes(PassRequest {
+    dispatch(Request::Passes(new!(PassRequest {
         delay_ms,
         frames,
         block_body,
-    }));
+    })));
 }
 
 #[requires(true)]

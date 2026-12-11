@@ -239,11 +239,13 @@ test("arrows stay on labels under iOS-style viewport chrome", { skip: !baseUrl }
   }
 });
 
-test("pen hover shows arrows and a pen tap opens the cards", { skip: !baseUrl }, async () => {
+const penEngine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+test("pen hover shows arrows and a pen tap opens the cards", {
+  skip: !baseUrl || (penEngine !== "chromium" && "Pen input uses the Chromium DevTools Protocol"),
+}, async () => {
   const require = createRequire(import.meta.url);
   const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
-  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
-  const browser = await drivers[engine].launch({
+  const browser = await drivers[penEngine].launch({
     headless: true,
     ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
   });

@@ -87,6 +87,8 @@ bityzba = { workspace = true, features = ["contract_scanner"] }
 png.workspace = true
 dioxus = { workspace = true, default-features = false, features = ["ssr"] }
 dioxus-html = { version = "=0.7.10", features = ["serialize"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 jbotci-embeddings.workspace = true
 
 [lints]

@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bityzba::{invariant, requires};
+use bityzba::{invariant, new, requires};
 use dioxus::core::VirtualDom;
 use dioxus::history::History;
 use dioxus::prelude::{Callback, spawn, use_callback, use_context, use_drop};
@@ -28,7 +28,7 @@ impl ScrollPosition {
     }
 }
 
-#[invariant(true)]
+#[invariant(prefix.as_ref().is_none_or(|prefix| prefix.starts_with('/') && !prefix.ends_with('/')))]
 struct BrowserHistory {
     window: Window,
     history: web_sys::History,
@@ -49,13 +49,13 @@ impl BrowserHistory {
             .map(|prefix| prefix.trim_matches('/').to_owned())
             .filter(|prefix| !prefix.is_empty())
             .map(|prefix| format!("/{prefix}"));
-        let provider = Self {
+        let provider = new!(BrowserHistory {
             window,
             history,
             prefix,
             restore_scroll: Cell::new(None),
             popstate: RefCell::new(None),
-        };
+        });
         let url = provider.full_path(&provider.current_route());
         provider.save_scroll(Some(&url));
         provider
