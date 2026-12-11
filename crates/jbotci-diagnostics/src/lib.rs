@@ -3,7 +3,10 @@
 use std::ops::Range;
 
 use bityzba::{data, invariant, new, requires};
-use jbotci_source::{SourceId, SourceLocationError, SourceSpan};
+pub use jbotci_source::SourceOffsetError as DiagnosticSpanError;
+use jbotci_source::{
+    ByteOffset, IndexedSource, ScalarOffset, SourceId, SourceSpan, validate_byte_offset,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -1434,22 +1437,6 @@ const DIAGNOSTIC_SELMAHO_NAMES: &[&str] = &[
     "ZEI", "ZEhA", "ZI", "ZIhE", "ZO", "ZOhU", "ZOI",
 ];
 
-#[invariant(::CharOffsetOutOfBounds => true)]
-#[invariant(::ByteOffsetOutOfBounds => true)]
-#[invariant(::ByteOffsetNotCharBoundary => true)]
-#[invariant(::SourceLocation(..) => true)]
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum DiagnosticSpanError {
-    #[error("character offset {offset} exceeds source character length {source_len}")]
-    CharOffsetOutOfBounds { offset: usize, source_len: usize },
-    #[error("byte offset {offset} exceeds source byte length {source_len}")]
-    ByteOffsetOutOfBounds { offset: usize, source_len: usize },
-    #[error("byte offset {offset} is not a UTF-8 character boundary")]
-    ByteOffsetNotCharBoundary { offset: usize },
-    #[error("invalid source span: {0}")]
-    SourceLocation(#[from] SourceLocationError),
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|span| span.char_start == char_start) || ret.is_err())]
 pub fn source_span_from_char_offsets(
@@ -1458,23 +1445,11 @@ pub fn source_span_from_char_offsets(
     char_start: usize,
     char_end: usize,
 ) -> Result<SourceSpan, DiagnosticSpanError> {
-    let source_len = source.chars().count();
-    if char_start > source_len {
-        return Err(DiagnosticSpanError::CharOffsetOutOfBounds {
-            offset: char_start,
-            source_len,
-        });
-    }
-    if char_end > source_len {
-        return Err(DiagnosticSpanError::CharOffsetOutOfBounds {
-            offset: char_end,
-            source_len,
-        });
-    }
-    let byte_start = byte_offset_for_char_offset(source, char_start)?;
-    let byte_end = byte_offset_for_char_offset(source, char_end)?;
-    SourceSpan::new(source_id, byte_start, byte_end, char_start, char_end)
-        .map_err(DiagnosticSpanError::SourceLocation)
+    IndexedSource::borrowed(source).span_from_scalars(
+        source_id,
+        ScalarOffset(char_start),
+        ScalarOffset(char_end),
+    )
 }
 
 #[requires(true)]
@@ -1485,12 +1460,11 @@ pub fn source_span_from_byte_offsets(
     byte_start: usize,
     byte_end: usize,
 ) -> Result<SourceSpan, DiagnosticSpanError> {
-    validate_byte_offset(source, byte_start)?;
-    validate_byte_offset(source, byte_end)?;
-    let char_start = char_offset_for_byte_offset(source, byte_start)?;
-    let char_end = char_offset_for_byte_offset(source, byte_end)?;
-    SourceSpan::new(source_id, byte_start, byte_end, char_start, char_end)
-        .map_err(DiagnosticSpanError::SourceLocation)
+    IndexedSource::borrowed(source).span_from_bytes(
+        source_id,
+        ByteOffset(byte_start),
+        ByteOffset(byte_end),
+    )
 }
 
 #[requires(true)]
@@ -1499,30 +1473,21 @@ pub fn byte_offset_for_char_offset(
     source: &str,
     char_offset: usize,
 ) -> Result<usize, DiagnosticSpanError> {
-    let source_len = source.chars().count();
-    if char_offset > source_len {
-        return Err(DiagnosticSpanError::CharOffsetOutOfBounds {
-            offset: char_offset,
-            source_len,
-        });
-    }
-    Ok(source
-        .char_indices()
-        .map(|(index, _)| index)
-        .nth(char_offset)
-        .unwrap_or(source.len()))
+    IndexedSource::borrowed(source)
+        .at_scalar(ScalarOffset(char_offset))
+        .map(|offsets| offsets.byte.0)
 }
 
 #[requires(byte_offset <= source.len())]
 #[requires(source.is_char_boundary(byte_offset))]
-#[ensures(true)]
-#[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|offset| *offset <= source.chars().count()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|offset| *offset <= byte_offset) || ret.is_err())]
 pub fn char_offset_for_byte_offset(
     source: &str,
     byte_offset: usize,
 ) -> Result<usize, DiagnosticSpanError> {
-    validate_byte_offset(source, byte_offset)?;
-    Ok(source[..byte_offset].chars().count())
+    IndexedSource::borrowed(source)
+        .at_byte(ByteOffset(byte_offset))
+        .map(|offsets| offsets.scalar.0)
 }
 
 #[requires(true)]
@@ -1532,24 +1497,9 @@ pub fn source_text_for_span(
     source: &str,
     span: &SourceSpan,
 ) -> Result<String, DiagnosticSpanError> {
-    validate_byte_offset(source, span.byte_start)?;
-    validate_byte_offset(source, span.byte_end)?;
+    validate_byte_offset(source, ByteOffset(span.byte_start))?;
+    validate_byte_offset(source, ByteOffset(span.byte_end))?;
     Ok(source[span.byte_start..span.byte_end].to_owned())
-}
-
-#[requires(true)]
-#[ensures(ret.is_ok() -> offset <= source.len())]
-fn validate_byte_offset(source: &str, offset: usize) -> Result<(), DiagnosticSpanError> {
-    if offset > source.len() {
-        return Err(DiagnosticSpanError::ByteOffsetOutOfBounds {
-            offset,
-            source_len: source.len(),
-        });
-    }
-    if !source.is_char_boundary(offset) {
-        return Err(DiagnosticSpanError::ByteOffsetNotCharBoundary { offset });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

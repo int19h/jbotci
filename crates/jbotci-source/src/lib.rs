@@ -4,6 +4,13 @@ use bityzba::{data, invariant, requires};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
+mod indexed;
+
+pub use indexed::{
+    ByteOffset, IndexedSource, LineConvention, LineView, ScalarOffset, SourceOffsetError,
+    SourceOffsets, Utf16Offset, validate_byte_offset,
+};
+
 /// Stable identifier for an input source.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

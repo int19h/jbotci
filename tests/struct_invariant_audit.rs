@@ -1934,6 +1934,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
     ),
     (
+        "crates/jbotci-source/src/indexed.rs:IndexedSource",
+        "The handle wraps a shared immutable document.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:IndexedDocument",
+        "Private construction binds the lazy tables to the immutable text.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:Utf16Offset",
+        "The source clamps every lookup to its UTF-16 length.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:ScalarOffset",
+        "The source validates every lookup against its scalar count.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:ByteOffset",
+        "The source validates every lookup against its byte length.",
+    ),
+    (
+        "crates/jbotci-ide/src/line_index.rs:LineIndex",
+        "The editor index wraps an owned indexed source.",
+    ),
+    (
         "crates/jbotci-source/src/lib.rs:SourceId",
         "source ids are opaque caller-provided labels",
     ),

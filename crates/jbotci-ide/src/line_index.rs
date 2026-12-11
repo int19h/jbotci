@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
-use jbotci_source::{SourceId, SourceSpan};
+use jbotci_source::{
+    ByteOffset, IndexedSource, LineConvention, ScalarOffset, SourceId, SourceOffsets, SourceSpan,
+    Utf16Offset,
+};
 
 /// Largest line or column value representable by the LSP `uinteger` domain.
 pub const MAX_POSITION_VALUE: usize = 2_147_483_647;
@@ -75,181 +78,78 @@ impl TextOffsets {
     }
 }
 
-#[invariant(byte_start <= byte_end && byte_end <= byte_next)]
-#[invariant(char_start <= char_end && char_end <= char_next)]
-#[invariant(utf16_start <= utf16_end && utf16_end <= utf16_next)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LineInfo {
-    byte_start: usize,
-    byte_end: usize,
-    byte_next: usize,
-    char_start: usize,
-    char_end: usize,
-    char_next: usize,
-    utf16_start: usize,
-    utf16_end: usize,
-    utf16_next: usize,
-}
-
-/// Immutable cross-encoding index for a source document.
-///
-/// Construction scans the document once. Queries binary-search the line table and
-/// scan at most one line, without allocating. Lines recognize LF, CRLF, and lone CR.
-/// Positions use zero-based lines and columns. A line beyond the document clamps to
-/// document end; a column beyond a line clamps before its terminator. Offsets inside
-/// a UTF-8 scalar, and UTF-16 columns inside a surrogate pair, clamp backward to the
-/// preceding scalar boundary. Bytes between CR and LF in CRLF map to the preceding
-/// line end because that interior boundary has no distinct editor position.
-#[invariant(!lines.is_empty(), "every document has at least one line")]
-#[invariant(lines.first().is_some_and(|line| line.byte_start == 0 && line.char_start == 0 && line.utf16_start == 0))]
-#[invariant(lines.last().is_some_and(|line| line.byte_next == text.len() && line.char_next == *char_len && line.utf16_next == *utf16_len))]
+/// Immutable cross-encoding index for one editor document.
+#[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineIndex {
-    text: Arc<str>,
-    lines: Vec<LineInfo>,
-    char_len: usize,
-    utf16_len: usize,
+    source: IndexedSource<'static>,
 }
 
 impl LineIndex {
-    /// Build an index in O(text length), sharing ownership of the indexed text.
+    /// Share the text and build coordinate tables on the first query.
     #[requires(true)]
-    #[ensures(ret.line_count() > 0)]
-    #[ensures(ret.char_len() <= ret.byte_len())]
-    #[ensures(ret.char_len() <= ret.utf16_len())]
+    #[ensures(ret.byte_len() == old(text.len()))]
     pub fn new(text: Arc<str>) -> Self {
-        let mut lines = Vec::new();
-        let mut byte_start = 0;
-        let mut char_start = 0;
-        let mut utf16_start = 0;
-        let mut char_offset = 0;
-        let mut utf16_offset = 0;
-        let mut chars = text.char_indices().peekable();
-
-        while let Some((byte_offset, character)) = chars.next() {
-            if !matches!(character, '\r' | '\n') {
-                char_offset += 1;
-                utf16_offset += character.len_utf16();
-                continue;
-            }
-
-            let char_end = char_offset;
-            let utf16_end = utf16_offset;
-            char_offset += 1;
-            utf16_offset += 1;
-            let mut byte_next = byte_offset + character.len_utf8();
-            if character == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n') {
-                let (lf_byte_offset, lf) = chars.next().expect("peeked LF must remain available");
-                char_offset += 1;
-                utf16_offset += 1;
-                byte_next = lf_byte_offset + lf.len_utf8();
-            }
-            lines.push(new!(LineInfo {
-                byte_start,
-                byte_end: byte_offset,
-                byte_next,
-                char_start,
-                char_end,
-                char_next: char_offset,
-                utf16_start,
-                utf16_end,
-                utf16_next: utf16_offset,
-            }));
-            byte_start = byte_next;
-            char_start = char_offset;
-            utf16_start = utf16_offset;
+        Self {
+            source: IndexedSource::owned(text),
         }
+    }
 
-        lines.push(new!(LineInfo {
-            byte_start,
-            byte_end: text.len(),
-            byte_next: text.len(),
-            char_start,
-            char_end: char_offset,
-            char_next: char_offset,
-            utf16_start,
-            utf16_end: utf16_offset,
-            utf16_next: utf16_offset,
-        }));
-
-        new!(LineIndex {
-            text,
-            lines,
-            char_len: char_offset,
-            utf16_len: utf16_offset,
-        })
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn indexed_source(&self) -> &IndexedSource<'static> {
+        &self.source
     }
 
     #[requires(true)]
     #[ensures(ret.len() == self.byte_len())]
     pub fn text(&self) -> &str {
-        &self.text
+        self.source.text()
     }
 
     #[requires(true)]
-    #[ensures(ret == self.text.len())]
+    #[ensures(true)]
     pub fn byte_len(&self) -> usize {
-        self.text.len()
+        self.source.text().len()
     }
 
     #[requires(true)]
-    #[ensures(ret == self.char_len)]
+    #[ensures(ret <= self.byte_len())]
     pub fn char_len(&self) -> usize {
-        self.char_len
+        self.source.scalar_count()
     }
 
     #[requires(true)]
-    #[ensures(ret == self.utf16_len)]
+    #[ensures(ret <= self.byte_len())]
     pub fn utf16_len(&self) -> usize {
-        self.utf16_len
+        self.source.utf16_count()
     }
 
     #[requires(true)]
     #[ensures(ret > 0)]
     pub fn line_count(&self) -> usize {
-        self.lines.len()
+        self.source.line_count(LineConvention::Editor)
     }
 
-    /// Resolve a byte offset, clamping document overflow and partial scalars backward.
+    /// Resolve a byte offset. Clamp overflow and partial scalars backward.
     #[requires(true)]
-    #[ensures(ret.byte <= self.byte_len() && ret.char <= self.char_len() && ret.utf16 <= self.utf16_len())]
+    #[ensures(ret.byte <= byte_offset && ret.byte <= self.byte_len())]
     pub fn offsets_for_byte(&self, byte_offset: usize) -> TextOffsets {
-        let target = byte_offset.min(self.byte_len());
-        let line = self.line_for_byte(target);
-        self.offsets_within_line(
-            line,
-            target - line.byte_start,
-            PositionEncoding::Utf8,
-            line.byte_next,
-        )
+        self.source.clamp_byte(ByteOffset(byte_offset)).into()
     }
 
-    /// Resolve a Unicode scalar offset, clamping document overflow to document end.
+    /// Resolve a scalar offset. Clamp overflow to the end of the document.
     #[requires(true)]
-    #[ensures(ret.byte <= self.byte_len() && ret.char <= self.char_len() && ret.utf16 <= self.utf16_len())]
+    #[ensures(ret.char == char_offset.min(self.char_len()))]
     pub fn offsets_for_char(&self, char_offset: usize) -> TextOffsets {
-        let target = char_offset.min(self.char_len());
-        let line = self.line_for_char(target);
-        self.offsets_within_line(
-            line,
-            target - line.char_start,
-            PositionEncoding::Utf32,
-            line.byte_next,
-        )
+        self.source.clamp_scalar(ScalarOffset(char_offset)).into()
     }
 
-    /// Resolve a UTF-16 offset, clamping overflow and split surrogate pairs backward.
+    /// Resolve a UTF-16 offset. Clamp overflow and split surrogate pairs backward.
     #[requires(true)]
-    #[ensures(ret.byte <= self.byte_len() && ret.char <= self.char_len() && ret.utf16 <= self.utf16_len())]
+    #[ensures(ret.utf16 <= utf16_offset && ret.utf16 <= self.utf16_len())]
     pub fn offsets_for_utf16(&self, utf16_offset: usize) -> TextOffsets {
-        let target = utf16_offset.min(self.utf16_len());
-        let line = self.line_for_utf16(target);
-        self.offsets_within_line(
-            line,
-            target - line.utf16_start,
-            PositionEncoding::Utf16,
-            line.byte_next,
-        )
+        self.source.clamp_utf16(Utf16Offset(utf16_offset)).into()
     }
 
     #[requires(true)]
@@ -272,10 +172,30 @@ impl LineIndex {
         position: Position,
         encoding: PositionEncoding,
     ) -> TextOffsets {
-        let Some(line) = self.lines.get(position.line) else {
-            return self.document_end();
+        let Some(line) = self.source.line(position.line, LineConvention::Editor) else {
+            return self.offsets_for_byte(self.byte_len());
         };
-        self.offsets_within_line(line, position.column, encoding, line.byte_end)
+        let start = line.start();
+        let end = line.content_end();
+        match encoding {
+            PositionEncoding::Utf8 => {
+                self.offsets_for_byte(start.byte.0.saturating_add(position.column).min(end.byte.0))
+            }
+            PositionEncoding::Utf16 => self.offsets_for_utf16(
+                start
+                    .utf16
+                    .0
+                    .saturating_add(position.column)
+                    .min(end.utf16.0),
+            ),
+            PositionEncoding::Utf32 => self.offsets_for_char(
+                start
+                    .scalar
+                    .0
+                    .saturating_add(position.column)
+                    .min(end.scalar.0),
+            ),
+        }
     }
 
     #[requires(true)]
@@ -336,97 +256,28 @@ impl LineIndex {
             .expect("ordered clamped positions must produce ordered offsets")
     }
 
-    #[requires(true)]
-    #[ensures(ret.byte <= self.byte_len() && ret.char <= self.char_len() && ret.utf16 <= self.utf16_len())]
-    fn offsets_within_line(
-        &self,
-        line: &LineInfo,
-        target_units: usize,
-        encoding: PositionEncoding,
-        byte_limit: usize,
-    ) -> TextOffsets {
-        let mut byte = line.byte_start;
-        let mut char = line.char_start;
-        let mut utf16 = line.utf16_start;
-        let mut consumed_units = 0usize;
-
-        for character in self.text[line.byte_start..byte_limit].chars() {
-            let character_units = match encoding {
-                PositionEncoding::Utf8 => character.len_utf8(),
-                PositionEncoding::Utf16 => character.len_utf16(),
-                PositionEncoding::Utf32 => 1,
-            };
-            if consumed_units.saturating_add(character_units) > target_units {
-                break;
-            }
-            consumed_units += character_units;
-            byte += character.len_utf8();
-            char += 1;
-            utf16 += character.len_utf16();
-        }
-
-        TextOffsets::new(byte, char, utf16)
-    }
-
     #[requires(offsets.byte <= self.byte_len() && offsets.char <= self.char_len() && offsets.utf16 <= self.utf16_len())]
     #[ensures(ret.line < self.line_count())]
     fn position_for_offsets(&self, offsets: TextOffsets, encoding: PositionEncoding) -> Position {
-        let line_number = self.line_number_for_byte(offsets.byte);
-        let line = &self.lines[line_number];
-        let column = if offsets.byte >= line.byte_end {
-            match encoding {
-                PositionEncoding::Utf8 => line.byte_end - line.byte_start,
-                PositionEncoding::Utf16 => line.utf16_end - line.utf16_start,
-                PositionEncoding::Utf32 => line.char_end - line.char_start,
-            }
-        } else {
-            match encoding {
-                PositionEncoding::Utf8 => offsets.byte - line.byte_start,
-                PositionEncoding::Utf16 => offsets.utf16 - line.utf16_start,
-                PositionEncoding::Utf32 => offsets.char - line.char_start,
-            }
+        let line = self
+            .source
+            .line_at_clamped_byte(ByteOffset(offsets.byte), LineConvention::Editor);
+        let start = line.start();
+        let end = line.content_end();
+        let column = match encoding {
+            PositionEncoding::Utf8 => offsets.byte.min(end.byte.0) - start.byte.0,
+            PositionEncoding::Utf16 => offsets.utf16.min(end.utf16.0) - start.utf16.0,
+            PositionEncoding::Utf32 => offsets.char.min(end.scalar.0) - start.scalar.0,
         };
-        Position::new(line_number, column)
+        Position::new(line.number(), column)
     }
+}
 
-    #[requires(byte_offset <= self.byte_len())]
-    #[ensures(ret < self.line_count())]
-    fn line_number_for_byte(&self, byte_offset: usize) -> usize {
-        self.lines
-            .partition_point(|line| line.byte_start <= byte_offset)
-            .saturating_sub(1)
-    }
-
-    #[requires(byte_offset <= self.byte_len())]
-    #[ensures(ret.byte_start <= byte_offset && byte_offset <= ret.byte_next)]
-    fn line_for_byte(&self, byte_offset: usize) -> &LineInfo {
-        &self.lines[self.line_number_for_byte(byte_offset)]
-    }
-
-    #[requires(char_offset <= self.char_len())]
-    #[ensures(ret.char_start <= char_offset && char_offset <= ret.char_next)]
-    fn line_for_char(&self, char_offset: usize) -> &LineInfo {
-        let line_number = self
-            .lines
-            .partition_point(|line| line.char_start <= char_offset)
-            .saturating_sub(1);
-        &self.lines[line_number]
-    }
-
-    #[requires(utf16_offset <= self.utf16_len())]
-    #[ensures(ret.utf16_start <= utf16_offset && utf16_offset <= ret.utf16_next)]
-    fn line_for_utf16(&self, utf16_offset: usize) -> &LineInfo {
-        let line_number = self
-            .lines
-            .partition_point(|line| line.utf16_start <= utf16_offset)
-            .saturating_sub(1);
-        &self.lines[line_number]
-    }
-
+impl From<SourceOffsets> for TextOffsets {
     #[requires(true)]
-    #[ensures(ret.byte == self.byte_len() && ret.char == self.char_len() && ret.utf16 == self.utf16_len())]
-    fn document_end(&self) -> TextOffsets {
-        TextOffsets::new(self.byte_len(), self.char_len(), self.utf16_len())
+    #[ensures(ret.byte == offsets.byte.0 && ret.char == offsets.scalar.0 && ret.utf16 == offsets.utf16.0)]
+    fn from(offsets: SourceOffsets) -> Self {
+        Self::new(offsets.byte.0, offsets.scalar.0, offsets.utf16.0)
     }
 }
 
