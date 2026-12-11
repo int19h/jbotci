@@ -806,14 +806,6 @@ mod generated_model {
             GeneratedModelConstructorShape::DispatchVariant
         );
         assert_eq!(variant_schema.target_constructor, Some("ChoiceFirst"));
-        let wrapper_variant_order = GENERATED_MODEL_FIELD_ORDERS
-            .iter()
-            .find(|order| order.constructor == "ChoicePairWrapper")
-            .expect("transparent 1-field product resolves to inner multi-field order");
-        assert_eq!(
-            wrapper_variant_order.fields,
-            &["head", "nonempty", "computed", "child"]
-        );
         let wrapper_struct_schema = GENERATED_MODEL_FIELD_SCHEMAS
             .iter()
             .find(|schema| {

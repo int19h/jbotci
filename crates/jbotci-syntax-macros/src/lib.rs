@@ -679,7 +679,6 @@ impl SyntaxGrammar {
         let mut enums = BTreeMap::<String, Vec<GeneratedVariantModel>>::new();
         let mut enum_declarations = BTreeMap::<String, (Vec<Attribute>, Ident)>::new();
         let mut chain_link_element_fields = BTreeSet::<(String, String)>::new();
-        let mut variant_struct_outputs = BTreeSet::<(String, String)>::new();
         let mut constructor_labels = BTreeMap::<String, String>::new();
         let mut elidable_terminator_fields = BTreeMap::<String, String>::new();
         for rule in self.rules.iter().flat_map(Rule::model_rules) {
@@ -728,11 +727,8 @@ impl SyntaxGrammar {
                             self.rule_context_label(&branch.name)
                                 .unwrap_or_else(|| rule.context.value()),
                         );
-                        let target_constructor = simple_type_ident(branch_output).map(|ident| {
-                            variant_struct_outputs
-                                .insert((variant_constructor.clone(), unraw(&ident).to_string()));
-                            generated_constructor_name(ident)
-                        });
+                        let target_constructor =
+                            simple_type_ident(branch_output).map(generated_constructor_name);
                         let field_name = branch.field_name(branch_output, type_env)?;
                         let field = new!(GeneratedFieldModel {
                             attrs: branch
@@ -867,33 +863,6 @@ impl SyntaxGrammar {
                 }))
             })
             .collect::<Result<Vec<_>>>()?;
-        let struct_field_order_items = structs.iter().filter_map(|(key, model)| {
-            let target_model = resolve_transparent_multi_field_struct(&structs, key)?;
-            let constructor = generated_constructor_name(&model.ident);
-            let fields = target_model
-                .fields
-                .iter()
-                .map(|field| unraw(&field.name).to_string());
-            Some(quote!(GeneratedModelFieldOrder {
-                constructor: #constructor,
-                fields: &[#(#fields,)*],
-            }))
-        });
-        let variant_field_order_items =
-            variant_struct_outputs
-                .iter()
-                .filter_map(|(constructor, output)| {
-                    let model = resolve_transparent_multi_field_struct(&structs, output)?;
-                    let fields = model
-                        .fields
-                        .iter()
-                        .map(|field| unraw(&field.name).to_string());
-                    Some(quote!(GeneratedModelFieldOrder {
-                        constructor: #constructor,
-                        fields: &[#(#fields,)*],
-                    }))
-                });
-        let field_order_items = struct_field_order_items.chain(variant_field_order_items);
         let struct_schema_items = structs.values().map(|model| model.expand_schema(&structs));
         let variant_schema_items = enums
             .iter()
@@ -910,12 +879,6 @@ impl SyntaxGrammar {
             .flatten();
         let field_schema_items = struct_schema_items.chain(variant_schema_items);
         let support_items = quote! {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-            pub struct GeneratedModelFieldOrder {
-                pub constructor: &'static str,
-                pub fields: &'static [&'static str],
-            }
-
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub enum GeneratedModelConstructorShape {
                 NamedStruct,
@@ -971,11 +934,6 @@ impl SyntaxGrammar {
             #[doc(hidden)]
             pub const GENERATED_MODEL_ELIDABLE_TERMINATORS: &[GeneratedModelElidableTerminator] = &[
                 #(#elidable_terminator_items,)*
-            ];
-
-            #[doc(hidden)]
-            pub const GENERATED_MODEL_FIELD_ORDERS: &[GeneratedModelFieldOrder] = &[
-                #(#field_order_items,)*
             ];
 
             #[doc(hidden)]
@@ -1675,39 +1633,6 @@ impl GeneratedFieldModel {
                 chain_link_struct_constructor: #chain_link_struct_constructor,
             }
         }
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|model| model.fields.len() > 1))]
-fn resolve_transparent_multi_field_struct<'a>(
-    structs: &'a BTreeMap<String, GeneratedStructModel>,
-    start_key: &str,
-) -> Option<&'a GeneratedStructModel> {
-    let mut visited = BTreeSet::new();
-    let mut current_key = start_key.to_owned();
-    loop {
-        if !visited.insert(current_key.clone()) {
-            return None;
-        }
-        let model = structs.get(&current_key)?;
-        if model.fields.len() > 1 {
-            return Some(model);
-        }
-        if model.fields.len() != 1 {
-            return None;
-        }
-        let field = &model.fields[0];
-        if generated_type_outer_wrapper_is(
-            &field.ty,
-            &["Option", "Vec", "Vec1", "SmallVec", "SmallVec1", "Chain"],
-        ) || matches!(&field.ty, Type::Array(_))
-        {
-            return None;
-        }
-        let peeled = peel_generated_field_wrappers(&field.ty);
-        let ident = simple_type_ident(peeled)?;
-        current_key = unraw(ident).to_string();
     }
 }
 
