@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, new, requires};
+use bityzba::{contract_trait, ensures, expensive_ensures, invariant, new, requires};
 
 /// Flag shared by one computation and the owner that may stop it.
 ///
@@ -110,6 +110,7 @@ impl CancellationToken {
     /// Read the shared flag directly without stage, counting, or trip
     /// instrumentation. Contracts call this so postconditions never fire
     /// triggers, record checkpoints, or consume trip budgets.
+    #[inline]
     #[requires(true)]
     #[ensures(true)]
     pub fn is_cancelled_uninstrumented(&self) -> bool {
@@ -121,6 +122,7 @@ impl CancellationToken {
     /// Hot loops call this and nothing else. The load is acquire so it sees a
     /// release store from [`CancellationSource::cancel`]. With the test
     /// feature off, this function is that load and nothing more.
+    #[inline]
     #[requires(true)]
     #[ensures(true)]
     pub fn is_cancelled(&self) -> bool {
@@ -136,6 +138,7 @@ impl CancellationToken {
     ///
     /// A hot loop that only needs the load calls [`Self::is_cancelled`]. This
     /// helper is for a checkpoint that leaves the function.
+    #[inline]
     #[requires(true)]
     #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
     pub fn check(&self) -> Result<(), Interrupted> {
@@ -150,6 +153,7 @@ impl CancellationToken {
     /// trigger and never record work; they only report the flag. They
     /// still count for the counting and trip test hooks, so a final
     /// check after them sees the same load total as any other load.
+    #[inline]
     #[requires(true)]
     #[ensures(true)]
     pub fn is_cancelled_entry(&self) -> bool {
@@ -162,6 +166,7 @@ impl CancellationToken {
     /// trigger and never record work; they only report the flag. They
     /// still count for the counting and trip test hooks, so a final
     /// check after them sees the same load total as any other load.
+    #[inline]
     #[requires(true)]
     #[ensures(true)]
     pub fn is_cancelled_exit(&self) -> bool {
@@ -172,6 +177,7 @@ impl CancellationToken {
 
     /// The flag load with its counting and trip bookkeeping, shared by
     /// the work load and the boundary loads.
+    #[inline]
     #[requires(true)]
     #[ensures(true)]
     fn load_counted(&self) -> bool {
@@ -192,6 +198,7 @@ impl CancellationToken {
     }
 
     /// The interrupted outcome of an entry poll.
+    #[inline]
     #[requires(true)]
     #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
     pub fn check_entry(&self) -> Result<(), Interrupted> {
@@ -203,6 +210,7 @@ impl CancellationToken {
     }
 
     /// The interrupted outcome of an exit poll.
+    #[inline]
     #[requires(true)]
     #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
     pub fn check_exit(&self) -> Result<(), Interrupted> {
@@ -286,6 +294,151 @@ impl fmt::Display for Interrupted {
 }
 
 impl std::error::Error for Interrupted {}
+
+/// Chunked work counter for cooperative cancellation in bounded loops.
+///
+/// Accumulates consumed input or step units and polls a [`CancellationToken`]
+/// once every [`Self::CHUNK`] units.
+#[invariant(*pending < WorkCounter::CHUNK)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkCounter {
+    pending: usize,
+}
+
+impl Default for WorkCounter {
+    #[requires(true)]
+    #[ensures(ret.pending() == 0)]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkCounter {
+    /// Units of consumed work between cancellation polls.
+    pub const CHUNK: usize = 256;
+
+    /// A zeroed work counter.
+    #[inline]
+    #[requires(true)]
+    #[ensures(ret.pending() == 0)]
+    pub fn new() -> Self {
+        new!(Self { pending: 0 })
+    }
+
+    /// Units accumulated since the last chunk boundary.
+    #[inline]
+    #[requires(true)]
+    #[ensures(ret < Self::CHUNK)]
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
+
+    /// Add `delta` work units and poll `cancellation` if a [`Self::CHUNK`]
+    /// boundary was crossed. Returns `Ok(true)` when a poll occurred.
+    #[inline]
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    pub fn poll(
+        &mut self,
+        delta: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, Interrupted> {
+        let total = self.pending.saturating_add(delta);
+        if total >= Self::CHUNK {
+            *self = new!(Self {
+                pending: total % Self::CHUNK
+            });
+            cancellation.check()?;
+            Ok(true)
+        } else {
+            *self = new!(Self { pending: total });
+            Ok(false)
+        }
+    }
+
+    /// Cooperatively cancellable `str::trim`, polling one unit per scanned
+    /// leading or trailing whitespace character.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[expensive_ensures(
+        ret.as_ref().is_ok_and(|trimmed| *trimmed == source.trim())
+            || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+    )]
+    pub fn trim_str<'a>(
+        &mut self,
+        source: &'a str,
+        cancellation: &CancellationToken,
+    ) -> Result<&'a str, Interrupted> {
+        let mut start = None;
+        for (index, ch) in source.char_indices() {
+            let _ = self.poll(1, cancellation)?;
+            if !ch.is_whitespace() {
+                start = Some(index);
+                break;
+            }
+        }
+        let Some(first) = start else {
+            return Ok("");
+        };
+        let tail = &source[first..];
+        for (offset, ch) in tail.char_indices().rev() {
+            let _ = self.poll(1, cancellation)?;
+            if !ch.is_whitespace() {
+                return Ok(&tail[..offset + ch.len_utf8()]);
+            }
+        }
+        Ok("")
+    }
+
+    /// Append `source` onto `target` in UTF-8 character-boundary chunks of at
+    /// most [`Self::CHUNK`] bytes, polling `cancellation` on each chunk.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    pub fn push_str(
+        &mut self,
+        target: &mut String,
+        source: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), Interrupted> {
+        let mut start = 0usize;
+        while start < source.len() {
+            let remaining = Self::CHUNK.saturating_sub(self.pending).max(1);
+            let mut end = start.saturating_add(remaining).min(source.len());
+            while end < source.len() && !source.is_char_boundary(end) {
+                end += 1;
+            }
+            let _ = self.poll(end - start, cancellation)?;
+            target.push_str(&source[start..end]);
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// Copy `source` into an owned `String`, polling `cancellation` in chunks
+    /// of [`Self::CHUNK`] bytes (and charging at least 1 unit when empty).
+    #[requires(true)]
+    #[ensures(
+        ret.as_ref().is_ok_and(|copied| copied.len() == source.len())
+            || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+    )]
+    #[expensive_ensures(
+        ret.as_ref().is_ok_and(|copied| copied == source)
+            || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+    )]
+    pub fn clone_str(
+        &mut self,
+        source: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String, Interrupted> {
+        if source.len() <= Self::CHUNK {
+            let _ = self.poll(source.len().max(1), cancellation)?;
+            return Ok(source.to_owned());
+        }
+        let mut output = String::new();
+        self.push_str(&mut output, source, cancellation)?;
+        Ok(output)
+    }
+}
 
 /// Prove that the last clear load turns a late flag into an interrupt.
 ///
@@ -374,5 +527,34 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         handle.join().expect("canceller thread");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn work_counter_polls_at_chunk_boundaries_and_copies_utf8_text() {
+        let never = CancellationToken::never();
+        let mut work = WorkCounter::new();
+        assert!(!work.poll(WorkCounter::CHUNK - 1, &never).unwrap());
+        assert_eq!(work.pending(), WorkCounter::CHUNK - 1);
+        assert!(work.poll(1, &never).unwrap());
+        assert_eq!(work.pending(), 0);
+
+        let padded = format!(
+            "{}klama — ☃{}",
+            " ".repeat(WorkCounter::CHUNK + 5),
+            "\t".repeat(WorkCounter::CHUNK + 7)
+        );
+        assert_eq!(work.trim_str(&padded, &never).unwrap(), "klama — ☃");
+
+        let long_utf8 = "é☃𐍈a".repeat(200);
+        assert_eq!(work.clone_str(&long_utf8, &never).unwrap(), long_utf8);
+
+        let source = CancellationSource::new();
+        source.cancel();
+        let cancelled = source.token();
+        let mut stopped = WorkCounter::new();
+        assert_eq!(stopped.trim_str(&padded, &cancelled), Err(Interrupted));
+        assert_eq!(stopped.clone_str(&long_utf8, &cancelled), Err(Interrupted));
     }
 }
