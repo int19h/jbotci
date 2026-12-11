@@ -2713,6 +2713,10 @@ thread_local! {
     static CARDS_FINISHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOUND_UNFILTERED_SCORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OUTPUT_ITEMS_CONVERTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HIR_STEP_STATE_BOUND_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HIR_REV_STEP_STATE_BOUND_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static HIR_FLATTEN_CONCAT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Return similarity tables started since the last read, then reset to zero.
@@ -2792,6 +2796,44 @@ fn record_regex_match_chunk() {
 #[ensures(REGEX_MATCH_CHUNKS.with(std::cell::Cell::get) == 0)]
 fn take_regex_match_chunks() -> usize {
     REGEX_MATCH_CHUNKS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_hir_step_state_bound_call(include_reverse_unicode_fanout: bool) {
+    HIR_STEP_STATE_BOUND_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    if include_reverse_unicode_fanout {
+        HIR_REV_STEP_STATE_BOUND_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    }
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(HIR_STEP_STATE_BOUND_CALLS.with(std::cell::Cell::get) == 0)]
+fn take_hir_step_state_bound_calls() -> usize {
+    HIR_STEP_STATE_BOUND_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(HIR_REV_STEP_STATE_BOUND_CALLS.with(std::cell::Cell::get) == 0)]
+fn take_hir_rev_step_state_bound_calls() -> usize {
+    HIR_REV_STEP_STATE_BOUND_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_hir_flatten_concat_build() {
+    HIR_FLATTEN_CONCAT_BUILDS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(HIR_FLATTEN_CONCAT_BUILDS.with(std::cell::Cell::get) == 0)]
+fn take_hir_flatten_concat_builds() -> usize {
+    HIR_FLATTEN_CONCAT_BUILDS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -4311,7 +4353,10 @@ fn hir_root_fwd_step_states_upper_bound(hir: &Hir) -> usize {
     // `src/nfa/thompson/compiler.rs:988-1007`) adds at most an unanchored
     // `(?s-u:.)*?` prefix (2 non-empty states), implicit group 0 (2 `Capture`
     // states), and 1 `Match` state = 5 states around `c(hir)`.
-    5usize.saturating_add(hir_expr_step_states_upper_bound(hir, false))
+    5usize.saturating_add(hir_expr_step_states_upper_bound(
+        hir,
+        RegexStepStateBound::Forward,
+    ))
 }
 
 /// Sound upper bound on `max(nfa_step_states(&nfa_fwd), nfa_step_states(&nfa_rev))`
@@ -4321,21 +4366,42 @@ fn hir_root_fwd_step_states_upper_bound(hir: &Hir) -> usize {
 #[requires(true)]
 #[ensures(ret >= 5)]
 fn hir_root_rev_step_states_upper_bound(hir: &Hir) -> usize {
-    5usize.saturating_add(hir_expr_step_states_upper_bound(hir, true))
+    5usize.saturating_add(hir_expr_step_states_upper_bound(
+        hir,
+        RegexStepStateBound::Reverse,
+    ))
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy)]
+enum RegexStepStateBound {
+    Forward,
+    Reverse,
+    SimplifiedReverse,
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn hir_expr_step_states_upper_bound(hir: &Hir, include_reverse_unicode_fanout: bool) -> usize {
+fn hir_expr_step_states_upper_bound(hir: &Hir, bound: RegexStepStateBound) -> usize {
+    #[cfg(test)]
+    record_hir_step_state_bound_call(!matches!(bound, RegexStepStateBound::Forward));
     match *hir.kind() {
         HirKind::Empty => 0,
         HirKind::Look(_) => 1,
-        HirKind::Literal(hir::Literal(ref bytes)) => bytes.len(),
-        HirKind::Class(HirClass::Bytes(_)) => 1,
+        HirKind::Literal(hir::Literal(ref bytes)) => match bound {
+            RegexStepStateBound::SimplifiedReverse => bytes.len().saturating_mul(3),
+            _ => bytes.len(),
+        },
+        HirKind::Class(HirClass::Bytes(ref cls)) => match bound {
+            RegexStepStateBound::SimplifiedReverse => {
+                1usize.saturating_add(cls.ranges().len().saturating_mul(2))
+            }
+            _ => 1,
+        },
         HirKind::Class(HirClass::Unicode(ref cls)) => {
-            if cls.is_ascii() {
+            if cls.is_ascii() && !matches!(bound, RegexStepStateBound::SimplifiedReverse) {
                 1
-            } else if !include_reverse_unicode_fanout {
+            } else if matches!(bound, RegexStepStateBound::Forward) {
                 // Forward `c_unicode_class` (`regex-automata` 0.4.19
                 // `src/nfa/thompson/compiler.rs:1450-1464, 1778-1894`) always
                 // streams sorted `Utf8Sequences` through `Utf8Compiler`,
@@ -4367,29 +4433,22 @@ fn hir_expr_step_states_upper_bound(hir: &Hir, include_reverse_unicode_fanout: b
                 units
             }
         }
-        HirKind::Capture(ref cap) => 2usize.saturating_add(hir_expr_step_states_upper_bound(
-            &cap.sub,
-            include_reverse_unicode_fanout,
-        )),
+        HirKind::Capture(ref cap) => {
+            2usize.saturating_add(hir_expr_step_states_upper_bound(&cap.sub, bound))
+        }
         HirKind::Concat(ref subs) => subs.iter().fold(0usize, |acc, sub| {
-            acc.saturating_add(hir_expr_step_states_upper_bound(
-                sub,
-                include_reverse_unicode_fanout,
-            ))
+            acc.saturating_add(hir_expr_step_states_upper_bound(sub, bound))
         }),
         HirKind::Alternation(ref subs) => {
             let branches = subs.iter().fold(0usize, |acc, sub| {
-                acc.saturating_add(hir_expr_step_states_upper_bound(
-                    sub,
-                    include_reverse_unicode_fanout,
-                ))
+                acc.saturating_add(hir_expr_step_states_upper_bound(sub, bound))
             });
             // Bounds both `c_alt_iter` (`1` `Union` + `max(0, len - 2)` extra
             // alternates + branches) and `LiteralTrie` (`<= sum(bytes.len())`).
             subs.len().saturating_sub(1).max(1).saturating_add(branches)
         }
         HirKind::Repetition(ref rep) => {
-            let sub = hir_expr_step_states_upper_bound(&rep.sub, include_reverse_unicode_fanout);
+            let sub = hir_expr_step_states_upper_bound(&rep.sub, bound);
             match (rep.min, rep.max) {
                 (0, Some(1)) => 1usize.saturating_add(sub),
                 (min, None) => {
@@ -4435,29 +4494,47 @@ fn hir_can_use_reverse_suffix(hir: &Hir) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn flatten_hir_captures_for_reverse_inner(hir: &Hir) -> Hir {
+fn collect_flattened_concat_for_reverse_inner(hir: &Hir, out: &mut Vec<Hir>) -> Option<()> {
+    // Collect each maximal Capture/Concat chain once. Hir::concat drops empty
+    // children and merges adjacent literals after the whole chain is collected.
     match *hir.kind() {
-        HirKind::Empty => Hir::empty(),
-        HirKind::Literal(hir::Literal(ref bytes)) => Hir::literal(bytes.clone()),
-        HirKind::Class(ref cls) => Hir::class(cls.clone()),
-        HirKind::Look(ref look) => Hir::look(*look),
-        HirKind::Repetition(ref rep) => {
-            Hir::repetition(rep.with(flatten_hir_captures_for_reverse_inner(&rep.sub)))
+        HirKind::Capture(ref cap) => collect_flattened_concat_for_reverse_inner(&cap.sub, out)?,
+        HirKind::Concat(ref subs) => {
+            for sub in subs {
+                collect_flattened_concat_for_reverse_inner(sub, out)?;
+            }
         }
-        HirKind::Capture(hir::Capture { ref sub, .. }) => {
-            flatten_hir_captures_for_reverse_inner(sub)
-        }
-        HirKind::Alternation(ref subs) => Hir::alternation(
-            subs.iter()
-                .map(flatten_hir_captures_for_reverse_inner)
-                .collect(),
-        ),
-        HirKind::Concat(ref subs) => Hir::concat(
-            subs.iter()
-                .map(flatten_hir_captures_for_reverse_inner)
-                .collect(),
-        ),
+        _ => out.push(flatten_hir_captures_for_reverse_inner(hir)?),
     }
+    Some(())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn flatten_hir_captures_for_reverse_inner(hir: &Hir) -> Option<Hir> {
+    if hir.properties().explicit_captures_len() == 0 {
+        return Some(hir.clone());
+    }
+    Some(match *hir.kind() {
+        HirKind::Repetition(ref rep) => {
+            Hir::repetition(rep.with(flatten_hir_captures_for_reverse_inner(&rep.sub)?))
+        }
+        HirKind::Capture(ref cap) => flatten_hir_captures_for_reverse_inner(&cap.sub)?,
+        HirKind::Concat(ref subs) => {
+            let mut flat_subs = Vec::with_capacity(subs.len());
+            for sub in subs {
+                collect_flattened_concat_for_reverse_inner(sub, &mut flat_subs)?;
+            }
+            #[cfg(test)]
+            record_hir_flatten_concat_build();
+            Hir::concat(flat_subs)
+        }
+        // A captured alternation can splice a growing branch list, union
+        // growing character classes, or lift a shared prefix during rebuilding.
+        // Price its enclosing expression without materializing those rewrites.
+        HirKind::Alternation(_) => return None,
+        _ => unreachable!("an HIR leaf cannot contain a capture"),
+    })
 }
 
 #[requires(true)]
@@ -4679,15 +4756,30 @@ fn hir_max_reverse_inner_step_states(hir: &Hir) -> Option<usize> {
         return None;
     };
     let owned_concat;
-    let concat: &[Hir] = if hir.properties().explicit_captures_len() == 0 {
+    let concat: &[Hir] = if cur.properties().explicit_captures_len() == 0 {
         raw_subs.as_slice()
     } else {
-        let flattened = Hir::concat(
-            raw_subs
-                .iter()
-                .map(flatten_hir_captures_for_reverse_inner)
-                .collect(),
-        );
+        let Some(flattened) = flatten_hir_captures_for_reverse_inner(cur) else {
+            // The stock engine may normalize captured branches into classes or
+            // lift a prefix and expose a new split. Bound any reverse prefix by
+            // pricing the whole expression before those edits. Assign each
+            // class a root plus the cost of every UTF-8 sequence (even for
+            // ASCII classes, which may merge into a Unicode class).
+            // Utf8Sequences in regex-syntax 0.8.12 (src/utf8.rs:339-386)
+            // partitions each encoding-width segment into aligned byte
+            // ranges. Overlapping blocks of unequal depth are nested. Blocks
+            // at the same depth and prefix coalesce. A range union therefore
+            // cannot increase the combined sequence count at any width.
+            // A literal costs three per byte to cover a sequence, one branch
+            // edge and one class root if alternation turns it into a class.
+            // Removing captures, lifting common prefixes and truncating the
+            // concat can only lower the sum. Splicing nested alternations
+            // preserves the total branch charge (each arity minus one).
+            return Some(5usize.saturating_add(hir_expr_step_states_upper_bound(
+                cur,
+                RegexStepStateBound::SimplifiedReverse,
+            )));
+        };
         match flattened.into_kind() {
             HirKind::Concat(xs) => {
                 owned_concat = xs;
@@ -4699,6 +4791,10 @@ fn hir_max_reverse_inner_step_states(hir: &Hir) -> Option<usize> {
     if concat.len() < 2 {
         return None;
     }
+    // The cursor advances only at eligible splits. Each child contributes at
+    // most once, and a pattern with no eligible split needs no reverse counts.
+    let mut prefix_rev_sum = 0usize;
+    let mut prefix_rev_cursor = 0usize;
     let mut max_prefix_states: Option<usize> = None;
     for i in 1..concat.len() {
         if let Some(lits) = extract_inner_prefix_literals(&concat[i]) {
@@ -4713,9 +4809,14 @@ fn hir_max_reverse_inner_step_states(hir: &Hir) -> Option<usize> {
                             }))
             };
             if can_pass {
-                let prefix_rev_sum = concat[..i].iter().fold(0usize, |acc, item| {
-                    acc.saturating_add(hir_expr_step_states_upper_bound(item, true))
-                });
+                while prefix_rev_cursor < i {
+                    prefix_rev_sum =
+                        prefix_rev_sum.saturating_add(hir_expr_step_states_upper_bound(
+                            &concat[prefix_rev_cursor],
+                            RegexStepStateBound::Reverse,
+                        ));
+                    prefix_rev_cursor += 1;
+                }
                 let s_rev_prefix = 5usize.saturating_add(prefix_rev_sum);
                 max_prefix_states =
                     Some(max_prefix_states.map_or(s_rev_prefix, |prev| prev.max(s_rev_prefix)));
@@ -4790,8 +4891,9 @@ fn hir_stock_steps_per_position(hir: &Hir) -> usize {
         ) {
             Ok(hir) => {
                 fast_bound >= hir_root_rev_step_states_upper_bound(&hir)
-                    && fast_bound.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE)
-                        >= hir_stock_steps_per_position(&hir)
+                    && (hir.properties().explicit_captures_len() != 0
+                        || fast_bound.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE)
+                            >= hir_stock_steps_per_position(&hir))
                     && !hir
                         .properties()
                         .look_set()
@@ -12912,6 +13014,167 @@ mod tests {
                 "expected Hir fallback for {bailout_body:?}"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn routing_step_state_analysis_grows_linearly_with_eligible_children_and_captures() {
+        let mut scratch = PatternScratch::empty();
+
+        // Each repeated pair has four HIR nodes before capture wrappers.
+        // Every split is eligible beyond eight children. The reverse pass
+        // visits the first 2n - 1 children once, which costs 4n - 2 calls.
+        for n in [8usize, 16, 32, 64, 120] {
+            let mut nested = "(".repeat(n - 1);
+            nested.push_str("[ab]+[cd]+");
+            for _ in 1..n {
+                nested.push_str(")[ab]+[cd]+");
+            }
+            for (shape, expr, forward_calls, builds) in [
+                ("uncaptured", "[ab]+[cd]+".repeat(n), 4 * n + 1, 0),
+                ("flat captures", "([ab]+)([cd]+)".repeat(n), 6 * n + 1, 1),
+                ("nested captures", nested, 6 * n - 1, 1),
+            ] {
+                let body = format!("(?-i:{expr})");
+                let _ = take_hir_step_state_bound_calls();
+                let _ = take_hir_rev_step_state_bound_calls();
+                let _ = take_hir_flatten_concat_builds();
+                let compiled = compile_regex_pattern_cancellable(
+                    &format!("/{body}/"),
+                    &CancellationToken::never(),
+                )
+                .expect("clear token")
+                .expect("valid pattern");
+                let reverse_calls = 4 * n - 2;
+                assert_eq!(
+                    take_hir_step_state_bound_calls(),
+                    forward_calls + reverse_calls,
+                    "{shape}, n={n}"
+                );
+                assert_eq!(
+                    take_hir_rev_step_state_bound_calls(),
+                    reverse_calls,
+                    "{shape}, n={n}"
+                );
+                assert_eq!(take_hir_flatten_concat_builds(), builds, "{shape}, n={n}");
+                println!(
+                    "{shape}, n={n}: {} calls, {reverse_calls} reverse calls, {builds} concat builds",
+                    forward_calls + reverse_calls
+                );
+
+                if builds == 0 {
+                    let forward_states = 5 + 4 * n;
+                    assert_eq!(
+                        compiled.steps_per_position,
+                        (5 + reverse_calls) * REGEX_STOCK_REV_INNER_REV_RATE
+                            + forward_states * REGEX_STOCK_REV_INNER_FWD_RATE,
+                    );
+                }
+                let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
+                for target in ["ac".repeat(n), "b".repeat(2 * n)] {
+                    let got = compiled
+                        .is_match_cancellable(&target, &mut scratch, &CancellationToken::never())
+                        .expect("clear token");
+                    assert_eq!(got, reference.is_match(&target), "{shape}, n={n}");
+                }
+            }
+        }
+
+        // Verify single-pass `collect_flattened_concat_for_reverse_inner`
+        // produces the exact same `Hir` as upstream's bottom-up `flatten` across
+        // nested captures, literal-merging across capture boundaries, and
+        // nested alternations.
+        #[requires(true)]
+        #[ensures(true)]
+        fn reference_bottom_up_flatten(hir: &Hir) -> Hir {
+            match *hir.kind() {
+                HirKind::Empty => Hir::empty(),
+                HirKind::Literal(hir::Literal(ref bytes)) => Hir::literal(bytes.clone()),
+                HirKind::Class(ref cls) => Hir::class(cls.clone()),
+                HirKind::Look(ref look) => Hir::look(*look),
+                HirKind::Repetition(ref rep) => {
+                    Hir::repetition(rep.with(reference_bottom_up_flatten(&rep.sub)))
+                }
+                HirKind::Capture(hir::Capture { ref sub, .. }) => reference_bottom_up_flatten(sub),
+                HirKind::Alternation(ref subs) => {
+                    Hir::alternation(subs.iter().map(reference_bottom_up_flatten).collect())
+                }
+                HirKind::Concat(ref subs) => {
+                    Hir::concat(subs.iter().map(reference_bottom_up_flatten).collect())
+                }
+            }
+        }
+        for expr in [
+            "(?-i:(((foo)(bar))([ab]+))zzz)",
+            "(?-i:(ab1|ab2|cd)zzz)",
+            "(?-i:((((a)(b))((c)(d)))+)zzz)",
+            "(?-i:((((([ab]+[cd]+)[ab]+)[cd]+)[ab]+)[cd]+))",
+        ] {
+            let parsed =
+                regex_automata_syntax::parse_with(expr, &RegexSyntaxConfig::new().utf8(true))
+                    .unwrap();
+            assert_eq!(
+                flatten_hir_captures_for_reverse_inner(&parsed).unwrap(),
+                reference_bottom_up_flatten(&parsed),
+                "single-pass concat flattening must match upstream bottom-up flatten for {expr:?}"
+            );
+        }
+
+        // Captures under alternation can expose a growing list of branches.
+        // The fallback prices the source HIR once without copying that list.
+        for n in [8usize, 16, 32, 64, 120] {
+            let branch = (0..n)
+                .map(|i| format!("(alt{i})"))
+                .collect::<Vec<_>>()
+                .join("|");
+            let expr = format!(
+                "(?-i:[ab]+{}{branch}{}zzz)",
+                "(".repeat(n),
+                "|xx)".repeat(n)
+            );
+            let hir =
+                regex_automata_syntax::parse_with(&expr, &RegexSyntaxConfig::new().utf8(true))
+                    .expect("valid nested alternation");
+            let _ = take_hir_step_state_bound_calls();
+            let _ = take_hir_flatten_concat_builds();
+            let upper = hir_max_reverse_inner_step_states(&hir).expect("conservative bound");
+            let calls = take_hir_step_state_bound_calls();
+            assert_eq!(calls, 5 * n + 4);
+            assert_eq!(take_hir_flatten_concat_builds(), 0);
+            println!("nested alternation, n={n}: {calls} calls, 0 concat builds");
+            let normalized = reference_bottom_up_flatten(&hir);
+            assert!(upper >= hir_root_rev_step_states_upper_bound(&normalized));
+        }
+        for expr in [
+            r"(?-i:[ab]+((\x{007F})|(\x{0080}))zzz)",
+            r"(?-i:[ab]+(([\x{0700}-\x{0800}])|([\x{0750}-\x{0860}]))zzz)",
+            r"(?-i:\w+(([a-z][ab])|([a-z][cd]))zzz)",
+        ] {
+            let hir = regex_automata_syntax::parse_with(expr, &RegexSyntaxConfig::new().utf8(true))
+                .unwrap();
+            let normalized = reference_bottom_up_flatten(&hir);
+            assert!(
+                hir_max_reverse_inner_step_states(&hir).unwrap()
+                    >= hir_root_rev_step_states_upper_bound(&normalized),
+                "conservative bound must cover classes and prefixes exposed by {expr:?}",
+            );
+        }
+
+        // 4. Forward-only Unicode concatenation whose inner literal fails
+        // `has_no_earlier_match` (`concat.len() == 3 <= 8`, `"zzz"` is not
+        // disjoint from `\p{L}+`): lazy cursor stays at 0 so zero reverse
+        // `Utf8Sequences` evaluations run.
+        let _ = take_hir_step_state_bound_calls();
+        let _ = take_hir_rev_step_state_bound_calls();
+        let forward_only = compile_regex_pattern_cancellable(
+            r"/(?-i:\p{L}+zzz\p{L}+)/",
+            &CancellationToken::never(),
+        )
+        .expect("clear token")
+        .expect("valid forward-only Unicode pattern");
+        assert_eq!(take_hir_rev_step_state_bound_calls(), 0);
+        assert!(forward_only.uses_stock_for_target("klamazzzbajra"));
     }
 }
 
