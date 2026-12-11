@@ -322,7 +322,7 @@ pub fn verify_direct_recovered_json_order(
     recovered: &RecoveredSyntaxParse,
     options: JsonRenderOptions,
 ) -> Result<JsonOrderAuditStats, String> {
-    let json_text = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+    let json_text = compact_recovered_syntax_json_string_with_options(recovered, options)
         .map_err(|err| format!("recovered syntax JSON serialization failed: {err}"))?;
     verify_direct_recovered_json_string(recovered, &json_text, options)
 }
@@ -375,7 +375,7 @@ pub fn verify_recovered_json_round_trip(
     recovered: &RecoveredSyntaxParse,
     options: JsonRenderOptions,
 ) -> Result<JsonOrderAuditStats, String> {
-    let cli_json = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+    let cli_json = compact_recovered_syntax_json_string_with_options(recovered, options)
         .map_err(|err| format!("recovered syntax JSON serialization failed: {err}"))?;
     let stats = verify_direct_recovered_json_string(recovered, &cli_json, options)?;
 
@@ -444,7 +444,7 @@ pub fn verify_recovered_json_round_trip(
         warnings: recovered.warnings.clone(),
     });
     let round_tripped_cli_json =
-        compact_recovered_syntax_json_string_with_options(&round_tripped_parse, "", options)
+        compact_recovered_syntax_json_string_with_options(&round_tripped_parse, options)
             .map_err(|err| format!("re-compacting round-tripped model failed: {err}"))?;
     if round_tripped_cli_json != cli_json {
         return Err(format!(
@@ -468,7 +468,7 @@ pub fn verify_strict_and_recovered_json_parity(
 ) -> Result<JsonOrderAuditStats, String> {
     let strict_json = compact_generated_model_json_string_with_options(strict, options)
         .map_err(|err| format!("strict JSON render failed: {err}"))?;
-    let recovered_json = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+    let recovered_json = compact_recovered_syntax_json_string_with_options(recovered, options)
         .map_err(|err| format!("recovered syntax JSON render failed: {err}"))?;
     if strict_json != recovered_json {
         return Err(format!(

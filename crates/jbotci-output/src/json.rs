@@ -536,11 +536,16 @@ fn insert_generated_model_elided_terminator_fields(
     let Some(order) = generated_model_field_order(constructor) else {
         return;
     };
-    let mut original = std::mem::take(fields);
+    let mut entries: Vec<(String, Value)> = std::mem::take(fields).into_iter().collect();
+    let trailing = entries
+        .iter()
+        .position(|(key, _)| key == "trailing")
+        .map(|pos| entries.remove(pos).1);
     let mut rebuilt = Map::new();
     let mut previous_end = None;
     for (index, field) in order.iter().copied().enumerate() {
-        if let Some(mut value) = original.remove(field) {
+        if let Some(pos) = entries.iter().position(|(key, _)| key == field) {
+            let (_, mut value) = entries.remove(pos);
             if let Value::Object(prefixed) = &mut value
                 && crate::is_prefixed_field_object(prefixed)
             {
@@ -553,10 +558,9 @@ fn insert_generated_model_elided_terminator_fields(
                         elidable_terminator_for_absent_field_ref(field_ref),
                         previous_end,
                     ) {
-                        prefixed.insert(
-                            "value".to_owned(),
-                            generated_elided_cmavo_token_value(cmavo, char_end, options),
-                        );
+                        if let Some(slot) = prefixed.get_mut("value") {
+                            *slot = generated_elided_cmavo_token_value(cmavo, char_end, options);
+                        }
                     }
                 } else if let Some(inner) = prefixed.get("value") {
                     advance_json_char_end(&mut previous_end, inner);
@@ -580,8 +584,11 @@ fn insert_generated_model_elided_terminator_fields(
             generated_elided_cmavo_token_value(cmavo, char_end, options),
         );
     }
-    for (key, value) in original {
+    for (key, value) in entries {
         rebuilt.insert(key, value);
+    }
+    if let Some(trailing) = trailing {
+        rebuilt.insert("trailing".to_owned(), trailing);
     }
     *fields = rebuilt;
 }

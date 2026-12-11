@@ -648,12 +648,21 @@ fn compact_json_shape(value: Value) -> Value {
                 );
             }
             if is_prefixed_field_object(&object) {
-                let mut compacted = serde_json::Map::new();
-                if let Some(prefix) = object.remove("prefix") {
-                    compacted.insert("prefix".to_owned(), compact_json_shape(prefix));
+                let mut prefix = None;
+                let mut field_value = None;
+                for (key, val) in object {
+                    match key.as_str() {
+                        "prefix" => prefix = Some(compact_json_shape(val)),
+                        "value" => field_value = Some(compact_json_shape(val)),
+                        _ => {}
+                    }
                 }
-                if let Some(value) = object.remove("value") {
-                    compacted.insert("value".to_owned(), compact_json_shape(value));
+                let mut compacted = serde_json::Map::new();
+                if let Some(prefix) = prefix {
+                    compacted.insert("prefix".to_owned(), prefix);
+                }
+                if let Some(value) = field_value {
+                    compacted.insert("value".to_owned(), value);
                 }
                 return Value::Object(compacted);
             }
@@ -758,8 +767,9 @@ fn compact_leading_indicators(value: Value) -> Value {
                 .collect(),
         ),
         Value::Object(mut field) if is_prefixed_field_object(&field) => {
-            if let Some(inner) = field.remove("value") {
-                field.insert("value".to_owned(), compact_leading_indicators(inner));
+            if let Some(slot) = field.get_mut("value") {
+                let inner = std::mem::replace(slot, Value::Null);
+                *slot = compact_leading_indicators(inner);
             }
             Value::Object(field)
         }
@@ -2014,7 +2024,6 @@ mod bounded_output_tests {
 
         let cadga_compact = compact_recovered_syntax_json_string_with_options(
             &cadga_recovered,
-            cadga,
             JsonRenderOptions::default(),
         )
         .expect("cadga compact recovered json");
@@ -2053,7 +2062,6 @@ mod bounded_output_tests {
         assert!(matches!(
             compact_recovered_syntax_json_string_with_limits(
                 &cadga_recovered,
-                cadga,
                 JsonRenderOptions::default(),
                 tiny,
                 unlimited,

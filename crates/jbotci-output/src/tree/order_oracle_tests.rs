@@ -136,12 +136,9 @@ fn recovered_syntax_json_matches_exact_issue_1244_design_documents_and_round_tri
         // Damaged 1: `mi klama toi` (exact document from design.md:111-122)
         let rec_1_damaged = parse_recovered_default("mi klama toi");
         assert_eq!(rec_1_damaged.errors.len(), 1);
-        let actual_1 = compact_recovered_syntax_json_string_with_options(
-            &rec_1_damaged,
-            "mi klama toi",
-            compact_opts,
-        )
-        .expect("recovered syntax JSON for mi klama toi");
+        let actual_1 =
+            compact_recovered_syntax_json_string_with_options(&rec_1_damaged, compact_opts)
+                .expect("recovered syntax JSON for mi klama toi");
         let expected_1 = concat!(
             r#"{"paragraphs":{"TextParagraphWithAdditionalNiho":{"first":{"initial":{"StatementOrFragmentStatement":{"#,
             r#""StatementBase":{"BridiStatement":{"BridiWithLeadingTerms":{"leading_terms":[{"SumtiTerm":{"#,
@@ -169,12 +166,9 @@ fn recovered_syntax_json_matches_exact_issue_1244_design_documents_and_round_tri
         // Damaged 2: `lo mlatu ku'o ku` (exact document from design.md:126-137)
         let rec_2_damaged = parse_recovered_default("lo mlatu ku'o ku");
         assert_eq!(rec_2_damaged.errors.len(), 1);
-        let actual_2 = compact_recovered_syntax_json_string_with_options(
-            &rec_2_damaged,
-            "lo mlatu ku'o ku",
-            compact_opts,
-        )
-        .expect("recovered syntax JSON for lo mlatu ku'o ku");
+        let actual_2 =
+            compact_recovered_syntax_json_string_with_options(&rec_2_damaged, compact_opts)
+                .expect("recovered syntax JSON for lo mlatu ku'o ku");
         let expected_2 = concat!(
             r#"{"paragraphs":{"TextParagraphWithAdditionalNiho":{"first":{"initial":{"FragmentStatement":{"#,
             r#""TermsFragment":{"terms":[{"SumtiTerm":{"base_sumti":{"leading_sumti":{"leading_sumti":{"#,
@@ -598,12 +592,9 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
                 indent: Indentation::compact(),
                 ..JsonRenderOptions::default()
             };
-            let json_str = compact_recovered_syntax_json_string_with_options(
-                &synthetic_parse,
-                source,
-                json_opts,
-            )
-            .expect("synthetic recovered syntax JSON");
+            let json_str =
+                compact_recovered_syntax_json_string_with_options(&synthetic_parse, json_opts)
+                    .expect("synthetic recovered syntax JSON");
             if !show_elided {
                 assert!(
                     json_str.contains(r#""lihu":{"prefix":[{"Error":"#)
@@ -1322,8 +1313,7 @@ fn mutation_json_writer_order_and_duplicate_keys_fail() {
         // 9a: Flip `"prefix"` and `"value"` order on `mi klama toi` (semantically identical JSON object!).
         let rec_1 = parse_recovered_default("mi klama toi");
         let valid_json_1 =
-            compact_recovered_syntax_json_string_with_options(&rec_1, "mi klama toi", opts)
-                .expect("json 1");
+            compact_recovered_syntax_json_string_with_options(&rec_1, opts).expect("json 1");
         let target_pref = r#""terms":{"prefix":[{"Error":{"kind":"skipped-tokens","error_index":0,"tokens":[{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"toĭ","span":[9,12]}}}}]}}],"value":[]}"#;
         let flipped_pref = r#""terms":{"value":[],"prefix":[{"Error":{"kind":"skipped-tokens","error_index":0,"tokens":[{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"toĭ","span":[9,12]}}}}]}}]}"#;
         assert!(valid_json_1.contains(target_pref), "{valid_json_1}");
@@ -1336,8 +1326,7 @@ fn mutation_json_writer_order_and_duplicate_keys_fail() {
         // 9b: Move `"trailing"` before `"zi"` on `zi ku'o zi`!
         let rec_2 = parse_recovered_default("zi ku'o zi");
         let valid_json_2 =
-            compact_recovered_syntax_json_string_with_options(&rec_2, "zi ku'o zi", opts)
-                .expect("json 2");
+            compact_recovered_syntax_json_string_with_options(&rec_2, opts).expect("json 2");
         let marker = r#""ZiBeforeZiLeadingTermTagTense":{"zi":"#;
         assert!(valid_json_2.contains(marker), "{valid_json_2}");
         // Parse the inner `ZiBeforeZiLeadingTermTagTense` object and reverse its two keys!
@@ -1431,7 +1420,6 @@ fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
         assert_eq!(iu_is_love.errors.len(), 2);
         let iu_json = compact_recovered_syntax_json_string_with_options(
             &iu_is_love,
-            ".iu is love",
             JsonRenderOptions {
                 indent: Indentation::compact(),
                 ..JsonRenderOptions::default()

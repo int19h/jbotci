@@ -501,7 +501,6 @@ fn render_recovered_gentufa_output(
         GentufaFormat::Json => {
             let rendered = compact_recovered_syntax_json_string_with_limits(
                 recovered,
-                source,
                 JsonRenderOptions {
                     indent: input.indent.unwrap_or_default(),
                     phonemes,

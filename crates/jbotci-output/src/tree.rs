@@ -4349,7 +4349,6 @@ mod tests {
         assert!(tree.contains("Cmavo \"ni'o\""), "{tree}");
         let json = crate::compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             crate::JsonRenderOptions::default(),
         )
         .expect("recovered JSON");
@@ -4421,7 +4420,6 @@ mod tests {
 
         let json = crate::compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             crate::JsonRenderOptions::default(),
         )
         .expect("recovered JSON");

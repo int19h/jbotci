@@ -1005,12 +1005,10 @@ pub fn pretty_recovered_syntax_tree_with_limit(
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_options(
     recovered: &RecoveredSyntaxParse,
-    source: &str,
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
     compact_recovered_syntax_json_string_with_limits(
         recovered,
-        source,
         options,
         ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
         ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
@@ -1021,7 +1019,6 @@ pub fn compact_recovered_syntax_json_string_with_options(
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_limits(
     recovered: &RecoveredSyntaxParse,
-    _source: &str,
     options: JsonRenderOptions,
     limit: ByteLimit,
     projection_limit: ByteLimit,
@@ -1226,7 +1223,6 @@ mod tests {
 
         let json = compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             JsonRenderOptions::default(),
         )
         .expect("recovered JSON");
@@ -1368,11 +1364,10 @@ mod tests {
 
     #[requires(true)]
     #[ensures(ret.as_object().is_some())]
-    fn recovered_syntax_json(source: &str, recovered: &RecoveredSyntaxParse) -> Value {
+    fn recovered_syntax_json(_source: &str, recovered: &RecoveredSyntaxParse) -> Value {
         serde_json::from_str(
             &compact_recovered_syntax_json_string_with_options(
                 recovered,
-                source,
                 JsonRenderOptions::default(),
             )
             .expect("recovered syntax JSON"),
@@ -1838,7 +1833,6 @@ mod tests {
 
         let json = compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             JsonRenderOptions::default(),
         )
         .expect("JSON");
@@ -1885,7 +1879,6 @@ mod tests {
 
         let json = compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             JsonRenderOptions {
                 show_elided: true,
                 ..JsonRenderOptions::default()
@@ -2579,7 +2572,6 @@ mod tests {
         let projection_limit = ByteLimit::new(8_192).expect("positive projection limit");
         let json = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             options,
             text_limit,
             projection_limit,
@@ -2591,7 +2583,6 @@ mod tests {
         assert_eq!(verbatim["span"], serde_json::json!([25, 41]));
         let small_projection = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             options,
             text_limit,
             ByteLimit::new(4).expect("positive projection limit"),
@@ -2602,7 +2593,6 @@ mod tests {
         );
         let small_text = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             options,
             ByteLimit::new(8).expect("positive text limit"),
             projection_limit,
@@ -2616,7 +2606,6 @@ mod tests {
         let trimmed_recovered = parse_recovered_syntax(trimmed);
         let trimmed_small = compact_recovered_syntax_json_string_with_limits(
             &trimmed_recovered,
-            trimmed,
             options,
             text_limit,
             ByteLimit::new(4).expect("positive projection limit"),
@@ -2665,7 +2654,6 @@ mod tests {
         assert!(matches!(tree, Err(OutputError::Limit { .. })), "{tree:?}");
         let json = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            &source,
             JsonRenderOptions::default(),
             text_limit,
             limit,
@@ -2731,7 +2719,6 @@ mod tests {
         assert!(rendered.contains("abcdefghijklmnop"), "{rendered}");
         let json = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             JsonRenderOptions::default(),
             ByteLimit::new(8_192).expect("positive text limit"),
             ByteLimit::new(16).expect("positive projection limit"),
@@ -3179,7 +3166,6 @@ mod tests {
             assert_eq!(
                 compact_recovered_syntax_json_string_with_options(
                     &recovered,
-                    source,
                     JsonRenderOptions::default(),
                 ),
                 crate::compact_generated_model_json_string_with_options(
