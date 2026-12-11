@@ -2303,8 +2303,11 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
     let dictionary_rows = dictionary.entries().len();
     let cll_rows = cll_chunks.len();
     let total_rows = (dictionary_rows + cll_rows) as u64;
-    if final_pack_root.join("manifest.json").is_file() && !force {
-        let manifest = read_json_file(&final_pack_root.join("manifest.json"))?;
+    let manifest_path = final_pack_root.join("manifest.json");
+    if !force
+        && manifest_path.is_file()
+        && let Some(manifest) = read_cached_pack_manifest(&manifest_path)?
+    {
         validate_native_pack_manifest(
             &manifest,
             spec,
@@ -2315,7 +2318,7 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
             cll_rows,
             NativePackValidation::CurrentCorpus,
         )?;
-        validate_pack_dir(&final_pack_root)?;
+        validate_pack_files(&final_pack_root, &manifest)?;
         progress(SetupProgress::determinate(
             SetupProgressPhase::ReusingIndex,
             "index",
@@ -2784,17 +2787,16 @@ pub fn reuse_existing_embedding_pack_with_progress(
         &cll_fingerprint,
     );
     let expected_dir = pack_root(index_root, &spec.model_key, &pack_id);
-    let pack_dir = if expected_dir.join("manifest.json").is_file() {
-        expected_dir
+    let expected_manifest = expected_dir.join("manifest.json");
+    let candidate = if expected_manifest.is_file() {
+        read_cached_pack_manifest(&expected_manifest)?.map(|manifest| (expected_dir, manifest))
     } else if catalog_path(index_root)?.is_file() {
-        let (latest_dir, latest_manifest) = read_latest_pack_manifest(index_root, &spec.model_key)?;
-        // A valid older catalog is a source for file reuse, not a failed current installation.
-        // Read it first so a corrupt catalog still reports its integrity error.
-        if latest_manifest.pack_id != pack_id {
-            return Ok(None);
-        }
-        latest_dir
+        read_catalog_pack_manifest(index_root, &spec.model_key, read_cached_pack_manifest)?
+            .filter(|(_, manifest)| manifest.pack_id == pack_id)
     } else {
+        None
+    };
+    let Some((pack_dir, manifest)) = candidate else {
         return Ok(None);
     };
     progress(SetupProgress::indeterminate(
@@ -2803,7 +2805,6 @@ pub fn reuse_existing_embedding_pack_with_progress(
         "Validating embedding index",
         "Checking existing embedding vector pack.",
     ));
-    let manifest: EmbeddingPackManifest = read_json_file(&pack_dir.join("manifest.json"))?;
     validate_native_pack_manifest(
         &manifest,
         spec,
@@ -2814,7 +2815,7 @@ pub fn reuse_existing_embedding_pack_with_progress(
         cll_chunks.len(),
         NativePackValidation::CurrentCorpus,
     )?;
-    validate_pack_dir(&pack_dir)?;
+    validate_pack_files(&pack_dir, &manifest)?;
     write_catalog(index_root, spec, &pack_id)?;
     let total_rows = (dictionary.entries().len() + cll_chunks.len()) as u64;
     progress(SetupProgress::determinate(
@@ -3150,8 +3151,8 @@ fn local_pack_file_candidates(index_root: &Path) -> HashMap<String, Vec<PathBuf>
             if !pack.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            let Ok(manifest) =
-                read_json_file::<EmbeddingPackManifest>(&pack.path().join("manifest.json"))
+            let pack_dir = pack.path();
+            let Ok(Some(manifest)) = read_cached_pack_manifest(&pack_dir.join("manifest.json"))
             else {
                 continue;
             };
@@ -3168,7 +3169,7 @@ fn local_pack_file_candidates(index_root: &Path) -> HashMap<String, Vec<PathBuf>
                         candidates
                             .entry(digest.clone())
                             .or_default()
-                            .push(pack.path().join(relative));
+                            .push(pack_dir.join(relative));
                     }
                 }
             }
@@ -3346,7 +3347,11 @@ pub(crate) fn load_model_pack_for_search(
     index_root: &Path,
     spec: &EmbeddingModelSpec,
 ) -> Result<(PathBuf, EmbeddingPackManifest), EmbeddingError> {
-    let (pack_dir, manifest) = read_latest_pack_manifest(index_root, &spec.model_key)?;
+    let (pack_dir, manifest) =
+        read_catalog_pack_manifest(index_root, &spec.model_key, read_cached_pack_manifest)?
+            .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
+                model_key: spec.model_key.clone(),
+            })?;
     validate_native_model_manifest(&manifest, spec, NativePackValidation::CurrentCorpus)?;
     Ok((pack_dir, manifest))
 }
@@ -3505,6 +3510,15 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
     let manifest_path = path.join("manifest.json");
     require_index_file(&manifest_path, "embedding pack manifest")?;
     let manifest: EmbeddingPackManifest = read_json_file(&manifest_path)?;
+    validate_pack_files(path, &manifest)
+}
+
+#[requires(path.is_dir())]
+#[ensures(true)]
+fn validate_pack_files(
+    path: &Path,
+    manifest: &EmbeddingPackManifest,
+) -> Result<(), EmbeddingError> {
     validate_native_vector_space(&manifest.vector_space)?;
     if manifest.schema_version != INDEX_SCHEMA_VERSION {
         return Err(EmbeddingError::InvalidIndex {
@@ -3514,7 +3528,7 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
             ),
         });
     }
-    let remote_paths = native_pack_remote_paths(&manifest)?;
+    let remote_paths = native_pack_remote_paths(manifest)?;
     for corpus in &manifest.corpora {
         let items_path = path.join(&corpus.items_url);
         require_index_file(&items_path, "embedding corpus items file")?;
@@ -3526,7 +3540,7 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
         }
         let _ = read_vector_shards(path, corpus, manifest.dimensions)?;
     }
-    validate_brotli_sibling(&manifest_path)?;
+    validate_brotli_sibling(&path.join("manifest.json"))?;
     for relative in remote_paths {
         validate_brotli_sibling(&path.join(relative))?;
     }
@@ -3652,6 +3666,49 @@ pub fn read_latest_pack_manifest(
     index_root: &Path,
     model_key: &str,
 ) -> Result<(PathBuf, EmbeddingPackManifest), EmbeddingError> {
+    read_catalog_pack_manifest(index_root, model_key, |path| read_json_file(path).map(Some))?
+        .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
+            model_key: model_key.to_owned(),
+        })
+}
+
+#[requires(!path.as_os_str().is_empty())]
+#[ensures(true)]
+fn read_cached_pack_manifest(path: &Path) -> Result<Option<EmbeddingPackManifest>, EmbeddingError> {
+    let bytes = fs::read(path).map_err(|source| EmbeddingError::Io {
+        context: format!("failed to read `{}`", path.display()),
+        source,
+    })?;
+    match serde_json::from_slice(&bytes) {
+        Ok(manifest) => Ok(Some(manifest)),
+        Err(source) => {
+            // The old format used the same schema version and had no vector space field.
+            // An explicit value still goes through the current decoder and compatibility checks.
+            if source.is_data()
+                && let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(&bytes)
+                && fields
+                    .get("schema_version")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(1)
+                && !fields.contains_key("vector_space")
+            {
+                return Ok(None);
+            }
+            Err(EmbeddingError::Json {
+                context: format!("failed to parse `{}`", path.display()),
+                source,
+            })
+        }
+    }
+}
+
+#[requires(!model_key.is_empty())]
+#[ensures(ret.as_ref().ok().and_then(Option::as_ref).is_none_or(|(_, manifest)| manifest.model_key == model_key))]
+fn read_catalog_pack_manifest(
+    index_root: &Path,
+    model_key: &str,
+    read_manifest: impl FnOnce(&Path) -> Result<Option<EmbeddingPackManifest>, EmbeddingError>,
+) -> Result<Option<(PathBuf, EmbeddingPackManifest)>, EmbeddingError> {
     let catalog_path = catalog_path(index_root)?;
     if !catalog_path.is_file() {
         return Err(EmbeddingError::MissingCompatiblePack {
@@ -3681,13 +3738,15 @@ pub fn read_latest_pack_manifest(
         })?;
     let manifest_path = pack_dir.join("manifest.json");
     require_index_file(&manifest_path, "embedding pack manifest")?;
-    let manifest: EmbeddingPackManifest = read_json_file(&manifest_path)?;
+    let Some(manifest) = read_manifest(&manifest_path)? else {
+        return Ok(None);
+    };
     if manifest.model_key != model_key || manifest.pack_id != model.latest_pack_id {
         return Err(EmbeddingError::InvalidIndex {
             message: "embedding catalog and manifest identity differ".to_owned(),
         });
     }
-    Ok((pack_dir.to_owned(), manifest))
+    Ok(Some((pack_dir.to_owned(), manifest)))
 }
 
 /// A source whose metadata and stored rows passed the native reuse checks.
@@ -4880,7 +4939,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn stale_native_vector_spaces_cannot_supply_rows() {
+    fn conflicting_native_vector_space_requires_force() {
         let dir = tempfile::tempdir().unwrap();
         let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
         let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
@@ -4897,45 +4956,115 @@ mod tests {
             false,
         )
         .unwrap();
-        let (root, original) = read_latest_pack_manifest(dir.path(), &spec.model_key).unwrap();
+        let (root, mut manifest) = read_latest_pack_manifest(dir.path(), &spec.model_key).unwrap();
         let identity = native_corpus_identity(&dictionary, chunks);
         load_pack_for_identity(dir.path(), &spec, &identity).unwrap();
         validate_native_reuse_source(dir.path(), &spec).unwrap();
-        for key in [Some("jbotci-native-f2llm-q4-k-m-windowed-2048-v2"), None] {
-            let mut manifest = serde_json::to_value(&original).unwrap();
-            if let Some(key) = key {
-                manifest["vector_space"] = serde_json::json!(key);
-            } else {
-                manifest.as_object_mut().unwrap().remove("vector_space");
-            }
-            write_json_file(&root.join("manifest.json"), &manifest).unwrap();
-            assert!(load_pack_for_identity(dir.path(), &spec, &identity).is_err());
-            assert!(validate_pack_dir(&root).is_err());
-            for adopt in [false, true] {
-                assert!(
-                    validate_native_reuse_source_with_adoption(dir.path(), &spec, adopt).is_err()
-                );
-            }
-            assert!(
-                reuse_existing_embedding_pack_with_progress(
-                    &dictionary,
-                    chunks,
-                    dir.path(),
-                    &spec,
-                    &mut |_| {},
-                )
-                .is_err()
-            );
-            let mut backend = FakeBackend {
-                dimensions: 4,
-                calls: 0,
-            };
-            assert!(
-                build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false,)
-                    .is_err()
-            );
-            assert_eq!(backend.calls, 0);
+        manifest.vector_space =
+            NativeVectorSpaceKey("jbotci-native-f2llm-q4-k-m-windowed-2048-v2".to_owned());
+        write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+        assert!(load_pack_for_identity(dir.path(), &spec, &identity).is_err());
+        assert!(validate_pack_dir(&root).is_err());
+        for adopt in [false, true] {
+            assert!(validate_native_reuse_source_with_adoption(dir.path(), &spec, adopt).is_err());
         }
+        let search_error = load_model_pack_for_search(dir.path(), &spec).unwrap_err();
+        assert!(search_error.to_string().contains("--force"));
+        let setup_error = reuse_existing_embedding_pack_with_progress(
+            &dictionary,
+            chunks,
+            dir.path(),
+            &spec,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(setup_error.to_string().contains("--force"));
+        let mut backend = FakeBackend {
+            dimensions: 4,
+            calls: 0,
+        };
+        let build_error =
+            build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false)
+                .unwrap_err();
+        assert!(build_error.to_string().contains("--force"));
+        assert_eq!(backend.calls, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn meaning_search_and_local_builder_treat_old_manifest_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let identity = native_corpus_identity(&dictionary, chunks);
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let missing = load_model_pack_for_search(dir.path(), &spec).unwrap_err();
+        build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false).unwrap();
+        let (pack_dir, manifest) = read_latest_pack_manifest(dir.path(), &spec.model_key).unwrap();
+        let path = pack_dir.join("manifest.json");
+        let mut old = serde_json::to_value(&manifest).unwrap();
+        old["vector_space"] = serde_json::Value::Null;
+        write_json_file(&path, &old).unwrap();
+        assert!(matches!(
+            load_model_pack_for_search(dir.path(), &spec),
+            Err(EmbeddingError::Json { .. })
+        ));
+        old.as_object_mut().unwrap().remove("vector_space").unwrap();
+        write_json_file(&path, &old).unwrap();
+        assert!(matches!(
+            read_latest_pack_manifest(dir.path(), &spec.model_key),
+            Err(EmbeddingError::Json { .. })
+        ));
+        assert!(validate_pack_dir(&pack_dir).is_err());
+        for adopt in [false, true] {
+            assert!(validate_native_reuse_source_with_adoption(dir.path(), &spec, adopt).is_err());
+        }
+        backend.calls = 0;
+        let search_error = semantic_vlacku_hits_window_filtered_with_identity(
+            &mut backend,
+            "grammar",
+            0,
+            1,
+            dir.path(),
+            &spec,
+            &identity,
+            |_| true,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            search_error,
+            EmbeddingError::MissingCompatiblePack { .. }
+        ));
+        assert_eq!(search_error.to_string(), missing.to_string());
+        assert_eq!(backend.calls, 0);
+        assert_eq!(
+            client_corpus::cll(dir.path(), &spec, &identity).availability(),
+            CorpusAvailability::Absent
+        );
+        assert!(
+            reuse_existing_embedding_pack_with_progress(
+                &dictionary,
+                chunks,
+                dir.path(),
+                &spec,
+                &mut |_| {},
+            )
+            .unwrap()
+            .is_none()
+        );
+        let report =
+            build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false)
+                .unwrap();
+        assert_eq!(report.index_source, SetupIndexSource::BuiltLocal);
+        assert_eq!(report.pack_id, manifest.pack_id);
+        assert!(backend.calls > 0);
+        validate_pack_dir(&pack_dir).unwrap();
+        load_model_pack_for_search(dir.path(), &spec).unwrap();
     }
 
     #[test]

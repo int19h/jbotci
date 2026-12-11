@@ -1828,6 +1828,53 @@ fn current_fixture(root: &Path, spec: &EmbeddingModelSpec) -> EmbeddingPackManif
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec(DEFAULT_MODEL_KEY).unwrap();
+    let desired = current_fixture(remote.path(), &spec);
+    let old_id = format!("{}-old", desired.pack_id);
+    let mut old = serde_json::to_value(&desired).unwrap();
+    old["pack_id"] = serde_json::json!(old_id);
+    old.as_object_mut().unwrap().remove("vector_space").unwrap();
+    write_json_file(
+        &pack_root(index.path(), &spec.model_key, &old_id).join("manifest.json"),
+        &old,
+    )
+    .unwrap();
+    write_catalog(index.path(), &spec, &old_id).unwrap();
+
+    let model = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&model).unwrap();
+    File::create(&model)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let options = SetupOptions {
+        force: false,
+        use_precomputed: UsePrecomputed::Always,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    let report = native::setup_embeddings(&options).unwrap();
+    assert_eq!(report.index_source, SetupIndexSource::DownloadedPrecomputed);
+    assert_eq!(report.pack_id, desired.pack_id);
+    let (installed, manifest) = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap();
+    assert_eq!(manifest, desired);
+    validate_pack_dir(&installed).unwrap();
+    server
+        .shutdown()
+        .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn public_setup_updates_one_corpus_without_force_and_repairs_damaged_candidates() {
     let remote = setup_test_dir();
     let spec = model_spec(DEFAULT_MODEL_KEY).unwrap();
