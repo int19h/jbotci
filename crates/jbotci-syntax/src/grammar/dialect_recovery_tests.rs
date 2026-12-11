@@ -774,7 +774,7 @@ fn parser_outcome(
         recover_after_strict_failure(
             entry,
             tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &options,
             failure,
             tracked.trace,
