@@ -118,6 +118,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The closure result has its own type, and ParserWork already checks the three counts. Any pair is a valid run record.",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedConstructionTraceCheckpoint",
+        "The four vector lengths independently snapshot the parser trace stacks for checkpoint rewind.",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:SeparateBudgetCompletion",
         "The completion value and the two stage records have no further relation. ParserWork already checks each count.",
     ),

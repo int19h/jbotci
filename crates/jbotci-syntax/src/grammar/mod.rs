@@ -558,7 +558,7 @@ mod construction_trace_sink {
         pub entered_struct_occurrence: bool,
     }
 
-    #[invariant(!*active || *occurrence_start <= (usize::MAX / 2))]
+    #[invariant(*active || (*occurrence_start == 0 && *emission_start == 0 && *step_depth == 0))]
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct AcceptedConstructionTraceScope {
         pub active: bool,
@@ -567,7 +567,7 @@ mod construction_trace_sink {
         pub step_depth: usize,
     }
 
-    #[invariant(*accepted_recovery_emission_count <= (usize::MAX / 2))]
+    #[invariant(true)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(in crate::grammar) struct AcceptedConstructionTraceCheckpoint {
         pub accepted_recovery_emission_count: usize,
@@ -763,12 +763,12 @@ mod construction_trace_sink {
         #[ensures(true)]
         #[inline]
         pub(in crate::grammar) fn save_checkpoint(&self) -> AcceptedConstructionTraceCheckpoint {
-            new!(AcceptedConstructionTraceCheckpoint {
+            AcceptedConstructionTraceCheckpoint {
                 accepted_recovery_emission_count: self.accepted_recovery_emissions.len(),
                 accepted_rule_occurrence_count: self.accepted_rule_occurrences.len(),
                 active_struct_occurrence_count: self.active_struct_occurrences.len(),
                 active_struct_field_step_count: self.active_struct_field_steps.len(),
-            })
+            }
         }
 
         #[requires(true)]
