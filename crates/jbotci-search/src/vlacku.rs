@@ -13201,6 +13201,31 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn locked_regex_versions_match_the_routing_proofs() {
+        let lock: toml::Table = toml::from_str(include_str!("../../../Cargo.lock"))
+            .unwrap_or_else(|err| panic!("Cannot read Cargo.lock: {err}"));
+        let packages = lock["package"].as_array().expect("Cargo.lock package list");
+        for (name, cited) in [
+            ("regex", "1.13.2"),
+            ("regex-automata", "0.4.19"),
+            ("regex-syntax", "0.8.12"),
+        ] {
+            let locked: Vec<_> = packages
+                .iter()
+                .filter(|package| package["name"].as_str() == Some(name))
+                .map(|package| package["version"].as_str().expect("locked package version"))
+                .collect();
+            assert_eq!(
+                locked,
+                [cited],
+                "Review the vlacku routing and matcher proofs before updating {name}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn routing_step_state_analysis_grows_linearly_with_eligible_children_and_captures() {
         let mut scratch = PatternScratch::empty();
 
