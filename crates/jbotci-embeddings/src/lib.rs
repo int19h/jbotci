@@ -3778,6 +3778,18 @@ pub fn validate_native_reuse_source_with_adoption(
     adopt_legacy_pack: bool,
 ) -> Result<NativeReuseSource, EmbeddingError> {
     let (pack_dir, manifest) = read_latest_pack_manifest(index_root, &spec.model_key)?;
+    validate_native_reuse_pack(pack_dir, manifest, spec, adopt_legacy_pack)
+}
+
+#[requires(!pack_dir.as_os_str().is_empty())]
+#[requires(spec.dimensions > 0)]
+#[ensures(ret.as_ref().is_ok_and(|source| source.manifest.model_key == spec.model_key && source.manifest.dimensions == spec.dimensions) || ret.is_err())]
+fn validate_native_reuse_pack(
+    pack_dir: PathBuf,
+    manifest: EmbeddingPackManifest,
+    spec: &EmbeddingModelSpec,
+    adopt_legacy_pack: bool,
+) -> Result<NativeReuseSource, EmbeddingError> {
     if safe_pack_relative_path(&manifest.pack_id)?
         .components()
         .count()
@@ -3856,7 +3868,9 @@ fn load_reusable_native_source(
     if !catalog_path(index_root)?.is_file() {
         return Ok(None);
     }
-    validate_native_reuse_source(index_root, spec).map(Some)
+    read_catalog_pack_manifest(index_root, &spec.model_key, read_cached_pack_manifest)?
+        .map(|(pack_dir, manifest)| validate_native_reuse_pack(pack_dir, manifest, spec, false))
+        .transpose()
 }
 
 #[requires(dimensions > 0)]

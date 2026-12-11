@@ -1851,7 +1851,7 @@ fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
         .unwrap()
         .set_len(spec.native_size_bytes)
         .unwrap();
-    let server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
     let options = SetupOptions {
         force: false,
         use_precomputed: UsePrecomputed::Always,
