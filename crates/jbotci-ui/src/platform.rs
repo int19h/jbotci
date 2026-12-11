@@ -2,8 +2,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-#[cfg(target_arch = "wasm32")]
-use std::rc::Rc;
 
 #[cfg(target_arch = "wasm32")]
 use super::browser_dom::{BrowserWait, wait_for_fonts};
@@ -11,10 +9,6 @@ use super::browser_dom::{BrowserWait, wait_for_fonts};
 use bityzba::{contract_trait, ensures, invariant, requires};
 use dioxus::prelude::spawn;
 use serde::{Deserialize, Serialize};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::closure::Closure;
 
 pub type PlatformFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -136,18 +130,6 @@ pub struct TooltipPlacement {
     pub left: f64,
     pub top: f64,
 }
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
-pub struct TimeoutHandle {
-    handle: i32,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
-pub struct TimeoutHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[invariant(true)]
@@ -397,69 +379,6 @@ pub fn place_tooltip(
 }
 
 #[cfg(target_arch = "wasm32")]
-#[requires(delay_ms >= 0)]
-#[ensures(true)]
-pub fn schedule_timeout_once<F>(delay_ms: i32, callback: F) -> Option<TimeoutHandle>
-where
-    F: FnOnce() + 'static,
-{
-    let callback = Rc::new(RefCell::new(Some(callback)));
-    let Some(window) = web_sys::window() else {
-        if let Some(callback) = callback.borrow_mut().take() {
-            callback();
-        }
-        return None;
-    };
-    let scheduled_callback = Rc::clone(&callback);
-    let closure = Closure::once(move || {
-        if let Some(callback) = scheduled_callback.borrow_mut().take() {
-            callback();
-        }
-    });
-    match window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        delay_ms,
-    ) {
-        Ok(handle) => {
-            closure.forget();
-            Some(TimeoutHandle { handle })
-        }
-        Err(_) => {
-            if let Some(callback) = callback.borrow_mut().take() {
-                callback();
-            }
-            None
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(delay_ms >= 0)]
-#[ensures(ret.is_none())]
-pub fn schedule_timeout_once<F>(delay_ms: i32, callback: F) -> Option<TimeoutHandle>
-where
-    F: FnOnce() + 'static,
-{
-    let _ = delay_ms;
-    callback();
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
-pub fn clear_timeout(handle: TimeoutHandle) {
-    if let Some(window) = web_sys::window() {
-        window.clear_timeout_with_handle(handle.handle);
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-pub fn clear_timeout(_handle: TimeoutHandle) {}
-
-#[cfg(target_arch = "wasm32")]
 #[requires(milliseconds >= 0)]
 #[ensures(true)]
 pub(super) async fn sleep_ms(milliseconds: i32) {
@@ -476,24 +395,6 @@ pub(super) async fn sleep_ms(milliseconds: i32) {
 pub(super) async fn sleep_ms(milliseconds: i32) {
     let delay = std::time::Duration::from_millis(milliseconds as u64);
     futures_timer::Delay::new(delay).await;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub async fn run_native_task<T>(
-    task: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String>
-where
-    T: Send + 'static,
-{
-    let (sender, receiver) = futures_channel::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(task());
-    });
-    receiver
-        .await
-        .map_err(|_| "native task was cancelled before it completed".to_owned())?
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -737,19 +638,6 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn timeout_runs_immediately_without_browser_timer() {
-        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
-        let callback_ran = std::rc::Rc::clone(&ran);
-
-        let handle = schedule_timeout_once(1, move || callback_ran.set(true));
-
-        assert_eq!(handle, None);
-        assert!(ran.get());
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]

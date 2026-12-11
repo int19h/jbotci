@@ -187,6 +187,8 @@ pub(super) fn critical_startup_css() -> &'static str {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn AppShell() -> Element {
+    #[cfg(target_arch = "wasm32")]
+    use_route_timers();
     use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
     let current_route_location = use_route::<JbotciRoute>();
     #[cfg(test)]

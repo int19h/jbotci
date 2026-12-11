@@ -221,7 +221,11 @@ fn schedule_reference_tooltip_position() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let callback = Closure::once_into_js(move || {
+    let Ok(frame) = super::browser_dom::BrowserWait::frame(window) else {
+        return;
+    };
+    spawn(async move {
+        frame.wait().await;
         if let Some(document) = web_sys::window().and_then(|window| window.document())
             && let Ok(Some(host)) = document.query_selector("[data-reference-tooltip-anchor]")
         {
@@ -229,7 +233,6 @@ fn schedule_reference_tooltip_position() {
             position_dictionary_tooltip(&host);
         }
     });
-    let _ = window.request_animation_frame(callback.unchecked_ref());
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]

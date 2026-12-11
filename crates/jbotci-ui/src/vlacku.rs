@@ -398,11 +398,8 @@ pub(super) fn render_semantic_search_message(
 #[ensures(true)]
 pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> impl Fn() + Copy {
     let mut observer = use_signal(|| None::<ElementResizeObserver>);
-    use_drop(move || {
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-    });
+    use_drop(move || drop(observer.write().take()));
+    let on_resize = use_callback(move |()| update_vlacku_controls_layout_now(controls));
     move || {
         let mut observer = observer;
         if observer.peek().is_some() {
@@ -410,7 +407,7 @@ pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> imp
         }
         // The form is rendered unconditionally by this page, so it is the same
         // element for as long as this hook lives and one attachment is enough.
-        if let Some(attached) = observe_vlacku_controls(controls) {
+        if let Some(attached) = observe_vlacku_controls(on_resize) {
             observer.set(Some(attached));
             schedule_vlacku_controls_layout_after_fonts_ready(controls);
         }
@@ -466,11 +463,15 @@ pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> imp
 #[ensures(true)]
 pub(super) fn use_vlacku_filters_dismissal(controls: VlackuControlsState) {
     let mut dismissal = use_signal(|| None::<VlackuFiltersDismissal>);
+    #[cfg(target_arch = "wasm32")]
+    let install = use_vlacku_filter_handlers(controls);
+    #[cfg(not(target_arch = "wasm32"))]
+    let install = move || install_vlacku_filters_dismissal(controls);
     use_effect(move || {
         let open = controls.dropdown_is_open();
         let installed = dismissal.peek().is_some();
         if open && !installed {
-            dismissal.set(install_vlacku_filters_dismissal(controls));
+            dismissal.set(install());
         } else if !open && installed {
             // Dropping the value removes the listeners.
             dismissal.set(None);

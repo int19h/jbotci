@@ -157,16 +157,12 @@ async fn measure_gentufa_toolbar_metrics() -> Option<GentufaToolbarMetrics> {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-fn observe_gentufa_toolbar(layout: Signal<GentufaToolbarLayout>) -> Option<ElementResizeObserver> {
+fn observe_gentufa_toolbar(on_resize: Callback<()>) -> Option<ElementResizeObserver> {
     let document = web_sys::window()?.document()?;
     let live = document.get_element_by_id("gentufa-view-toolbar")?;
     let probe = document.get_element_by_id("gentufa-toolbar-fit-probe")?;
     let first_row_probe = document.get_element_by_id("gentufa-toolbar-first-row-fit-probe")?;
-    ElementResizeObserver::attach(
-        live.clone(),
-        &[&live, &probe, &first_row_probe],
-        move || measure_and_update_gentufa_toolbar_layout(layout),
-    )
+    ElementResizeObserver::attach(live.clone(), &[&live, &probe, &first_row_probe], on_resize)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -185,11 +181,8 @@ pub(super) fn use_gentufa_toolbar_observer(
     layout: Signal<GentufaToolbarLayout>,
 ) -> impl Fn() + Copy {
     let mut observer = use_signal(|| None::<ElementResizeObserver>);
-    use_drop(move || {
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-    });
+    use_drop(move || drop(observer.write().take()));
+    let on_resize = use_callback(move |()| measure_and_update_gentufa_toolbar_layout(layout));
     move || {
         let mut observer = observer;
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -207,10 +200,8 @@ pub(super) fn use_gentufa_toolbar_observer(
         }
         // A failed parse removes the toolbar. Reattach when a later parse
         // creates a new one instead of watching the removed element forever.
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-        if let Some(attached) = observe_gentufa_toolbar(layout) {
+        drop(observer.write().take());
+        if let Some(attached) = observe_gentufa_toolbar(on_resize) {
             observer.set(Some(attached));
             platform::schedule_after_fonts_ready(&document, move || async move {
                 schedule_gentufa_toolbar_layout_measure(layout);
@@ -2246,24 +2237,18 @@ pub(super) fn refresh_reference_hover(mut state: Signal<ReferenceInteractionStat
     );
 }
 
-/// Whether the per-frame arrow loop is running. The guard clears
-/// the flag when the loop task ends for any reason (the arrows
-/// went away, or the page dropped), so the loop can never be left
-/// wedged on by a dropped task.
-#[cfg(target_arch = "wasm32")]
-static REFERENCE_OVERLAY_FRAME_LOOP_RUNNING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[invariant(true)]
-struct ReferenceOverlayFrameLoopGuard;
+struct ReferenceOverlayClaim {
+    pending: Rc<Cell<bool>>,
+}
 
-#[cfg(target_arch = "wasm32")]
-impl Drop for ReferenceOverlayFrameLoopGuard {
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+impl Drop for ReferenceOverlayClaim {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(!self.pending.get())]
     fn drop(&mut self) {
-        REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.pending.set(false);
     }
 }
 
@@ -2275,15 +2260,16 @@ impl Drop for ReferenceOverlayFrameLoopGuard {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-fn start_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) {
-    if REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+fn start_reference_overlay_frame_loop(
+    state: Signal<ReferenceInteractionState>,
+    pending: Rc<Cell<bool>>,
+) {
+    if pending.replace(true) {
         return;
     }
-    // Registered in the owning component's scope, so an unmount
-    // or a VirtualDom drop cancels the task instead of leaving
-    // it on the JS queue to run against dropped state.
+    let claim = ReferenceOverlayClaim { pending };
     spawn(async move {
-        let _guard = ReferenceOverlayFrameLoopGuard;
+        let _claim = claim;
         loop {
             platform::wait_animation_frame().await;
             // A dropped box ends the loop quietly rather than
@@ -2307,9 +2293,10 @@ fn start_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) {
+    let pending = use_hook(|| Rc::new(Cell::new(false)));
     use_effect(move || {
         if state.read().arrow_target().is_some() {
-            start_reference_overlay_frame_loop(state);
+            start_reference_overlay_frame_loop(state, pending.clone());
         }
     });
 }
@@ -2319,23 +2306,6 @@ pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractio
 #[ensures(true)]
 pub(super) fn use_reference_overlay_frame_loop(_state: Signal<ReferenceInteractionState>) {}
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[invariant(true)]
-struct ReferenceOverlayPendingGuard;
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-impl Drop for ReferenceOverlayPendingGuard {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        REFERENCE_OVERLAY_REMEASURE_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// Ask for the overlay to be measured again on the next animation
 /// frame. Invalidations from every label-moving change (a scroll
 /// of any element, a window resize, a layout change) funnel here,
@@ -2343,20 +2313,23 @@ static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceInteractionState>) {
+pub(super) fn schedule_reference_overlay_remeasure(
+    state: Signal<ReferenceInteractionState>,
+    pending: Rc<Cell<bool>>,
+) {
     // While no arrow shows there is nothing to re-measure, so no
     // task, message, or thread is started for it.
     if state.peek().arrow_target().is_none() {
         return;
     }
-    if REFERENCE_OVERLAY_REMEASURE_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if pending.replace(true) {
         return;
     }
     // The guard owns the clear, so a scope drop that cancels the
     // scheduled task cannot wedge the flag at `true`.
-    let guard = ReferenceOverlayPendingGuard;
+    let claim = ReferenceOverlayClaim { pending };
     platform::schedule_visual_measure_task(move || async move {
-        let _guard = guard;
+        let _claim = claim;
         refresh_reference_hover(state);
     });
 }

@@ -470,20 +470,21 @@ impl ElementResizeObserver {
     pub(super) fn attach(
         root: web_sys::Element,
         watched: &[&web_sys::Element],
-        mut on_resize: impl FnMut() + 'static,
+        on_resize: Callback<()>,
     ) -> Option<Self> {
         let callback = Closure::<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>::new(
-            move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| on_resize(),
+            move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| on_resize.call(()),
         );
         let observer = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()).ok()?;
-        for element in watched {
-            observer.observe(element);
-        }
-        Some(Self {
+        let registration = Self {
             observer,
             root,
             _callback: callback,
-        })
+        };
+        for element in watched {
+            registration.observer.observe(element);
+        }
+        Some(registration)
     }
 
     /// Whether this observer is still watching the root that is in the document.
@@ -492,10 +493,13 @@ impl ElementResizeObserver {
     pub(super) fn watches(&self, root: &web_sys::Element) -> bool {
         self.root.is_same_node(Some(root))
     }
+}
 
+#[cfg(target_arch = "wasm32")]
+impl Drop for ElementResizeObserver {
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn disconnect(&self) {
+    fn drop(&mut self) {
         self.observer.disconnect();
     }
 }
@@ -511,19 +515,13 @@ impl ElementResizeObserver {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn observe_cukta_edition_row(
-    fit: CuktaEditionReleaseFitState,
-) -> Option<ElementResizeObserver> {
+pub(super) fn observe_cukta_edition_row(on_resize: Callback<()>) -> Option<ElementResizeObserver> {
     let row = cukta_edition_row()?;
     let probe = row
         .query_selector(":scope > .cll-edition-fit-probe")
         .ok()
         .flatten()?;
-    // A box change supersedes whatever is already in flight: what is on screen
-    // now is newer than any measurement still being awaited.
-    ElementResizeObserver::attach(row.clone(), &[&row, &probe], move || {
-        update_cukta_edition_release_fit_now(fit, &fit.claim_measurement());
-    })
+    ElementResizeObserver::attach(row.clone(), &[&row, &probe], on_resize)
 }
 
 /// What the message the desktop bridge relays for the edition row is called.
@@ -1347,9 +1345,7 @@ pub(super) fn update_vlacku_controls_layout_now(controls: VlackuControlsState) {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn observe_vlacku_controls(
-    controls: VlackuControlsState,
-) -> Option<ElementResizeObserver> {
+pub(super) fn observe_vlacku_controls(on_resize: Callback<()>) -> Option<ElementResizeObserver> {
     let form = vlacku_controls_form()?;
     let live = form
         .query_selector(":scope > .dictionary-controls")
@@ -1363,9 +1359,7 @@ pub(super) fn observe_vlacku_controls(
         watched.push(probes.item(index)?.dyn_into::<web_sys::Element>().ok()?);
     }
     let watched_refs: Vec<&web_sys::Element> = watched.iter().collect();
-    ElementResizeObserver::attach(form.clone(), &watched_refs, move || {
-        update_vlacku_controls_layout_now(controls);
-    })
+    ElementResizeObserver::attach(form, &watched_refs, on_resize)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1515,23 +1509,7 @@ const VLACKU_FILTERS_BUTTON_SELECTOR: &str =
 #[cfg(target_arch = "wasm32")]
 #[invariant(true)]
 pub(super) struct VlackuFiltersDismissal {
-    document: web_sys::Document,
-    listeners: Vec<(&'static str, Closure<dyn FnMut(web_sys::Event)>)>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Drop for VlackuFiltersDismissal {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        for (name, listener) in &self.listeners {
-            let _ = self.document.remove_event_listener_with_callback_and_bool(
-                name,
-                listener.as_ref().unchecked_ref(),
-                true,
-            );
-        }
-    }
+    _listeners: [super::browser_dom::DomListener; 3],
 }
 
 /// Whether `event` happened outside the dropdown and its button.
@@ -1587,56 +1565,52 @@ pub(super) fn focus_vlacku_filters_button() {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_vlacku_filters_dismissal(
+pub(super) fn use_vlacku_filter_handlers(
     controls: VlackuControlsState,
-) -> Option<VlackuFiltersDismissal> {
-    let document = web_sys::window()?.document()?;
-    // A press or a focus elsewhere only closes the dropdown. It is not stopped,
-    // so that it still reaches what was pressed.
-    let dismiss_outside = move |event: web_sys::Event| {
+) -> impl Fn() -> Option<VlackuFiltersDismissal> {
+    use super::browser_dom::DomListener;
+
+    let dismiss_outside = use_callback(move |event: web_sys::Event| {
         if event_is_outside_vlacku_filters(&event) {
             controls.close_filters();
         }
-    };
-    let escape = move |event: web_sys::Event| {
+    });
+    let escape = use_callback(move |event: web_sys::Event| {
         let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
             return;
         };
         if key.key() != "Escape" {
             return;
         }
-        // Escape belongs to the dropdown while it is open: it is stopped so that
-        // the page-find field does not also clear its query, and its default is
-        // prevented so that a search field does not clear itself either.
+        // Keep Escape from clearing the page-find query or the search field.
         event.stop_propagation();
         event.prevent_default();
         controls.close_filters();
         focus_vlacku_filters_button();
-    };
-    let listeners = vec![
-        (
-            "pointerdown",
-            Closure::<dyn FnMut(web_sys::Event)>::new(dismiss_outside),
-        ),
-        (
-            "focusin",
-            Closure::<dyn FnMut(web_sys::Event)>::new(dismiss_outside),
-        ),
-        ("keydown", Closure::<dyn FnMut(web_sys::Event)>::new(escape)),
-    ];
-    for (name, listener) in &listeners {
-        document
-            .add_event_listener_with_callback_and_bool(
-                name,
-                listener.as_ref().unchecked_ref(),
-                true,
-            )
-            .ok()?;
+    });
+    move || {
+        let document = web_sys::window()?.document()?;
+        Some(VlackuFiltersDismissal {
+            _listeners: [
+                DomListener::attach(
+                    document.as_ref(),
+                    "pointerdown",
+                    true,
+                    dismiss_outside.into_closure(),
+                )
+                .ok()?,
+                DomListener::attach(
+                    document.as_ref(),
+                    "focusin",
+                    true,
+                    dismiss_outside.into_closure(),
+                )
+                .ok()?,
+                DomListener::attach(document.as_ref(), "keydown", true, escape.into_closure())
+                    .ok()?,
+            ],
+        })
     }
-    Some(VlackuFiltersDismissal {
-        document,
-        listeners,
-    })
 }
 
 /// The desktop webview has no `web_sys`, so the same listeners are installed by a
@@ -3045,8 +3019,26 @@ pub(super) async fn embedding_status_json() -> Result<String, String> {
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+async fn run_native_embedding_task<T>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(task());
+    });
+    receiver
+        .await
+        .map_err(|_| "native task was cancelled before it completed".to_owned())?
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_status_json() -> Result<String, String> {
-    platform::run_native_task(native_embedding_status_json_result).await
+    run_native_embedding_task(native_embedding_status_json_result).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
@@ -3079,7 +3071,7 @@ pub(super) async fn embedding_setup_json(corpus_json: &str) -> Result<String, St
 pub(super) async fn embedding_setup_json(corpus_json: &str) -> Result<String, String> {
     let _ = corpus_json;
     let model_key = load_embedding_model_key();
-    platform::run_native_task(move || native_embedding_setup_json_result(model_key)).await
+    run_native_embedding_task(move || native_embedding_setup_json_result(model_key)).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
@@ -3101,7 +3093,7 @@ pub(super) async fn embedding_remove_json() -> Result<String, String> {
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_remove_json() -> Result<String, String> {
     let model_key = load_embedding_model_key();
-    platform::run_native_task(move || native_embedding_remove_json_result(model_key)).await
+    run_native_embedding_task(move || native_embedding_remove_json_result(model_key)).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
@@ -3155,7 +3147,7 @@ pub(super) async fn embedding_search_json(
     let corpus_id = corpus_id.to_owned();
     let query = query.to_owned();
     let kind_filters = kind_filters.to_owned();
-    platform::run_native_task(move || {
+    run_native_embedding_task(move || {
         native_embedding_search_json_result(
             &model_key,
             &corpus_id,
@@ -4653,6 +4645,7 @@ pub(super) fn install_browser_dom_handlers(
             await new Promise(() => {});
             "#,
         );
+        let overlay_pending = Rc::new(Cell::new(false));
         while let Ok(message) = eval.recv::<String>().await {
             // The edition row's observer reports only its own finding, so it
             // does not drag every other measurement along with it.
@@ -4669,11 +4662,11 @@ pub(super) fn install_browser_dom_handlers(
                 continue;
             }
             if message == DESKTOP_REFERENCE_OVERLAY_MESSAGE {
-                schedule_reference_overlay_remeasure(reference_hover);
+                schedule_reference_overlay_remeasure(reference_hover, overlay_pending.clone());
                 continue;
             }
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
-            schedule_reference_overlay_remeasure(reference_hover);
+            schedule_reference_overlay_remeasure(reference_hover, overlay_pending.clone());
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(

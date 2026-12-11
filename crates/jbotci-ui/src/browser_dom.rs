@@ -171,3 +171,16 @@ pub(super) async fn wait_for_fonts(document: Document) -> Result<(), JsValue> {
     let _ = receiver.await;
     Ok(())
 }
+
+#[requires(milliseconds >= 0)]
+#[ensures(true)]
+pub(super) fn spawn_after_timeout(milliseconds: i32, action: impl FnOnce() + 'static) {
+    if let Some(window) = web_sys::window()
+        && let Ok(wait) = BrowserWait::timeout(window, milliseconds)
+    {
+        dioxus::prelude::spawn(async move {
+            wait.wait().await;
+            action();
+        });
+    }
+}

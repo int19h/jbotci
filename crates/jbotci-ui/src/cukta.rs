@@ -155,11 +155,9 @@ pub(super) fn cukta_edition_layout_key(snapshot: &CuktaPageSnapshot) -> CuktaEdi
 #[ensures(true)]
 pub(super) fn use_cukta_edition_row_observer(fit: CuktaEditionReleaseFitState) -> impl Fn() + Copy {
     let mut observer = use_signal(|| None::<ElementResizeObserver>);
-    use_drop(move || {
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-    });
+    use_drop(move || drop(observer.write().take()));
+    let on_resize =
+        use_callback(move |()| update_cukta_edition_release_fit_now(fit, &fit.claim_measurement()));
     move || {
         // `Signal` is `Copy`, so taking a local copy keeps this callable more
         // than once rather than borrowing the captured handle mutably.
@@ -174,10 +172,8 @@ pub(super) fn use_cukta_edition_row_observer(fit: CuktaEditionReleaseFitState) -
         {
             return;
         }
-        if let Some(previous) = observer.write().take() {
-            previous.disconnect();
-        }
-        if let Some(attached) = observe_cukta_edition_row(fit) {
+        drop(observer.write().take());
+        if let Some(attached) = observe_cukta_edition_row(on_resize) {
             observer.set(Some(attached));
         }
     }
@@ -3098,21 +3094,13 @@ pub(super) fn scroll_to_cukta_href(href: &str) {
     let Some(anchor) = cukta_anchor_from_href(href) else {
         return;
     };
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let closure = Closure::once(move || {
+    super::browser_dom::spawn_after_timeout(30, move || {
         if let Some(document) = web_sys::window().and_then(|window| window.document()) {
             if let Some(element) = document.get_element_by_id(&anchor) {
                 scroll_to_cukta_anchor_element(&element);
             }
         }
     });
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        30,
-    );
-    closure.forget();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3155,10 +3143,7 @@ pub(super) fn restore_cukta_toc_scroll() {
     let Ok(scroll_top) = raw.parse::<i32>() else {
         return;
     };
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let closure = Closure::once(move || {
+    super::browser_dom::spawn_after_timeout(30, move || {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;
         };
@@ -3169,11 +3154,6 @@ pub(super) fn restore_cukta_toc_scroll() {
             element.set_scroll_top(scroll_top);
         }
     });
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        30,
-    );
-    closure.forget();
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -421,12 +421,6 @@ fn browser_embedding_model_spec_json(
     value
 }
 
-thread_local! {
-    static VLACKU_URL_TIMER: Cell<Option<platform::TimeoutHandle>> = const { Cell::new(None) };
-    static VLACKU_SEARCH_TIMER: Cell<Option<platform::TimeoutHandle>> = const { Cell::new(None) };
-    static CUKTA_SEARCH_TIMER: Cell<Option<platform::TimeoutHandle>> = const { Cell::new(None) };
-}
-
 #[cfg(target_arch = "wasm32")]
 thread_local! {}
 

@@ -796,15 +796,7 @@ pub(super) fn scroll_container_to_y(y: i32) {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_scroll_container_to_y(y: i32) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let closure = Closure::once(move || scroll_container_to_y(y));
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        30,
-    );
-    closure.forget();
+    super::browser_dom::spawn_after_timeout(30, move || scroll_container_to_y(y));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -928,6 +920,78 @@ pub(super) fn vlacku_load_more_state(state: &VlackuWebState) -> VlackuWebState {
     next
 }
 
+#[invariant(::VlackuUrl => true)]
+#[invariant(::VlackuSearch => true)]
+#[invariant(::CuktaSearch => true)]
+#[derive(Clone, Copy)]
+enum RouteTimerSlot {
+    VlackuUrl,
+    VlackuSearch,
+    CuktaSearch,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[invariant(true)]
+#[derive(Default)]
+struct RouteTimers {
+    vlacku_url: Cell<Option<Task>>,
+    vlacku_search: Cell<Option<Task>>,
+    cukta_search: Cell<Option<Task>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl RouteTimers {
+    #[requires(true)]
+    #[ensures(true)]
+    fn slot(&self, slot: RouteTimerSlot) -> &Cell<Option<Task>> {
+        match slot {
+            RouteTimerSlot::VlackuUrl => &self.vlacku_url,
+            RouteTimerSlot::VlackuSearch => &self.vlacku_search,
+            RouteTimerSlot::CuktaSearch => &self.cukta_search,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_route_timers() {
+    use_context_provider(|| Rc::new(RouteTimers::default()));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn clear_route_timer(slot: RouteTimerSlot) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(task) = consume_context::<Rc<RouteTimers>>().slot(slot).take() {
+        task.cancel();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = slot;
+}
+
+#[requires(delay_ms >= 0)]
+#[ensures(true)]
+fn schedule_route_timer(slot: RouteTimerSlot, delay_ms: i32, action: impl FnOnce() + 'static) {
+    clear_route_timer(slot);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(window) = web_sys::window()
+        && let Ok(wait) = super::browser_dom::BrowserWait::timeout(window, delay_ms)
+    {
+        let timers = consume_context::<Rc<RouteTimers>>();
+        let task_timers = timers.clone();
+        let task = spawn(async move {
+            wait.wait().await;
+            // The action can schedule a new timer in this slot.
+            task_timers.slot(slot).take();
+            action();
+        });
+        timers.slot(slot).set(Some(task));
+        return;
+    }
+    action();
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn set_vlacku_state_immediate(
@@ -948,12 +1012,13 @@ pub(super) fn schedule_vlacku_search_commit(
     state: VlackuWebState,
 ) {
     clear_vlacku_url_timer();
-    clear_vlacku_search_timer();
-    if let Some(handle) = platform::schedule_timeout_once(VLACKU_SEARCH_DEBOUNCE_MS, move || {
-        committed_state.set(state);
-    }) {
-        VLACKU_SEARCH_TIMER.with(|timer| timer.set(Some(handle)));
-    }
+    schedule_route_timer(
+        RouteTimerSlot::VlackuSearch,
+        VLACKU_SEARCH_DEBOUNCE_MS,
+        move || {
+            committed_state.set(state);
+        },
+    );
 }
 
 #[requires(true)]
@@ -962,42 +1027,31 @@ pub(super) fn schedule_cukta_search_commit(
     mut committed_state: Signal<CuktaWebState>,
     state: CuktaWebState,
 ) {
-    clear_cukta_search_timer();
-    if let Some(handle) = platform::schedule_timeout_once(CUKTA_SEARCH_DEBOUNCE_MS, move || {
-        committed_state.set(state);
-    }) {
-        CUKTA_SEARCH_TIMER.with(|timer| timer.set(Some(handle)));
-    }
+    schedule_route_timer(
+        RouteTimerSlot::CuktaSearch,
+        CUKTA_SEARCH_DEBOUNCE_MS,
+        move || {
+            committed_state.set(state);
+        },
+    );
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn clear_vlacku_search_timer() {
-    VLACKU_SEARCH_TIMER.with(|timer| {
-        if let Some(handle) = timer.replace(None) {
-            platform::clear_timeout(handle);
-        }
-    });
+    clear_route_timer(RouteTimerSlot::VlackuSearch);
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn clear_cukta_search_timer() {
-    CUKTA_SEARCH_TIMER.with(|timer| {
-        if let Some(handle) = timer.replace(None) {
-            platform::clear_timeout(handle);
-        }
-    });
+    clear_route_timer(RouteTimerSlot::CuktaSearch);
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn clear_vlacku_url_timer() {
-    VLACKU_URL_TIMER.with(|timer| {
-        if let Some(handle) = timer.replace(None) {
-            platform::clear_timeout(handle);
-        }
-    });
+    clear_route_timer(RouteTimerSlot::VlackuUrl);
 }
 
 #[requires(true)]
@@ -1031,15 +1085,12 @@ pub(super) fn schedule_route_push(
     delay_ms: i32,
     restore_scroll_y: Option<i32>,
 ) {
-    clear_vlacku_url_timer();
-    if let Some(handle) = platform::schedule_timeout_once(delay_ms, move || {
+    schedule_route_timer(RouteTimerSlot::VlackuUrl, delay_ms, move || {
         push_route.call(target);
         if let Some(y) = restore_scroll_y {
             schedule_scroll_container_to_y(y);
         }
-    }) {
-        VLACKU_URL_TIMER.with(|timer| timer.set(Some(handle)));
-    }
+    });
 }
 
 #[requires(true)]
