@@ -499,7 +499,10 @@ fn retry(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_bounded(command: &mut Command, timeout: Duration) -> Result<()> {
-    let mut child = spawn_bounded(command)?;
+    let child = spawn_bounded(command)?;
+    #[cfg(all(test, unix))]
+    let child = tests::ObservedChild::new(child, |_| {});
+    let mut child = child;
     wait_bounded(&mut child, timeout, &SystemClock)
 }
 
@@ -815,7 +818,8 @@ fn combine_readback(child: Result<()>, worker: std::thread::Result<ReadbackDrain
 #[requires(true)]
 #[ensures(true)]
 fn join_readback_reader(
-    reader: std::thread::JoinHandle<ReadbackDrain>,
+    #[cfg(not(all(test, unix)))] reader: std::thread::JoinHandle<ReadbackDrain>,
+    #[cfg(all(test, unix))] reader: tests::ReadbackReader<'_>,
     deadline: Instant,
     clock: &dyn Clock,
 ) -> Option<std::thread::Result<ReadbackDrain>> {
@@ -835,10 +839,18 @@ fn join_readback_reader(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
-    let data!(ReadbackChild { mut child, stderr }) = spawn_readback(command)?.into_data();
-    let ReadbackResult { child, worker } =
-        wait_readback(&mut child, stderr, timeout, &SystemClock)?;
-    combine_readback(child, worker)
+    let data!(ReadbackChild { child, stderr }) = spawn_readback(command)?.into_data();
+    #[cfg(all(test, unix))]
+    let result = {
+        let mut child = tests::ObservedChild::new(child, |_| {});
+        tests::ReadbackReaderOwner::new()?.wait(&mut child, stderr, timeout, &SystemClock)?
+    };
+    #[cfg(not(all(test, unix)))]
+    let result = {
+        let mut child = child;
+        wait_readback(&mut child, stderr, timeout, &SystemClock)?
+    };
+    combine_readback(result.child, result.worker)
 }
 
 /// The child process and the stderr pipe taken from it.
@@ -882,6 +894,7 @@ fn wait_readback(
     mut stderr: impl Read + Send + 'static,
     timeout: Duration,
     clock: &dyn Clock,
+    #[cfg(all(test, unix))] reader_owner: &tests::ReadbackReaderOwner,
 ) -> Result<ReadbackResult> {
     let reader = std::thread::spawn(move || {
         // Drain after the captured prefix, so verbose failures cannot block the child.
@@ -895,6 +908,8 @@ fn wait_readback(
         };
         new!(ReadbackDrain { bytes, error })
     });
+    #[cfg(all(test, unix))]
+    let reader = reader_owner.register(reader);
     let mut reader = Some(reader);
     let mut worker_outcome = None;
     let start = clock.now();
@@ -1085,7 +1100,7 @@ mod tests {
 
     #[cfg(unix)]
     #[invariant(true)]
-    enum ChildEvent {
+    pub(super) enum ChildEvent {
         Poll,
         GroupSignal,
     }
@@ -1093,7 +1108,7 @@ mod tests {
     /// Record child observations and clean up the owned group if a test fails.
     #[cfg(unix)]
     #[invariant(true)]
-    struct ObservedChild<F> {
+    pub(super) struct ObservedChild<F> {
         child: std::process::Child,
         observe: F,
         signalled: bool,
@@ -1104,7 +1119,7 @@ mod tests {
     impl<F> ObservedChild<F> {
         #[requires(true)]
         #[ensures(!ret.signalled && !ret.reaped)]
-        fn new(child: std::process::Child, observe: F) -> Self {
+        pub(super) fn new(child: std::process::Child, observe: F) -> Self {
             Self {
                 child,
                 observe,
@@ -1146,12 +1161,15 @@ mod tests {
         #[ensures(true)]
         fn drop(&mut self) {
             if !self.signalled || !self.reaped {
-                let _ = jbotci_interrupt::reap_after_kill(
+                let reap = jbotci_interrupt::reap_after_kill(
                     &mut self.child,
                     SystemClock.now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
                     !self.signalled,
                     &SystemClock,
                 );
+                if !reap.is_reaped() {
+                    let _ = self.child.wait();
+                }
             }
         }
     }
@@ -1174,12 +1192,165 @@ mod tests {
         }
     }
 
+    /// Own the reader until readback joins it or test cleanup takes over.
+    #[cfg(unix)]
+    #[invariant(true)]
+    pub(super) struct ReadbackReaderOwner {
+        stop: Option<std::io::PipeWriter>,
+        wake: std::io::PipeReader,
+        reader: std::cell::RefCell<Option<std::thread::JoinHandle<ReadbackDrain>>>,
+    }
+
+    #[cfg(unix)]
+    impl ReadbackReaderOwner {
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_ok_and(|owner| owner.stop.is_some() && owner.reader.borrow().is_none()) || ret.is_err())]
+        pub(super) fn new() -> std::io::Result<Self> {
+            let (wake, stop) = std::io::pipe()?;
+            Ok(Self {
+                stop: Some(stop),
+                wake,
+                reader: std::cell::RefCell::new(None),
+            })
+        }
+
+        #[requires(self.stop.is_some() && self.reader.borrow().is_none())]
+        #[requires(!timeout.is_zero())]
+        #[ensures(true)]
+        pub(super) fn wait(
+            &self,
+            child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+            stderr: impl Read + std::os::fd::AsFd + Send + 'static,
+            timeout: Duration,
+            clock: &dyn Clock,
+        ) -> Result<ReadbackResult> {
+            let stderr = CancellableStderr {
+                stderr,
+                wake: self.wake.try_clone()?,
+            };
+            wait_readback(child, stderr, timeout, clock, self)
+        }
+
+        #[requires(self.stop.is_some() && self.reader.borrow().is_none())]
+        #[ensures(self.reader.borrow().is_some())]
+        pub(super) fn register(
+            &self,
+            reader: std::thread::JoinHandle<ReadbackDrain>,
+        ) -> ReadbackReader<'_> {
+            *self.reader.borrow_mut() = Some(reader);
+            ReadbackReader { owner: self }
+        }
+
+        #[requires(true)]
+        #[ensures(self.stop.is_none() && self.reader.borrow().is_none())]
+        fn stop_and_join(&mut self) -> Option<std::thread::Result<ReadbackDrain>> {
+            drop(self.stop.take());
+            self.reader.get_mut().take().map(|reader| reader.join())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ReadbackReaderOwner {
+        #[requires(true)]
+        #[ensures(self.stop.is_none() && self.reader.borrow().is_none())]
+        fn drop(&mut self) {
+            let _ = self.stop_and_join();
+        }
+    }
+
+    /// Let readback poll and join the reader while the test keeps ownership.
+    #[cfg(unix)]
+    #[invariant(true)]
+    pub(super) struct ReadbackReader<'a> {
+        owner: &'a ReadbackReaderOwner,
+    }
+
+    #[cfg(unix)]
+    impl ReadbackReader<'_> {
+        #[requires(self.owner.reader.borrow().is_some())]
+        #[ensures(true)]
+        pub(super) fn is_finished(&self) -> bool {
+            self.owner
+                .reader
+                .borrow()
+                .as_ref()
+                .is_some_and(|reader| reader.is_finished())
+        }
+
+        #[requires(self.owner.reader.borrow().is_some())]
+        #[ensures(self.owner.reader.borrow().is_none())]
+        pub(super) fn join(self) -> std::thread::Result<ReadbackDrain> {
+            self.owner
+                .reader
+                .take()
+                .expect("the test owns the stderr reader")
+                .join()
+        }
+    }
+
+    /// Wait for input or for the test to close its cancellation pipe.
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct CancellableStderr<R> {
+        stderr: R,
+        wake: std::io::PipeReader,
+    }
+
+    #[cfg(unix)]
+    impl<R: Read + std::os::fd::AsFd> Read for CancellableStderr<R> {
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|n| *n <= buffer.len()))]
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            use std::os::fd::AsRawFd;
+
+            if buffer.is_empty() {
+                return Ok(0);
+            }
+            let mut descriptors = [
+                libc::pollfd {
+                    fd: self.wake.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.stderr.as_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            if unsafe {
+                libc::poll(
+                    descriptors.as_mut_ptr(),
+                    descriptors.len() as libc::nfds_t,
+                    -1,
+                )
+            } < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if descriptors[0].revents != 0 {
+                return Ok(0);
+            }
+            // The worker is the only reader. Data, EOF, or an error is ready.
+            self.stderr.read(buffer)
+        }
+    }
+
     #[cfg(unix)]
     #[invariant(true)]
     struct ObservedStderr {
         stderr: std::process::ChildStderr,
         seen: Vec<u8>,
         ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[cfg(unix)]
+    impl std::os::fd::AsFd for ObservedStderr {
+        #[requires(true)]
+        #[ensures(true)]
+        fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+            self.stderr.as_fd()
+        }
     }
 
     #[cfg(unix)]
@@ -2274,8 +2445,10 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 clock.advance_to(cutoff);
             }
         });
-        let ReadbackResult { child, worker } =
-            wait_readback(&mut child, reader, timeout, &clock).unwrap();
+        let ReadbackResult { child, worker } = ReadbackReaderOwner::new()
+            .unwrap()
+            .wait(&mut child, reader, timeout, &clock)
+            .unwrap();
         assert_eq!(worker.as_ref().unwrap().bytes, b"FAKE_TOKEN");
         let error = combine_readback(child, worker).unwrap_err();
         assert_timeout_stage(&error, PublisherTimeoutStage::Command);
@@ -2486,25 +2659,12 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         let ReadbackResult {
             child: status,
             worker,
-        } = wait_readback(&mut child, stderr, timeout, &clock).unwrap();
+        } = ReadbackReaderOwner::new()
+            .unwrap()
+            .wait(&mut child, stderr, timeout, &clock)
+            .unwrap();
         assert!(child.signalled && child.reaped);
         combine_readback(status, worker).expect("an on-time exit and stderr EOF succeed");
-    }
-
-    #[cfg(unix)]
-    #[invariant(true)]
-    struct TestStderr {
-        reader: std::io::PipeReader,
-        _open: std::sync::mpsc::Sender<()>,
-    }
-
-    #[cfg(unix)]
-    impl Read for TestStderr {
-        #[requires(true)]
-        #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|n| *n <= buffer.len()))]
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            self.reader.read(buffer)
-        }
     }
 
     #[cfg(unix)]
@@ -2526,24 +2686,14 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         });
 
         // The writer stays open after the group signal, as it would in a new session.
-        // The parent can close it even if the readback fails or panics.
-        let (reader, writer) = std::io::pipe().unwrap();
-        let (open, closed) = std::sync::mpsc::channel();
-        let result = wait_readback(
-            &mut child,
-            TestStderr {
-                reader,
-                _open: open,
-            },
-            timeout,
-            &clock,
-        );
-        drop(writer);
-        assert_eq!(
-            closed.recv_timeout(Duration::from_secs(60)),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
-            "the readback worker releases stderr after the writer closes"
-        );
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let mut owner = ReadbackReaderOwner::new().unwrap();
+        let result = owner.wait(&mut child, reader, timeout, &clock);
+        let joined = owner
+            .stop_and_join()
+            .expect("the test still owns the timed-out reader");
+        let drain = joined.expect("cleanup joins the timed-out reader");
+        assert!(drain.bytes.is_empty() && drain.error.is_none());
         let Err(error) = result else {
             panic!("the test writer still held stderr at the deadline");
         };

@@ -1190,7 +1190,9 @@ fn shutdown_is_orderly_during_background_confirmation() {
             .is_some_and(|result_id| result_id.ends_with(":2:provisional"))
     );
 
-    // The confirming phase starts at the 200 ms debounce deadline.
+    // The server publishes provisional diagnostics and completed confirmation.
+    // It sends no message when confirmation starts after the 200 ms debounce.
+    // This test assumes confirmation is active when it sends shutdown after 205 ms.
     // The response deadline fails the test when shutdown is late.
     // The same deadline bounds the shutdown write.
     // The watchdog starts one second after that deadline.
