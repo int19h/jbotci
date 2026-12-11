@@ -12,6 +12,7 @@ publish = false
 [features]
 expensive_contracts = []
 web = ["dioxus/web"]
+web-lifecycle-tests = ["web"]
 desktop = [
     "dioxus/desktop",
     "dep:arboard",
@@ -20,6 +21,10 @@ desktop = [
     "jbotci-embeddings/native-llama",
 ]
 mobile = ["dioxus/mobile"]
+
+[[example]]
+name = "browser_lifecycle"
+required-features = ["web-lifecycle-tests"]
 
 [dependencies]
 arboard = { workspace = true, optional = true }
@@ -38,6 +43,9 @@ jbotci-web-core.workspace = true
 rfd = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-timer = "3.0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 jbotci-embedding-inputs.workspace = true

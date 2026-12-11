@@ -88,6 +88,12 @@ use std::str::FromStr;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(target_arch = "wasm32")]
+mod browser_dom;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod browser_history;
+#[cfg(all(target_arch = "wasm32", feature = "web-lifecycle-tests"))]
+pub mod browser_lifecycle_harness;
 pub mod platform;
 mod storage;
 use storage::*;
@@ -422,9 +428,7 @@ thread_local! {
 }
 
 #[cfg(target_arch = "wasm32")]
-thread_local! {
-    static BROWSER_STATE_HANDLERS_INSTALLED: Cell<bool> = const { Cell::new(false) };
-}
+thread_local! {}
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 static DESKTOP_DOM_HANDLERS_INSTALLED: OnceLock<()> = OnceLock::new();
@@ -1157,6 +1161,12 @@ extern "C" {
 #[ensures(true)]
 pub fn launch_app() {
     if is_window_document_context() {
+        #[cfg(feature = "web")]
+        {
+            let (dom, config) = browser_history::web_app();
+            dioxus::web::launch::launch_virtual_dom(dom, config);
+        }
+        #[cfg(not(feature = "web"))]
         dioxus::launch(App);
     } else {
         jbotci_worker_started();

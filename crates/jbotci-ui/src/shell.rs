@@ -4,6 +4,8 @@ use super::*;
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn App() -> Element {
+    #[cfg(all(target_arch = "wasm32", feature = "web"))]
+    super::browser_history::use_browser_history();
     rsx! {
         Router::<JbotciRoute> {}
     }
@@ -438,6 +440,17 @@ pub(super) fn AppShell() -> Element {
     let topbar_gentufa_route =
         gentufa_route_for_committed_state(&committed_gentufa_state, parsed_text_explicit_value);
     let topbar_settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
+    #[cfg(target_arch = "wasm32")]
+    let mut mount_shell_dom_handlers = use_shell_dom_handlers(
+        jvozba_available,
+        topbar_settings_layout,
+        topbar_settings_open,
+        topbar_nav_layout,
+        cukta_toc_forced_autohide,
+        cukta_edition_release_fits,
+        toolbar_layout,
+    );
+    #[cfg(not(target_arch = "wasm32"))]
     install_browser_dom_handlers(
         jvozba_available,
         topbar_settings_layout,
@@ -1091,6 +1104,10 @@ pub(super) fn AppShell() -> Element {
         document::Link { rel: "shortcut icon", r#type: "image/png", href: "{favicon_href}" }
         document::Link { rel: "apple-touch-icon", href: "{apple_touch_icon_href}" }
         div { class: "{app_class}",
+            onmounted: move |_| {
+                #[cfg(target_arch = "wasm32")]
+                mount_shell_dom_handlers();
+            },
             onclick: move |_| close_reference_cards(reference_hover, false),
             onkeydown: move |event| {
                 if event.key() == Key::Escape {

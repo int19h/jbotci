@@ -4370,166 +4370,145 @@ pub(super) fn script_class(script: GentufaScript) -> &'static str {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[invariant(true)]
+struct ShellDomHandlers {
+    _listeners: [super::browser_dom::DomListener; 9],
+}
+
+#[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_browser_dom_handlers(
+pub(super) fn use_shell_dom_handlers(
     jvozba_available: Signal<bool>,
     topbar_settings_layout: Signal<TopbarSettingsLayout>,
     topbar_settings_open: Signal<bool>,
     topbar_nav_layout: Signal<TopbarNavLayout>,
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
-    vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
-    reference_hover: Signal<ReferenceInteractionState>,
-) {
-    let should_install = BROWSER_STATE_HANDLERS_INSTALLED.with(|installed| {
-        if installed.get() {
-            false
-        } else {
-            installed.set(true);
-            true
-        }
+) -> impl FnMut() {
+    use super::browser_dom::DomListener;
+
+    let handlers = use_hook(|| Rc::new(RefCell::new(None::<ShellDomHandlers>)));
+    use_drop({
+        let handlers = handlers.clone();
+        move || drop(handlers.borrow_mut().take())
     });
-    if !should_install {
-        return;
-    }
-    // The vlacku controls are measured from a resize observer on this host, which
-    // sees every change of those boxes, so no window event has to ask for it.
-    let _ = vlacku_controls;
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Some(document) = window.document() else {
-        return;
-    };
-    let tooltip_pointer_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
-        position_dictionary_tooltip_from_event(&event);
-    }) as Box<dyn FnMut(_)>);
-    for event_name in ["mouseover", "click"] {
-        let _ = document.add_event_listener_with_callback(
-            event_name,
-            tooltip_pointer_closure.as_ref().unchecked_ref(),
-        );
-    }
-    tooltip_pointer_closure.forget();
 
-    let tooltip_focus_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
-        position_dictionary_tooltip_from_event(&event);
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback(
-        "focusin",
-        tooltip_focus_closure.as_ref().unchecked_ref(),
-    );
-    tooltip_focus_closure.forget();
-
-    let page_find_keydown_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
+    let tooltip_pointer = use_callback(|event| position_dictionary_tooltip_from_event(&event));
+    let tooltip_focus = use_callback(|event| position_dictionary_tooltip_from_event(&event));
+    let keydown = use_callback(|event: web_sys::Event| {
         if event_is_page_find_shortcut(&event) {
             event.prevent_default();
             focus_page_find_input();
         }
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback_and_bool(
-        "keydown",
-        page_find_keydown_closure.as_ref().unchecked_ref(),
-        true,
-    );
-    page_find_keydown_closure.forget();
+    });
 
-    let resize_layout = topbar_settings_layout;
-    let resize_open = topbar_settings_open;
-    let resize_nav_layout = topbar_nav_layout;
-    let resize_jvozba_available = jvozba_available;
-    let resize_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
-    let resize_cukta_edition_release_fits = cukta_edition_release_fits;
-    let _ = reference_hover;
-    let resize_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
+    let update_layout = move || {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
-        schedule_topbar_settings_layout_measure(resize_layout, resize_open, resize_nav_layout);
-        update_vlacku_jvozba_availability(resize_jvozba_available);
-        update_cukta_toc_forced_autohide(resize_cukta_toc_forced_autohide);
-        schedule_cukta_edition_release_fit_measure(resize_cukta_edition_release_fits);
+        schedule_topbar_settings_layout_measure(
+            topbar_settings_layout,
+            topbar_settings_open,
+            topbar_nav_layout,
+        );
+        update_vlacku_jvozba_availability(jvozba_available);
+        update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
+        schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_sync();
+    };
+    let resize = use_callback(move |_: web_sys::Event| {
+        update_layout();
         reposition_active_dictionary_tooltip();
-    }) as Box<dyn FnMut(_)>);
-    let _ =
-        window.add_event_listener_with_callback("resize", resize_closure.as_ref().unchecked_ref());
-    resize_closure.forget();
-
-    let load_layout = topbar_settings_layout;
-    let load_open = topbar_settings_open;
-    let load_nav_layout = topbar_nav_layout;
-    let load_jvozba_available = jvozba_available;
-    let load_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
-    let load_cukta_edition_release_fits = cukta_edition_release_fits;
-    let window_load_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
-        schedule_gentufa_block_reference_layout();
-        schedule_gentufa_tree_layout();
-        schedule_topbar_settings_layout_measure(load_layout, load_open, load_nav_layout);
-        update_vlacku_jvozba_availability(load_jvozba_available);
-        update_cukta_toc_forced_autohide(load_cukta_toc_forced_autohide);
-        schedule_cukta_edition_release_fit_measure(load_cukta_edition_release_fits);
-        schedule_vlacku_jvozba_pane_metrics_sync();
-    }) as Box<dyn FnMut(_)>);
-    let _ = window
-        .add_event_listener_with_callback("load", window_load_closure.as_ref().unchecked_ref());
-    window_load_closure.forget();
-
-    let stylesheet_layout = topbar_settings_layout;
-    let stylesheet_open = topbar_settings_open;
-    let stylesheet_nav_layout = topbar_nav_layout;
-    let stylesheet_cukta_edition_release_fits = cukta_edition_release_fits;
-    let stylesheet_load_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
+    });
+    let page_load = use_callback(move |_: web_sys::Event| update_layout());
+    let stylesheet_load = use_callback(move |event| {
         if event_target_is_stylesheet_link(&event) {
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(
-                stylesheet_layout,
-                stylesheet_open,
-                stylesheet_nav_layout,
+                topbar_settings_layout,
+                topbar_settings_open,
+                topbar_nav_layout,
             );
-            schedule_cukta_edition_release_fit_measure(stylesheet_cukta_edition_release_fits);
+            schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
             schedule_vlacku_jvozba_pane_metrics_sync();
         }
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback_and_bool(
-        "load",
-        stylesheet_load_closure.as_ref().unchecked_ref(),
-        true,
-    );
-    stylesheet_load_closure.forget();
-    schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
-    schedule_gentufa_tree_layout_after_fonts_ready(&document);
-    schedule_topbar_settings_layout_after_fonts_ready(
-        &document,
-        topbar_settings_layout,
-        topbar_settings_open,
-        topbar_nav_layout,
-    );
-    schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
-    schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
-
-    let document_scroll_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
+    });
+    let scroll = use_callback(|_: web_sys::Event| {
         reposition_active_dictionary_tooltip();
         save_current_scroll_position();
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback_and_bool(
-        "scroll",
-        document_scroll_closure.as_ref().unchecked_ref(),
-        true,
-    );
-    document_scroll_closure.forget();
+    });
 
-    let window_scroll_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
-        reposition_active_dictionary_tooltip();
-        save_current_scroll_position();
-    }) as Box<dyn FnMut(_)>);
-    let _ = window
-        .add_event_listener_with_callback("scroll", window_scroll_closure.as_ref().unchecked_ref());
-    window_scroll_closure.forget();
-    restore_scroll_for_current_url();
+    move || {
+        if handlers.borrow().is_some() {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Some(document) = window.document() else {
+            return;
+        };
+
+        let install = || -> Result<ShellDomHandlers, JsValue> {
+            Ok(ShellDomHandlers {
+                _listeners: [
+                    DomListener::attach(
+                        document.as_ref(),
+                        "mouseover",
+                        false,
+                        tooltip_pointer.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "click",
+                        false,
+                        tooltip_pointer.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "focusin",
+                        false,
+                        tooltip_focus.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "keydown",
+                        true,
+                        keydown.into_closure(),
+                    )?,
+                    DomListener::attach(window.as_ref(), "resize", false, resize.into_closure())?,
+                    DomListener::attach(window.as_ref(), "load", false, page_load.into_closure())?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "load",
+                        true,
+                        stylesheet_load.into_closure(),
+                    )?,
+                    DomListener::attach(document.as_ref(), "scroll", true, scroll.into_closure())?,
+                    DomListener::attach(window.as_ref(), "scroll", false, scroll.into_closure())?,
+                ],
+            })
+        };
+        let Ok(installed) = install() else {
+            return;
+        };
+        handlers.replace(Some(installed));
+
+        schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
+        schedule_gentufa_tree_layout_after_fonts_ready(&document);
+        schedule_topbar_settings_layout_after_fonts_ready(
+            &document,
+            topbar_settings_layout,
+            topbar_settings_open,
+            topbar_nav_layout,
+        );
+        schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
+        schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
+        restore_scroll_for_current_url();
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
