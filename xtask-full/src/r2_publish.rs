@@ -1515,10 +1515,10 @@ mod tests {
         #[requires(true)]
         #[ensures(ret.worker.is_some())]
         fn start(stored: serde_json::Value, body: Vec<u8>, encoding: Option<&'static str>) -> Self {
-            let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
+            let listener = xtask_common::stub_io::scan_local_port(0, 0, |port| {
                 std::net::TcpListener::bind(("127.0.0.1", port))
             })
-            .unwrap_or_else(|error| panic!("{error}"));
+            .expect("bind the R2 stub to a free loopback port");
             listener.set_nonblocking(true).unwrap_or_else(|error| {
                 panic!("the stub server socket accepts nonblocking mode: {error}")
             });
@@ -1648,11 +1648,7 @@ mod tests {
         }
 
         /// Stop the worker and return its result.
-        /// The accept loop reads the stop flag.
-        /// A side thread joins the worker.
-        /// If that join does not finish in 60 seconds, return an error.
-        /// The error says that this limit only stops a hang.
-        /// On that failure the side thread keeps waiting until the process exits.
+        /// The listener and each socket read and write return control to the stop flag.
         #[requires(true)]
         #[ensures(self.worker.is_none())]
         fn shutdown(&mut self) -> Result<(), String> {
@@ -1660,24 +1656,7 @@ mod tests {
             let Some(worker) = self.worker.take() else {
                 return Ok(());
             };
-            let (result_tx, result_rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let result = match worker.join() {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(error)) => Err(error),
-                    Err(payload) => Err(thread_panic_message(payload)),
-                };
-                let _ = result_tx.send(result);
-            });
-            match result_rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(result) => result,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    Err("this limit only stops a hang".to_owned())
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    Err("the hang limit thread stopped".to_owned())
-                }
-            }
+            worker.join().map_err(thread_panic_message)?
         }
     }
 
@@ -1710,7 +1689,6 @@ mod tests {
             .expect("the peer writes a partial request");
         // The accept loop sleeps 2 ms. A socket poll waits 100 ms.
         // Shutdown returns on the next poll that sees the stop flag.
-        // The server join already stops at 60 s.
         let result = server.shutdown();
         result.expect("the stub server stops during a partial request");
     }
@@ -2514,49 +2492,62 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     }
 
     #[cfg(unix)]
+    #[invariant(true)]
+    struct TestStderr {
+        reader: std::io::PipeReader,
+        _open: std::sync::mpsc::Sender<()>,
+    }
+
+    #[cfg(unix)]
+    impl Read for TestStderr {
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|n| *n <= buffer.len()))]
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reader.read(buffer)
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn readback_times_out_when_a_grandchild_leaves_the_group() {
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target"));
-        fs::create_dir_all(&root).unwrap();
-        let temporary = Readback::new(&root).unwrap();
-        let detached = GrandchildCleanup(temporary.path.join("grandchild"));
+    fn readback_times_out_when_stderr_stays_open_after_group_kill() {
         let clock = TestClock::new();
         let timeout = Duration::from_secs(10);
         let drain_end = clock.now() + timeout + jbotci_interrupt::DRAIN_AFTER_DEADLINE;
-        let data!(ReadbackChild { child, stderr }) = spawn_readback(
-            Command::new("sh")
-                .args([
-                    "-c",
-                    r#"setsid sh -c 'printf "%s" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 300' _ "$1" & while [ ! -s "$1" ]; do sleep 0.02; done; exit 0"#,
-                    "readback-detached",
-                ])
-                .arg(&detached.0),
-        )
-        .unwrap()
-        .into_data();
+        let data!(ReadbackChild { child, .. }) =
+            spawn_readback(Command::new("sh").args(["-c", "exit 0"]))
+                .unwrap()
+                .into_data();
         let mut child = ObservedChild::new(child, |event| {
             if matches!(event, ChildEvent::GroupSignal) {
                 clock.advance_to(drain_end);
             }
         });
-        let result = wait_readback(&mut child, stderr, timeout, &clock);
+
+        // The writer stays open after the group signal, as it would in a new session.
+        // The parent can close it even if the readback fails or panics.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let (open, closed) = std::sync::mpsc::channel();
+        let result = wait_readback(
+            &mut child,
+            TestStderr {
+                reader,
+                _open: open,
+            },
+            timeout,
+            &clock,
+        );
+        drop(writer);
+        assert_eq!(
+            closed.recv_timeout(Duration::from_secs(60)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the readback worker releases stderr after the writer closes"
+        );
         let Err(error) = result else {
-            panic!("the detached grandchild still holds stderr");
+            panic!("the test writer still held stderr at the deadline");
         };
         assert!(child.reaped && child.signalled);
-        let pid = fs::read_to_string(&detached.0)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(
-            !process_has_exited(pid),
-            "the detached grandchild already exited"
-        );
         assert_timeout_stage(&error, PublisherTimeoutStage::Reader);
     }
 

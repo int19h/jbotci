@@ -3425,6 +3425,10 @@ pub fn parse_syntax_tree_generated_model_with_source_and_options(
     grammar::parse_generated_model_syntax_tree_with_source(words, Some(source), options)
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -5582,26 +5586,77 @@ mod tests {
         ));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    const RECOVERY_QUOTE_CHILD: &str = "JBOTCI_RECOVERY_QUOTE_CHILD";
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn recovered_syntax_quote_internal_error_terminates() {
-        let source = "lu mi ku i do li'u i mi klama".to_owned();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let probe = recovered_syntax_probe(&source);
-            let _ = sender.send(probe);
-        });
+        use std::io::Read;
 
-        let probe = receiver
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("recovered syntax parse should terminate for quote-contained syntax errors");
+        match std::env::var(RECOVERY_QUOTE_CHILD).as_deref() {
+            Ok("hold") => {
+                let _ = std::io::stdin()
+                    .read(&mut [0])
+                    .expect("read the parent pipe");
+                return;
+            }
+            Ok("parse") => {}
+            _ => {
+                // A parser loop can miss cancellation, so keep the deadline in the parent.
+                let mut child = recovery_quote_child("parse");
+                let status = super::test_child_deadline::wait_for_test_child(
+                    &mut child,
+                    std::time::Duration::from_secs(10),
+                )
+                .expect("the recovered syntax probe exits before its deadline");
+                assert!(
+                    status.success(),
+                    "the recovered syntax probe failed: {status}"
+                );
+                return;
+            }
+        }
+
+        let probe = recovered_syntax_probe("lu mi ku i do li'u i mi klama");
         assert_eq!(probe.error_byte_starts.len(), 1);
         assert_eq!(
             probe.valid_tokens,
             ["lu", "mi", "i", "do", "li'u", "i", "mi", "kláma"]
         );
         assert_eq!(probe.recovery_spans, [(6, 8)]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[requires(matches!(mode, "parse" | "hold"))]
+    #[ensures(true)]
+    fn recovery_quote_child(mode: &str) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tests::recovered_syntax_quote_internal_error_terminates",
+                "--nocapture",
+            ])
+            .env(RECOVERY_QUOTE_CHILD, mode)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the recovered syntax probe")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_quote_timeout_reaps_the_child() {
+        let mut child = recovery_quote_child("hold");
+        let error =
+            super::test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::ZERO)
+                .expect_err("the child with an open input pipe reaches its deadline");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        let status = child.try_wait().expect("read the reaped status");
+        assert!(status.is_some_and(|status| !status.success()));
     }
 
     #[test]

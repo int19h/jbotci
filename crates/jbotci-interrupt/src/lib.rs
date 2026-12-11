@@ -358,21 +358,23 @@ mod tests {
     fn a_flag_set_on_another_thread_is_visible_to_the_token() {
         let source = CancellationSource::new();
         let token = source.token();
-        let handle = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            source.cancel();
+        thread::scope(|scope| {
+            let handle = scope.spawn(move || {
+                thread::sleep(Duration::from_millis(50));
+                source.cancel();
+            });
+            // The other thread sleeps 50 ms, then stores the flag.
+            // This ceiling only fails a test whose flag never becomes visible.
+            // A loaded debug run still finishes well inside 30 s.
+            let started = std::time::Instant::now();
+            while !token.is_cancelled() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "the token did not observe the other thread"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            handle.join().expect("canceller thread");
         });
-        // The other thread sleeps 50 ms, then stores the flag.
-        // This ceiling only fails a test whose flag never becomes visible.
-        // A loaded debug run still finishes well inside 30 s.
-        let started = std::time::Instant::now();
-        while !token.is_cancelled() {
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "the token did not observe the other thread"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-        handle.join().expect("canceller thread");
     }
 }

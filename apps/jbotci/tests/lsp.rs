@@ -338,12 +338,16 @@ impl Drop for LspClient {
 /// `Drop` does not stop the child again.
 #[requires(true)]
 #[ensures(true)]
-fn spawn_shutdown_watchdog(
+fn spawn_shutdown_watchdog<'scope, 'env>(
+    scope: &'scope thread::Scope<'scope, 'env>,
     process: Arc<Mutex<test_process::TestProcess>>,
     timeout: Duration,
-) -> (mpsc::SyncSender<()>, thread::JoinHandle<Option<String>>) {
+) -> (
+    mpsc::SyncSender<()>,
+    thread::ScopedJoinHandle<'scope, Option<String>>,
+) {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
-    let watchdog = thread::spawn(move || {
+    let watchdog = scope.spawn(move || {
         if disarm_receiver.recv_timeout(timeout).is_ok() {
             return None;
         }
@@ -1192,23 +1196,26 @@ fn shutdown_is_orderly_during_background_confirmation() {
     // The watchdog starts one second after that deadline.
     thread::sleep(Duration::from_millis(205));
     let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
-        Arc::clone(&client.process),
-        SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-    );
+    thread::scope(|scope| {
+        let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
+            scope,
+            Arc::clone(&client.process),
+            SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+        );
 
-    assert_eq!(
-        client.request_until("shutdown", Value::Null, shutdown_deadline),
-        Value::Null
-    );
-    // The join is inspected first.
-    // A watchdog panic or timeout is reported even when the disarm send fails.
-    let send_result = disarm_sender.send(());
-    finish_lsp_watchdog(
-        watchdog.join(),
-        send_result,
-        "disarm confirmation shutdown watchdog",
-    );
+        assert_eq!(
+            client.request_until("shutdown", Value::Null, shutdown_deadline),
+            Value::Null
+        );
+        // The join is inspected first.
+        // A watchdog panic or timeout is reported even when the disarm send fails.
+        let send_result = disarm_sender.send(());
+        finish_lsp_watchdog(
+            watchdog.join(),
+            send_result,
+            "disarm confirmation shutdown watchdog",
+        );
+    });
     client.exit_after_shutdown();
 }
 
@@ -1501,29 +1508,32 @@ fn shutdown_completes_during_an_in_flight_completion() {
     // The watchdog starts one second after that deadline.
     // A stuck server then fails in bounded time.
     let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
-        Arc::clone(&client.process),
-        SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-    );
+    thread::scope(|scope| {
+        let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
+            scope,
+            Arc::clone(&client.process),
+            SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+        );
 
-    let _completion_id = client.start_request(
-        "textDocument/completion",
-        json!({
-            "textDocument": { "uri": URI },
-            "position": { "line": 0, "character": cursor }
-        }),
-        shutdown_deadline,
-    );
-    let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
-    assert_eq!(
-        client.response(shutdown_id, "shutdown", shutdown_deadline),
-        Value::Null
-    );
+        let _completion_id = client.start_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": URI },
+                "position": { "line": 0, "character": cursor }
+            }),
+            shutdown_deadline,
+        );
+        let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
+        assert_eq!(
+            client.response(shutdown_id, "shutdown", shutdown_deadline),
+            Value::Null
+        );
 
-    // The join is inspected first.
-    // A watchdog panic or timeout is reported even when the disarm send fails.
-    let send_result = disarm_sender.send(());
-    finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
+        // The join is inspected first.
+        // A watchdog panic or timeout is reported even when the disarm send fails.
+        let send_result = disarm_sender.send(());
+        finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
+    });
     client.exit_after_shutdown();
 }
 

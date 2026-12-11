@@ -66,5 +66,8 @@ roxmltree.workspace = true
 tower-http = { workspace = true, features = ["catch-panic"] }
 xtask-common = { workspace = true, features = ["stub_io"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

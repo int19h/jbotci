@@ -745,10 +745,10 @@ impl PackServer {
     #[requires(root.is_dir())]
     #[ensures(ret.worker.is_some())]
     fn start(root: PathBuf) -> Self {
-        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
+        let listener = xtask_common::stub_io::scan_local_port(0, 0, |port| {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .expect("bind the pack server to a free loopback port");
         listener.set_nonblocking(true).unwrap_or_else(|error| {
             panic!("the pack server socket accepts nonblocking mode: {error}")
         });
@@ -965,12 +965,7 @@ impl PackServer {
     }
 
     /// Stop the worker and return its result.
-    /// The accept loop reads the stop flag.
-    /// A side thread joins the worker.
-    /// If that join does not finish in 60 seconds, return an error.
-    /// The error says that this limit only stops a hang.
-    /// On that failure the side thread keeps waiting until the process exits.
-    /// This path does not open a wakeup connection.
+    /// The listener and each socket read and write return control to the stop flag.
     #[requires(true)]
     #[ensures(self.worker.is_none())]
     fn shutdown(&mut self) -> Result<(), String> {
@@ -978,24 +973,7 @@ impl PackServer {
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        let (result_tx, result_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = match worker.join() {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error),
-                Err(payload) => Err(pack_server_panic_message(payload)),
-            };
-            let _ = result_tx.send(result);
-        });
-        match result_rx.recv_timeout(PACK_HANG_LIMIT) {
-            Ok(result) => result,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                Err("this limit only stops a hang".to_owned())
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                Err("the hang limit thread stopped".to_owned())
-            }
-        }
+        worker.join().map_err(pack_server_panic_message)?
     }
 }
 
@@ -1057,39 +1035,39 @@ fn wait_for_pack_milestone(
 ) {
     let started = std::time::Instant::now();
     let mut guard = progress.lock().expect("the pack server milestone is open");
-    loop {
+    let failure = loop {
         if started.elapsed() >= limit {
             if still_waiting(&guard) {
                 if let Some(result) = guard.worker_result.clone() {
-                    panic!("{}", pack_wait_failure_text(&result));
+                    break pack_wait_failure_text(&result);
                 }
             }
-            panic!("this limit only stops a hang");
+            break "this limit only stops a hang".to_owned();
         }
         if !still_waiting(&guard) {
             return;
         }
         if let Some(result) = guard.worker_result.clone() {
-            panic!("{}", pack_wait_failure_text(&result));
+            break pack_wait_failure_text(&result);
         }
         before_sleep(&mut guard);
         if started.elapsed() >= limit {
             if still_waiting(&guard) {
                 if let Some(result) = guard.worker_result.clone() {
-                    panic!("{}", pack_wait_failure_text(&result));
+                    break pack_wait_failure_text(&result);
                 }
             }
-            panic!("this limit only stops a hang");
+            break "this limit only stops a hang".to_owned();
         }
         if !still_waiting(&guard) {
             return;
         }
         if let Some(result) = guard.worker_result.clone() {
-            panic!("{}", pack_wait_failure_text(&result));
+            break pack_wait_failure_text(&result);
         }
         let remaining = limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            panic!("this limit only stops a hang");
+            break "this limit only stops a hang".to_owned();
         }
         PACK_WAIT_ENTRIES.with(|count| count.set(count.get().saturating_add(1)));
         let (next, waited) = wake
@@ -1099,7 +1077,10 @@ fn wait_for_pack_milestone(
             PACK_WAIT_TIMEOUTS.with(|count| count.set(count.get().saturating_add(1)));
         }
         guard = next;
-    }
+    };
+    // Release the mutex before the worker publishes its result during cleanup.
+    drop(guard);
+    panic!("{failure}");
 }
 
 #[requires(true)]
@@ -1125,6 +1106,31 @@ fn pack_server_shutdown_joins_without_a_client() {
     server
         .shutdown()
         .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn pack_server_joins_during_milestone_timeout() {
+    let root = setup_test_dir();
+    let server = PackServer::start(root.path().to_owned());
+    wait_until_pack_accept_is_ready(&server);
+    let progress = Arc::clone(&server.progress);
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let server = server;
+        wait_for_pack_milestone(
+            &server.progress,
+            &server.wake,
+            std::time::Duration::from_millis(1),
+            |state| state.requests.is_empty(),
+            |_| {},
+        );
+    }));
+
+    let message = panic_payload_text(caught.expect_err("the request wait expires"));
+    assert_eq!(message, "this limit only stops a hang");
+    assert_eq!(progress.lock().unwrap().worker_result, Some(Ok(())));
 }
 
 #[test]
@@ -1166,6 +1172,7 @@ fn pack_worker_panic_wakes_a_milestone_wait() {
             },
         );
     }));
+    publisher.join().expect("the publisher finishes");
     let (entries, timeouts) = take_pack_wait_counts();
     assert_eq!(
         timeouts, 0,
@@ -1177,7 +1184,6 @@ fn pack_worker_panic_wakes_a_milestone_wait() {
         !message.contains("this limit only stops a hang"),
         "{message}"
     );
-    publisher.join().expect("the publisher finishes");
 }
 
 #[test]
@@ -1309,27 +1315,15 @@ fn pack_server_read_error_wakes_the_request_wait() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     close_with_reset(&client);
     drop(client);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            wait_for_pack_request(&server);
-        }));
-        let _ = sender.send(caught);
-    });
-    // A wall clock of 60 seconds waits for the worker error.
-    // When the error arrives, a correct run returns.
-    // When the error does not come, the clock fires.
-    // The failure text says that this limit only stops a hang.
-    let caught = receiver
-        .recv_timeout(PACK_HANG_LIMIT)
-        .expect("the request wait observes the worker error");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for_pack_request(&server);
+    }));
     let message = panic_payload_text(caught.expect_err("the worker error reaches the wait"));
     assert!(message.contains("the pack server read failed"), "{message}");
     assert!(
         !message.contains("this limit only stops a hang"),
         "{message}"
     );
-    waiter.join().expect("the waiter finishes");
 }
 
 /// True for the root user.
@@ -1560,7 +1554,6 @@ fn pack_server_reports_an_unreadable_file() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(!text.contains("404"), "{text}");
     // The worker has already failed. Shutdown joins that thread.
-    // The pack server join already owns its hang limit.
     let error = server
         .shutdown()
         .expect_err("the pack server reports the file error");
