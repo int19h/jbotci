@@ -9,8 +9,7 @@ use annotate_snippets::renderer::indexed::{
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
 use jbotci_source::{
-    ByteOffset, IndexedSource, LineConvention, LineView, NormalizedScalarOffset,
-    TerminalCellOffset, WindowPlan,
+    ByteOffset, IndexedSource, LineConvention, LineView, NormalizedScalarOffset, TerminalCellOffset,
 };
 
 #[cfg(test)]
@@ -95,10 +94,7 @@ impl IndexedCause for TerminalSource<'_, '_> {
             .source
             .line_at_clamped_byte(ByteOffset(byte), LineConvention::Terminal);
         let last = line.content_end();
-        let offset = self
-            .source
-            .at_byte(ByteOffset(byte.min(last.byte.0)))
-            .unwrap();
+        let offset = self.source.clamp_byte(ByteOffset(byte.min(last.byte.0)));
         let scalar = offset.scalar.0 - line.start().scalar.0;
         IndexedLocation {
             line: line.number(),
@@ -116,13 +112,13 @@ impl IndexedCause for TerminalSource<'_, '_> {
         byte > line.content_end().byte.0
     }
 
-    #[requires(self.text().is_char_boundary(end))]
+    #[requires(end <= self.text().len())]
     #[ensures(ret <= end)]
     fn newline_count(&self, end: usize) -> usize {
+        let end = self.source.clamp_byte(ByteOffset(end)).byte.0;
         let lf_prefix = self
             .source
-            .line_at(ByteOffset(end), LineConvention::Lf)
-            .unwrap()
+            .line_at_clamped_byte(ByteOffset(end), LineConvention::Lf)
             .number();
         lf_prefix - usize::from(end > 0 && self.text().as_bytes()[end - 1] == b'\n')
     }
@@ -172,23 +168,11 @@ impl IndexedCause for TerminalSource<'_, '_> {
             };
             end.0 - right_marker_start.0
         });
-        let plan = WindowPlan::new(
-            NormalizedScalarOffset(0)..NormalizedScalarOffset(row.normalized.len() - 1),
-            &[content_start..end],
-        );
-        let legacy_source = plan
-            .pieces()
-            .iter()
-            .find(|piece| piece.is_retained())
-            .map_or(content_start.0..content_start.0, |piece| {
-                let range = piece.range();
-                range.start.0..range.end.0
-            });
         IndexedWindow {
             display_left: display_left.0,
             left_marker_width,
             right_marker_replaced_scalars,
-            legacy_source,
+            legacy_source: content_start.0..end.0,
         }
     }
 

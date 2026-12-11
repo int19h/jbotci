@@ -4,7 +4,8 @@ use std::io::Write;
 use std::ops::Range;
 
 use annotate_snippets::{
-    Annotation, AnnotationKind, Group, Level, Renderer, Snippet, renderer::DecorStyle,
+    Annotation, AnnotationKind, Group, Level, Renderer, Snippet,
+    renderer::{DecorStyle, indexed::IndexedCause},
 };
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
@@ -114,6 +115,24 @@ pub fn render_indexed_diagnostics_with_limit(
     options: DiagnosticRenderOptions,
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
+    render_diagnostics_with_projection(
+        source_label,
+        &TerminalSource::new(source),
+        diagnostics,
+        options,
+        limit,
+    )
+}
+
+#[requires(!source_label.is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+fn render_diagnostics_with_projection(
+    source_label: &str,
+    projection: &TerminalSource<'_, '_>,
+    diagnostics: &[Diagnostic],
+    options: DiagnosticRenderOptions,
+    limit: ByteLimit,
+) -> Result<String, OutputError> {
     if diagnostics.is_empty() {
         return Ok(String::new());
     }
@@ -122,8 +141,7 @@ pub fn render_indexed_diagnostics_with_limit(
     let source_label = crate::styled::escape_terminal_field(source_label);
     let unlimited = limit.get() == usize::MAX;
     let mut line_record_bytes = None;
-    let projection = TerminalSource::new(source);
-    let source_text = source.text();
+    let source_text = projection.text();
     for diagnostic in diagnostics {
         let remaining =
             ByteLimit::new(output.remaining()).ok_or_else(|| OutputError::Limit { limit })?;
@@ -162,7 +180,7 @@ pub fn render_indexed_diagnostics_with_limit(
             remaining,
         )?;
         renderer
-            .render_indexed_into(&[group], &projection, &mut output, remaining.get())
+            .render_indexed_into(&[group], projection, &mut output, remaining.get())
             .map_err(|_| OutputError::Limit { limit })?;
         if output.last_byte() != Some(b'\n') {
             output
@@ -607,6 +625,8 @@ mod tests {
             MorphologyOptions, segment_words_with_modifiers_with_options_and_source_id_attempt,
         };
 
+        use jbotci_source::measure_source_index_work;
+
         for copies in [1_000, 2_000, 4_000, 8_000] {
             for word in ["tamza ", "tamza\n"] {
                 let text = word.repeat(copies);
@@ -618,36 +638,38 @@ mod tests {
                 );
                 assert!(attempt.result.is_ok());
                 assert_eq!(attempt.warnings.len(), copies);
-                assert_eq!(source.scalar_count(), 6 * copies);
-                let projection = TerminalSource::new(&source);
-                let renderer = diagnostic_renderer(DiagnosticRenderOptions::default());
-                let mut labels = 0;
-                for warning in &attempt.warnings {
-                    let diagnostic = warning.to_indexed_diagnostic(None, &source).unwrap();
-                    labels += diagnostic.labels.len();
-                    let messages = diagnostic
-                        .labels
+                let (diagnostics, conversion) = measure_source_index_work(|| {
+                    attempt
+                        .warnings
                         .iter()
-                        .map(|label| Cow::Borrowed(label.message.as_str()))
-                        .collect::<Vec<_>>();
-                    let group = diagnostic_group(
+                        .map(|warning| warning.to_indexed_diagnostic(None, &source).unwrap())
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(conversion.table_builds, 1);
+                assert_eq!(conversion.indexed_scalars, 6 * copies);
+                assert_eq!(conversion.coordinates, 4 * copies);
+                assert_eq!(
+                    diagnostics
+                        .iter()
+                        .map(|diagnostic| diagnostic.labels.len())
+                        .sum::<usize>(),
+                    2 * copies
+                );
+
+                let projection = TerminalSource::new(&source);
+                let (rendered, render) = measure_source_index_work(|| {
+                    render_diagnostics_with_projection(
                         "<input>",
-                        &text,
-                        &diagnostic,
-                        &messages,
-                        &diagnostic.message,
-                        &diagnostic.code,
-                        &[],
+                        &projection,
+                        &diagnostics,
                         DiagnosticRenderOptions::default(),
                         ByteLimit::new(usize::MAX).unwrap(),
                     )
-                    .unwrap();
-                    renderer
-                        .render_indexed_into(&[group], &projection, &mut String::new(), usize::MAX)
-                        .unwrap();
-                }
+                });
+                assert!(rendered.is_ok());
+                assert_eq!(render.table_builds, 0);
+                assert!(render.coordinates <= 64 * copies);
                 let work = &projection.work;
-                assert_eq!(labels, 2 * copies);
                 assert_eq!(work.source_rows.get(), copies);
                 let visible_source_bytes = if word.ends_with('\n') { 5 } else { 6 } * copies;
                 assert_eq!(work.source_bytes.get(), visible_source_bytes);
@@ -656,10 +678,9 @@ mod tests {
                 assert!(work.copied_bytes.get() <= 80 * copies);
                 assert!(work.emitted_cells.get() <= 512 * copies);
                 eprintln!(
-                    "warnings={copies} multiline={} indexed_scalars={} labels={labels} converted_endpoints={} projected_bytes={} source_rows={} layout_rows={} run_writes={} copied_bytes={} emitted_cells={}",
+                    "warnings={copies} multiline={} conversion={conversion:?} render_coordinates={} projected_bytes={} source_rows={} layout_rows={} run_writes={} copied_bytes={} emitted_cells={}",
                     word.ends_with('\n'),
-                    source.scalar_count(),
-                    labels * 2,
+                    render.coordinates,
                     work.source_bytes.get(),
                     work.source_rows.get(),
                     work.rows.get(),
@@ -668,6 +689,43 @@ mod tests {
                     work.emitted_cells.get()
                 );
             }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn interior_offsets_render_at_the_previous_scalar_boundary() {
+        for (source, actual, clamped) in
+            [("é", 1..2, 0..2), ("é", 0..1, 0..0), ("a\né", 0..3, 0..2)]
+        {
+            let options = DiagnosticRenderOptions::default();
+            let diagnostic = Diagnostic::new(
+                DiagnosticSeverity::Error,
+                DiagnosticPhase::Syntax,
+                "sample".to_owned(),
+                "sample".to_owned(),
+                vec![DiagnosticLabel::new(
+                    jbotci_source::SourceSpan::new(None, actual.start, actual.end, 0, 0).unwrap(),
+                    "L".to_owned(),
+                    true,
+                )],
+                vec![],
+                None,
+            );
+            let snippet = Snippet::source(source)
+                .path("source")
+                .annotation(AnnotationKind::Primary.span(clamped).label("L"));
+            let group = Group::with_title(Level::ERROR.primary_title("sample").id("sample"))
+                .element(snippet);
+            let mut expected = diagnostic_renderer(options).render(&[group]);
+            if !expected.ends_with('\n') {
+                expected.push('\n');
+            }
+            assert_eq!(
+                render_diagnostics("source", source, &[diagnostic], options).unwrap(),
+                expected
+            );
         }
     }
 
@@ -1297,15 +1355,22 @@ mod tests {
         });
         let rendered = render_diagnostics("<input>", &source, &[], options).expect("empty");
         assert_eq!(rendered, "");
-        let limited = render_diagnostics_with_limit(
-            "<input>",
-            &source,
-            &[],
-            options,
-            ByteLimit::new(32).expect("positive limit"),
-        )
-        .expect("empty diagnostics do not read the source budget");
-        assert_eq!(limited, "");
+        let (limited, work) = jbotci_source::measure_source_index_work(|| {
+            render_diagnostics_with_limit(
+                "<input>",
+                &source,
+                &[],
+                options,
+                ByteLimit::new(32).expect("positive limit"),
+            )
+        });
+        assert_eq!(
+            limited.expect("empty diagnostics do not read the source budget"),
+            ""
+        );
+        assert_eq!(work.table_builds, 0);
+        assert_eq!(work.indexed_scalars, 0);
+        assert_eq!(work.coordinates, 0);
     }
 
     #[test]

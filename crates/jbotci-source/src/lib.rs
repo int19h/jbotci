@@ -5,6 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 mod indexed;
+#[cfg(feature = "source_work_test_hook")]
+mod indexed_work;
 mod window;
 
 pub use indexed::{
@@ -12,7 +14,9 @@ pub use indexed::{
     SourceOffsets, Utf16Offset, validate_byte_offset,
 };
 
-pub use window::{NormalizedScalarOffset, TerminalCellOffset, WindowPiece, WindowPlan};
+#[cfg(feature = "source_work_test_hook")]
+pub use indexed_work::{SourceIndexWork, measure_source_index_work};
+pub use window::{NormalizedScalarOffset, TerminalCellOffset};
 
 /// Stable identifier for an input source.
 #[invariant(true)]

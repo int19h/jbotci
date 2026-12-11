@@ -549,7 +549,7 @@ impl GentufaMorphologyAnalysis {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
+    #[bityzba::expensive_ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
@@ -560,7 +560,7 @@ impl GentufaMorphologyAnalysis {
 /// A set flag is [`GentufaWebError::Interrupted`]. It is not a dialect error
 /// and the word list from the stopped call is not returned.
 #[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.morphology.errors.is_empty() || analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
+#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.morphology.errors.is_empty() || analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
 pub fn analyze_gentufa_morphology_source(
     source: &str,
     options: &GentufaWebOptions,
@@ -571,7 +571,7 @@ pub fn analyze_gentufa_morphology_source(
 
 /// Segment an indexed document.
 #[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.morphology.errors.is_empty() || analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
+#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.morphology.errors.is_empty() || analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
 pub fn analyze_gentufa_morphology_indexed(
     source: &IndexedSource<'_>,
     options: &GentufaWebOptions,
@@ -621,7 +621,7 @@ pub fn analyze_gentufa_morphology_indexed(
 /// The returned analysis may be [`SyntaxRecoveryParse::Interrupted`]. Callers
 /// match that before they render a syntax error.
 #[requires(true)]
-#[ensures(ret.morphology.errors.is_empty() || ret.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
+#[bityzba::expensive_ensures(ret.morphology.errors.is_empty() || ret.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
 pub fn complete_gentufa_source_analysis(
     source: &str,
     options: &GentufaWebOptions,
@@ -638,7 +638,7 @@ pub fn complete_gentufa_source_analysis(
 
 /// Complete syntax analysis against the same indexed document.
 #[requires(true)]
-#[ensures(ret.morphology.errors.is_empty() || ret.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
+#[bityzba::expensive_ensures(ret.morphology.errors.is_empty() || ret.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
 pub fn complete_gentufa_indexed_analysis(
     source: &IndexedSource<'_>,
     options: &GentufaWebOptions,
@@ -684,9 +684,9 @@ pub fn complete_gentufa_indexed_analysis(
 /// and its syntax warnings after them. A valid parse contributes only syntax warnings,
 /// after morphology diagnostics. Passing an empty morphology slice therefore produces
 /// the corresponding syntax-only order.
-#[requires(morphology_diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
+#[bityzba::expensive_requires(morphology_diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
 #[ensures(ret.len() >= old(morphology_diagnostics.len()))]
-#[ensures(ret.iter().all(|diagnostic| matches!(diagnostic.phase, DiagnosticPhase::Morphology | DiagnosticPhase::Syntax)))]
+#[bityzba::expensive_ensures(ret.iter().all(|diagnostic| matches!(diagnostic.phase, DiagnosticPhase::Morphology | DiagnosticPhase::Syntax)))]
 fn assemble_gentufa_diagnostics_for_parse(
     parse: &SyntaxRecoveryParse,
     source_id: Option<SourceId>,
@@ -737,7 +737,7 @@ fn assemble_gentufa_diagnostics_for_parse(
 /// word indices when `words` is not the document prefix. Recovered syntax errors
 /// precede syntax warnings; a valid parse returns its syntax warnings alone.
 #[requires(morphology.morphology.errors.is_empty())]
-#[ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
+#[bityzba::expensive_ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
 pub fn analyze_gentufa_syntax_diagnostics_for_words(
     entry: SyntaxParseEntry,
     source: &str,
@@ -756,7 +756,7 @@ pub fn analyze_gentufa_syntax_diagnostics_for_words(
 
 /// Convert a syntax diagnostic batch against an indexed document.
 #[requires(morphology.morphology.errors.is_empty())]
-#[ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
+#[bityzba::expensive_ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
 pub fn analyze_gentufa_indexed_syntax_diagnostics_for_words(
     entry: SyntaxParseEntry,
     source: &IndexedSource<'_>,
@@ -774,7 +774,8 @@ pub fn analyze_gentufa_indexed_syntax_diagnostics_for_words(
 }
 
 #[requires(true)]
-#[ensures(matches!(ret, GentufaWebResult::Blank) == request.text.trim().is_empty())]
+#[ensures(!request.text.is_empty() || matches!(ret, GentufaWebResult::Blank))]
+#[bityzba::expensive_ensures(matches!(ret, GentufaWebResult::Blank) == request.text.trim().is_empty())]
 pub fn parse_gentufa_for_web(request: &GentufaWebRequest) -> GentufaWebResult {
     parse_gentufa_for_web_with_limits(request, None, &jbotci_interrupt::CancellationToken::never())
         .expect("unrestricted web rendering")
@@ -822,7 +823,8 @@ enum GentufaSyntaxStop {
 }
 
 #[requires(true)]
-#[ensures(matches!(&ret, Ok(None)) == source.text().trim().is_empty())]
+#[ensures(!source.text().is_empty() || matches!(&ret, Ok(None)))]
+#[bityzba::expensive_ensures(matches!(&ret, Ok(None)) == source.text().trim().is_empty())]
 fn gentufa_syntax_for_web(
     source: &IndexedSource<'_>,
     options: &GentufaWebOptions,

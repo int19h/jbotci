@@ -45,7 +45,7 @@ impl VlaseiAnalysis {
 ///
 /// A set flag is [`GentufaWebError::Interrupted`] and carries no word list.
 #[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
+#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
 pub fn analyze_vlasei(
     source: &str,
     dialect: Option<&str>,
@@ -62,7 +62,7 @@ pub fn analyze_vlasei(
 
 /// Segment an indexed document until cancellation is set.
 #[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
+#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
 pub fn analyze_vlasei_indexed(
     source: &IndexedSource<'_>,
     dialect: Option<&str>,
@@ -106,9 +106,9 @@ pub fn analyze_vlasei_indexed(
 }
 
 /// One word's `vlatai` report.
-#[invariant(analysis.result.is_valid() || matches!(analysis.result.status, ValsiAnalysisStatus::Interrupted) || diagnostics.iter().any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error), "an invalid or multi-word input always carries an error diagnostic; a cancellation does not")]
 #[invariant(possible_rafsi.is_empty() || analysis.result.classification.as_ref().and_then(ValsiClassification::plain_word).is_some_and(|word| word.category == WordKind::Gismu), "possible rafsi exist only for a gismu")]
 #[invariant(source.text().len() == analysis.input.len())]
+#[bityzba::expensive_invariant(analysis.result.is_valid() || matches!(analysis.result.status, ValsiAnalysisStatus::Interrupted) || diagnostics.iter().any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error), "an invalid or multi-word input always carries an error diagnostic; a cancellation does not")]
 #[bityzba::expensive_invariant(source.text() == analysis.input)]
 #[derive(Debug, Clone)]
 pub struct VlataiReport {
@@ -251,7 +251,7 @@ fn vlatai_not_single_word_indexed(
 /// rafsi to `vlacku`. Canonical phoneme text marks stress with acute accents,
 /// so it is folded back to plain gismu letters before derivation.
 #[requires(classification.category == WordKind::Gismu)]
-#[ensures(ret.windows(2).all(|pair| pair[0] < pair[1]))]
+#[bityzba::expensive_ensures(ret.windows(2).all(|pair| pair[0] < pair[1]))]
 pub fn possible_rafsi_for_gismu(classification: &PlainWordClassification) -> Vec<String> {
     possible_short_rafsi_forms(&fold_lojban_diacritics(classification.phonemes.as_str()))
         .into_iter()
@@ -261,6 +261,40 @@ pub fn possible_rafsi_for_gismu(classification: &PlainWordClassification) -> Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn web_morphology_batches_share_source_tables() {
+        use jbotci_interrupt::CancellationToken;
+        use jbotci_source::measure_source_index_work;
+
+        for copies in [0, 64, 128] {
+            let text = if copies == 0 {
+                "mi klama".to_owned()
+            } else {
+                "tamza ".repeat(copies)
+            };
+            let cancellation = CancellationToken::never();
+            let (gentufa, gentufa_work) = measure_source_index_work(|| {
+                crate::analyze_gentufa_morphology_source(
+                    &text,
+                    &crate::GentufaWebOptions::default(),
+                    &cancellation,
+                )
+            });
+            let (vlasei, vlasei_work) =
+                measure_source_index_work(|| analyze_vlasei(&text, None, None, &cancellation));
+            assert_eq!(gentufa.unwrap().diagnostics().len(), copies);
+            assert_eq!(vlasei.unwrap().diagnostics.len(), copies);
+            for work in [gentufa_work, vlasei_work] {
+                assert_eq!(work.table_builds, usize::from(copies != 0));
+                assert_eq!(work.indexed_scalars, 6 * copies);
+                assert_eq!(work.coordinates, 4 * copies);
+                eprintln!("web, {copies} warnings: {work:?}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

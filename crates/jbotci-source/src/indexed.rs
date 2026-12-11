@@ -238,8 +238,8 @@ impl<'text> IndexedSource<'text> {
             source_id,
             start.0,
             end.0,
-            tables.byte_to_scalar[start.0].0,
-            tables.byte_to_scalar[end.0].0,
+            tables.offsets(tables.byte_to_scalar[start.0]).scalar.0,
+            tables.offsets(tables.byte_to_scalar[end.0]).scalar.0,
         )
         .map_err(Into::into)
     }
@@ -458,6 +458,8 @@ impl SourceTables {
             content_end: eof,
             next: eof
         }));
+        #[cfg(feature = "source_work_test_hook")]
+        crate::indexed_work::record_table_build(eof.0);
         new!(SourceTables {
             boundaries,
             byte_to_scalar,
@@ -470,6 +472,8 @@ impl SourceTables {
     #[requires(scalar.0 < self.boundaries.len())]
     #[ensures(ret.scalar == scalar)]
     fn offsets(&self, scalar: ScalarOffset) -> SourceOffsets {
+        #[cfg(feature = "source_work_test_hook")]
+        crate::indexed_work::record_coordinate();
         let boundary = &self.boundaries[scalar.0];
         new!(SourceOffsets {
             byte: boundary.byte,
