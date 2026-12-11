@@ -8,8 +8,7 @@ use std::fmt;
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{Cmavo, Phonemes, TreeNode as MorphologyTreeNode};
 use jbotci_syntax::generated_model::{
-    GENERATED_MODEL_FIELD_ORDERS, GeneratedModelConstructorShape, TextSyntax as StrictTextSyntax,
-    recovered,
+    GeneratedModelConstructorShape, TextSyntax as StrictTextSyntax, recovered,
 };
 use jbotci_syntax::tree::SyntaxRecoveryItemData;
 use jbotci_syntax::{
@@ -21,9 +20,13 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::grammar_trace::{find_syntax_field_by_index, find_syntax_schema};
-use crate::budget::ByteLimit;
+use crate::budget::{ByteLimit, OutputBudget};
+use crate::tree::{
+    TreeValue, projected_generated_syntax_tree_value_with_index,
+    projected_recovered_generated_model_tree_value,
+};
 use crate::{
-    JsonRenderOptions, compact_generated_model_json_string_with_options,
+    JsonRenderOptions, TreeRenderOptions, compact_generated_model_json_string_with_options,
     compact_recovered_syntax_json_string_with_options, json, render_compact_json_value_with_limit,
 };
 
@@ -322,7 +325,7 @@ pub fn verify_direct_recovered_json_order(
     recovered: &RecoveredSyntaxParse,
     options: JsonRenderOptions,
 ) -> Result<JsonOrderAuditStats, String> {
-    let json_text = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+    let json_text = compact_recovered_syntax_json_string_with_options(recovered, options)
         .map_err(|err| format!("recovered syntax JSON serialization failed: {err}"))?;
     verify_direct_recovered_json_string(recovered, &json_text, options)
 }
@@ -346,13 +349,10 @@ pub fn verify_direct_recovered_json_string(
     if let Some(err) = builder_data.error.into_inner() {
         return Err(err);
     }
-    let mut expected = builder_data
+    let expected = builder_data
         .root
         .into_inner()
         .ok_or_else(|| "expected JSON builder produced no root".to_owned())?;
-    if options.show_elided {
-        insert_ordered_elided_terminators(&mut expected, options);
-    }
     let undamaged = builder_data.undamaged_subtrees_checked.get();
     update_json_stats(&mut stats, |d| d.undamaged_subtrees_checked = undamaged);
 
@@ -375,7 +375,7 @@ pub fn verify_recovered_json_round_trip(
     recovered: &RecoveredSyntaxParse,
     options: JsonRenderOptions,
 ) -> Result<JsonOrderAuditStats, String> {
-    let cli_json = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+    let cli_json = compact_recovered_syntax_json_string_with_options(recovered, options)
         .map_err(|err| format!("recovered syntax JSON serialization failed: {err}"))?;
     let stats = verify_direct_recovered_json_string(recovered, &cli_json, options)?;
 
@@ -444,7 +444,7 @@ pub fn verify_recovered_json_round_trip(
         warnings: recovered.warnings.clone(),
     });
     let round_tripped_cli_json =
-        compact_recovered_syntax_json_string_with_options(&round_tripped_parse, "", options)
+        compact_recovered_syntax_json_string_with_options(&round_tripped_parse, options)
             .map_err(|err| format!("re-compacting round-tripped model failed: {err}"))?;
     if round_tripped_cli_json != cli_json {
         return Err(format!(
@@ -468,7 +468,7 @@ pub fn verify_strict_and_recovered_json_parity(
 ) -> Result<JsonOrderAuditStats, String> {
     let strict_json = compact_generated_model_json_string_with_options(strict, options)
         .map_err(|err| format!("strict JSON render failed: {err}"))?;
-    let recovered_json = compact_recovered_syntax_json_string_with_options(recovered, "", options)
+    let recovered_json = compact_recovered_syntax_json_string_with_options(recovered, options)
         .map_err(|err| format!("recovered syntax JSON render failed: {err}"))?;
     if strict_json != recovered_json {
         return Err(format!(
@@ -658,6 +658,7 @@ struct ExpectedOrderedJsonBuilder {
     options: JsonRenderOptions,
     stack: RefCell<Vec<ExpectedJsonFrame>>,
     root: RefCell<Option<OrderedJsonValue>>,
+    last_end: Cell<Option<usize>>,
     total_errors_seen: Cell<usize>,
     undamaged_subtrees_checked: Cell<usize>,
     error: RefCell<Option<String>>,
@@ -672,6 +673,7 @@ impl ExpectedOrderedJsonBuilder {
             options,
             stack: RefCell::new(Vec::new()),
             root: RefCell::new(None),
+            last_end: Cell::new(None),
             total_errors_seen: Cell::new(0),
             undamaged_subtrees_checked: Cell::new(0),
             error: RefCell::new(None),
@@ -787,10 +789,14 @@ impl ExpectedOrderedJsonBuilder {
                 ),
             ],
         };
-        OrderedJsonValue::object_val(vec![(
+        let error_obj = OrderedJsonValue::object_val(vec![(
             "Error".to_owned(),
             OrderedJsonValue::object_val(inner_entries),
-        )])
+        )]);
+        let mut last_end = self.last_end.get();
+        advance_ordered_char_end(&mut last_end, &error_obj);
+        self.last_end.set(last_end);
+        error_obj
     }
 }
 
@@ -882,24 +888,16 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
                 compact_object_if_constructor_wrapper(OrderedJsonValue::object_val(entries))
             }
             GeneratedModelConstructorShape::DispatchVariant => {
-                if schema.fields.len() == 1 && schema.fields[0].positional {
-                    let child = positional_values
-                        .pop()
-                        .unwrap_or_else(OrderedJsonValue::null);
-                    compact_variant_wrapper(schema.constructor, child)
-                } else {
-                    let mut entries: Vec<(String, OrderedJsonValue)> = fields
-                        .drain(..)
-                        .filter(|(_, _, val)| !val.is_omitted_compact())
-                        .map(|(_, name, val)| (name, val))
-                        .collect();
-                    if !trailing.is_empty() {
-                        entries
-                            .push(("trailing".to_owned(), OrderedJsonValue::array_val(trailing)));
-                    }
-                    let inner = OrderedJsonValue::object_val(entries);
-                    compact_variant_wrapper(schema.constructor, inner)
+                if !(schema.fields.len() == 1 && schema.fields[0].positional) {
+                    self.fail(format!(
+                        "generated dispatch variant `{raw_constructor}` did not wrap one positional field"
+                    ));
+                    return;
                 }
+                let child = positional_values
+                    .pop()
+                    .unwrap_or_else(OrderedJsonValue::null);
+                compact_variant_wrapper(schema.constructor, child)
             }
         };
 
@@ -1105,13 +1103,23 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
     fn visit_atom(&mut self, atom: Self::Atom) {
         let recovered::AtomRef::Token(token) = atom;
         let val = self.build_token_json(token);
+        let mut last_end = self.last_end.get();
+        advance_ordered_char_end(&mut last_end, &val);
+        self.last_end.set(last_end);
         self.push_value(val);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_absent_optional_field(&mut self, _field: FieldRef) {
-        self.push_value(OrderedJsonValue::null());
+    fn visit_absent_optional_field(&mut self, field: FieldRef) {
+        if self.options.show_elided
+            && let Some(cmavo) = elidable_terminator_for_absent_field_ref(field)
+            && let Some(char_end) = self.last_end.get()
+        {
+            self.push_value(ordered_elided_cmavo_token(cmavo, char_end, self.options));
+        } else {
+            self.push_value(OrderedJsonValue::null());
+        }
     }
 
     #[requires(true)]
@@ -1318,105 +1326,6 @@ fn verify_undamaged_json_contains_no_recovery_wrappers(
             Ok(())
         }
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn insert_ordered_elided_terminators(value: &mut OrderedJsonValue, options: JsonRenderOptions) {
-    let mut data = value.clone().into_data();
-    match &mut data {
-        data!(OrderedJsonValue::Array { items }) => {
-            for item in items {
-                insert_ordered_elided_terminators(item, options);
-            }
-        }
-        data!(OrderedJsonValue::Object { entries }) => {
-            if entries.len() == 1 {
-                let ctor = entries[0].0.clone();
-                insert_ordered_elided_terminators(&mut entries[0].1, options);
-                let mut inner_data = entries[0].1.clone().into_data();
-                if let data!(OrderedJsonValue::Object {
-                    entries: field_entries,
-                }) = &mut inner_data
-                {
-                    insert_ordered_elided_terminator_fields(&ctor, field_entries, options);
-                    entries[0].1 = OrderedJsonValue::from_data(inner_data);
-                }
-            } else {
-                for (_, child) in entries {
-                    insert_ordered_elided_terminators(child, options);
-                }
-            }
-        }
-        data!(OrderedJsonValue::Scalar { .. }) => {}
-    }
-    *value = OrderedJsonValue::from_data(data);
-}
-
-#[requires(!constructor.is_empty())]
-#[ensures(true)]
-fn insert_ordered_elided_terminator_fields(
-    constructor: &str,
-    entries: &mut Vec<(String, OrderedJsonValue)>,
-    options: JsonRenderOptions,
-) {
-    let Some(order) = GENERATED_MODEL_FIELD_ORDERS
-        .iter()
-        .find(|o| o.constructor == constructor)
-        .map(|o| o.fields)
-    else {
-        return;
-    };
-    let mut original = std::mem::take(entries);
-    let mut rebuilt = Vec::new();
-    let mut previous_end: Option<usize> = None;
-
-    for (index, &field_name) in order.iter().enumerate() {
-        if let Some(pos) = original.iter().position(|(k, _)| k == field_name) {
-            let (key, mut val) = original.remove(pos);
-            if val.is_prefixed_field() {
-                let mut p_data = val.into_data();
-                if let data!(OrderedJsonValue::Object { entries: pe }) = &mut p_data {
-                    advance_ordered_char_end(&mut previous_end, &pe[0].1);
-                    if matches!(
-                        pe[1].1.as_data(),
-                        data!(OrderedJsonValue::Scalar {
-                            scalar: Value::Null
-                        })
-                    ) {
-                        let field_ref = FieldRef::new(Some(field_name), index, false);
-                        if let (Some(cmavo), Some(char_end)) = (
-                            elidable_terminator_for_absent_field_ref(field_ref),
-                            previous_end,
-                        ) {
-                            pe[1].1 = ordered_elided_cmavo_token(cmavo, char_end, options);
-                        }
-                    } else {
-                        advance_ordered_char_end(&mut previous_end, &pe[1].1);
-                    }
-                }
-                val = OrderedJsonValue::from_data(p_data);
-                rebuilt.push((key, val));
-                continue;
-            }
-            advance_ordered_char_end(&mut previous_end, &val);
-            rebuilt.push((key, val));
-            continue;
-        }
-        let field_ref = FieldRef::new(Some(field_name), index, false);
-        let Some(cmavo) = elidable_terminator_for_absent_field_ref(field_ref) else {
-            continue;
-        };
-        let Some(char_end) = previous_end else {
-            continue;
-        };
-        rebuilt.push((
-            field_name.to_owned(),
-            ordered_elided_cmavo_token(cmavo, char_end, options),
-        ));
-    }
-    rebuilt.extend(original);
-    *entries = rebuilt;
 }
 
 #[requires(true)]
@@ -2197,4 +2106,225 @@ fn spans_match_compact_wire_mirror(tree: &recovered::TextSyntax) -> bool {
     let mut collector = ModelRoundTripEventCollector::new(JsonRenderOptions::default());
     recovered::TreeNode::visit_in_order(tree, &mut collector);
     collector.into_data().all_wire_mirrored_spans
+}
+
+/// One rendered elided terminator leaf extracted from either JSON or pretty-tree projection (#1289).
+#[invariant(!phonemes.is_empty() && span.is_none_or(|(start, end)| start == end))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElidedLeafRecord {
+    pub phonemes: String,
+    pub span: Option<(usize, usize)>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_tree_value_elided_leaves(value: &TreeValue, out: &mut Vec<ElidedLeafRecord>) {
+    match value {
+        TreeValue::Node(node) => {
+            for entry in &node.entries {
+                collect_tree_value_elided_leaves(&entry.value, out);
+            }
+        }
+        TreeValue::Collection(items) => {
+            for item in items {
+                collect_tree_value_elided_leaves(item, out);
+            }
+        }
+        TreeValue::Syntax { value, .. } => collect_tree_value_elided_leaves(value, out),
+        TreeValue::Word {
+            phonemes,
+            span,
+            elided: true,
+            ..
+        } => {
+            out.push(new!(ElidedLeafRecord {
+                phonemes: phonemes.clone(),
+                span: *span,
+            }));
+        }
+        TreeValue::Word { .. }
+        | TreeValue::Verbatim { .. }
+        | TreeValue::Error { .. }
+        | TreeValue::Span { .. }
+        | TreeValue::Text(_) => {}
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_ordered_json_elided_leaves(
+    value: &OrderedJsonValue,
+    out: &mut Vec<ElidedLeafRecord>,
+) -> Result<(), String> {
+    match value.as_data() {
+        data!(OrderedJsonValue::Scalar { .. }) => Ok(()),
+        data!(OrderedJsonValue::Array { items }) => {
+            for item in items {
+                collect_ordered_json_elided_leaves(item, out)?;
+            }
+            Ok(())
+        }
+        data!(OrderedJsonValue::Object { entries }) => {
+            let is_elided = entries.iter().any(|(k, v)| {
+                k == "elided"
+                    && matches!(
+                        v.as_data(),
+                        data!(OrderedJsonValue::Scalar {
+                            scalar: Value::Bool(true)
+                        })
+                    )
+            });
+            if is_elided {
+                let Some((_, phonemes_val)) = entries.iter().find(|(k, _)| k == "phonemes") else {
+                    return Err("elided JSON object missing `phonemes` key".to_owned());
+                };
+                let data!(OrderedJsonValue::Scalar {
+                    scalar: Value::String(phonemes),
+                }) = phonemes_val.as_data()
+                else {
+                    return Err("elided JSON `phonemes` must be a string".to_owned());
+                };
+                if phonemes.is_empty() {
+                    return Err("elided JSON `phonemes` must not be empty".to_owned());
+                }
+                let span = if let Some((_, span_val)) = entries.iter().find(|(k, _)| k == "span") {
+                    let data!(OrderedJsonValue::Array { items }) = span_val.as_data() else {
+                        return Err("elided JSON `span` must be an array".to_owned());
+                    };
+                    if items.len() != 2 {
+                        return Err(format!(
+                            "elided JSON `span` must have 2 elements, found {}",
+                            items.len()
+                        ));
+                    }
+                    let (
+                        data!(OrderedJsonValue::Scalar {
+                            scalar: Value::Number(n0),
+                        }),
+                        data!(OrderedJsonValue::Scalar {
+                            scalar: Value::Number(n1),
+                        }),
+                    ) = (items[0].as_data(), items[1].as_data())
+                    else {
+                        return Err("elided JSON `span` bounds must be numbers".to_owned());
+                    };
+                    let s = usize::try_from(n0.as_u64().ok_or("non-u64 span start")?)
+                        .map_err(|e| e.to_string())?;
+                    let e = usize::try_from(n1.as_u64().ok_or("non-u64 span end")?)
+                        .map_err(|e| e.to_string())?;
+                    if s != e {
+                        return Err(format!(
+                            "elided JSON `span` must be zero-width, found [{s}, {e}]"
+                        ));
+                    }
+                    Some((s, e))
+                } else {
+                    None
+                };
+                out.push(new!(ElidedLeafRecord {
+                    phonemes: phonemes.clone(),
+                    span,
+                }));
+                return Ok(());
+            }
+            for (_, child) in entries {
+                collect_ordered_json_elided_leaves(child, out)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn compare_json_and_tree_elided_leaf_lists(
+    json_leaves: &[ElidedLeafRecord],
+    tree_leaves: &[ElidedLeafRecord],
+    show_elided: bool,
+) -> Result<usize, String> {
+    if !show_elided {
+        if !json_leaves.is_empty() || !tree_leaves.is_empty() {
+            return Err(format!(
+                "show_elided=false must emit zero elided leaves (json={}, tree={})",
+                json_leaves.len(),
+                tree_leaves.len()
+            ));
+        }
+        return Ok(0);
+    }
+    if json_leaves != tree_leaves {
+        return Err(format!(
+            "JSON elided leaves ({}) diverged from tree elided leaves ({}): json={json_leaves:?} != tree={tree_leaves:?}",
+            json_leaves.len(),
+            tree_leaves.len()
+        ));
+    }
+    Ok(json_leaves.len())
+}
+
+/// Compare the elided leaves of strict JSON against the elided leaves of the strict tree (#1289).
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_strict_json_and_tree_elided_leaves(
+    strict: &StrictTextSyntax,
+    source: &str,
+    options: JsonRenderOptions,
+) -> Result<usize, String> {
+    let json_text = compact_generated_model_json_string_with_options(strict, options)
+        .map_err(|err| format!("strict JSON render failed: {err}"))?;
+    let ordered = parse_ordered_json(&json_text)?;
+    let mut json_leaves = Vec::new();
+    collect_ordered_json_elided_leaves(&ordered, &mut json_leaves)?;
+
+    let tree_opts = TreeRenderOptions {
+        phonemes: options.phonemes,
+        show_spans: true,
+        show_elided: options.show_elided,
+        ..TreeRenderOptions::default()
+    };
+    let tree_val = projected_generated_syntax_tree_value_with_index(
+        strict,
+        source,
+        tree_opts,
+        &OutputBudget::unlimited(),
+        None,
+    )
+    .map_err(|err| format!("strict tree projection failed: {err}"))?;
+    let mut tree_leaves = Vec::new();
+    collect_tree_value_elided_leaves(&tree_val, &mut tree_leaves);
+
+    compare_json_and_tree_elided_leaf_lists(&json_leaves, &tree_leaves, options.show_elided)
+}
+
+/// Compare the elided leaves of recovered JSON against the elided leaves of the recovered tree (#1289).
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_recovered_json_and_tree_elided_leaves(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: JsonRenderOptions,
+) -> Result<usize, String> {
+    let json_text = compact_recovered_syntax_json_string_with_options(recovered, options)
+        .map_err(|err| format!("recovered JSON render failed: {err}"))?;
+    let ordered = parse_ordered_json(&json_text)?;
+    let mut json_leaves = Vec::new();
+    collect_ordered_json_elided_leaves(&ordered, &mut json_leaves)?;
+
+    let tree_opts = TreeRenderOptions {
+        phonemes: options.phonemes,
+        show_spans: true,
+        show_elided: options.show_elided,
+        ..TreeRenderOptions::default()
+    };
+    let tree_val = projected_recovered_generated_model_tree_value(
+        recovered,
+        source,
+        tree_opts,
+        &OutputBudget::unlimited(),
+    )
+    .map_err(|err| format!("recovered tree projection failed: {err}"))?;
+    let mut tree_leaves = Vec::new();
+    collect_tree_value_elided_leaves(&tree_val, &mut tree_leaves);
+
+    compare_json_and_tree_elided_leaf_lists(&json_leaves, &tree_leaves, options.show_elided)
 }

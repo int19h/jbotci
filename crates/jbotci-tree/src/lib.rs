@@ -1395,25 +1395,52 @@ impl fmt::Display for TreePath {
     }
 }
 
+#[invariant(
+    name.is_none_or(|name| !name.is_empty())
+        && positional_name.is_none_or(|name| !name.is_empty())
+        && (name.is_none() || positional_name.is_none()),
+    "a field has at most one non-empty name"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 pub struct FieldRef {
+    /// Label used in the tree, when the field is named.
     pub name: Option<&'static str>,
+    positional_name: Option<&'static str>,
     pub index: usize,
     pub primary: bool,
 }
 
 impl FieldRef {
     #[requires(name.is_none_or(|name| !name.is_empty()))]
-    #[ensures(ret.name == name)]
+    #[ensures(ret.name == name && ret.positional_name.is_none())]
     #[ensures(ret.index == index)]
     #[ensures(ret.primary == primary)]
     pub fn new(name: Option<&'static str>, index: usize, primary: bool) -> Self {
-        Self {
+        new!(FieldRef {
             name,
+            positional_name: None,
             index,
             primary,
-        }
+        })
+    }
+
+    #[requires(!name.is_empty())]
+    #[ensures(ret.name.is_none() && ret.positional_name.is_some_and(|actual| std::ptr::eq(actual, name)))]
+    #[ensures(ret.index == index && ret.primary == primary)]
+    pub fn positional_with_name(name: &'static str, index: usize, primary: bool) -> Self {
+        new!(FieldRef {
+            name: None,
+            positional_name: Some(name),
+            index,
+            primary,
+        })
+    }
+
+    /// Model name, including for positional fields with an explicit name.
+    #[requires(true)]
+    #[ensures(ret.is_some() == (self.name.is_some() || self.positional_name.is_some()))]
+    pub fn declared_name(&self) -> Option<&'static str> {
+        self.name.or(self.positional_name)
     }
 }
 

@@ -1,0 +1,31 @@
+id = "adhoc.output.gentufa-show-elided-bare-tag"
+lojban = "mi klama ba"
+tags = ["output", "show-elided"]
+
+[[provenance]]
+kind = "adhoc"
+description = "Gentufa show-elided output profile for a bare tag whose elided sumti carries an elidable ku terminator (TaggedElidedSumti)."
+
+[expectations.output.gentufa.show-elided]
+brackets = "(mi [kláma {ba ku} vau])"
+tree = """
+BridiWithLeadingTerms @[0‥11) {
+  leading_terms: [
+    Cmavo @[0‥2) "mi",
+  ],
+  bridi_tail: SelbriSimpleBridiTail @[3‥11) {
+    selbri: Gismu @[3‥8) "kláma",
+    terms: [
+      TaggedSumtiTerm @[9‥11) {
+        tense_modal: [
+          PuTimeOffsetTense @[9‥11) {
+            pu: Cmavo @[9‥11) "ba",
+          },
+        ],
+        sumti: Cmavo @[11‥11) "ku",
+      },
+    ],
+    vau: Cmavo @[11‥11) "vau",
+  },
+}"""
+json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[0,2]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kláma\",\"span\":[3,8]}}}}}}}}}}}}}}}},\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ba\",\"span\":[9,11]}}}}}]}}}}}}}}},\"sumti\":{\"TaggedElidedSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ku\",\"span\":[11,11],\"elided\":true}}}}}}}],\"vau\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vau\",\"span\":[11,11],\"elided\":true}}}}}}}}}}}}}}}}}}}"

@@ -58,7 +58,8 @@ enum RecoveredMorphologySequenceItem<'tree> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn recovery_item_from_span(
     error_index: usize,
     diagnostic_count: usize,
@@ -124,7 +125,8 @@ fn escaped_leaf_len(text: &str, room: usize, encoding: LeafEncoding) -> Option<u
 }
 
 #[requires(error_index < errors.len())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn morphology_recovery_item(
     error_index: usize,
     errors: &[MorphologyError],
@@ -165,7 +167,8 @@ fn morphology_recovery_item(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn syntax_recovery_item<E: RecoveryItemState + Serialize>(
     item: &E,
     errors: &[SyntaxError],
@@ -239,7 +242,8 @@ fn recovery_item_span(item: &impl RecoveryItemState) -> Option<SourceSpan> {
 }
 
 #[requires(recovered.errors.len() == recovered.error_regions.len())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn recovered_morphology_sequence<'tree>(
     recovered: &'tree RecoveredMorphologySegmentation,
     source: &str,
@@ -703,7 +707,8 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
     }
 
     #[requires(self.stack.is_empty())]
-    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+    #[ensures(true)]
+    #[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn finish(self) -> Result<sexpr::SExpr, OutputError> {
         if let Some(error) = self.render_error {
             return Err(error);
@@ -1005,12 +1010,10 @@ pub fn pretty_recovered_syntax_tree_with_limit(
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_options(
     recovered: &RecoveredSyntaxParse,
-    source: &str,
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
     compact_recovered_syntax_json_string_with_limits(
         recovered,
-        source,
         options,
         ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
         ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
@@ -1021,13 +1024,15 @@ pub fn compact_recovered_syntax_json_string_with_options(
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_limits(
     recovered: &RecoveredSyntaxParse,
-    _source: &str,
     options: JsonRenderOptions,
     limit: ByteLimit,
     projection_limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value =
-        crate::compact_json_value_with_limit(recovered.parse_tree.as_ref(), projection_limit)?;
+    let mut value = crate::compact_json_value_with_limit_and_elision(
+        recovered.parse_tree.as_ref(),
+        projection_limit,
+        options.show_elided,
+    )?;
     if options.show_elided {
         json::insert_generated_model_elided_terminators(&mut value, options);
     }
@@ -1226,7 +1231,6 @@ mod tests {
 
         let json = compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             JsonRenderOptions::default(),
         )
         .expect("recovered JSON");
@@ -1272,7 +1276,7 @@ mod tests {
         assert!(strict_tree.contains(replacement), "{strict_tree}");
         assert!(recovered_tree.contains(replacement), "{recovered_tree}");
 
-        let json = recovered_syntax_json(damaged_source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let quote = serde_json::json!({
             "ReplacementQuote": {"lehai": {"Cmavo": {"phonemes": "le'aĭ", "span": [0, 5]}}},
         });
@@ -1368,11 +1372,10 @@ mod tests {
 
     #[requires(true)]
     #[ensures(ret.as_object().is_some())]
-    fn recovered_syntax_json(source: &str, recovered: &RecoveredSyntaxParse) -> Value {
+    fn recovered_syntax_json(recovered: &RecoveredSyntaxParse) -> Value {
         serde_json::from_str(
             &compact_recovered_syntax_json_string_with_options(
                 recovered,
-                source,
                 JsonRenderOptions::default(),
             )
             .expect("recovered syntax JSON"),
@@ -1555,7 +1558,7 @@ mod tests {
             "{tree}"
         );
 
-        let json = recovered_syntax_json(source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let seq = &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"];
         assert_eq!(
             seq["initial"]["FragmentStatement"]["TermsFragment"]["terms"][0]["SumtiTerm"]["base_sumti"]
@@ -1709,7 +1712,7 @@ mod tests {
                 .span;
             assert_eq!(primary.byte_start..primary.byte_end, span);
 
-            let json = recovered_syntax_json(source, &recovered);
+            let json = recovered_syntax_json(&recovered);
             let mut errors = Vec::new();
             collect_error_objects(&json, &mut errors);
             assert_eq!(errors.len(), 1);
@@ -1782,7 +1785,7 @@ mod tests {
         assert!(mi < viska && viska < lo && lo < marker, "{tree}");
         assert_eq!(tree.matches("Error @[11‥11) \"\"").count(), 1, "{tree}");
 
-        let json = recovered_syntax_json(source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let bridi = &json["paragraphs"]["TextParagraphWithAdditionalNiho"]["first"]["initial"]["StatementOrFragmentStatement"]
             ["StatementBase"]["BridiStatement"]["BridiWithLeadingTerms"];
         assert_eq!(
@@ -1838,7 +1841,6 @@ mod tests {
 
         let json = compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             JsonRenderOptions::default(),
         )
         .expect("JSON");
@@ -1885,7 +1887,6 @@ mod tests {
 
         let json = compact_recovered_syntax_json_string_with_options(
             &recovered,
-            source,
             JsonRenderOptions {
                 show_elided: true,
                 ..JsonRenderOptions::default()
@@ -2085,7 +2086,7 @@ mod tests {
             "{tree}"
         );
 
-        let json = recovered_syntax_json(source, &recovered);
+        let json = recovered_syntax_json(&recovered);
         let mut errors = Vec::new();
         collect_error_objects(&json, &mut errors);
         assert_eq!(errors.len(), 2);
@@ -2579,7 +2580,6 @@ mod tests {
         let projection_limit = ByteLimit::new(8_192).expect("positive projection limit");
         let json = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             options,
             text_limit,
             projection_limit,
@@ -2591,7 +2591,6 @@ mod tests {
         assert_eq!(verbatim["span"], serde_json::json!([25, 41]));
         let small_projection = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             options,
             text_limit,
             ByteLimit::new(4).expect("positive projection limit"),
@@ -2602,7 +2601,6 @@ mod tests {
         );
         let small_text = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             options,
             ByteLimit::new(8).expect("positive text limit"),
             projection_limit,
@@ -2616,7 +2614,6 @@ mod tests {
         let trimmed_recovered = parse_recovered_syntax(trimmed);
         let trimmed_small = compact_recovered_syntax_json_string_with_limits(
             &trimmed_recovered,
-            trimmed,
             options,
             text_limit,
             ByteLimit::new(4).expect("positive projection limit"),
@@ -2665,7 +2662,6 @@ mod tests {
         assert!(matches!(tree, Err(OutputError::Limit { .. })), "{tree:?}");
         let json = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            &source,
             JsonRenderOptions::default(),
             text_limit,
             limit,
@@ -2731,7 +2727,6 @@ mod tests {
         assert!(rendered.contains("abcdefghijklmnop"), "{rendered}");
         let json = compact_recovered_syntax_json_string_with_limits(
             &recovered,
-            source,
             JsonRenderOptions::default(),
             ByteLimit::new(8_192).expect("positive text limit"),
             ByteLimit::new(16).expect("positive projection limit"),
@@ -3179,7 +3174,6 @@ mod tests {
             assert_eq!(
                 compact_recovered_syntax_json_string_with_options(
                     &recovered,
-                    source,
                     JsonRenderOptions::default(),
                 ),
                 crate::compact_generated_model_json_string_with_options(

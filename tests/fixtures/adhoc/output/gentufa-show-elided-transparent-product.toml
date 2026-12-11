@@ -1,0 +1,25 @@
+id = "adhoc.output.gentufa-show-elided-transparent-product"
+lojban = "li pa"
+tags = ["output", "show-elided"]
+
+[[provenance]]
+kind = "adhoc"
+description = "Gentufa show-elided output profile for a transparent one-field product (NumberMekso -> PaRunQuantifier)."
+
+[expectations.output.gentufa.show-elided]
+brackets = "([li {pa boi} lo'o] vau)"
+tree = """
+TermsFragment @[0‥5) {
+  NumberSumti @[0‥5) {
+    li: Cmavo @[0‥2) "li",
+    PaRunQuantifier @[3‥5) {
+      number: NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "pa",
+      },
+      boi: Cmavo @[5‥5) "boi",
+    },
+    loho: Cmavo @[5‥5) "lo'o",
+  },
+  vau: Cmavo @[5‥5) "vau",
+}"""
+json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NumberSumti\":{\"li\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li\",\"span\":[0,2]}}}},\"expression\":{\"InfixMekso\":{\"first_expression\":{\"left_expression\":{\"MeksoOperand\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pa\",\"span\":[3,5]}}}}},\"boi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"boi\",\"span\":[5,5],\"elided\":true}}}}}}}}}}}}},\"loho\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo'o\",\"span\":[5,5],\"elided\":true}}}}}}}}}}}}}}],\"vau\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vau\",\"span\":[5,5],\"elided\":true}}}}}}}}}}}"

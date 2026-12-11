@@ -3476,7 +3476,93 @@ fn gentufa_show_elided_renders_tree_and_json_terminators() {
         assert!(json_stdout.contains("\"phonemes\": \"vau\""));
         assert!(json_stdout.contains("\"span\": [8, 8]"));
         assert!(json_stdout.contains("\"elided\": true"));
+
+        // Transparent one-field products, direct struct fields, chain links, and damaged inputs (#1289).
+        for (source, expected_status, expected_elided) in [
+            ("li pa", CliStatus::Success, &["boi", "lo'o", "vau"][..]),
+            ("li pa toi", CliStatus::Failure, &["boi", "lo'o", "vau"][..]),
+            (
+                "li pa du su'i re li",
+                CliStatus::Failure,
+                &["boi", "lo'o", "vau"][..],
+            ),
+            ("be lo mlatu", CliStatus::Success, &["ku", "be'o"][..]),
+            (
+                "mi broda be lo mlatu",
+                CliStatus::Success,
+                &["ku", "be'o", "vau"][..],
+            ),
+            (
+                "mi klama gi'e cadzu",
+                CliStatus::Success,
+                &["vau", "vau", "vau"][..],
+            ),
+            (
+                "mi xi vei pa",
+                CliStatus::Success,
+                &["boi", "ve'o", "vau"][..],
+            ),
+            ("mi xi by", CliStatus::Success, &["boi", "vau"][..]),
+            (
+                "lo mlatu je ke lo gerku",
+                CliStatus::Success,
+                &["ku", "ku", "ke'e", "vau"][..],
+            ),
+            (
+                "nu'i ga mi gi do",
+                CliStatus::Success,
+                &["nu'u", "nu'u", "vau"][..],
+            ),
+        ] {
+            let cli = Cli::try_parse_from([
+                "jbotci",
+                "gentufa",
+                "--show-elided",
+                "--turtai",
+                "json",
+                "--indent",
+                "0",
+                source,
+            ])
+            .expect("gentufa json parses");
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let status = run_cli(cli, &mut out, &mut err, false).expect("gentufa json runs");
+            assert_eq!(status, expected_status, "status for {source:?}");
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&out).expect("valid JSON output");
+            let mut actual_elided = Vec::new();
+            collect_cli_json_elided_phonemes(&parsed, &mut actual_elided);
+            assert_eq!(
+                actual_elided, expected_elided,
+                "elided JSON leaves for {source:?}"
+            );
+        }
     });
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_cli_json_elided_phonemes<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_cli_json_elided_phonemes(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if matches!(map.get("elided"), Some(serde_json::Value::Bool(true))) {
+                if let Some(phonemes) = map.get("phonemes").and_then(serde_json::Value::as_str) {
+                    out.push(phonemes);
+                }
+                return;
+            }
+            for child in map.values() {
+                collect_cli_json_elided_phonemes(child, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[test]

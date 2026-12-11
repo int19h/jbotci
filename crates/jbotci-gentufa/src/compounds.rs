@@ -299,7 +299,6 @@ impl BinaryLiftingTable {
 #[invariant(true)]
 struct PreparedCompound<'a> {
     spec: &'a GentufaCompoundSpec,
-    #[cfg(any(test, feature = "fixture-test-support"))]
     spec_index: usize,
     anchor: FlatNodeId,
     anchor_depth: usize,
@@ -549,16 +548,11 @@ fn placeholder_flat_node() -> FlatNodeRecord {
 
 #[requires(true)]
 #[ensures(ret.1.len() + ret.2.len() == specs.len())]
-pub(super) fn rewrite_compounds(
+pub(super) fn rewrite_compounds<S: BlocksLayoutSink>(
     root: BlockTreeNode,
     source: &str,
     specs: &[GentufaCompoundSpec],
-    #[cfg(any(test, feature = "fixture-test-support"))] mut trace_out: Option<
-        &mut Vec<AppliedCompoundTrace>,
-    >,
-    #[cfg(any(test, feature = "fixture-test-support"))] mut work_out: Option<
-        &mut BlocksWorkCountsData,
-    >,
+    sink: &mut S,
 ) -> (
     BlockTreeNode,
     Vec<AppliedGentufaCompound>,
@@ -653,7 +647,6 @@ pub(super) fn rewrite_compounds(
                 let anchor_depth = nodes[anchor.index].depth;
                 groups.push(PreparedCompound {
                     spec,
-                    #[cfg(any(test, feature = "fixture-test-support"))]
                     spec_index,
                     anchor,
                     anchor_depth,
@@ -740,7 +733,6 @@ pub(super) fn rewrite_compounds(
         }
     }
 
-    let mut metadata_comparisons = 0usize;
     let mut metadata_moves = 0usize;
     let mut shared_donors: HashMap<
         FlatNodeId,
@@ -793,28 +785,26 @@ pub(super) fn rewrite_compounds(
             }
         }
     }
-    let _ = &mut metadata_comparisons;
     assert!(
         shared_donors.is_empty(),
         "every shared donor reached its surviving insertion ancestor"
     );
 
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    if let Some(ref mut trace_vec) = trace_out {
+    if sink.is_tracing() {
         for group in &groups {
-            trace_vec.push(new!(AppliedCompoundTrace {
-                compound_block_id: block_id_for(group.id),
-                compound_part_id: group.id,
-                spec_index: group.spec_index,
-                anchor_raw_id: nodes[group.anchor.index].id,
-                inherited_field_label: group.inherited_field_label,
-                inherited_field_index: group.inherited_field_index,
-                member_part_ids: group
+            sink.record_applied_compound(
+                block_id_for(group.id),
+                group.id,
+                group.spec_index,
+                nodes[group.anchor.index].id,
+                group.inherited_field_label,
+                group.inherited_field_index,
+                group
                     .member_stream_indices
                     .iter()
                     .map(|&si| stream[si].part.id)
                     .collect(),
-            }));
+            );
         }
     }
 
@@ -998,28 +988,14 @@ pub(super) fn rewrite_compounds(
         built_nodes[nid.index] = Some(rebuilt_node);
     }
 
-    let _ = (
+    sink.record_compound_rewrite_work(
         flatten_node_visits,
         flatten_leaf_visits,
         lca_lifting_steps,
         spec_member_lookups,
         surviving_edge_links,
-        metadata_comparisons,
         metadata_moves,
-        built_compounds.len(),
     );
-    #[cfg(not(any(test, feature = "fixture-test-support")))]
-    let _ = unapplied.len();
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    if let Some(work) = work_out.as_mut() {
-        work.flatten_node_visits += flatten_node_visits;
-        work.flatten_leaf_visits += flatten_leaf_visits;
-        work.lca_lifting_steps += lca_lifting_steps;
-        work.spec_member_lookups += spec_member_lookups;
-        work.surviving_edge_links += surviving_edge_links;
-        work.metadata_comparisons += metadata_comparisons;
-        work.metadata_moves += metadata_moves;
-    }
 
     let rebuilt_root = built_nodes[0]
         .take()
@@ -1516,7 +1492,7 @@ mod tests {
                 .with_data(data! { keep_structural_host: true });
         }
 
-        let (mut root, applied, unapplied) = rewrite_compounds(root, source, &[spec], None, None);
+        let (mut root, applied, unapplied) = rewrite_compounds(root, source, &[spec], &mut ());
         assert!(unapplied.is_empty());
         assert_eq!(applied.len(), 1);
         // Consume the chain iteratively too: recursive Drop must not disguise

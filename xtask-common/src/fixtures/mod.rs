@@ -6,7 +6,8 @@ use std::fs;
 use std::num::NonZeroU16;
 use std::path::{Component, Path, PathBuf};
 
-use bityzba::{data, invariant, requires};
+#[allow(unused_imports)]
+use bityzba::{data, ensures, expensive_ensures, invariant, requires};
 use jbotci_diagnostics::{Diagnostic, DiagnosticSeverity, source_text_for_span};
 use jbotci_dialect::{DialectDefinition, parse_dialect_definition};
 use jbotci_orthography::LojbanScript;
@@ -1317,7 +1318,8 @@ struct FixtureLojbanSourceShape {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn fixture_lojban_source_shape(
     fixture_path: &Path,
     fixture_text: &str,
@@ -1349,7 +1351,8 @@ fn is_safe_fixture_source_path(path: &Path) -> bool {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn reject_legacy_expectation_format(path: &Path, text: &str) -> Result<(), FixtureError> {
     let Ok(value) = toml::from_str::<toml::Value>(text) else {
         return Ok(());

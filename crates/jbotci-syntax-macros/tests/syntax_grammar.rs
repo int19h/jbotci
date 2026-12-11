@@ -686,6 +686,14 @@ mod generated_model {
             choice_first,
             /// The `choice_second` alternative of choice.
             choice_second,
+            /// The `choice_pair_wrapper` alternative of choice.
+            choice_pair_wrapper,
+        }
+
+        /// Transparent 1-field product wrapping the multi-field `pair` product (#1289).
+        rule "choice pair wrapper" choice_pair_wrapper(item) -> struct {
+            /// The wrapped `pair` syntax node.
+            field wrapped <- pair(item);
         }
 
         /// Syntax model for choice first parsed by the `choice_first` grammar rule.
@@ -798,6 +806,16 @@ mod generated_model {
             GeneratedModelConstructorShape::DispatchVariant
         );
         assert_eq!(variant_schema.target_constructor, Some("ChoiceFirst"));
+        let wrapper_struct_schema = GENERATED_MODEL_FIELD_SCHEMAS
+            .iter()
+            .find(|schema| {
+                schema.enum_constructor.is_none() && schema.constructor == "ChoicePairWrapper"
+            })
+            .expect("ChoicePairWrapper struct schema");
+        assert_eq!(
+            wrapper_struct_schema.fields[0].value_struct_constructor,
+            Some("Pair")
+        );
     }
 }
 

@@ -5,7 +5,8 @@ use bityzba::{ensures, invariant, new, requires};
 use jbotci_morphology::Cmavo;
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
-    SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData, Token, generated_model,
+    SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData, Token,
+    elidable_terminator_for_absent_field_ref, generated_model,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 use serde::Serialize;
@@ -294,7 +295,7 @@ impl TreeContextCollector {
     #[requires(!self.nodes.is_empty())]
     #[ensures(true)]
     fn visit_absent_optional_field(&mut self, field: FieldRef) {
-        if let Some(cmavo) = elidable_terminator_for_field(field) {
+        if let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) {
             self.nodes
                 .last_mut()
                 .expect("absent fields belong to an entered node")
@@ -356,7 +357,7 @@ impl TreeContextCollector {
         let Some(field) = self.fields.last().copied() else {
             return;
         };
-        let Some(terminator) = elidable_terminator_for_field(field) else {
+        let Some(terminator) = elidable_terminator_for_absent_field_ref(field) else {
             return;
         };
         if token.cmavo() == Some(terminator)
@@ -720,16 +721,6 @@ fn is_following_statement_constructor(constructor: &str) -> bool {
 #[ensures(true)]
 fn is_leading_paragraph_constructor(constructor: &str) -> bool {
     constructor == "NihoParagraphSyntax"
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|cmavo| generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS.iter().any(|terminator| terminator.field == field.name.unwrap_or_default() && terminator.cmavo == cmavo)))]
-fn elidable_terminator_for_field(field: FieldRef) -> Option<Cmavo> {
-    let name = field.name?;
-    generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS
-        .iter()
-        .find(|terminator| terminator.field == name)
-        .map(|terminator| terminator.cmavo)
 }
 
 #[requires(!constructor.is_empty())]

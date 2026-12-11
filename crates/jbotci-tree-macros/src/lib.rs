@@ -622,7 +622,7 @@ fn parse_tree_field_name_attr(attr: &Attribute) -> syn::Result<String> {
 
 #[requires(true)]
 #[ensures(true)]
-fn newtype_tree_field_name(attrs: &[Attribute]) -> syn::Result<String> {
+fn explicit_tree_field_name(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     let mut found = None;
     for attr in attrs {
         if path_is_ident(attr.path(), "tree_field_name") {
@@ -635,7 +635,13 @@ fn newtype_tree_field_name(attrs: &[Attribute]) -> syn::Result<String> {
             found = Some(parse_tree_field_name_attr(attr)?);
         }
     }
-    Ok(found.unwrap_or_else(|| "value".to_owned()))
+    Ok(found)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn newtype_tree_field_name(attrs: &[Attribute]) -> syn::Result<String> {
+    Ok(explicit_tree_field_name(attrs)?.unwrap_or_else(|| "value".to_owned()))
 }
 
 #[requires(true)]
@@ -4857,12 +4863,27 @@ where
             match tree_child_flags(&field.attrs) {
                 Ok(flags) if flags.skip => None,
                 Ok(flags) => {
-                    let name = field.ident.as_ref().map(|ident| unraw(ident).to_string());
-                    let name = match name {
-                        Some(name) => quote!(Some(#name)),
-                        None => quote!(None),
+                    let explicit_name = match explicit_tree_field_name(&field.attrs) {
+                        Ok(name) => name,
+                        Err(error) => return Some(Err(error)),
                     };
+                    let ident_name = field.ident.as_ref().map(|ident| unraw(ident).to_string());
                     let primary = flags.primary;
+                    let field_ref_expr = match (ident_name, explicit_name) {
+                        (Some(name), _) => {
+                            quote!(::jbotci_tree::FieldRef::new(Some(#name), #index, #primary))
+                        }
+                        (None, Some(declared_name)) => quote!(
+                            ::jbotci_tree::FieldRef::positional_with_name(
+                                #declared_name,
+                                #index,
+                                #primary,
+                            )
+                        ),
+                        (None, None) => {
+                            quote!(::jbotci_tree::FieldRef::new(None, #index, #primary))
+                        }
+                    };
                     let access = access(index, field);
                     if let Some(is_option) = recovered_field_option_flag(&field.attrs) {
                         let absent_visit = if is_option {
@@ -4875,7 +4896,7 @@ where
                             quote!()
                         };
                         Some(Ok(quote! {
-                            let field_ref = ::jbotci_tree::FieldRef::new(#name, #index, #primary);
+                            let field_ref = #field_ref_expr;
                             visitor.enter_field(field_ref);
                             for (__prefix_index, __prefix_err) in (#access).prefix().iter().enumerate() {
                                 visitor.visit_field_prefix_error(__prefix_index, __prefix_err.item());
@@ -4895,7 +4916,7 @@ where
                             quote!()
                         };
                         Some(Ok(quote! {
-                            let field_ref = ::jbotci_tree::FieldRef::new(#name, #index, #primary);
+                            let field_ref = #field_ref_expr;
                             visitor.enter_field(field_ref);
                             #absent_visit
                             TreeNode::visit_in_order(#access, visitor);

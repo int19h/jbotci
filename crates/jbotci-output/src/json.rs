@@ -1,13 +1,20 @@
 //! Compact JSON DOM builders over generated tree traversal.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, requires};
+use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{
     Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, ValsiUnit,
     ValsiUnitData, WordLike,
 };
 use jbotci_source::SourceSpan;
 use jbotci_syntax::elidable_terminator_for_absent_field_ref;
+use jbotci_syntax::generated_model::{
+    GENERATED_MODEL_FIELD_SCHEMAS, GeneratedModelConstructorSchema, GeneratedModelConstructorShape,
+    GeneratedModelFieldSchema,
+};
 use jbotci_tree::{FieldRef, TreeVisitor};
 use serde_json::{Map, Value};
 
@@ -487,112 +494,406 @@ fn generated_elided_cmavo_token_value(
     )
 }
 
+#[invariant(!structs.is_empty() && !variants.is_empty())]
+struct GeneratedModelSchemaIndex {
+    structs: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
+    variants: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn generated_model_schema_index() -> &'static GeneratedModelSchemaIndex {
+    static INDEX: OnceLock<GeneratedModelSchemaIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut structs = HashMap::new();
+        let mut variants = HashMap::new();
+        for schema in GENERATED_MODEL_FIELD_SCHEMAS {
+            if schema.enum_constructor.is_none() {
+                structs.insert(schema.constructor, schema);
+            } else {
+                variants.insert(schema.constructor, schema);
+            }
+        }
+        new!(GeneratedModelSchemaIndex { structs, variants })
+    })
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+fn find_generated_struct_schema(
+    constructor: &str,
+) -> Option<&'static GeneratedModelConstructorSchema> {
+    generated_model_schema_index()
+        .structs
+        .get(constructor)
+        .copied()
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+fn find_generated_variant_schema(
+    constructor: &str,
+) -> Option<&'static GeneratedModelConstructorSchema> {
+    generated_model_schema_index()
+        .variants
+        .get(constructor)
+        .copied()
+}
+
+/// Preserve the variant's identity through compaction when its positional
+/// terminator serializes as a null payload.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn variant_wraps_elidable_newtype(constructor: &str) -> bool {
+    if constructor.is_empty() {
+        return false;
+    }
+    let Some(mut constructor) = find_generated_variant_schema(constructor)
+        .and_then(|schema| schema.fields[0].value_struct_constructor)
+    else {
+        return false;
+    };
+    for _ in 0..generated_model_schema_index().structs.len() {
+        let Some(schema) = find_generated_struct_schema(constructor) else {
+            return false;
+        };
+        if schema.shape != GeneratedModelConstructorShape::TupleNewtype {
+            return false;
+        }
+        let field = &schema.fields[0];
+        if field.is_optional {
+            return schema_field_terminator(field).is_some();
+        }
+        if field.is_sequence || field.is_chain {
+            return false;
+        }
+        let Some(next) = field.value_struct_constructor else {
+            return false;
+        };
+        constructor = next;
+    }
+    false
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn insert_generated_model_elided_terminators(
     value: &mut Value,
     options: crate::JsonRenderOptions,
 ) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                insert_generated_model_elided_terminators(item, options);
+    let mut previous_end = None;
+    insert_elided_in_value(value, Some("Text"), &mut previous_end, options);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn insert_elided_in_value(
+    value: &mut Value,
+    expected_struct: Option<&str>,
+    previous_end: &mut Option<usize>,
+    options: crate::JsonRenderOptions,
+) {
+    if let Value::Object(object) = value
+        && object.len() == 1
+        && object.contains_key("Error")
+    {
+        advance_json_char_end(previous_end, value);
+        return;
+    }
+
+    if let Some(struct_constructor) = expected_struct {
+        let Some(schema) = find_generated_struct_schema(struct_constructor) else {
+            advance_json_char_end(previous_end, value);
+            return;
+        };
+        match schema.shape {
+            GeneratedModelConstructorShape::TupleNewtype => {
+                let field_schema = &schema.fields[0];
+                let is_trailing_wrapper = matches!(
+                    value,
+                    Value::Object(object)
+                        if object.contains_key("trailing")
+                            && object
+                                .keys()
+                                .all(|key| key == field_schema.name || key == "trailing")
+                );
+                if is_trailing_wrapper {
+                    let object = value
+                        .as_object_mut()
+                        .expect("trailing wrapper is an object");
+                    if let Some(field_val) = object.get_mut(field_schema.name) {
+                        process_recovered_field_slot(
+                            field_val,
+                            field_schema,
+                            previous_end,
+                            options,
+                        );
+                    } else if let Some(elided) =
+                        elided_field_value(field_schema, *previous_end, options)
+                    {
+                        // The optional field comes before the trailing recovery items.
+                        object.shift_insert(0, field_schema.name.to_owned(), elided);
+                    }
+                    if let Some(trailing_val) = object.get("trailing") {
+                        advance_json_char_end(previous_end, trailing_val);
+                    }
+                } else {
+                    process_recovered_field_slot(value, field_schema, previous_end, options);
+                }
+            }
+            GeneratedModelConstructorShape::NamedStruct => {
+                let Value::Object(fields) = value else {
+                    advance_json_char_end(previous_end, value);
+                    return;
+                };
+                insert_elided_in_schema_fields(
+                    schema.constructor,
+                    schema.fields,
+                    fields,
+                    previous_end,
+                    options,
+                );
+            }
+            GeneratedModelConstructorShape::DispatchVariant => {
+                unreachable!("struct schema index only holds struct constructors");
             }
         }
+        return;
+    }
+
+    match value {
         Value::Object(object) => {
-            let constructor = if object.len() == 1 {
-                object.keys().next().cloned()
-            } else {
-                None
-            };
-            if let Some(constructor) = constructor {
-                if let Some(inner) = object.get_mut(&constructor) {
-                    insert_generated_model_elided_terminators(inner, options);
-                    if let Value::Object(fields) = inner {
-                        insert_generated_model_elided_terminator_fields(
-                            &constructor,
-                            fields,
+            if object.len() == 1 {
+                let constructor = object.keys().next().cloned().expect("len checked");
+                if let Some(variant_schema) = find_generated_variant_schema(&constructor) {
+                    if let Some(inner) = object.get_mut(&constructor) {
+                        insert_elided_in_dispatch_variant(
+                            variant_schema,
+                            inner,
+                            previous_end,
                             options,
                         );
                     }
+                    return;
                 }
-            } else {
-                for child in object.values_mut() {
-                    insert_generated_model_elided_terminators(child, options);
+            }
+            if let Some(end) = direct_span_char_end(object) {
+                if !matches!(object.get("elided"), Some(Value::Bool(true))) {
+                    *previous_end = Some(end);
                 }
+                return;
+            }
+            for child in object.values_mut() {
+                insert_elided_in_value(child, None, previous_end, options);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                insert_elided_in_value(item, None, previous_end, options);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
-#[requires(!constructor.is_empty())]
+#[requires(
+    variant_schema.fields.len() == 1 && variant_schema.fields[0].positional,
+    "generated dispatch variants always wrap one positional payload"
+)]
 #[ensures(true)]
-fn insert_generated_model_elided_terminator_fields(
-    constructor: &str,
-    fields: &mut Map<String, Value>,
+fn insert_elided_in_dispatch_variant(
+    variant_schema: &'static GeneratedModelConstructorSchema,
+    inner: &mut Value,
+    previous_end: &mut Option<usize>,
     options: crate::JsonRenderOptions,
 ) {
-    let Some(order) = generated_model_field_order(constructor) else {
-        return;
-    };
-    let mut original = std::mem::take(fields);
+    process_recovered_field_slot(inner, &variant_schema.fields[0], previous_end, options);
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+fn insert_elided_in_schema_fields(
+    constructor: &str,
+    schema_fields: &'static [GeneratedModelFieldSchema],
+    fields: &mut Map<String, Value>,
+    previous_end: &mut Option<usize>,
+    options: crate::JsonRenderOptions,
+) {
+    let mut entries: Vec<(String, Value)> = std::mem::take(fields).into_iter().collect();
+    let trailing = entries
+        .iter()
+        .position(|(key, _)| key == "trailing")
+        .map(|pos| entries.remove(pos).1);
+    let mut deferred_leading_indicators = None;
     let mut rebuilt = Map::new();
-    let mut previous_end = None;
-    for (index, field) in order.iter().copied().enumerate() {
-        if let Some(mut value) = original.remove(field) {
-            if let Value::Object(prefixed) = &mut value
-                && crate::is_prefixed_field_object(prefixed)
-            {
-                if let Some(prefix) = prefixed.get("prefix") {
-                    advance_json_char_end(&mut previous_end, prefix);
-                }
-                if matches!(prefixed.get("value"), Some(Value::Null)) {
-                    let field_ref = FieldRef::new(Some(field), index, false);
-                    if let (Some(cmavo), Some(char_end)) = (
-                        elidable_terminator_for_absent_field_ref(field_ref),
-                        previous_end,
-                    ) {
-                        prefixed.insert(
-                            "value".to_owned(),
-                            generated_elided_cmavo_token_value(cmavo, char_end, options),
-                        );
-                    }
-                } else if let Some(inner) = prefixed.get("value") {
-                    advance_json_char_end(&mut previous_end, inner);
-                }
+
+    for field_schema in schema_fields {
+        let field = field_schema.name;
+        if let Some(pos) = entries.iter().position(|(key, _)| key == field) {
+            let (_, mut value) = entries.remove(pos);
+            process_recovered_field_slot(&mut value, field_schema, previous_end, options);
+            if constructor == "Text" && field == "leading_indicators" {
+                deferred_leading_indicators = Some(value);
+            } else {
                 rebuilt.insert(field.to_owned(), value);
-                continue;
             }
-            advance_json_char_end(&mut previous_end, &value);
-            rebuilt.insert(field.to_owned(), value);
             continue;
         }
-        let field_ref = FieldRef::new(Some(field), index, false);
-        let Some(cmavo) = elidable_terminator_for_absent_field_ref(field_ref) else {
-            continue;
-        };
-        let Some(char_end) = previous_end else {
-            continue;
-        };
-        rebuilt.insert(
-            field.to_owned(),
-            generated_elided_cmavo_token_value(cmavo, char_end, options),
-        );
+        if let Some(elided) = elided_field_value(field_schema, *previous_end, options) {
+            rebuilt.insert(field.to_owned(), elided);
+        }
     }
-    for (key, value) in original {
+    for (key, mut value) in entries {
+        insert_elided_in_value(&mut value, None, previous_end, options);
         rebuilt.insert(key, value);
+    }
+    if let Some(leading_indicators) = deferred_leading_indicators {
+        rebuilt.insert("leading_indicators".to_owned(), leading_indicators);
+    }
+    if let Some(trailing) = trailing {
+        advance_json_char_end(previous_end, &trailing);
+        rebuilt.insert("trailing".to_owned(), trailing);
     }
     *fields = rebuilt;
 }
 
-#[requires(!constructor.is_empty())]
-#[ensures(ret.is_none_or(|fields| !fields.is_empty()))]
-fn generated_model_field_order(constructor: &str) -> Option<&'static [&'static str]> {
-    jbotci_syntax::generated_model::GENERATED_MODEL_FIELD_ORDERS
-        .iter()
-        .find(|order| order.constructor == constructor)
-        .map(|order| order.fields)
+#[requires(true)]
+#[ensures(true)]
+fn schema_field_terminator(field: &GeneratedModelFieldSchema) -> Option<Cmavo> {
+    let field_ref = if field.positional {
+        FieldRef::positional_with_name(field.name, field.model_index, field.primary)
+    } else {
+        FieldRef::new(Some(field.name), field.model_index, field.primary)
+    };
+    elidable_terminator_for_absent_field_ref(field_ref)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn elided_field_value(
+    field: &GeneratedModelFieldSchema,
+    previous_end: Option<usize>,
+    options: crate::JsonRenderOptions,
+) -> Option<Value> {
+    Some(generated_elided_cmavo_token_value(
+        schema_field_terminator(field)?,
+        previous_end?,
+        options,
+    ))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn process_recovered_field_slot(
+    slot: &mut Value,
+    field_schema: &'static GeneratedModelFieldSchema,
+    previous_end: &mut Option<usize>,
+    options: crate::JsonRenderOptions,
+) {
+    if let Value::Object(prefixed) = slot
+        && crate::is_prefixed_field_object(prefixed)
+    {
+        if let Some(prefix) = prefixed.get("prefix") {
+            advance_json_char_end(previous_end, prefix);
+        }
+        if let Some(inner) = prefixed.get_mut("value") {
+            process_clean_field_payload(inner, field_schema, previous_end, options);
+        }
+        return;
+    }
+    process_clean_field_payload(slot, field_schema, previous_end, options);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn process_clean_field_payload(
+    payload: &mut Value,
+    field_schema: &'static GeneratedModelFieldSchema,
+    previous_end: &mut Option<usize>,
+    options: crate::JsonRenderOptions,
+) {
+    if let Value::Object(object) = payload
+        && object.len() == 1
+        && object.contains_key("Error")
+    {
+        advance_json_char_end(previous_end, payload);
+        return;
+    }
+    if payload.is_null() && field_schema.is_optional {
+        if let Some(elided) = elided_field_value(field_schema, *previous_end, options) {
+            *payload = elided;
+        }
+        return;
+    }
+    if field_schema.is_chain {
+        if let Value::Object(chain_obj) = payload {
+            if let Some(first) = chain_obj.get_mut("first") {
+                insert_elided_in_value(
+                    first,
+                    field_schema.value_struct_constructor,
+                    previous_end,
+                    options,
+                );
+            }
+            if let Some(Value::Array(links)) = chain_obj.get_mut("links") {
+                for link in links {
+                    insert_elided_in_value(
+                        link,
+                        field_schema.chain_link_struct_constructor,
+                        previous_end,
+                        options,
+                    );
+                }
+            }
+        } else {
+            advance_json_char_end(previous_end, payload);
+        }
+        return;
+    }
+    if field_schema.is_sequence {
+        if let Value::Array(items) = payload {
+            for item in items {
+                process_single_element_payload(
+                    item,
+                    field_schema.has_with_free_modifiers,
+                    field_schema.value_struct_constructor,
+                    previous_end,
+                    options,
+                );
+            }
+        } else {
+            advance_json_char_end(previous_end, payload);
+        }
+        return;
+    }
+    process_single_element_payload(
+        payload,
+        field_schema.has_with_free_modifiers,
+        field_schema.value_struct_constructor,
+        previous_end,
+        options,
+    );
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn process_single_element_payload(
+    element: &mut Value,
+    has_with_free_modifiers: bool,
+    target_struct: Option<&str>,
+    previous_end: &mut Option<usize>,
+    options: crate::JsonRenderOptions,
+) {
+    if has_with_free_modifiers && let Value::Array(wfm_items) = element {
+        if let Some((base, modifiers)) = wfm_items.split_first_mut() {
+            insert_elided_in_value(base, target_struct, previous_end, options);
+            for modifier in modifiers {
+                insert_elided_in_value(modifier, None, previous_end, options);
+            }
+        }
+        return;
+    }
+    insert_elided_in_value(element, target_struct, previous_end, options);
 }
 
 #[requires(true)]
