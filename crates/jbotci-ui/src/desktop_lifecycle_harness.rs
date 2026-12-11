@@ -44,7 +44,7 @@ fn retained_view() -> Element {
 
 #[requires(true)]
 #[ensures(true)]
-async fn exercise_retained_view(mut mounted: Signal<bool>) -> Result<(), document::EvalError> {
+async fn exercise_retained_view(mut mounted: Signal<bool>) -> Result<(), String> {
     document::eval(
         r#"
         const bridges = () => window[Symbol.for("jbotci.domBridges")];
@@ -66,28 +66,34 @@ async fn exercise_retained_view(mut mounted: Signal<bool>) -> Result<(), documen
         "#,
     )
     .join::<()>()
-    .await?;
+    .await
+    .map_err(|error| format!("Desktop bridge installation probe failed: {error}"))?;
 
     mounted.set(false);
 
-    document::eval(
+    let failure = document::eval(
         r#"
         const deadline = performance.now() + 5000;
         const bridges = () => window[Symbol.for("jbotci.domBridges")];
         while (bridges()?.size || document.getElementById("bridge-probe")) {
             if (performance.now() >= deadline) {
-                throw new Error("Bridges remain after Rust component drop: " + [...bridges().keys()].sort());
+                if (document.getElementById("bridge-probe")) {
+                    return "The Rust probe element remains mounted";
+                }
+                return "Bridges remain after Rust component drop: " + [...bridges().keys()].sort();
             }
             await new Promise(resolve => setTimeout(resolve, 10));
         }
         if (document.getElementById("retained-view") !== window.retainedViewMarker) {
-            throw new Error("The webview document changed");
+            return "The webview document changed";
         }
         return null;
         "#,
     )
-    .join::<()>()
+    .join::<Option<String>>()
     .await
+    .map_err(|error| format!("Desktop bridge disposal probe failed: {error}"))?;
+    failure.map_or(Ok(()), Err)
 }
 
 #[allow(non_snake_case)]
