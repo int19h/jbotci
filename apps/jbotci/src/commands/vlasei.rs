@@ -25,6 +25,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
     let morphology_trace_options = trace.into_options();
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
+    let source = IndexedSource::borrowed(&text);
     let dialect = input.dialect_definition()?;
     let morphology_options = MorphologyOptions::default()
         .try_with_dialect_definition(&dialect)?
@@ -60,17 +61,17 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
         let mut diagnostics = morphology_warning_diagnostics(
             &morphology.warnings,
             Some(SourceId(source_label.clone())),
-            &text,
+            &source,
         );
         diagnostics.extend(morphology.errors.iter().map(|error| {
             error
-                .to_diagnostic(Some(SourceId(source_label.clone())), &text)
+                .to_indexed_diagnostic(Some(SourceId(source_label.clone())), &source)
                 .expect("morphology error offsets belong to the parser source")
         }));
         stderr.write_all(
             render_source_diagnostics_with_limit(
                 &source_label,
-                &text,
+                &source,
                 &diagnostics,
                 color_policy.stderr,
                 diagnostic_detail,
@@ -88,12 +89,12 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
     let diagnostics = morphology_warning_diagnostics(
         &morphology.warnings,
         Some(SourceId(source_label.clone())),
-        &text,
+        &source,
     );
     stderr.write_all(
         render_source_diagnostics_with_limit(
             &source_label,
-            &text,
+            &source,
             &diagnostics,
             color_policy.stderr,
             diagnostic_detail,

@@ -1934,6 +1934,62 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
     ),
     (
+        "apps/jbotci/tests/excerpt_sweep.rs:SweepOutput",
+        "The sweep compares every exit status and pair of output streams.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/operations.rs:VlaseiOutcome",
+        "The operation creates the analysis and its source together.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:CellBoundaries",
+        "Cell cuts can fall between two different scalar boundaries.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:NormalizedBoundary",
+        "The row gives each scalar boundary its meaning.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:TerminalWork",
+        "The counters measure independent operations during a test.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics/source_view.rs:TerminalSource",
+        "The projection builds its rows from the same indexed source.",
+    ),
+    (
+        "crates/jbotci-source/src/window.rs:NormalizedScalarOffset",
+        "A row checks the range of every scalar lookup.",
+    ),
+    (
+        "crates/jbotci-source/src/window.rs:TerminalCellOffset",
+        "A row checks the range of every cell lookup.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:IndexedSource",
+        "The handle wraps a shared immutable document.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:IndexedDocument",
+        "Private construction binds the lazy tables to the immutable text.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:Utf16Offset",
+        "The source clamps every lookup to its UTF-16 length.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:ScalarOffset",
+        "The source validates every lookup against its scalar count.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:ByteOffset",
+        "The source validates every lookup against its byte length.",
+    ),
+    (
+        "crates/jbotci-ide/src/line_index.rs:LineIndex",
+        "The editor index wraps an owned indexed source.",
+    ),
+    (
         "crates/jbotci-source/src/lib.rs:SourceId",
         "source ids are opaque caller-provided labels",
     ),

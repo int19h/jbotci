@@ -85,7 +85,7 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
     "failed segmentation always reports its errors"
 )]
 struct GentufaAnalysis {
-    text: String,
+    source: IndexedSource<'static>,
     source_label: String,
     trace_stderr: String,
     /// Morphology warnings, followed by the morphology errors when segmentation
@@ -116,7 +116,9 @@ fn analyze_gentufa_input(
 ) -> Result<GentufaAnalysis> {
     let trace_options = trace.into_options();
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
-    let text = input.read_text_with_stdin(stdin_text)?;
+    let source = IndexedSource::owned(std::sync::Arc::from(
+        input.read_text_with_stdin(stdin_text)?,
+    ));
     let dialect = input.dialect_definition()?;
     let mut morphology_options = MorphologyOptions::default()
         .try_with_dialect_definition(&dialect)?
@@ -127,7 +129,7 @@ fn analyze_gentufa_input(
     }
     let morphology_attempt =
         segment_words_with_modifiers_recovered_with_options_and_source_id_attempt(
-            &text,
+            source.text(),
             &morphology_options,
             Some(SourceId(source_label.clone())),
         );
@@ -142,16 +144,16 @@ fn analyze_gentufa_input(
     let mut diagnostics = morphology_warning_diagnostics(
         &morphology.warnings,
         Some(SourceId(source_label.clone())),
-        &text,
+        &source,
     );
     if !morphology.errors.is_empty() {
         diagnostics.extend(morphology.errors.iter().map(|error| {
             error
-                .to_diagnostic(Some(SourceId(source_label.clone())), &text)
+                .to_indexed_diagnostic(Some(SourceId(source_label.clone())), &source)
                 .expect("morphology error offsets belong to the parser source")
         }));
         return Ok(new!(GentufaAnalysis {
-            text,
+            source,
             source_label,
             trace_stderr,
             diagnostics,
@@ -167,9 +169,10 @@ fn analyze_gentufa_input(
     if let Some(max_errors) = input.max_errors {
         parse_options = parse_options.with_max_recovery_errors(max_errors.get());
     }
-    let syntax_attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+    let syntax_attempt = jbotci_syntax::parse_syntax_entry_with_recovery_indexed(
+        jbotci_syntax::SyntaxParseEntry::Text,
         &words,
-        &text,
+        &source,
         &parse_options,
     );
     match syntax_attempt.result.as_data() {
@@ -185,7 +188,7 @@ fn analyze_gentufa_input(
     ));
     let parse = syntax_attempt.result;
     Ok(new!(GentufaAnalysis {
-        text,
+        source,
         source_label,
         trace_stderr,
         diagnostics,
@@ -211,12 +214,13 @@ fn render_gentufa(
     let analysis =
         analyze_gentufa_input(&input, color_policy.stderr, trace, stdin_text, cancellation)?;
     let data!(GentufaAnalysis {
-        text,
+        source,
         source_label,
         trace_stderr,
         diagnostics,
         syntax,
     }) = analysis.into_data();
+    let text = source.text();
     let mut diagnostics = diagnostics;
     let (words, parse) = match syntax {
         GentufaSyntaxStage::MorphologyFailed => {
@@ -224,7 +228,7 @@ fn render_gentufa(
             let mut stderr = stderr_scope.buffer_with(&trace_stderr);
             stderr.push_str(&render_source_diagnostics_with_limit(
                 &source_label,
-                &text,
+                &source,
                 &diagnostics,
                 color_policy.stderr,
                 diagnostic_detail,
@@ -247,67 +251,64 @@ fn render_gentufa(
     // but the warnings must still reach stderr just like on the recovered path.
     // Both arms fold their syntax diagnostics into the same accumulator, seeded
     // with the morphology diagnostics.
-    let generated_model =
-        match parse.into_data() {
-            data!(SyntaxRecoveryParse::Valid { parse }) => {
-                let parsed = parse.into_data();
-                diagnostics.extend(parsed.warnings.iter().map(|warning| {
-                    warning.to_diagnostic(Some(SourceId(source_label.clone())), &text)
-                }));
-                parsed.parse_tree
-            }
-            data!(SyntaxRecoveryParse::Recovered { parse }) => {
-                let stdout = render_recovered_gentufa_output(
-                    &parse,
-                    &text,
-                    words.as_slice(),
-                    &input,
-                    color_policy.stdout,
-                    glyphs,
-                    phoneme_options,
-                    limits,
-                    cancellation,
-                )?;
-                let parsed = parse.into_data();
-                diagnostics.extend(
-                    parsed.errors.iter().map(|error| {
-                        error.to_diagnostic(Some(SourceId(source_label.clone())), &text)
-                    }),
-                );
-                diagnostics.extend(parsed.warnings.iter().map(|warning| {
-                    warning.to_diagnostic(Some(SourceId(source_label.clone())), &text)
-                }));
-                let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-                let mut stderr = stderr_scope.buffer_with(&trace_stderr);
-                stderr.push_str(&render_source_diagnostics_with_limit(
-                    &source_label,
-                    &text,
-                    &diagnostics,
-                    color_policy.stderr,
-                    diagnostic_detail,
-                    glyphs,
-                    diagnostic_terminal_width,
-                    render_limits.text,
-                )?);
-                let stderr = stderr_scope.finish(stderr.into_piece())?;
-                return Ok(new!(GentufaRendered {
-                    status: CliStatus::Failure,
-                    stdout,
-                    stderr,
-                }));
-            }
-            data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
-                return Err(error.into());
-            }
-            data!(SyntaxRecoveryParse::Interrupted) => {
-                return Err(jbotci_interrupt::Interrupted.into());
-            }
-        };
+    let generated_model = match parse.into_data() {
+        data!(SyntaxRecoveryParse::Valid { parse }) => {
+            let parsed = parse.into_data();
+            diagnostics.extend(parsed.warnings.iter().map(|warning| {
+                warning.to_indexed_diagnostic(Some(SourceId(source_label.clone())), &source)
+            }));
+            parsed.parse_tree
+        }
+        data!(SyntaxRecoveryParse::Recovered { parse }) => {
+            let stdout = render_recovered_gentufa_output(
+                &parse,
+                text,
+                words.as_slice(),
+                &input,
+                color_policy.stdout,
+                glyphs,
+                phoneme_options,
+                limits,
+                cancellation,
+            )?;
+            let parsed = parse.into_data();
+            diagnostics.extend(parsed.errors.iter().map(|error| {
+                error.to_indexed_diagnostic(Some(SourceId(source_label.clone())), &source)
+            }));
+            diagnostics.extend(parsed.warnings.iter().map(|warning| {
+                warning.to_indexed_diagnostic(Some(SourceId(source_label.clone())), &source)
+            }));
+            let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
+            let mut stderr = stderr_scope.buffer_with(&trace_stderr);
+            stderr.push_str(&render_source_diagnostics_with_limit(
+                &source_label,
+                &source,
+                &diagnostics,
+                color_policy.stderr,
+                diagnostic_detail,
+                glyphs,
+                diagnostic_terminal_width,
+                render_limits.text,
+            )?);
+            let stderr = stderr_scope.finish(stderr.into_piece())?;
+            return Ok(new!(GentufaRendered {
+                status: CliStatus::Failure,
+                stdout,
+                stderr,
+            }));
+        }
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
+            return Err(error.into());
+        }
+        data!(SyntaxRecoveryParse::Interrupted) => {
+            return Err(jbotci_interrupt::Interrupted.into());
+        }
+    };
     let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
     let mut stderr = stderr_scope.buffer_with(&trace_stderr);
     stderr.push_str(&render_source_diagnostics_with_limit(
         &source_label,
-        &text,
+        &source,
         &diagnostics,
         color_policy.stderr,
         diagnostic_detail,
@@ -332,7 +333,7 @@ fn render_gentufa(
             let output_type = resolve_gentufa_blocks_output_type(&input)?;
             let layout = generated_model_gentufa_blocks_projection(
                 &generated_model,
-                &text,
+                text,
                 words.as_slice(),
                 &gentufa_blocks_projection_options(&input, phoneme_options),
                 cancellation,
@@ -367,7 +368,7 @@ fn render_gentufa(
             );
             let rendered = pretty_generated_model_text_with_limit(
                 &generated_model,
-                &text,
+                text,
                 layout,
                 options,
                 render_limits.text,
@@ -392,7 +393,7 @@ fn render_gentufa(
             };
             let rendered = pretty_generated_model_tree_with_limit(
                 &generated_model,
-                &text,
+                text,
                 tree_options,
                 render_limits.text,
                 cancellation,
@@ -636,7 +637,8 @@ mod tests {
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("analysis");
-        let data!(GentufaAnalysis { text, syntax, .. }) = analysis.into_data();
+        let data!(GentufaAnalysis { source, syntax, .. }) = analysis.into_data();
+        let text = source.text();
         let GentufaSyntaxStage::Parsed { words, parse } = syntax else {
             panic!("morphology succeeds for {args:?}");
         };
@@ -647,7 +649,7 @@ mod tests {
             data!(SyntaxRecoveryParse::Valid { parse }) => {
                 generated_model_gentufa_blocks_projection(
                     &parse.parse_tree,
-                    &text,
+                    text,
                     &words,
                     &options,
                     &jbotci_interrupt::CancellationToken::never(),
@@ -656,7 +658,7 @@ mod tests {
                 .into_blocks_layout()
             }
             data!(SyntaxRecoveryParse::Recovered { parse }) => {
-                recovered_gentufa_blocks_projection(&parse, &text, &words, &options)
+                recovered_gentufa_blocks_projection(&parse, text, &words, &options)
                     .into_blocks_layout()
             }
             data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => panic!("{error}"),

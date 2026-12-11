@@ -1418,19 +1418,27 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "cukta request variants are validated from CLI/web mode parsing before execution",
     ),
     (
-        "crates/jbotci-diagnostics/src/lib.rs:DiagnosticSpanError::ByteOffsetNotCharBoundary",
+        "crates/jbotci-source/src/indexed.rs:SourceText::Borrowed",
+        "The borrow refers to a valid immutable UTF-8 string.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:SourceText::Owned",
+        "The shared string contains valid immutable UTF-8 text.",
+    ),
+    (
+        "crates/jbotci-source/src/indexed.rs:SourceOffsetError::ByteOffsetNotCharBoundary",
         "diagnostic enum records rejected UTF-8 boundary inputs",
     ),
     (
-        "crates/jbotci-diagnostics/src/lib.rs:DiagnosticSpanError::ByteOffsetOutOfBounds",
+        "crates/jbotci-source/src/indexed.rs:SourceOffsetError::ByteOffsetOutOfBounds",
         "diagnostic enum records rejected source offsets",
     ),
     (
-        "crates/jbotci-diagnostics/src/lib.rs:DiagnosticSpanError::CharOffsetOutOfBounds",
+        "crates/jbotci-source/src/indexed.rs:SourceOffsetError::CharOffsetOutOfBounds",
         "diagnostic enum records rejected source offsets",
     ),
     (
-        "crates/jbotci-diagnostics/src/lib.rs:DiagnosticSpanError::SourceLocation",
+        "crates/jbotci-source/src/indexed.rs:SourceOffsetError::SourceLocation",
         "error wrapper delegates validity to SourceLocationError",
     ),
     (

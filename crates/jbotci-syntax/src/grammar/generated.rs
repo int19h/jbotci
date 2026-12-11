@@ -6930,7 +6930,7 @@ pub mod generated_model {
     pub(in crate::grammar) fn parse_recovered_text_attempt_with_session<'tokens>(
         words: &[Token],
         parser_tokens: &'tokens [SpannedToken],
-        source: Option<&str>,
+        source: Option<&jbotci_source::IndexedSource<'tokens>>,
         options: &ParseOptions,
         directives: &[RecoveryDirective],
         recovery_session: &mut GeneratedRecoveryParseSession<'tokens>,

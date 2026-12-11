@@ -813,7 +813,7 @@ fn prepare_and_parse_recovered(
             parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
                 entry,
                 prepared.clone(),
-                Some(source),
+                Some(&IndexedSource::borrowed(source)),
                 &parse_options,
             )
         });
@@ -1488,7 +1488,7 @@ fn representative_recovery_shapes_place_skips_and_replacements_at_exact_owners()
         let attempt = model::parse_recovered_text_attempt_with_session(
             &tokens,
             &parser_tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &ParseOptions::default(),
             &[directive],
             &mut session,
@@ -1865,7 +1865,7 @@ fn strict_and_recovered_decisions_match_across_entries_and_dialect_trials() {
                 let direct_recovered = model::parse_recovered_text_attempt_with_session(
                     &tokens,
                     &parser_tokens,
-                    Some(source),
+                    Some(&IndexedSource::borrowed(source)),
                     &parse_options,
                     &[sentinel_directive],
                     &mut session,

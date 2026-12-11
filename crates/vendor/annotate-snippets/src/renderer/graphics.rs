@@ -11,6 +11,8 @@ use anstyle::Style;
 
 use super::DecorStyle;
 use super::Renderer;
+use super::indexed::{IndexedCause, IndexedWindow};
+use super::indexed_buffer::LayoutBuffer;
 use super::margin::Margin;
 use super::preprocess::{DisplaySuggestion, Preprocessed, PreprocessedElement, PreprocessedGroup};
 use super::stylesheet::Stylesheet;
@@ -18,7 +20,6 @@ use crate::level::{Level, LevelInner};
 use crate::renderer::source_map::{
     AnnotatedLineInfo, LineInfo, Loc, PatchKind, SourceMap, SplicedLines, SubstitutionHighlight,
 };
-use crate::renderer::styled_buffer::StyledBuffer;
 use crate::snippet::Id;
 use crate::{
     Annotation, AnnotationKind, Element, Group, Message, Origin, Patch, Report, Snippet, Title,
@@ -42,21 +43,22 @@ pub(crate) fn render_into(
     if renderer.short_message {
         render_short_message(renderer, groups, output, limit)
     } else {
-        render_full_message(renderer, groups, output, limit)
+        render_full_message(renderer, groups, output, limit, None)
     }
 }
 
-pub(crate) fn render_full_message(
+pub(crate) fn render_full_message<'a>(
     renderer: &Renderer,
-    groups: Report<'_>,
+    groups: &'a [Group<'a>],
     output: &mut impl Write,
     limit: usize,
+    index: Option<&'a dyn IndexedCause>,
 ) -> fmt::Result {
     let Preprocessed {
         max_line_num,
         report_primary_path,
         groups,
-    } = Preprocessed::preprocess(groups);
+    } = Preprocessed::preprocess_with_index(groups, index);
     let max_line_num_len = if renderer.anonymized_snippet_line_numbers {
         ANONYMIZED_LINE_NUM.len()
     } else {
@@ -73,7 +75,7 @@ pub(crate) fn render_full_message(
         },
     ) in groups.into_iter().enumerate()
     {
-        let mut buffer = StyledBuffer::new(limit);
+        let mut buffer = LayoutBuffer::new(limit, index);
         let level = group.primary_level.clone();
         let mut message_iter = elements.into_iter().enumerate().peekable();
         if let Some(title) = &group.title {
@@ -256,7 +258,7 @@ fn render_short_message(
     output: &mut impl Write,
     limit: usize,
 ) -> fmt::Result {
-    let mut buffer = StyledBuffer::new(limit);
+    let mut buffer = LayoutBuffer::new(limit, None);
     // Borrow each primary label. Copying the text here would escape the layout limit.
     let mut labels: Vec<&str> = Vec::new();
     let group = groups.first().expect("Expected at least one group");
@@ -336,7 +338,7 @@ fn render_short_message(
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn render_title(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     title: &dyn MessageOrTitle,
     max_line_num_len: usize,
     title_style: TitleStyle,
@@ -473,7 +475,7 @@ fn render_title(
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn render_origin(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     max_line_num_len: usize,
     origin: &Origin<'_>,
     is_primary: bool,
@@ -553,13 +555,13 @@ fn format_origin(origin: &Origin<'_>, anonymized_origin_line_numbers: bool) -> S
 }
 
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
-fn render_snippet_annotations(
+fn render_snippet_annotations<'a>(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'a>,
     max_line_num_len: usize,
     snippet: &Snippet<'_, Annotation<'_>>,
     is_primary: bool,
-    sm: &SourceMap<'_>,
+    sm: &SourceMap<'a>,
     annotated_lines: &[AnnotatedLineInfo<'_>],
     multiline_depth: usize,
     is_cont: bool,
@@ -683,20 +685,27 @@ fn render_snippet_annotations(
     // Get the left-side margin to remove it
     let mut whitespace_margin = usize::MAX;
     for line_info in annotated_lines {
-        let leading_whitespace = line_info
-            .line
-            .chars()
-            .take_while(|c| c.is_whitespace())
-            .map(|c| {
-                match c {
-                    // Tabs are displayed as 4 spaces
-                    '\t' => 4,
-                    _ => 1,
-                }
-            })
-            .sum();
-        if line_info.line.chars().any(|c| !c.is_whitespace()) {
-            whitespace_margin = min(whitespace_margin, leading_whitespace);
+        if let Some((index, row)) = sm.indexed_line(line_info.line_index) {
+            let summary = index.line(row);
+            if summary.has_non_space {
+                whitespace_margin = min(whitespace_margin, summary.leading_whitespace);
+            }
+        } else {
+            let leading_whitespace = line_info
+                .line
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .map(|c| {
+                    match c {
+                        // Tabs are displayed as 4 spaces
+                        '\t' => 4,
+                        _ => 1,
+                    }
+                })
+                .sum();
+            if line_info.line.chars().any(|c| !c.is_whitespace()) {
+                whitespace_margin = min(whitespace_margin, leading_whitespace);
+            }
         }
     }
     if whitespace_margin == usize::MAX {
@@ -726,7 +735,13 @@ fn render_snippet_annotations(
     let mut label_right_margin = 0;
     let mut max_line_len = 0;
     for line_info in annotated_lines {
-        max_line_len = max(max_line_len, str_width(line_info.line));
+        max_line_len = max(
+            max_line_len,
+            sm.indexed_line(line_info.line_index).map_or_else(
+                || str_width(line_info.line),
+                |(index, row)| index.line(row).raw_width,
+            ),
+        );
         for ann in &line_info.annotations {
             span_right_margin = max(span_right_margin, ann.start.display);
             span_right_margin = max(span_right_margin, ann.end.display);
@@ -760,6 +775,7 @@ fn render_snippet_annotations(
         let depths = render_source_line(
             renderer,
             &annotated_lines[annotated_line_idx],
+            sm.indexed_line(annotated_lines[annotated_line_idx].line_index),
             buffer,
             width_offset,
             code_offset,
@@ -840,18 +856,34 @@ fn render_snippet_annotations(
 
                     let last_buffer_line_num = buffer.num_lines();
 
-                    draw_line(
-                        renderer,
-                        buffer,
-                        &normalize_whitespace(unannotated_line),
-                        annotated_lines[annotated_line_idx + 1].line_index - 1,
-                        last_buffer_line_num,
-                        width_offset,
-                        code_offset,
-                        max_line_num_len,
-                        margin,
-                        snippet.line_numbering,
-                    );
+                    let number = annotated_lines[annotated_line_idx + 1].line_index - 1;
+                    if let Some(indexed) = sm.indexed_line(number) {
+                        draw_indexed_line(
+                            renderer,
+                            buffer,
+                            indexed,
+                            number,
+                            last_buffer_line_num,
+                            width_offset,
+                            code_offset,
+                            max_line_num_len,
+                            margin,
+                            snippet.line_numbering,
+                        );
+                    } else {
+                        draw_line(
+                            renderer,
+                            buffer,
+                            &normalize_whitespace(unannotated_line),
+                            annotated_lines[annotated_line_idx + 1].line_index - 1,
+                            last_buffer_line_num,
+                            width_offset,
+                            code_offset,
+                            max_line_num_len,
+                            margin,
+                            snippet.line_numbering,
+                        );
+                    }
 
                     for (depth, style) in &multilines {
                         draw_multiline_line(
@@ -893,10 +925,11 @@ fn render_snippet_annotations(
 }
 
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
-fn render_source_line(
+fn render_source_line<'a>(
     renderer: &Renderer,
     line_info: &AnnotatedLineInfo<'_>,
-    buffer: &mut StyledBuffer,
+    indexed: Option<(&'a dyn IndexedCause, usize)>,
+    buffer: &mut LayoutBuffer<'a>,
     width_offset: usize,
     code_offset: usize,
     max_line_num_len: usize,
@@ -918,22 +951,37 @@ fn render_source_line(
     //   |  vertical divider between the column number and the code
     //   column number
 
-    let source_string = normalize_whitespace(line_info.line);
-
     let line_offset = buffer.num_lines();
-
-    let left = draw_line(
-        renderer,
-        buffer,
-        &source_string,
-        line_info.line_index,
-        line_offset,
-        width_offset,
-        code_offset,
-        max_line_num_len,
-        margin,
-        line_numbering,
-    );
+    let source_string = indexed
+        .is_none()
+        .then(|| normalize_whitespace(line_info.line));
+    let left = if let Some(indexed) = indexed {
+        draw_indexed_line(
+            renderer,
+            buffer,
+            indexed,
+            line_info.line_index,
+            line_offset,
+            width_offset,
+            code_offset,
+            max_line_num_len,
+            margin,
+            line_numbering,
+        )
+    } else {
+        draw_line(
+            renderer,
+            buffer,
+            source_string.as_deref().unwrap(),
+            line_info.line_index,
+            line_offset,
+            width_offset,
+            code_offset,
+            max_line_num_len,
+            margin,
+            line_numbering,
+        )
+    };
 
     // If there are no annotations, we are done
     if line_info.annotations.is_empty() {
@@ -966,11 +1014,23 @@ fn render_source_line(
     let mut short_start = true;
     for ann in &line_info.annotations {
         if let LineAnnotationType::MultilineStart(depth) = ann.annotation_type {
-            if source_string
-                .chars()
-                .take(ann.start.display)
-                .all(char::is_whitespace)
-            {
+            let starts_before_text = indexed.map_or_else(
+                || {
+                    source_string
+                        .as_deref()
+                        .unwrap()
+                        .chars()
+                        .take(ann.start.display)
+                        .all(char::is_whitespace)
+                },
+                |(index, row)| {
+                    index
+                        .line(row)
+                        .first_normalized_non_space
+                        .is_none_or(|first| ann.start.display <= first)
+                },
+            );
+            if starts_before_text {
                 let uline = renderer.decor_style.underline(ann.is_primary());
                 let chr = uline.multiline_whole_line;
                 annotations.push((depth, uline.style));
@@ -1396,11 +1456,12 @@ fn render_source_line(
     //   |  _^  test
     for &(pos, annotation) in &annotations_position {
         let uline = renderer.decor_style.underline(annotation.is_primary());
-        for p in annotation.start.display..annotation.end.display {
-            // The default span label underline.
-            buffer.putc(
+        if annotation.start.display < annotation.end.display {
+            let start = (code_offset + annotation.start.display).saturating_sub(left);
+            let last = (code_offset + annotation.end.display - 1).saturating_sub(left);
+            buffer.repeat(
                 line_offset + 1,
-                (code_offset + p).saturating_sub(left),
+                start..last + 1,
                 uline.underline,
                 uline.style,
             );
@@ -1506,7 +1567,7 @@ fn render_source_line(
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn emit_suggestion_default(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     suggestion: &Snippet<'_, Patch<'_>>,
     spliced_lines: SplicedLines<'_>,
     show_code_change: DisplaySuggestion,
@@ -1809,7 +1870,7 @@ fn emit_suggestion_default(
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn draw_code_line(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     row_num: &mut usize,
     highlight_parts: &[SubstitutionHighlight],
     replaced_parts: &[Vec<SubstitutionHighlight>],
@@ -2019,7 +2080,7 @@ fn style_substitution_highlights(
     row_num: usize,
     unnormalized_line: &str,
     max_line_num_len: usize,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
 ) {
     for &SubstitutionHighlight { start, end } in highlight_parts {
         // This is a no-op for empty ranges
@@ -2042,7 +2103,7 @@ fn style_substitution_highlights(
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn draw_line(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     source_string: &str,
     line_index: usize,
     line_offset: usize,
@@ -2152,22 +2213,82 @@ fn draw_line(
     left
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The renderer supplies its line geometry"
+)]
+#[cfg_attr(feature = "jbotci-indexed", bityzba::requires(width_offset >= 2))]
+#[cfg_attr(feature = "jbotci-indexed", bityzba::ensures(true))]
+fn draw_indexed_line<'a>(
+    renderer: &Renderer,
+    buffer: &mut LayoutBuffer<'a>,
+    indexed: (&'a dyn IndexedCause, usize),
+    line_index: usize,
+    line_offset: usize,
+    width_offset: usize,
+    code_offset: usize,
+    max_line_num_len: usize,
+    margin: Margin,
+    line_numbering: bool,
+) -> usize {
+    let (index, row) = indexed;
+    let width = index.line(row).normalized_width;
+    let right = margin.right(width);
+    let placeholder = renderer.decor_style.margin();
+    let IndexedWindow {
+        display_left,
+        left_marker_width,
+        right_marker_replaced_scalars,
+        legacy_source,
+        ..
+    } = index.window(
+        row,
+        margin.left(width),
+        right,
+        margin.was_cut_left(),
+        width > right,
+        str_width(placeholder),
+    );
+
+    if margin.was_cut_left() {
+        buffer.puts(
+            line_offset,
+            code_offset,
+            placeholder,
+            ElementStyle::LineNumber,
+        );
+    }
+    let code_start = code_offset + left_marker_width;
+    let source_scalars = legacy_source.len();
+    buffer.put_source(line_offset, code_start, index, row, legacy_source);
+    if let Some(replaced) = right_marker_replaced_scalars {
+        let column = code_start + source_scalars - replaced;
+        buffer.puts(line_offset, column, placeholder, ElementStyle::LineNumber);
+    }
+    buffer.puts(
+        line_offset,
+        0,
+        &maybe_anonymized(renderer, line_index, max_line_num_len, line_numbering),
+        ElementStyle::LineNumber,
+    );
+    draw_col_separator_no_space(renderer, buffer, line_offset, width_offset - 2);
+    display_left
+}
+
 fn draw_range(
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     symbol: char,
     line: usize,
     col_from: usize,
     col_to: usize,
     style: ElementStyle,
 ) {
-    for col in col_from..col_to {
-        buffer.putc(line, col, symbol, style);
-    }
+    buffer.repeat(line, col_from..col_to, symbol, style);
 }
 
 fn draw_multiline_line(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     line: usize,
     offset: usize,
     depth: usize,
@@ -2195,14 +2316,14 @@ fn draw_multiline_line(
     buffer.putc(line, offset + depth - 1, chr, style);
 }
 
-fn draw_col_separator(renderer: &Renderer, buffer: &mut StyledBuffer, line: usize, col: usize) {
+fn draw_col_separator(renderer: &Renderer, buffer: &mut LayoutBuffer<'_>, line: usize, col: usize) {
     let chr = renderer.decor_style.col_separator();
     buffer.puts(line, col, &format!("{chr} "), ElementStyle::LineNumber);
 }
 
 fn draw_col_separator_no_space(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     line: usize,
     col: usize,
 ) {
@@ -2212,7 +2333,7 @@ fn draw_col_separator_no_space(
 
 fn draw_col_separator_start(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     line: usize,
     col: usize,
 ) {
@@ -2245,7 +2366,12 @@ fn draw_col_separator_start(
     }
 }
 
-fn draw_col_separator_end(renderer: &Renderer, buffer: &mut StyledBuffer, line: usize, col: usize) {
+fn draw_col_separator_end(
+    renderer: &Renderer,
+    buffer: &mut LayoutBuffer<'_>,
+    line: usize,
+    col: usize,
+) {
     match renderer.decor_style {
         DecorStyle::Ascii => {
             draw_col_separator_no_space_with_style(
@@ -2276,7 +2402,7 @@ fn draw_col_separator_end(renderer: &Renderer, buffer: &mut StyledBuffer, line: 
 }
 
 fn draw_col_separator_no_space_with_style(
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     chr: char,
     line: usize,
     col: usize,
@@ -2305,7 +2431,7 @@ fn maybe_anonymized(
 
 fn draw_note_separator(
     renderer: &Renderer,
-    buffer: &mut StyledBuffer,
+    buffer: &mut LayoutBuffer<'_>,
     line: usize,
     col: usize,
     is_cont: bool,
@@ -2314,7 +2440,12 @@ fn draw_note_separator(
     buffer.puts(line, col, chr, ElementStyle::LineNumber);
 }
 
-fn draw_line_separator(renderer: &Renderer, buffer: &mut StyledBuffer, line: usize, col: usize) {
+fn draw_line_separator(
+    renderer: &Renderer,
+    buffer: &mut LayoutBuffer<'_>,
+    line: usize,
+    col: usize,
+) {
     let (column, dots) = match renderer.decor_style {
         DecorStyle::Ascii => (0, "..."),
         DecorStyle::Unicode => (col - 2, "┆"),
@@ -2540,7 +2671,7 @@ impl LineAnnotation<'_> {
 
 // We replace some characters so the CLI output is always consistent and underlines aligned.
 // Keep the following list in sync with `rustc_span::char_width`.
-const OUTPUT_REPLACEMENTS: &[(char, &str)] = &[
+pub(super) const OUTPUT_REPLACEMENTS: &[(char, &str)] = &[
     // In terminals without Unicode support the following will be garbled, but in *all* terminals
     // the underlying codepoint will be as well. We could gate this replacement behind a "unicode
     // support" gate.

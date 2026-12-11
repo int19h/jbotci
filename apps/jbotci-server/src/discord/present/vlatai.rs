@@ -127,7 +127,7 @@ pub(crate) fn render_in_scope(
     }
     rendered.body.push(join_lines_in_scope(lines, text_scope));
     rendered.set_diagnostics(render_diagnostics_in_scope(
-        input,
+        &report.source,
         &report.diagnostics,
         text_scope,
     ));

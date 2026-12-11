@@ -16,6 +16,7 @@ use super::markdown::{
     subtext_in_scope, truncate_units_in_scope,
 };
 use crate::discord::request::utf16_len;
+use jbotci_source::IndexedSource;
 
 /// Diagnostics shown in full before the rest is summarized.
 pub(crate) const MAX_DETAILED_DIAGNOSTICS: usize = 4;
@@ -52,13 +53,14 @@ pub(crate) struct RenderedDiagnostics {
 #[requires(true)]
 #[ensures(text_scope.is_exceeded() || (ret.is_some() == !diagnostics.is_empty()))]
 pub(crate) fn render_diagnostics_in_scope(
-    source: &str,
+    indexed_source: &IndexedSource<'_>,
     diagnostics: &[Diagnostic],
     text_scope: &jbotci_output::budget::TextScope,
 ) -> Option<RenderedDiagnostics> {
     if diagnostics.is_empty() {
         return None;
     }
+    let source = indexed_source.text();
     let mut lines = Vec::new();
     let mut is_excerpt = false;
     for diagnostic in diagnostics.iter().take(MAX_DETAILED_DIAGNOSTICS) {
@@ -330,7 +332,8 @@ pub(crate) fn render_diagnostics(
     let text_scope = jbotci_output::budget::TextScope::new(
         jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     );
-    let result = render_diagnostics_in_scope(source, diagnostics, &text_scope);
+    let result =
+        render_diagnostics_in_scope(&IndexedSource::borrowed(source), diagnostics, &text_scope);
     text_scope
         .finish(String::new())
         .expect("unrestricted Discord rendering");

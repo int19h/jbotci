@@ -329,7 +329,7 @@ fn assert_recovery(case: &Case) {
     assert_eq!(strict.is_ok(), case.ku_locations.is_empty());
     let result = parse_generated_model_syntax_tokens_with_recovery_attempt(
         tokens.clone(),
-        Some(case.source),
+        Some(&IndexedSource::borrowed(case.source)),
         &options,
     )
     .result;
@@ -774,7 +774,7 @@ fn parser_outcome(
         recover_after_strict_failure(
             entry,
             tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &options,
             failure,
             tracked.trace,
@@ -918,7 +918,7 @@ fn issue_1180_natural_stop_can_follow_a_rule_start_at_the_same_byte() {
     let mut session = SyntaxRecoveryMemoSession::new();
     let mut state = ParserState::new_with_recovery(
         &tokens,
-        Some(case.source),
+        Some(&IndexedSource::borrowed(case.source)),
         &options,
         &directives,
         session.begin_trial(),

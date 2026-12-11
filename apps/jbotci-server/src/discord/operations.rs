@@ -40,10 +40,10 @@ use jbotci_search::vlacku::{
     VlackuSearchOptions, WordTypeFilter, dictionary_entry_card, normalize_word_type_filter,
     parse_word_type_filter, run_vlacku_requests, word_like_lookup_text,
 };
-use jbotci_source::SourceId;
+use jbotci_source::{IndexedSource, SourceId};
 use jbotci_web_core::{
-    GentufaScript, GentufaWebError, GentufaWebOptions, GentufaWebRequest, GentufaWebResult,
-    GentufaWebViewMode, VlaseiAnalysis, VlataiReport, analyze_vlasei, analyze_vlatai,
+    GentufaScript, GentufaWebError, GentufaWebOptions, GentufaWebResult, GentufaWebViewMode,
+    VlaseiAnalysis, VlataiReport, analyze_vlasei_indexed, analyze_vlatai,
 };
 use tokio::time::Instant;
 
@@ -447,6 +447,7 @@ fn validate_dialect(dialect: Option<&SourceText>) -> Result<(), RequestValidatio
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GentufaOutcome {
+    pub(crate) source: IndexedSource<'static>,
     pub(crate) result: GentufaWebResult,
     /// Present only when the diagram was requested and the parse produced a
     /// layout; a requested diagram that could not be rendered is an error, not
@@ -576,6 +577,13 @@ pub(crate) enum GimfihiOutcome {
     },
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone)]
+pub(crate) struct VlaseiOutcome {
+    pub(crate) source: IndexedSource<'static>,
+    pub(crate) analysis: VlaseiAnalysis,
+}
+
 #[invariant(::Gentufa(_) => true)]
 #[invariant(::Vlasei(_) => true)]
 #[invariant(::Vlatai(_) => true)]
@@ -586,7 +594,7 @@ pub(crate) enum GimfihiOutcome {
 #[derive(Debug, Clone)]
 pub(crate) enum ToolOutcome {
     Gentufa(GentufaOutcome),
-    Vlasei(VlaseiAnalysis),
+    Vlasei(VlaseiOutcome),
     Vlatai(VlataiReport),
     Vlacku(VlackuOutcome),
     Cukta(CuktaOutcome),
@@ -804,22 +812,21 @@ fn run_gentufa(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaOutcome, OperationError> {
     let options = request.options;
-    let web_request = GentufaWebRequest {
-        text: request.text.as_str().to_owned(),
-        options: GentufaWebOptions {
-            dialect: dialect_formula(request.dialect.as_ref()).map(str::to_owned),
-            view_mode: GentufaWebViewMode::Blocks,
-            script: GentufaScript::Latin,
-            show_elided: options.show_elided,
-            show_glosses: options.show_glosses,
-            show_compounds: options.show_compounds,
-            show_definitions: false,
-            error_context_depth: 1,
-            phonemes: PhonemeRenderOptions::default(),
-        },
+    let source = IndexedSource::owned(std::sync::Arc::from(request.text.as_str()));
+    let web_options = GentufaWebOptions {
+        dialect: dialect_formula(request.dialect.as_ref()).map(str::to_owned),
+        view_mode: GentufaWebViewMode::Blocks,
+        script: GentufaScript::Latin,
+        show_elided: options.show_elided,
+        show_glosses: options.show_glosses,
+        show_compounds: options.show_compounds,
+        show_definitions: false,
+        error_context_depth: 1,
+        phonemes: PhonemeRenderOptions::default(),
     };
-    let result = jbotci_web_core::parse_gentufa_for_web_with_limits(
-        &web_request,
+    let result = jbotci_web_core::parse_gentufa_indexed_for_web_with_limits(
+        &source,
+        &web_options,
         Some(limits.render),
         cancellation,
     )
@@ -854,7 +861,11 @@ fn run_gentufa(
         ),
         _ => None,
     };
-    Ok(GentufaOutcome { result, diagram })
+    Ok(GentufaOutcome {
+        source,
+        result,
+        diagram,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -866,9 +877,10 @@ fn run_gentufa(
 fn run_vlasei(
     request: &VlaseiRequest,
     cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<VlaseiAnalysis, OperationError> {
-    analyze_vlasei(
-        request.text.as_str(),
+) -> Result<VlaseiOutcome, OperationError> {
+    let source = IndexedSource::owned(std::sync::Arc::from(request.text.as_str()));
+    let analysis = analyze_vlasei_indexed(
+        &source,
         dialect_formula(request.dialect.as_ref()).map(str::trim),
         Some(SourceId(SOURCE_LABEL.to_owned())),
         cancellation,
@@ -880,7 +892,8 @@ fn run_vlasei(
         other => OperationError::Invalid(RequestValidationError::Dialect {
             message: other.to_string(),
         }),
-    })
+    })?;
+    Ok(VlaseiOutcome { source, analysis })
 }
 
 #[requires(true)]
@@ -2073,7 +2086,7 @@ mod tests {
             panic!("vlasei outcome");
         };
         assert_eq!(
-            vlasei.morphology.words.len(),
+            vlasei.analysis.morphology.words.len(),
             3,
             "morphology, not spaces, finds the words"
         );

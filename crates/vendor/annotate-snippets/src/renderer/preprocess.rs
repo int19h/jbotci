@@ -2,6 +2,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::cmp::max;
 
+use super::indexed::IndexedCause;
 use super::source_map::{AnnotatedLineInfo, PatchKind, SourceMap, SplicedLines, TrimmedPatch};
 use crate::{Annotation, Element, Group, Message, Origin, Padding, Patch, Snippet};
 
@@ -13,7 +14,16 @@ pub(crate) struct Preprocessed<'a> {
 
 impl Preprocessed<'_> {
     pub(crate) fn preprocess<'a>(groups: &'a [Group<'a>]) -> Preprocessed<'a> {
-        preprocess(groups)
+        preprocess(groups, None)
+    }
+
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::requires(true))]
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::ensures(true))]
+    pub(crate) fn preprocess_with_index<'a>(
+        groups: &'a [Group<'a>],
+        index: Option<&'a dyn IndexedCause>,
+    ) -> Preprocessed<'a> {
+        preprocess(groups, index)
     }
 }
 
@@ -45,7 +55,10 @@ pub(crate) enum PreprocessedElement<'a> {
     Padding(Padding),
 }
 
-fn preprocess<'a>(groups: &'a [Group<'a>]) -> Preprocessed<'a> {
+fn preprocess<'a>(
+    groups: &'a [Group<'a>],
+    index: Option<&'a dyn IndexedCause>,
+) -> Preprocessed<'a> {
     let mut max_line_num = None;
     let mut report_primary_path = None;
     let mut out = Vec::with_capacity(groups.len());
@@ -59,7 +72,13 @@ fn preprocess<'a>(groups: &'a [Group<'a>]) -> Preprocessed<'a> {
                     elements.push(PreprocessedElement::Message(message));
                 }
                 Element::Cause(cause) => {
-                    let sm = SourceMap::new(&cause.source, cause.line_start);
+                    let selected_index = index.filter(|index| {
+                        cause.fold && core::ptr::eq(index.text(), cause.source.as_ref())
+                    });
+                    let sm = selected_index.map_or_else(
+                        || SourceMap::new(&cause.source, cause.line_start),
+                        |index| SourceMap::indexed(index, cause.line_start),
+                    );
                     let (depth, annotated_lines) =
                         sm.annotated_lines(cause.markers.clone(), cause.fold);
 
@@ -74,7 +93,11 @@ fn preprocess<'a>(groups: &'a [Group<'a>]) -> Preprocessed<'a> {
 
                         if cause.line_numbering {
                             max_line_num = Some(max(
-                                cause.line_start + newline_count(&cause.source[..end]),
+                                cause.line_start
+                                    + selected_index.map_or_else(
+                                        || newline_count(&cause.source[..end]),
+                                        |index| index.newline_count(end),
+                                    ),
                                 max_line_num.unwrap_or(0),
                             ));
                         }

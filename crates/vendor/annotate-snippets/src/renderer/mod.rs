@@ -23,6 +23,9 @@ pub(crate) mod no_graphics;
 pub(crate) mod source_map;
 pub(crate) mod stylesheet;
 
+pub mod indexed;
+
+mod indexed_buffer;
 mod margin;
 mod preprocess;
 mod styled_buffer;
@@ -265,6 +268,24 @@ impl Renderer {
         } else {
             graphics::render_into(self, groups, output, layout_limit)
         }
+    }
+
+    /// Render a graphical report with an index for its folded causes.
+    ///
+    /// Suggestions and causes that use other source text keep their usual layout.
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::requires(true))]
+    #[cfg_attr(feature = "jbotci-indexed", bityzba::ensures(true))]
+    pub fn render_indexed_into<'a>(
+        &self,
+        groups: &'a [crate::Group<'a>],
+        source: &'a dyn indexed::IndexedCause,
+        output: &mut impl core::fmt::Write,
+        layout_limit: usize,
+    ) -> core::fmt::Result {
+        if self.no_graphics || self.short_message {
+            return self.render_into(groups, output, layout_limit);
+        }
+        graphics::render_full_message(self, groups, output, layout_limit, Some(source))
     }
 }
 

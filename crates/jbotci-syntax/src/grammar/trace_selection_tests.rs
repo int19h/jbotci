@@ -17,7 +17,7 @@ fn traced_options() -> ParseOptions {
 
 #[invariant(tracked_trace.phase == TracePhase::Syntax)]
 struct RecoveryTraceFixture<'a> {
-    source: &'a str,
+    source: IndexedSource<'a>,
     tokens: Vec<Token>,
     options: ParseOptions,
     failure: generated::generated_model::GeneratedParseFailure,
@@ -26,7 +26,7 @@ struct RecoveryTraceFixture<'a> {
 
 impl<'a> RecoveryTraceFixture<'a> {
     #[requires(cap > 0)]
-    #[ensures(ret.source == source)]
+    #[ensures(std::ptr::eq(ret.source.text(), source))]
     fn new(source: &'a str, cap: usize) -> Self {
         let words = segment_words_with_modifiers(source).expect("words");
         let tokens = syntax_tokens(&words);
@@ -41,7 +41,7 @@ impl<'a> RecoveryTraceFixture<'a> {
             panic!("expected strict failure in {source:?}");
         };
         new!(RecoveryTraceFixture {
-            source,
+            source: IndexedSource::borrowed(source),
             tokens,
             options,
             failure,
@@ -84,7 +84,7 @@ impl<'a> RecoveryTraceFixture<'a> {
         run_recovery_trial(
             &self.tokens,
             &parser_tokens,
-            Some(self.source),
+            Some(&self.source),
             options,
             directives,
             directive,
@@ -153,7 +153,7 @@ impl<'a> RecoveryTraceFixture<'a> {
         assert!(
             trace.as_ref() == Some(retained),
             "interruption returned a different report for {:?}",
-            self.source,
+            self.source.text(),
         );
     }
 
@@ -163,7 +163,7 @@ impl<'a> RecoveryTraceFixture<'a> {
         recover_after_strict_failure(
             SyntaxParseEntry::Text,
             self.tokens.clone(),
-            Some(self.source),
+            Some(&self.source),
             options,
             self.failure.clone(),
             Some(self.tracked_trace.clone()),
@@ -178,12 +178,12 @@ impl<'a> RecoveryTraceFixture<'a> {
         let data!(RecoveryParseOutcome::Recovered { parse, trace, .. }) =
             self.recover(&self.options).into_data()
         else {
-            panic!("expected a recovered result from {:?}", self.source);
+            panic!("expected a recovered result from {:?}", self.source.text());
         };
         assert!(
             trace.as_ref() == Some(expected),
             "recovery returned a different report for {:?}",
-            self.source,
+            self.source.text(),
         );
         parse
     }
@@ -195,7 +195,7 @@ impl<'a> RecoveryTraceFixture<'a> {
         assert_eq!(parse.errors.len(), error_count);
         assert_eq!(
             parse.parse_tree.as_ref(),
-            &degraded_recovered_text(&self.tokens, Some(self.source), &parse.errors),
+            &degraded_recovered_text(&self.tokens, Some(&self.source), &parse.errors),
         );
     }
 }
@@ -235,7 +235,7 @@ fn trace_selection_strict_success_keeps_the_strict_report() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &options.with_cancellation(&tripped),
     );
     assert_eq!(recovered.trace, strict.trace);
@@ -275,7 +275,7 @@ fn trace_selection_degraded_tree_reports_failure_without_trials() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &options,
     );
     let data!(SyntaxRecoveryParse::Recovered { parse }) = recovered.result.as_data() else {
@@ -287,7 +287,11 @@ fn trace_selection_degraded_tree_reports_failure_without_trials() {
     );
     assert_eq!(
         parse.parse_tree.as_ref(),
-        &degraded_recovered_text(&tokens, Some(source), &parse.errors),
+        &degraded_recovered_text(
+            &tokens,
+            Some(&IndexedSource::borrowed(source)),
+            &parse.errors
+        ),
     );
     assert!(tracked.trace.is_some());
     // The two completed reports match even at the most detailed trace level.
@@ -311,7 +315,10 @@ fn trace_selection_returns_the_immediate_success_report() {
             &fixture.failure,
             &fixture.options,
         ) else {
-            panic!("the first trial must succeed for {:?}", fixture.source);
+            panic!(
+                "the first trial must succeed for {:?}",
+                fixture.source.text()
+            );
         };
         let expected = trial.trace.as_ref().expect("successful trial report");
         assert!(expected != &fixture.tracked_trace);
@@ -610,7 +617,7 @@ fn trace_selection_discards_progress_when_its_completion_replay_stops() {
         panic!("the tracked parse must fail");
     };
     let fixture = new!(RecoveryTraceFixture {
-        source,
+        source: IndexedSource::borrowed(source),
         tokens,
         options,
         failure,
@@ -631,7 +638,7 @@ fn trace_selection_discards_progress_when_its_completion_replay_stops() {
     let data!(RecoveryParseOutcome::Interrupted { trace }) = recover_after_strict_failure(
         SyntaxParseEntry::Text,
         fixture.tokens.clone(),
-        Some(source),
+        Some(&fixture.source),
         &fixture.options.clone().with_cancellation(&token),
         fixture.failure.clone(),
         Some(fixture.tracked_trace.clone()),
@@ -717,7 +724,7 @@ fn trace_selection_interrupted_strict_parse_keeps_its_report() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &traced_options().with_cancellation(&tripped),
     );
     assert!(matches!(
@@ -777,7 +784,7 @@ fn trace_selection_interrupted_tracked_retry_replaces_the_strict_report() {
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
-        Some(source),
+        Some(&IndexedSource::borrowed(source)),
         &traced_options().with_cancellation(&tripped),
     );
     assert!(matches!(
