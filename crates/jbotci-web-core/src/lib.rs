@@ -11,7 +11,6 @@ pub mod morphology_reports;
 pub use morphology_reports::{
     VlaseiAnalysis, VlataiReport, analyze_vlasei, analyze_vlasei_indexed, analyze_vlatai,
     possible_rafsi_for_gismu, vlatai_diagnostics, vlatai_indexed_diagnostics,
-    vlatai_not_single_word_diagnostic,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -9496,12 +9495,13 @@ mod tests {
                     source_id.clone(),
                 )
                 .into_data();
+            let indexed_source = IndexedSource::borrowed(source);
             let diagnostics = morphology
                 .warnings
                 .iter()
                 .map(|warning| {
                     warning
-                        .to_diagnostic(source_id.clone(), source)
+                        .to_indexed_diagnostic(source_id.clone(), &indexed_source)
                         .expect("morphology warning offsets belong to the parser source")
                 })
                 .collect::<Vec<_>>();

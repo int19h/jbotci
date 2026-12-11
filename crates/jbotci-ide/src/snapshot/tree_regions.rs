@@ -8,9 +8,8 @@ use jbotci_morphology::{WordLike, WordLikeData};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
     ParseOptions, SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData,
-    SyntaxTextUnitGranularity, Token, generated_model,
-    parse_syntax_tokens_with_recovery_with_source_and_options_attempt, partition_syntax_text_units,
-    syntax_tokens,
+    SyntaxTextUnitGranularity, Token, generated_model, parse_syntax_tokens_with_recovery_indexed,
+    partition_syntax_text_units, syntax_tokens,
 };
 use jbotci_tree::{RecoveryItemState, TreeVisitor};
 
@@ -502,9 +501,9 @@ fn append_recovered_run_regions(
                 .expect("tokens from syntax_tokens must have ordered source attribution");
         for statement in statements {
             let statement_tokens = &paragraph_tokens[statement.token_start..statement.token_end];
-            let parse = parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
+            let parse = parse_syntax_tokens_with_recovery_indexed(
                 statement_tokens,
-                line_index.text(),
+                line_index.indexed_source(),
                 &ParseOptions::default(),
             )
             .result;

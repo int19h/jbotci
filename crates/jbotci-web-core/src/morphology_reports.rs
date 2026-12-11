@@ -205,16 +205,6 @@ pub fn vlatai_indexed_diagnostics(
 /// The error `vlatai` reports when its input is not exactly one word.
 #[requires(word_count != 1)]
 #[ensures(ret.as_ref().is_ok_and(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error) || ret.is_err())]
-pub fn vlatai_not_single_word_diagnostic(
-    source_id: Option<SourceId>,
-    source: &str,
-    word_count: usize,
-) -> Result<Diagnostic, DiagnosticSpanError> {
-    vlatai_not_single_word_indexed(source_id, &IndexedSource::borrowed(source), word_count)
-}
-
-#[requires(word_count != 1)]
-#[ensures(ret.as_ref().is_ok_and(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error) || ret.is_err())]
 fn vlatai_not_single_word_indexed(
     source_id: Option<SourceId>,
     source: &IndexedSource<'_>,

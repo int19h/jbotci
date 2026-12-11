@@ -101,7 +101,7 @@ impl DocumentSnapshot {
         let word_spans = word_spans(&words.words);
         let semantic_tokens = semantic_tokens::build_semantic_tokens(&words.words, &word_spans);
         let text = line_index.shared_text();
-        let structure_fragments = build_decoration_fragments(&parse, &text);
+        let structure_fragments = build_decoration_fragments(&parse, line_index.indexed_source());
         let tree_regions = TreeRegionProjection::build(&parse, &words.words, &line_index);
         new!(DocumentSnapshot {
             text,
@@ -252,6 +252,28 @@ mod tests {
             GentufaWebResult::Success(success) => success.diagnostics,
             GentufaWebResult::Error(error) => error.diagnostics,
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn snapshot_reparses_skipped_statements_with_one_source_index() {
+        use jbotci_source::measure_source_index_work;
+
+        let statements = 12;
+        let text = format!(
+            "ku\n{}{}",
+            ".i mi klama lo\n".repeat(statements),
+            " ".repeat(4096)
+        );
+        let document_scalars = text.chars().count();
+        let (snapshot, work) = measure_source_index_work(|| DocumentSnapshot::new(text, 1));
+
+        assert_eq!(snapshot.diagnostics.len(), 1);
+        assert_eq!(snapshot.diagnostics[0].code, "syntax.unexpected-cmavo");
+        assert_eq!(work.table_builds, 1, "{work:?}");
+        assert_eq!(work.indexed_scalars, document_scalars, "{work:?}");
+        eprintln!("{statements} broken statements: {work:?}");
     }
 
     #[test]

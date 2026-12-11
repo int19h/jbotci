@@ -613,7 +613,7 @@ mod tests {
         DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity, DiagnosticStyledNote,
         DiagnosticTextRole, DiagnosticTextSegment, source_span_from_byte_offsets,
     };
-    use jbotci_source::SourceId;
+    use jbotci_source::{ByteOffset, SourceId};
 
     use super::*;
 
@@ -1171,16 +1171,17 @@ mod tests {
         labels: &[MultilineTestLabel<'_>],
         terminal_width: usize,
     ) -> String {
+        let source = IndexedSource::borrowed(source);
         let labels = labels
             .iter()
             .map(|label| {
-                let span = source_span_from_byte_offsets(
-                    Some(SourceId("<input>".to_owned())),
-                    source,
-                    label.start,
-                    label.end,
-                )
-                .expect("multiline diagnostic span");
+                let span = source
+                    .span_from_bytes(
+                        Some(SourceId("<input>".to_owned())),
+                        ByteOffset(label.start),
+                        ByteOffset(label.end),
+                    )
+                    .expect("multiline diagnostic span");
                 DiagnosticLabel::new(span, label.message.to_owned(), label.is_primary)
             })
             .collect();
@@ -1193,9 +1194,9 @@ mod tests {
             Vec::new(),
             None,
         );
-        render_diagnostics(
+        render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &source,
             &[diagnostic],
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -1203,6 +1204,7 @@ mod tests {
                 glyphs: GlyphStyle::Unicode,
                 terminal_width,
             }),
+            ByteLimit::new(usize::MAX).expect("positive limit"),
         )
         .expect("render unicode multiline diagnostic")
     }

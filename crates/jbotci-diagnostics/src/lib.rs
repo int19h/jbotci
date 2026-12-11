@@ -1468,29 +1468,6 @@ pub fn source_span_from_byte_offsets(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|offset| *offset <= source.len()) || ret.is_err())]
-pub fn byte_offset_for_char_offset(
-    source: &str,
-    char_offset: usize,
-) -> Result<usize, DiagnosticSpanError> {
-    IndexedSource::borrowed(source)
-        .at_scalar(ScalarOffset(char_offset))
-        .map(|offsets| offsets.byte.0)
-}
-
-#[requires(byte_offset <= source.len())]
-#[requires(source.is_char_boundary(byte_offset))]
-#[ensures(ret.as_ref().is_ok_and(|offset| *offset <= byte_offset) || ret.is_err())]
-pub fn char_offset_for_byte_offset(
-    source: &str,
-    byte_offset: usize,
-) -> Result<usize, DiagnosticSpanError> {
-    IndexedSource::borrowed(source)
-        .at_byte(ByteOffset(byte_offset))
-        .map(|offsets| offsets.scalar.0)
-}
-
-#[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() == span.byte_len()) || ret.is_err())]
 #[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|text| source.get(span.byte_start..span.byte_end) == Some(text.as_str())) || ret.is_err())]
 pub fn source_text_for_span(
