@@ -4888,6 +4888,21 @@ fn hir_stock_work(hir: &Hir) -> RegexStockWork {
     RegexStockWork::per_position(max_rate)
 }
 
+/// In UTF-8 mode with the default LF line terminator, these three ASCII
+/// assertions can match between two non-ASCII bytes. At a scalar split,
+/// neither side supplies the word byte or decoded scalar that the other
+/// word assertions need. The anchors require a text or line boundary
+/// (regex-automata 0.4.19, src/util/look.rs:907-1262).
+#[requires(true)]
+#[ensures(true)]
+fn hir_can_split_utf8_empty(props: &hir::Properties) -> bool {
+    let look_set = props.look_set();
+    props.minimum_len().unwrap_or(0) == 0
+        && (look_set.contains(hir::Look::WordAsciiNegate)
+            || look_set.contains(hir::Look::WordStartHalfAscii)
+            || look_set.contains(hir::Look::WordEndHalfAscii))
+}
+
 /// Syntax-level upper bound on `hir_root_rev_step_states_upper_bound` for
 /// pure-ASCII `(?i){body}` patterns without backslash escapes, inline flag
 /// directives, negated/POSIX/set-difference character classes, or overflowed
@@ -4916,10 +4931,7 @@ fn hir_stock_work(hir: &Hir) -> RegexStockWork {
                         )
                         .max_positions()
                             <= hir_stock_work(&hir).max_positions())
-                    && !hir
-                        .properties()
-                        .look_set()
-                        .contains(hir::Look::WordAsciiNegate)
+                    && !hir_can_split_utf8_empty(hir.properties())
             }
             Err(_) => true,
         }
@@ -5275,8 +5287,7 @@ fn compile_regex_pattern_cancellable(
             } else {
                 usize::MAX
             };
-            let split_empty =
-                min_bound == 0 && props.look_set().contains(hir::Look::WordAsciiNegate);
+            let split_empty = hir_can_split_utf8_empty(props);
             (
                 Some(parsed_hir),
                 stock_work,
@@ -5450,13 +5461,12 @@ impl CompiledRegex {
     #[requires(true)]
     #[ensures(true)]
     fn fits_stock_budget_for_target(&self, target: &str) -> bool {
-        // In UTF-8 mode with default `\n` line terminator, ASCII `(?-u:\B)`
-        // (`Look::WordAsciiNegate`) is the only assertion that can produce an
-        // empty match inside a multi-byte UTF-8 codepoint (`regex-automata`
-        // 0.4.19 `src/util/empty.rs:64-106`), where `empty::skip_splits`
-        // (`lines 243-263`) retries by incrementing `input.start()` one byte at
-        // a time. When that combination is absent (or `target` is pure ASCII),
-        // `skip_splits` executes 0 retries, and
+        // An empty match inside a scalar makes `empty::skip_splits` retry
+        // from the next byte of the input range, potentially scanning the
+        // same prefix again (regex-automata 0.4.19, src/util/empty.rs:243-263).
+        // `hir_can_split_utf8_empty` identifies the assertions that can cause
+        // this. An ASCII target has no interior scalar positions.
+        //
         // The constructor subtracts any fixed work from B, then divides
         // the remaining budget by the per-position rate. Updating
         // `regex-automata` requires a new read of `empty::skip_splits` for this
@@ -5489,9 +5499,11 @@ impl CompiledRegex {
     ///   `Utf8Compiler`), and `S_rev = hir_root_rev_step_states_upper_bound(hir)`
     ///   (counting extra `State::Union` alternates beyond 2 so partial epsilon
     ///   removal in `src/nfa/thompson/builder.rs:445-552` never hides fan-out).
-    /// - When `!(can_split_utf8_empty && !target.is_ascii())`,
-    ///   `empty::skip_splits` (`src/util/empty.rs:64-106, 243-263`) performs 0
-    ///   retries.
+    /// - A known positive minimum rules out empty matches. For a zero or
+    ///   unknown minimum, `hir_can_split_utf8_empty` detects the ASCII word
+    ///   assertions that can match inside a scalar. The stock route excludes
+    ///   those patterns on non-ASCII targets, so `empty::skip_splits`
+    ///   (src/util/empty.rs:243-263) does not retry.
     /// - Full DFA (`src/dfa/search.rs:45-194`), `OnePass`
     ///   (`src/dfa/onepass.rs:2114-2186`), and `Pre<P>` perform `<= 2 * P`
     ///   transitions.
@@ -12288,6 +12300,8 @@ mod tests {
             "/\\b\u{03b1}\u{03b2}\\b/",
             "/(?-u:\\b)ma(?-u:\\b)/",
             "/(?-u:\\B)ma(?-u:\\B)/",
+            r"/(?-u:\b{start-half}\b{end-half})/",
+            r"/(?:[a&&b])?(?-u:\b{start-half}\b{end-half})/",
             "/\u{2603}?\\b/",
             // Empty matches
             "/a*/",
@@ -12345,6 +12359,7 @@ mod tests {
             "\u{0448}\u{043e}\u{0438}".to_owned(),
             "\u{2603}".to_owned(),
             "\u{2603}\u{2603}a".to_owned(),
+            "aaaaaaaaéa".to_owned(),
             "\u{1f4a9}".to_owned(),
             "\u{1d11e}\n\u{2603}".to_owned(),
             "ca ma".to_owned(),
@@ -13137,6 +13152,48 @@ mod tests {
             );
         }
         assert!(compiled.polled.get().is_some_and(Option::is_some));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn utf8_split_assertions_route_empty_matches_to_polled_engine() {
+        let cancellation = CancellationToken::never();
+        let target = "aaaaaaaaéa";
+        for (body, can_split) in [
+            (r"(?-u:\B)", true),
+            (r"(?-u:\b{start-half})", true),
+            (r"(?-u:\b{end-half})", true),
+            (r"(?-u:\b{start-half}\b{end-half})", true),
+            (r"(?:[a&&b])?(?-u:\b{start-half}\b{end-half})", true),
+            (r"a(?-u:\b{start-half}\b{end-half})", false),
+            (r"\b{start-half}\b{end-half}", false),
+        ] {
+            let raw = format!("/{body}/");
+            let compiled = compile_regex_pattern_cancellable(&raw, &cancellation)
+                .unwrap()
+                .unwrap();
+            assert!(!compiled.is_impossible_for_target(target), "{raw}");
+            assert!(compiled.fits_stock_budget_for_target("aaaaaaaaaa"), "{raw}");
+            assert_eq!(
+                compiled.fits_stock_budget_for_target(target),
+                !can_split,
+                "{raw} on {target:?}",
+            );
+            let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            assert_eq!(
+                compiled
+                    .is_match_cancellable(target, &mut PatternScratch::empty(), &cancellation)
+                    .unwrap(),
+                stock.is_match(target),
+                "{raw} on {target:?}",
+            );
+            assert_eq!(
+                compiled.polled.get().is_some_and(Option::is_some),
+                can_split,
+                "{raw} on {target:?}",
+            );
+        }
     }
 
     #[test]
