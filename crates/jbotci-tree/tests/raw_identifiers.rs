@@ -132,6 +132,20 @@ fn raw_identifiers_keep_the_same_names_in_json_and_tree_output() {
     assert_eq!(debug, format!("{tree:#?}"));
 }
 
+#[invariant(*n > 0)]
+struct EnabledProbe {
+    n: u8,
+}
+
+/// Whether this build runs cheap type invariants. jbotci-tree has no
+/// `disable_contracts` feature of its own, but feature unification can turn
+/// on `bityzba/disable_contracts` for the whole build.
+#[requires(true)]
+#[ensures(true)]
+fn contracts_enabled() -> bool {
+    bityzba::try_new!(EnabledProbe { n: 0 }).is_err()
+}
+
 macro_rules! check_invariant_enum {
     ($module:ident, $name:ident, $test:ident) => {
         mod $module {
@@ -190,8 +204,15 @@ macro_rules! check_invariant_enum {
                 );
                 assert_eq!(try_new!($name::One(LeafValue(2))).unwrap(), one);
                 assert_eq!(try_new!($name::Unit).unwrap(), unit);
-                assert!(try_new!($name::Named { leaf: LeafValue(0) }).is_err());
-                assert!(try_new!($name::One(LeafValue(0))).is_err());
+                // The probe makes the check hold in a build with contracts
+                // disabled: the lowercase and raw names check exactly when
+                // a plain struct checks.
+                let checks_enabled = super::contracts_enabled();
+                assert_eq!(
+                    try_new!($name::Named { leaf: LeafValue(0) }).is_err(),
+                    checks_enabled
+                );
+                assert_eq!(try_new!($name::One(LeafValue(0))).is_err(), checks_enabled);
                 assert!(matches!(
                     data!($name::Named { leaf: LeafValue(1) }),
                     data!($name::Named { .. })

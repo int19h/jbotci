@@ -517,6 +517,7 @@ mod axis {
 
 #[test]
 fn construction_roles_are_independent_of_case_and_raw_spelling() {
+    let checks_enabled = !cfg!(feature = "disable_contracts");
     Axis::rooted_structs();
     axis::rooted_struct();
     let _lookalike = Axis::AxisData;
@@ -538,8 +539,8 @@ fn construction_roles_are_independent_of_case_and_raw_spelling() {
                 data!($module::$name::Move) => 0,
             });
             assert_eq!(values, [1, 2, 0]);
-            assert!(try_new!($module::$name::Loop { value: 0 }).is_err());
-            assert!(try_new!($module::$name::Pair(0)).is_err());
+            assert_eq!(try_new!($module::$name::Loop { value: 0 }).is_err(), checks_enabled);
+            assert_eq!(try_new!($module::$name::Pair(0)).is_err(), checks_enabled);
         }};
     }
     exercise!(Axis, thing);
@@ -552,7 +553,10 @@ fn construction_roles_are_independent_of_case_and_raw_spelling() {
     ));
     let raw = data!(axis::thing::<u8>::Pair(3));
     assert!(matches!(raw, data!(axis::thing::<u8>::Pair(3))));
-    assert!(try_new!(axis::thing::<u8>::Pair(3)).is_err());
+    assert_eq!(
+        try_new!(axis::thing::<u8>::Pair(3)).is_err(),
+        checks_enabled
+    );
     let unit = try_new!(axis::thing::<u8>::Move).ok().unwrap();
     assert!(matches!(unit.as_data(), data!(axis::thing::<u8>::Move)));
 }
