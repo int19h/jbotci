@@ -66,6 +66,15 @@ trait TokenSource {
 Apply `#[contract_trait]` to both the trait and each trait implementation. Trait
 methods can mix cheap and expensive contracts.
 
+Use `#[contract_trait(dispatch = my_trait_routes)]` on a trait to assign its
+implementation slots from its declaration. A slot is the hidden method that a
+contract wrapper calls. The dispatcher is a macro next to the trait, with the
+trait's visibility. Its name must be unique in the crate. Give each impl the
+path to the dispatcher, as in `#[contract_trait(dispatch = crate::api::my_trait_routes)]`.
+An impl in another crate uses that crate's path, as in
+`#[contract_trait(dispatch = upstream::api::my_trait_routes)]`.
+Declare each trait member directly when you use a dispatcher.
+
 ## Function And Impl Invariants
 
 `#[invariant]` on a function is checked before and after the function body.
@@ -190,6 +199,12 @@ let value = new!(SyntaxValue::Node { node });
 let value = new!(SyntaxValue::Null);
 let value = new!(Example::Pair(left, right));
 ```
+
+For a named variant, `::Variant => expr` binds each field by reference.
+A boolean literal creates no field bindings. If a constant uses a field name,
+use an explicit binding such as `::Variant { value: v, .. } => *v > 0`.
+Use `::Variant { .. } => expr` to apply the predicate without field bindings.
+Use `::Variant(label, count) => expr` for a tuple variant.
 
 For structs with private fields, `new!` expands through generated hidden
 builder methods, so construction can be part of the public API without exposing

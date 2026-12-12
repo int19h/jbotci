@@ -1,8 +1,8 @@
-error: unknown contract trait method `unknown`
- --> tests/ui/fail/unknown_trait_dispatch_method.rs:3:1
-  |
-3 | #[contract_trait(dispatch = route)]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-...
-8 | #[contract_trait(dispatch = route)]
-  | ----------------------------------- in this attribute macro expansion
+error[E0407]: method `unknown` is not a member of trait `Example`
+  --> tests/ui/fail/unknown_trait_dispatch_method.rs:10:5
+   |
+10 |     fn unknown(&self) {}
+   |     ^^^-------^^^^^^^^^^
+   |     |  |
+   |     |  help: there is an associated function with a similar name: `known`
+   |     not a member of trait `Example`

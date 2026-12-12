@@ -81,9 +81,11 @@ can mix cheap and expensive contracts.
 
 Use `#[contract_trait(dispatch = my_trait_routes)]` on a trait to assign its
 implementation slots from its declaration. A slot is the hidden method that a
-contract wrapper calls. Give the dispatcher a unique macro name in the crate.
-Use the same dispatcher on each impl. Use the defining crate's macro path in
-downstream impls, as in `#[contract_trait(dispatch = api::my_trait_routes)]`.
+contract wrapper calls. The dispatcher is a macro next to the trait, with the
+trait's visibility. Its name must be unique in the crate. Give each impl the
+path to the dispatcher, as in `#[contract_trait(dispatch = crate::api::my_trait_routes)]`.
+An impl in another crate uses that crate's path, as in
+`#[contract_trait(dispatch = upstream::api::my_trait_routes)]`.
 Declare each trait member directly when you use a dispatcher.
 
 ## Function And Impl Invariants

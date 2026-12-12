@@ -9,7 +9,7 @@ use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
     FnArg, GenericParam, ImplItem, ImplItemFn, ItemImpl, ItemTrait, Pat, Path, Token, TraitItem,
-    TraitItemFn,
+    TraitItemFn, Visibility,
     parse::{Parse, ParseStream},
     spanned::Spanned,
 };
@@ -75,11 +75,16 @@ impl TraitRoutes {
         self.slots[&unraw(method).to_string()].clone()
     }
 
-    fn dispatcher(&self, export: &Ident) -> TokenStream {
+    /// Emit the dispatcher. The exported macro has a hidden name at the crate
+    /// root. A `use` with the trait's visibility gives it the requested name
+    /// next to the trait. Rust rejects a path to a macro-expanded
+    /// `#[macro_export]` macro from its own crate, but it accepts this `use`.
+    fn dispatcher(&self, export: &Ident, vis: &Visibility) -> TokenStream {
+        let hidden = format_ident!("__bityzba_dispatch_{}", unraw(export));
         let arms = self.slots.iter().map(|(method, slot)| {
             let key = Ident::new(method, slot.span());
             quote! {
-                (#key, ($($head:tt)*), ($($tail:tt)*)) => {
+                (#key, $name:ident, ($($head:tt)*), ($($tail:tt)*)) => {
                     $($head)* #slot $($tail)*
                 };
             }
@@ -87,14 +92,19 @@ impl TraitRoutes {
         quote! {
             #[doc(hidden)]
             #[macro_export]
-            macro_rules! #export {
+            macro_rules! #hidden {
                 #(#arms)*
-                ($method:ident, $head:tt, $tail:tt) => {
-                    ::core::compile_error!(::core::concat!(
-                        "unknown contract trait method `", ::core::stringify!($method), "`"
-                    ));
+                // An unknown method keeps its own name. Rust then reports
+                // that the method is not a member of the trait, at the
+                // method name in the impl.
+                ($key:ident, $name:ident, ($($head:tt)*), ($($tail:tt)*)) => {
+                    $($head)* $name $($tail)*
                 };
             }
+            // An impl with no overrides does not invoke the dispatcher.
+            #[doc(hidden)]
+            #[allow(unused_imports)]
+            #vis use #hidden as #export;
         }
     }
 }
@@ -113,9 +123,9 @@ fn dispatch_override(dispatch: &Path, method: &ImplItemFn) -> ImplItem {
     }
     let name = tokens.next().expect("printed method name");
     let key = unraw(&method.sig.ident);
-    debug_assert!(matches!(name, TokenTree::Ident(ident) if unraw(&ident) == key));
+    debug_assert!(matches!(&name, TokenTree::Ident(ident) if unraw(ident) == key));
     let tail = tokens.collect::<TokenStream>();
-    ImplItem::Verbatim(quote!(#dispatch!(#key, (#head), (#tail));))
+    ImplItem::Verbatim(quote!(#dispatch!(#key, #name, (#head), (#tail));))
 }
 
 /// Modifies a trait item in a way that it includes contracts.
@@ -136,7 +146,7 @@ fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenS
                 "the trait must declare an unqualified dispatcher name",
             ));
         };
-        routes.dispatcher(ident)
+        routes.dispatcher(ident, &trait_.vis)
     } else {
         TokenStream::new()
     };

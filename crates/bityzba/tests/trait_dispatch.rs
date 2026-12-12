@@ -66,3 +66,50 @@ impl Mapper for () {}
 fn a_method_type_parameter_can_share_its_traits_name() {
     assert_eq!(().map(6), 6);
 }
+
+mod api {
+    #[bityzba::contract_trait(dispatch = api_routes)]
+    pub(crate) trait Scaled {
+        #[bityzba::requires(factor > 0)]
+        #[bityzba::ensures(ret >= factor)]
+        fn scale(&self, factor: u8) -> u8;
+
+        fn unit(&self) -> u8 {
+            1
+        }
+    }
+
+    pub(crate) mod nested {
+        #[bityzba::contract_trait(dispatch = super::api_routes)]
+        impl super::Scaled for u8 {
+            fn scale(&self, factor: u8) -> u8 {
+                self * factor
+            }
+        }
+    }
+}
+
+mod elsewhere {
+    #[bityzba::contract_trait(dispatch = crate::api::api_routes)]
+    impl crate::api::Scaled for u16 {
+        fn scale(&self, factor: u8) -> u8 {
+            factor + 1
+        }
+
+        fn unit(&self) -> u8 {
+            2
+        }
+    }
+}
+
+#[test]
+fn impls_in_other_modules_name_the_dispatcher_by_path() {
+    use api::Scaled;
+
+    assert_eq!(3u8.scale(2), 6);
+    assert_eq!(3u8.unit(), 1);
+    assert_eq!(7u16.scale(4), 5);
+    assert_eq!(7u16.unit(), 2);
+    let checked = std::panic::catch_unwind(|| 3u8.scale(0));
+    assert_eq!(checked.is_err(), !cfg!(feature = "disable_contracts"));
+}
