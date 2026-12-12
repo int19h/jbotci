@@ -30,6 +30,19 @@ pub(crate) struct BracketContext {
     pub(crate) leaf_budget: crate::budget::OutputBudget,
 }
 
+#[cfg(test)]
+thread_local! {
+    static WORD_VISITS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("bracket word formatting") };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.1 <= limit)]
+fn with_word_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
+    jbotci_budget::WorkCounter::with_usize_budget(&WORD_VISITS, limit, run)
+}
+
 #[requires(true)]
 #[ensures(words.is_empty() || ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub(crate) fn pretty_morphology_brackets_with_options(
@@ -56,7 +69,13 @@ pub fn pretty_morphology_brackets_with_limit(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
     let _ = source;
-    render_word_brackets(words, options, limit, cancellation, word_like_brackets)
+    render_word_brackets(
+        words.iter(),
+        options,
+        limit,
+        cancellation,
+        word_like_brackets,
+    )
 }
 
 #[requires(true)]
@@ -67,7 +86,13 @@ pub fn pretty_valsi_brackets_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    render_word_brackets(words, options, limit, cancellation, valsi_unit_brackets)
+    render_word_brackets(
+        words.iter(),
+        options,
+        limit,
+        cancellation,
+        valsi_unit_brackets,
+    )
 }
 
 #[requires(true)]
@@ -92,37 +117,58 @@ fn valsi_unit_brackets(
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-fn render_word_brackets<T>(
-    words: &[T],
+pub(crate) fn render_word_brackets<T>(
+    words: impl IntoIterator<Item = T>,
     options: BracketRenderOptions,
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
-    render_word: impl Fn(&T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
+    render_word: impl Fn(T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
 ) -> Result<String, OutputError> {
-    let leaves = crate::budget::OutputBudget::new(limit);
     let context = BracketContext {
         options,
-        leaf_budget: leaves,
+        leaf_budget: crate::budget::OutputBudget::new(limit),
     };
-    let mut children = Vec::with_capacity(words.len());
-    {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-            "output.word-loop",
-        ));
-        for word in words {
-            // One load per word. A cancelled segmentation render is not a bracket string.
-            cancellation.check().map_err(|_| OutputError::Interrupted)?;
-            children.push(render_word(word, &context)?);
+    let mut output = crate::budget::OutputBudget::new(limit).writer();
+    let mut serializer = crate::styled::StyledSerializer::new(&mut output, options.color);
+    let result: Result<(), OutputError> = (|| {
+        serializer
+            .write_text("(", crate::styled::TextStyle::for_depth(0))
+            .map_err(|error| OutputError::from_render_io(error, limit))?;
+        let mut first = true;
+        {
+            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+                "output.word-loop",
+            ));
+            for word in words {
+                cancellation.check().map_err(|_| OutputError::Interrupted)?;
+                if !first {
+                    serializer
+                        .write_text(" ", crate::styled::TextStyle::default())
+                        .map_err(|error| OutputError::from_render_io(error, limit))?;
+                }
+                first = false;
+                let expr = render_word(word, &context)?;
+                sexpr::write_text_at_depth_into(
+                    &sexpr::flatten(expr),
+                    1,
+                    TextLayout::Groups,
+                    options,
+                    &mut serializer,
+                    cancellation,
+                )
+                .map_err(|error| OutputError::from_render_io(error, limit))?;
+            }
         }
-    }
-    let sexpr = sexpr::node(children);
-    sexpr::render_text_with_limit(
-        &sexpr::flatten(sexpr),
-        TextLayout::Groups,
-        options,
-        limit,
-        cancellation,
-    )
+        serializer
+            .write_text(")", crate::styled::TextStyle::for_depth(0))
+            .map_err(|error| OutputError::from_render_io(error, limit))?;
+        serializer
+            .finish()
+            .map_err(|error| OutputError::from_render_io(error, limit))?;
+        Ok(())
+    })();
+    result?;
+    Ok(output.into_string().expect("bracket output is UTF-8"))
 }
 
 #[requires(true)]
@@ -266,10 +312,9 @@ pub(crate) fn generated_model_bracket_sexpr(
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "output.sexpr-build",
         ));
-        tree.visit_in_order(&mut visitor);
+        let _ = tree.try_visit_in_order(&mut visitor);
     }
-    // The visitor keeps walking so the frame stack stays balanced, but a
-    // cancelled walk has no bracket document to return.
+    // A cancelled or rejected walk has no bracket document to return.
     if visitor.cancelled {
         return Err(OutputError::Interrupted);
     }
@@ -376,6 +421,16 @@ impl<'source> GeneratedBracketVisitor<'source> {
 impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
     type Node = GeneratedSyntaxNodeRef<'tree>;
     type Atom = GeneratedSyntaxAtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.cancelled || self.limit_error.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -556,6 +611,8 @@ fn word_like_brackets_in_context(
     source: &BracketContext,
     context: LeadingPauseContext,
 ) -> Result<sexpr::SExpr, OutputError> {
+    #[cfg(test)]
+    WORD_VISITS.with(jbotci_budget::WorkCounter::charge);
     match word_like.as_data() {
         data!(WordLike::PlainWord(word)) => Ok(word_leaf_in_context(word, source, context)),
         data!(WordLike::QuotedWord { zo, word }) => Ok(sexpr::node(vec![
@@ -710,4 +767,51 @@ fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOpti
     Phonemes::from_canonical(cmavo.canonical_text().to_owned())
         .expect("cmavo canonical text is valid phoneme text")
         .render(options)
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_brackets_stop_formatting_after_the_first_rejected_word() {
+        for n in [4, 16, 64] {
+            let source = "mi ".repeat(n);
+            let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+            let (result, visits) = with_word_visit_budget(3, || {
+                pretty_morphology_brackets_with_limit(
+                    &words,
+                    &source,
+                    BracketRenderOptions::default(),
+                    ByteLimit::new(8).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+            });
+            assert!(matches!(result, Err(OutputError::Limit { .. })));
+            assert_eq!(visits, 3, "n={n}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_brackets_stream_the_exact_linear_output() {
+        for n in [4, 16, 64] {
+            let source = "mi ".repeat(n);
+            let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+            let (result, visits) = with_word_visit_budget(n, || {
+                pretty_morphology_brackets_with_limit(
+                    &words,
+                    &source,
+                    BracketRenderOptions::default(),
+                    ByteLimit::new(1_048_576).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+            });
+            assert_eq!(result.unwrap().len(), 3 * n + 1);
+            assert_eq!(visits, n);
+        }
+    }
 }

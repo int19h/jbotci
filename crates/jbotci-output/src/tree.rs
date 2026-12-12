@@ -247,6 +247,20 @@ pub fn pretty_generated_model_tree_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
+    if options.show_refs {
+        let base_options = TreeRenderOptions {
+            show_refs: false,
+            ..options
+        };
+        let base_value = projected_generated_syntax_tree_value_with_index(
+            tree,
+            source,
+            base_options,
+            &crate::budget::OutputBudget::new(limit),
+            None,
+        )?;
+        render_tree_value_with_limit(&base_value, base_options, None, limit, cancellation)?;
+    }
     let reference_analysis = if options.show_refs {
         Some(reference_analysis_for_tree(tree, cancellation)?)
     } else {
@@ -606,7 +620,7 @@ fn recovered_generated_model_tree_value_with_provenance(
             &recovered.errors,
             provenance.as_deref_mut(),
         );
-    recovered.parse_tree.visit_in_order(&mut visitor);
+    let _ = recovered.parse_tree.try_visit_in_order(&mut visitor);
     let mut value = visitor.finish_recovered()?;
     if options.show_elided && !recovered.errors.is_empty() {
         assign_recovered_elided_spans(&mut value);
@@ -1198,7 +1212,7 @@ fn morphology_tree_value_with_provenance(
 ) -> Result<TreeValue, OutputError> {
     let mut visitor =
         MorphologyTreeBuilder::new_with_provenance(source, options, leaf_budget, provenance);
-    word_like.visit_in_order(&mut visitor);
+    let _ = word_like.try_visit_in_order(&mut visitor);
     visitor.finish()
 }
 
@@ -1219,7 +1233,7 @@ fn generated_syntax_tree_value_with_provenance(
         syntax_index,
         provenance,
     );
-    tree.visit_in_order(&mut visitor);
+    let _ = tree.try_visit_in_order(&mut visitor);
     visitor.finish()
 }
 
@@ -1238,7 +1252,7 @@ fn raw_generated_syntax_tree_value(
         leaf_budget,
         syntax_index,
     );
-    tree.visit_in_order(&mut visitor);
+    let _ = tree.try_visit_in_order(&mut visitor);
     visitor.finish()
 }
 #[contract_trait]
@@ -1892,6 +1906,15 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn push_value(&mut self, value: TreeValue) {
+        if self.render_error.is_some() {
+            return;
+        }
+        if let TreeValue::Word { phonemes, .. } = &value
+            && let Err(error) = self.leaf_budget.charge(phonemes.len())
+        {
+            self.render_error = Some(OutputError::Limit { limit: error.limit });
+            return;
+        }
         let slot = self.current_provenance_slot(false);
         let item = self.allocate_item_for_slot(slot);
         self.push_value_with_item(value, item);
@@ -2175,6 +2198,16 @@ where
 {
     type Node = M::Node<'tree>;
     type Atom = M::Atom<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.render_error.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -3756,6 +3789,16 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
 
     #[requires(true)]
     #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.limit_error.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn enter_node(&mut self, node: Self::Node) {
         use jbotci_morphology::NodeRef;
         let constructor = node.constructor_name();
@@ -3827,6 +3870,15 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
         let enclosing_slot = self.current_enclosing_slot(seq_idx);
         let value = match morphology_node_value(constructor, &entries, self.options) {
             Some(mut leaf_val) => {
+                let charge = match &leaf_val {
+                    TreeValue::Word { phonemes, .. } => self.leaf_budget.charge(phonemes.len()),
+                    _ => Ok(()),
+                };
+                if let Err(error) = charge {
+                    self.limit_error = Some(OutputError::Limit { limit: error.limit });
+                    self.push_value(TreeValue::Text(String::new()));
+                    return;
+                }
                 if let (Some((table, _)), Some(slot)) = (&mut self.provenance, enclosing_slot) {
                     match &mut leaf_val {
                         TreeValue::Word {

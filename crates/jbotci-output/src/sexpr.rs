@@ -359,6 +359,19 @@ fn build_document(
     cancellation: &jbotci_interrupt::CancellationToken,
     budget: Option<ByteLimit>,
 ) -> std::io::Result<StyledText> {
+    build_document_at_depth(expr, 0, layout, options, cancellation, budget)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| !text.lines.is_empty()) || ret.is_err())]
+fn build_document_at_depth(
+    expr: &SExpr,
+    depth: usize,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    budget: Option<ByteLimit>,
+) -> std::io::Result<StyledText> {
     let mut builder = StyledBuilder::new();
     if let Some(limit) = budget {
         builder.set_byte_budget(limit.get(), options.color);
@@ -367,9 +380,31 @@ fn build_document(
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "output.document-build",
         ));
-        append_expr(&mut builder, 0, expr, layout, options, cancellation)?;
+        append_expr(&mut builder, depth, expr, layout, options, cancellation)?;
     }
     builder.try_finish()
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn write_text_at_depth_into(
+    expr: &SExpr,
+    depth: usize,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    serializer: &mut styled::StyledSerializer<crate::budget::BudgetedWriter>,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> std::io::Result<()> {
+    let remaining = serializer.remaining();
+    let limit = ByteLimit::new(remaining).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "output byte limit reached",
+        )
+    })?;
+    let document =
+        build_document_at_depth(expr, depth, layout, options, cancellation, Some(limit))?;
+    serializer.write_document(&document)
 }
 
 #[cfg(test)]

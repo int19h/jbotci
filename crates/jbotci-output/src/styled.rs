@@ -236,6 +236,87 @@ pub(crate) struct StyledText {
 
 const RESET_BYTES: &[u8] = b"\x1b[0m";
 
+/// Serialize styled fragments into one bounded destination without retaining the document.
+#[invariant(true)]
+pub(crate) struct StyledSerializer<'a, W> {
+    writer: &'a mut W,
+    color: bool,
+    current: TextStyle,
+}
+
+impl<'a, W: Write> StyledSerializer<'a, W> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new(writer: &'a mut W, color: bool) -> Self {
+        Self {
+            writer,
+            color,
+            current: TextStyle::default(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn write_document(&mut self, document: &StyledText) -> io::Result<()> {
+        for line in &document.lines {
+            for segment in &line.segments {
+                if self.color {
+                    self.write_transition(segment.style)?;
+                }
+                write_escaped(self.writer, &segment.text, None)?;
+                if !self.color {
+                    self.current = TextStyle::default();
+                }
+            }
+            if self.color && self.current.is_styled() {
+                self.writer.write_all(RESET_BYTES)?;
+                self.current = TextStyle::default();
+            }
+            if let Some(ending) = line.ending {
+                self.writer.write_all(ending.as_str().as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn write_text(&mut self, text: &str, style: TextStyle) -> io::Result<()> {
+        if self.color {
+            self.write_transition(style)?;
+        }
+        write_escaped(self.writer, text, None)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn write_transition(&mut self, next: TextStyle) -> io::Result<()> {
+        if next != self.current {
+            write_style_transition(self.writer, self.current, next)?;
+            self.current = next;
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        if self.color && self.current.is_styled() {
+            self.writer.write_all(RESET_BYTES)?;
+            self.current = TextStyle::default();
+        }
+        Ok(())
+    }
+}
+
+impl StyledSerializer<'_, crate::budget::BudgetedWriter> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn remaining(&self) -> usize {
+        self.writer.remaining()
+    }
+}
+
 impl StyledText {
     /// Write the document.
     ///
