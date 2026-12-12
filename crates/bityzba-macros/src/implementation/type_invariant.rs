@@ -295,14 +295,14 @@ fn generate_struct(
             type Empty = #all_unset_builder_ty;
             type Full = #all_set_builder_ty;
 
-            fn start() -> Self::Empty {
+            fn __bityzba_start() -> Self::Empty {
                 #builder_ident {
                     #(#field_idents: ::std::option::Option::None,)*
                     #marker: ::std::marker::PhantomData,
                 }
             }
 
-            fn finish(__bityzba_builder: Self::Full) -> Self::Data {
+            fn __bityzba_finish(__bityzba_builder: Self::Full) -> Self::Data {
                 #data_ident {
                     #(
                         #field_idents: __bityzba_builder.#field_idents.expect("typestate builder guarantees every field is set"),
@@ -352,7 +352,7 @@ fn generate_struct(
         impl #impl_generics #wrapper_ident #ty_generics #where_clause {
             pub fn try_from_data(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
                 let __bityzba_value = Self(__bityzba_data);
-                if ::bityzba::__private::Invariant::holds(&__bityzba_value) {
+                if ::bityzba::__private::Invariant::__bityzba_holds(&__bityzba_value) {
                     ::std::result::Result::Ok(__bityzba_value)
                 } else {
                     ::std::result::Result::Err(#error_ident::__bityzba_invariant_violation())
@@ -375,7 +375,7 @@ fn generate_struct(
         }
 
         impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
-            fn holds(&self) -> ::core::primitive::bool {
+            fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 {
                     let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
                     let _ = (#(&#field_idents,)*);
@@ -483,7 +483,7 @@ fn generate_tuple_newtype_struct(
             type Data = #data_ident #ty_generics;
             type Field = #field_type;
 
-            fn data(__bityzba_value: Self::Field) -> Self::Data {
+            fn __bityzba_field_data(__bityzba_value: Self::Field) -> Self::Data {
                 #data_ident(__bityzba_value)
             }
         }
@@ -491,7 +491,7 @@ fn generate_tuple_newtype_struct(
         impl #impl_generics #wrapper_ident #ty_generics #where_clause {
             pub fn try_from_data(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
                 let __bityzba_value = Self(__bityzba_data);
-                if ::bityzba::__private::Invariant::holds(&__bityzba_value) {
+                if ::bityzba::__private::Invariant::__bityzba_holds(&__bityzba_value) {
                     ::std::result::Result::Ok(__bityzba_value)
                 } else {
                     ::std::result::Result::Err(#error_ident::__bityzba_invariant_violation())
@@ -521,7 +521,7 @@ fn generate_tuple_newtype_struct(
         }
 
         impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
-            fn holds(&self) -> ::core::primitive::bool {
+            fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 #invariant_expr
             }
         }
@@ -633,7 +633,7 @@ fn generate_enum(
         impl #impl_generics #wrapper_ident #ty_generics #where_clause {
             pub fn try_from_data(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
                 let __bityzba_value = Self(__bityzba_data);
-                if ::bityzba::__private::Invariant::holds(&__bityzba_value) {
+                if ::bityzba::__private::Invariant::__bityzba_holds(&__bityzba_value) {
                     ::std::result::Result::Ok(__bityzba_value)
                 } else {
                     ::std::result::Result::Err(#error_ident::__bityzba_invariant_violation())
@@ -656,7 +656,7 @@ fn generate_enum(
         }
 
         impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
-            fn holds(&self) -> ::core::primitive::bool {
+            fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 #invariant_expr
             }
         }

@@ -21,8 +21,10 @@ pub use bityzba_macros::{
 /// Implementation interfaces shared by expansions in downstream crates.
 #[doc(hidden)]
 pub mod __private {
+    // Every method name starts with `__bityzba_`, so that rustc does not
+    // suggest these traits for a misspelled field or method of user code.
     pub trait Invariant {
-        fn holds(&self) -> bool;
+        fn __bityzba_holds(&self) -> bool;
     }
 
     pub trait NamedConstructor: Sized {
@@ -30,21 +32,21 @@ pub mod __private {
         type Empty;
         type Full;
 
-        fn start() -> Self::Empty;
-        fn finish(builder: Self::Full) -> Self::Data;
+        fn __bityzba_start() -> Self::Empty;
+        fn __bityzba_finish(builder: Self::Full) -> Self::Data;
 
-        fn construct(
+        fn __bityzba_construct(
             convert: fn(Self::Data) -> Self,
             fields: impl FnOnce(Self::Empty) -> Self::Full,
         ) -> Self {
-            convert(Self::finish(fields(Self::start())))
+            convert(Self::__bityzba_finish(fields(Self::__bityzba_start())))
         }
 
-        fn try_construct<E>(
+        fn __bityzba_try_construct<E>(
             convert: fn(Self::Data) -> Result<Self, E>,
             fields: impl FnOnce(Self::Empty) -> Self::Full,
         ) -> Result<Self, E> {
-            convert(Self::finish(fields(Self::start())))
+            convert(Self::__bityzba_finish(fields(Self::__bityzba_start())))
         }
     }
 
@@ -52,17 +54,17 @@ pub mod __private {
         type Data;
         type Field;
 
-        fn data(field: Self::Field) -> Self::Data;
+        fn __bityzba_field_data(field: Self::Field) -> Self::Data;
 
-        fn construct(convert: fn(Self::Data) -> Self, field: Self::Field) -> Self {
-            convert(Self::data(field))
+        fn __bityzba_construct(convert: fn(Self::Data) -> Self, field: Self::Field) -> Self {
+            convert(Self::__bityzba_field_data(field))
         }
 
-        fn try_construct<E>(
+        fn __bityzba_try_construct<E>(
             convert: fn(Self::Data) -> Result<Self, E>,
             field: Self::Field,
         ) -> Result<Self, E> {
-            convert(Self::data(field))
+            convert(Self::__bityzba_field_data(field))
         }
     }
 }

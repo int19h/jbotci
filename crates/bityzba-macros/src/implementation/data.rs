@@ -196,8 +196,8 @@ impl ConstructionMode {
     }
     fn constructor(self) -> TokenStream {
         match self {
-            Self::Panicking => quote!(construct),
-            Self::Fallible => quote!(try_construct),
+            Self::Panicking => quote!(__bityzba_construct),
+            Self::Fallible => quote!(__bityzba_try_construct),
         }
     }
 }
