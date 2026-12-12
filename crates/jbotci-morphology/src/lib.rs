@@ -119,7 +119,7 @@ pub use lujvo::{
 };
 pub use segment::{
     GLIDE_PARTNER_MARK, LookupStep, LookupStepData, MorphologyRecognitionCache, awaits_next_unit,
-    transcribe_lookup_run,
+    transcribe_lookup_run, transcribe_lookup_run_cancellable,
 };
 pub use surface::{
     LeadingPauseContext, LeadingPauseVowelMode, word_needs_leading_pause_in_context,
