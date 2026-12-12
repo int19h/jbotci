@@ -188,10 +188,16 @@ enum ConstructionMode {
 }
 
 impl ConstructionMode {
-    fn from_data(self) -> TokenStream {
+    fn conversion(self) -> TokenStream {
         match self {
             Self::Panicking => quote!(from_data),
             Self::Fallible => quote!(try_from_data),
+        }
+    }
+    fn constructor(self) -> TokenStream {
+        match self {
+            Self::Panicking => quote!(construct),
+            Self::Fallible => quote!(try_construct),
         }
     }
 }
@@ -254,7 +260,7 @@ fn construct_value(input: TokenStream, mode: ConstructionMode) -> Result<TokenSt
             variant,
         } => {
             let data = variant_path(companion_path(wrapper.clone()), separator, variant);
-            let method = mode.from_data();
+            let method = mode.conversion();
             let mut value = data.into_token_stream();
             match payload {
                 Payload::Named(brace, fields) => {
@@ -280,12 +286,12 @@ fn construct_struct(
         Payload::Named(_, fields) => {
             let assignments = assignments_for_field_values(fields, "new!")?;
             let setters = setters_for_assignments(assignments, "new!")?;
-            let method = match mode {
-                ConstructionMode::Panicking => quote!(__bityzba_from_data_builder),
-                ConstructionMode::Fallible => quote!(__bityzba_try_from_data_builder),
-            };
+            let constructor = mode.constructor();
+            let convert = mode.conversion();
             let data = Ident::new("__bityzba_data", Span::mixed_site());
-            Ok(quote!(#wrapper::#method(|#data| #data #setters)))
+            Ok(quote!(::bityzba::__private::NamedConstructor::#constructor(
+                #wrapper::#convert, |#data| #data #setters
+            )))
         }
         Payload::Tuple(_, args) => {
             if args.len() != 1 {
@@ -294,11 +300,11 @@ fn construct_struct(
                     "new! and try_new! tuple struct construction is only supported for single-field newtypes",
                 ));
             }
-            let method = match mode {
-                ConstructionMode::Panicking => quote!(__bityzba_from_tuple_field),
-                ConstructionMode::Fallible => quote!(__bityzba_try_from_tuple_field),
-            };
-            Ok(quote!(#wrapper::#method(#args)))
+            let constructor = mode.constructor();
+            let convert = mode.conversion();
+            Ok(quote!(::bityzba::__private::TupleConstructor::#constructor(
+                #wrapper::#convert, #args
+            )))
         }
         Payload::Unit => Err(syn::Error::new_spanned(
             wrapper,

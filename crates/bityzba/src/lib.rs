@@ -17,3 +17,52 @@ pub use bityzba_macros::{
     contract_trait, data, ensures, expensive_ensures, expensive_invariant, expensive_requires,
     invariant, new, requires, test_ensures, test_invariant, test_requires, try_new,
 };
+
+/// Implementation interfaces shared by expansions in downstream crates.
+#[doc(hidden)]
+pub mod __private {
+    pub trait Invariant {
+        fn holds(&self) -> bool;
+    }
+
+    pub trait NamedConstructor: Sized {
+        type Data;
+        type Empty;
+        type Full;
+
+        fn start() -> Self::Empty;
+        fn finish(builder: Self::Full) -> Self::Data;
+
+        fn construct(
+            convert: fn(Self::Data) -> Self,
+            fields: impl FnOnce(Self::Empty) -> Self::Full,
+        ) -> Self {
+            convert(Self::finish(fields(Self::start())))
+        }
+
+        fn try_construct<E>(
+            convert: fn(Self::Data) -> Result<Self, E>,
+            fields: impl FnOnce(Self::Empty) -> Self::Full,
+        ) -> Result<Self, E> {
+            convert(Self::finish(fields(Self::start())))
+        }
+    }
+
+    pub trait TupleConstructor: Sized {
+        type Data;
+        type Field;
+
+        fn data(field: Self::Field) -> Self::Data;
+
+        fn construct(convert: fn(Self::Data) -> Self, field: Self::Field) -> Self {
+            convert(Self::data(field))
+        }
+
+        fn try_construct<E>(
+            convert: fn(Self::Data) -> Result<Self, E>,
+            field: Self::Field,
+        ) -> Result<Self, E> {
+            convert(Self::data(field))
+        }
+    }
+}
