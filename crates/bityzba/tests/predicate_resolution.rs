@@ -11,6 +11,30 @@ use bityzba::{ensures, invariant, requires, try_new};
 
 #[allow(non_upper_case_globals)]
 const gate: u8 = 7;
+#[allow(non_upper_case_globals)]
+const other: u8 = 11;
+
+#[invariant(self.gate > 0)]
+struct StructProjection {
+    gate: u8,
+    other: u8,
+}
+
+#[test]
+fn struct_self_projection_binds_no_field_aliases() {
+    assert_eq!(
+        try_new!(StructProjection { gate: 0, other: 0 }).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+    assert_eq!(
+        try_new!(StructProjection { gate: 1, other: 0 })
+            .unwrap()
+            .other,
+        0
+    );
+    assert_eq!(gate, 7);
+    assert_eq!(other, 11);
+}
 
 #[invariant(::Named => false)]
 enum Literal {

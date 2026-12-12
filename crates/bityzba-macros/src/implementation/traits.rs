@@ -14,7 +14,7 @@ use syn::{
     spanned::Spanned,
 };
 
-use crate::implementation::{ContractType, names::FreshNames};
+use crate::implementation::{ContractType, invariant::apply_impl_invariants, names::FreshNames};
 
 /// Name used for the "re-routed" method.
 fn contract_method_impl_ident(name: &Ident) -> Ident {
@@ -49,15 +49,16 @@ struct TraitRoutes {
 }
 
 impl TraitRoutes {
-    fn new(item: &ItemTrait) -> syn::Result<Self> {
+    fn new(item: &ItemTrait, export: &Ident) -> syn::Result<Self> {
         let mut names = FreshNames::new(item.to_token_stream());
+        let slot_prefix = format!("__bityzba_contract_slot_{}_", unraw(export));
         let mut slots = BTreeMap::new();
         for member in &item.items {
             match member {
                 TraitItem::Fn(method) => {
                     slots
                         .entry(unraw(&method.sig.ident).to_string())
-                        .or_insert_with(|| names.take("__bityzba_contract_slot_"));
+                        .or_insert_with(|| names.take(&slot_prefix));
                 }
                 TraitItem::Const(_) | TraitItem::Type(_) => {}
                 _ => {
@@ -94,10 +95,8 @@ impl TraitRoutes {
             #[macro_export]
             macro_rules! #hidden {
                 #(#arms)*
-                // An unknown method keeps its own name. Rust then reports
-                // that the method is not a member of the trait, at the
-                // method name in the impl.
                 ($key:ident, $name:ident, ($($head:tt)*), ($($tail:tt)*)) => {
+                    #[::bityzba::__private::__bityzba_contract_trait_unknown_method]
                     $($head)* $name $($tail)*
                 };
             }
@@ -135,18 +134,22 @@ pub(crate) fn contract_trait_item_trait(attrs: TokenStream, trait_: ItemTrait) -
 
 fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
     let ContractTraitArgs { dispatch } = syn::parse2(attrs)?;
-    let routes = dispatch
-        .as_ref()
-        .map(|_| TraitRoutes::new(&trait_))
-        .transpose()?;
-    let dispatcher = if let (Some(export), Some(routes)) = (&dispatch, &routes) {
+    let routes = if let Some(export) = &dispatch {
         let Some(ident) = export.get_ident() else {
             return Err(syn::Error::new_spanned(
                 export,
                 "the trait must declare an unqualified dispatcher name",
             ));
         };
-        routes.dispatcher(ident, &trait_.vis)
+        Some(TraitRoutes::new(&trait_, ident)?)
+    } else {
+        None
+    };
+    let dispatcher = if let (Some(export), Some(routes)) = (&dispatch, &routes) {
+        routes.dispatcher(
+            export.get_ident().expect("checked dispatcher name"),
+            &trait_.vis,
+        )
     } else {
         TokenStream::new()
     };
@@ -296,9 +299,10 @@ fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenS
                 .type_params()
                 .chain(m.sig.generics.type_params())
                 .any(|param| unraw(&param.ident) == unraw(trait_ident));
-            // A type parameter with the trait's name hides the trait path.
+            // A type parameter with the trait's name hides the unqualified
+            // trait path, but it cannot hide the trait in its module.
             let owner = if shadows_trait {
-                quote!(Self)
+                quote!(<Self as self::#trait_path>)
             } else {
                 quote!(<Self as #trait_path>)
             };
@@ -385,12 +389,23 @@ pub(crate) fn contract_trait_item_impl(attrs: TokenStream, mut impl_: ItemImpl) 
         Err(error) => return error.to_compile_error(),
     };
 
+    apply_impl_invariants(&mut impl_);
     for item in &mut impl_.items {
-        if let ImplItem::Fn(method) = item {
-            if let Some(dispatch) = &dispatch {
-                *item = dispatch_override(dispatch, method);
-            } else {
-                method.sig.ident = contract_method_impl_ident(&method.sig.ident);
+        match item {
+            ImplItem::Fn(method) => {
+                if let Some(dispatch) = &dispatch {
+                    *item = dispatch_override(dispatch, method);
+                } else {
+                    method.sig.ident = contract_method_impl_ident(&method.sig.ident);
+                }
+            }
+            ImplItem::Const(_) | ImplItem::Type(_) => {}
+            other => {
+                return syn::Error::new_spanned(
+                    other,
+                    "contract trait requires explicit impl members",
+                )
+                .to_compile_error();
             }
         }
     }

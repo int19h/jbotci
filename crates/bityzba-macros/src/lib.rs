@@ -18,6 +18,29 @@ pub fn type_invariant_metadata(_input: TokenStream) -> TokenStream {
     TokenStream::new()
 }
 
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __bityzba_contract_trait_unknown_method(
+    _attr: TokenStream,
+    item: TokenStream,
+) -> TokenStream {
+    let result = syn::parse2::<syn::ImplItemFn>(item.into()).map_err(|error| {
+        syn::Error::new(error.span(), "contract trait dispatcher expected a method")
+    });
+    match result {
+        Ok(method) => syn::Error::new(
+            method.sig.ident.span(),
+            format!(
+                "contract trait dispatcher does not declare method `{}`",
+                bityzba_contract_syntax::unraw(&method.sig.ident)
+            ),
+        )
+        .to_compile_error()
+        .into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 /// Pre-conditions are checked before the function body is run.
 ///
 /// ## Example

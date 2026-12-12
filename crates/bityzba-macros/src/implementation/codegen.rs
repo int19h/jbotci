@@ -197,7 +197,7 @@ fn expensive_typecheck(exec_expr: &Expr, old_exprs: &[OldExpr]) -> TokenStream {
         {
             if false {
                 #(#old_bindings)*
-                let _: bool = #exec_expr;
+                let _: ::core::primitive::bool = #exec_expr;
             }
         }
     }

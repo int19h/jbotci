@@ -130,7 +130,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool;
+            ) -> ::core::primitive::bool;
 
             fn node_at_path_steps<'tree>(
                 &'tree self,
@@ -337,7 +337,7 @@ fn recovered_module(
                     &'tree self,
                     target: NodeRef<'tree>,
                     path: &mut ::jbotci_tree::TreePath,
-                ) -> bool;
+                ) -> ::core::primitive::bool;
 
                 fn node_at_path_steps<'tree>(
                     &'tree self,
@@ -566,13 +566,13 @@ const WRAPPER_TYPES: &[&str] = &[
 
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn variant_has_recovered_fields(fields: &Fields) -> bool {
+pub(crate) fn variant_has_recovered_fields(fields: &Fields) -> ::core::primitive::bool {
     matches!(fields, Fields::Named(_))
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn is_internal_trailing_field(attrs: &[Attribute]) -> bool {
+fn is_internal_trailing_field(attrs: &[Attribute]) -> ::core::primitive::bool {
     attrs
         .iter()
         .any(|attr| path_is_ident(attr.path(), "__jbotci_tree_trailing"))
@@ -773,7 +773,7 @@ fn recovered_item(
     match item {
         Item::Struct(item) => {
             let mut item = item.clone();
-            let derives_serialize = attrs_derive_trait(&item.attrs, "Serialize");
+            let derives_serialize = attrs_derive_trait(&item.attrs, StandardDerive::Serialize);
             match &mut item.fields {
                 Fields::Named(_) => {
                     item.attrs = recovered_attrs(&item.attrs);
@@ -809,7 +809,7 @@ fn recovered_item(
         }
         Item::Enum(item) => {
             let mut item = item.clone();
-            let derives_serialize = attrs_derive_trait(&item.attrs, "Serialize");
+            let derives_serialize = attrs_derive_trait(&item.attrs, StandardDerive::Serialize);
             item.attrs = recovered_attrs(&item.attrs);
             for variant in &mut item.variants {
                 if let Fields::Unnamed(unnamed) = &variant.fields
@@ -916,7 +916,7 @@ fn recovered_newtype_serde_impls(valid_items: &[Item]) -> syn::Result<proc_macro
         let ident = &item.ident;
         let struct_name = unraw(ident).to_string();
         let field_name = newtype_tree_field_name(&unnamed.unnamed[0].attrs)?;
-        if attrs_derive_trait(&item.attrs, "Serialize") {
+        if attrs_derive_trait(&item.attrs, StandardDerive::Serialize) {
             impls.push(quote! {
                 impl ::serde::Serialize for #ident {
                     fn serialize<S: ::serde::Serializer>(
@@ -956,15 +956,15 @@ fn recovered_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .filter(|attr| !is_type_invariant(attr))
         .cloned()
         .collect();
-    if !attrs_derive_trait(&recovered_attrs, "Deserialize") {
+    if !attrs_derive_trait(&recovered_attrs, StandardDerive::Deserialize) {
         recovered_attrs.push(parse_quote!(#[derive(::serde::Deserialize)]));
     }
     recovered_attrs
 }
 
-#[requires(!trait_name.is_empty())]
+#[requires(true)]
 #[ensures(true)]
-fn attrs_derive_trait(attrs: &[Attribute], trait_name: &str) -> bool {
+fn attrs_derive_trait(attrs: &[Attribute], expected: StandardDerive) -> ::core::primitive::bool {
     attrs.iter().any(|attr| {
         if !path_is_ident(attr.path(), "derive") {
             return false;
@@ -972,11 +972,9 @@ fn attrs_derive_trait(attrs: &[Attribute], trait_name: &str) -> bool {
         attr.parse_args_with(Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
             .ok()
             .is_some_and(|paths| {
-                paths.iter().any(|path| {
-                    path.segments
-                        .last()
-                        .is_some_and(|segment| unraw(&segment.ident) == trait_name)
-                })
+                paths
+                    .iter()
+                    .any(|path| standard_derive(path) == Some(expected))
             })
     })
 }
@@ -1126,7 +1124,7 @@ fn wrap_recovered(ty: Type) -> Type {
 
 #[requires(true)]
 #[ensures(true)]
-fn is_wrapper_ident(ident: &Ident) -> bool {
+fn is_wrapper_ident(ident: &Ident) -> ::core::primitive::bool {
     let name = unraw(ident);
     WRAPPER_TYPES.iter().any(|wrapper| name == *wrapper)
 }
@@ -1316,7 +1314,7 @@ fn valid_field_state_impls(items: &[Item]) -> syn::Result<proc_macro2::TokenStre
 
 #[requires(true)]
 #[ensures(true)]
-fn atom_needs_generated_recovered_field_state_impl(ty: &Type) -> bool {
+fn atom_needs_generated_recovered_field_state_impl(ty: &Type) -> ::core::primitive::bool {
     let Type::Path(path) = ty else {
         return true;
     };
@@ -1339,7 +1337,7 @@ fn atom_needs_generated_recovered_field_state_impl(ty: &Type) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn atom_requires_external_recovered_field_state(ty: &Type) -> bool {
+fn atom_requires_external_recovered_field_state(ty: &Type) -> ::core::primitive::bool {
     matches!(
         ty,
         Type::Path(path) if path.qself.is_none() && path.path.segments.len() > 1
@@ -1416,44 +1414,40 @@ fn recovered_enum_field_state_impl(item: &ItemEnum) -> syn::Result<proc_macro2::
         let variant_ident = &variant.ident;
         match &variant.fields {
             Fields::Named(fields) => {
-                let bindings = fields
+                let bindings = enum_variant_private_payload_bindings(&variant.fields);
+                let names = fields
                     .named
                     .iter()
                     .map(|field| field.ident.as_ref().unwrap())
                     .collect::<Vec<_>>();
-                let pattern_bindings = bindings.clone();
-                let sum = recovered_field_state_sum(&variant.fields, |_index, field| {
-                    let ident = field.ident.as_ref().unwrap();
+                let sum = recovered_field_state_sum(&variant.fields, |index, _field| {
+                    let ident = &bindings[index];
                     quote!(#ident)
                 })?;
                 let missing_sum = recovered_field_state_unconsumed_missing_sum(
                     &variant.fields,
-                    |_index, field| {
-                        let ident = field.ident.as_ref().unwrap();
+                    |index, _field| {
+                        let ident = &bindings[index];
                         quote!(#ident)
                     },
                 )?;
                 let counts_sum =
-                    recovered_field_state_counts_sum(&variant.fields, |_index, field| {
-                        let ident = field.ident.as_ref().unwrap();
+                    recovered_field_state_counts_sum(&variant.fields, |index, _field| {
+                        let ident = &bindings[index];
                         quote!(#ident)
                     })?;
                 error_slot_arms.push(quote! {
-                    Self::#variant_ident { #(#pattern_bindings,)* } => #sum
+                    Self::#variant_ident { #(#names: #bindings,)* } => #sum
                 });
-                let pattern_bindings = bindings.clone();
                 missing_slot_arms.push(quote! {
-                    Self::#variant_ident { #(#pattern_bindings,)* } => #missing_sum
+                    Self::#variant_ident { #(#names: #bindings,)* } => #missing_sum
                 });
-                let pattern_bindings = bindings;
                 counts_slot_arms.push(quote! {
-                    Self::#variant_ident { #(#pattern_bindings,)* } => #counts_sum
+                    Self::#variant_ident { #(#names: #bindings,)* } => #counts_sum
                 });
             }
-            Fields::Unnamed(fields) => {
-                let bindings = (0..fields.unnamed.len())
-                    .map(|index| format_ident!("field_{index}"))
-                    .collect::<Vec<_>>();
+            Fields::Unnamed(_) => {
+                let bindings = enum_variant_private_payload_bindings(&variant.fields);
                 let pattern_bindings = bindings.clone();
                 let sum = recovered_field_state_sum(&variant.fields, |index, _field| {
                     let ident = &bindings[index];
@@ -1758,7 +1752,8 @@ fn recovered_enum_conversion_impl(
             let variant_ident = &variant.ident;
             match &variant.fields {
                 Fields::Named(fields) => {
-                    let bindings = fields
+                    let bindings = enum_variant_private_payload_bindings(&variant.fields);
+                    let names = fields
                         .named
                         .iter()
                         .map(|field| field.ident.as_ref().unwrap())
@@ -1767,7 +1762,8 @@ fn recovered_enum_conversion_impl(
                     let mut field_values = Vec::new();
                     for (index, field) in fields.named.iter().enumerate() {
                         let field_ident = field.ident.as_ref().unwrap();
-                        let binding = format_ident!("converted_{}", unraw(field_ident));
+                        let raw_binding = &bindings[index];
+                        let binding = format_ident!("__jbotci_tree_converted_{index}");
                         let path_name = field_name_tokens(field);
                         let inner_conversion = convert_value_for_type(
                             &field.ty,
@@ -1777,7 +1773,7 @@ fn recovered_enum_conversion_impl(
                         )?;
                         field_conversions.push(quote! {
                             path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
-                            let #binding = (#field_ident).try_into_valid_with(path, |__payload, path| #inner_conversion)?;
+                            let #binding = (#raw_binding).try_into_valid_with(path, |__payload, path| #inner_conversion)?;
                             path.pop();
                         });
                         field_values.push(quote!(#field_ident: #binding));
@@ -1788,7 +1784,7 @@ fn recovered_enum_conversion_impl(
                         quote!(#valid_ty::#variant_ident { #(#field_values,)* })
                     };
                     Ok(quote! {
-                        Self::#variant_ident { #(#bindings,)* trailing: __recovered_trailing } => {
+                        Self::#variant_ident { #(#names: #bindings,)* trailing: __recovered_trailing } => {
                             #(#field_conversions)*
                             __recovered_trailing.try_into_valid(path)?;
                             Ok(#construct)
@@ -1796,14 +1792,12 @@ fn recovered_enum_conversion_impl(
                     })
                 }
                 Fields::Unnamed(fields) => {
-                    let bindings = (0..fields.unnamed.len())
-                        .map(|index| format_ident!("field_{index}"))
-                        .collect::<Vec<_>>();
+                    let bindings = enum_variant_private_payload_bindings(&variant.fields);
                     let mut field_conversions = Vec::new();
                     let mut field_values = Vec::new();
                     for (index, field) in fields.unnamed.iter().enumerate() {
                         let field_ident = &bindings[index];
-                        let binding = format_ident!("converted_{index}");
+                        let binding = format_ident!("__jbotci_tree_converted_{index}");
                         let path_name = field_name_tokens(field);
                         let conversion =
                             convert_value_for_type(&field.ty, quote!(#field_ident), node_names, aliases)?;
@@ -2046,12 +2040,12 @@ fn recovered_enum_from_valid_impl(
             let variant_ident = &variant.ident;
             match &variant.fields {
                 Fields::Named(fields) => {
-                    let bindings = fields
+                    let bindings = enum_variant_private_payload_bindings(&variant.fields);
+                    let names = fields
                         .named
                         .iter()
-                        .map(|field| field.ident.as_ref().unwrap().clone())
+                        .map(|field| field.ident.as_ref().unwrap())
                         .collect::<Vec<_>>();
-                    let pattern_bindings = bindings.clone();
                     let conversions = fields
                         .named
                         .iter()
@@ -2067,8 +2061,11 @@ fn recovered_enum_from_valid_impl(
                             Ok(quote!(let #binding = RecoveredField::clean(#converted);))
                         })
                         .collect::<syn::Result<Vec<_>>>()?;
-                    let field_values = bindings.iter().map(|binding| quote!(#binding: #binding));
-                    let pattern = quote!(super::#pattern_ident::#variant_ident { #(#pattern_bindings,)* });
+                    let field_values = names
+                        .iter()
+                        .zip(&bindings)
+                        .map(|(name, binding)| quote!(#name: #binding));
+                    let pattern = quote!(super::#pattern_ident::#variant_ident { #(#names: #bindings,)* });
                     Ok(quote! {
                         #pattern => {
                             #(#conversions)*
@@ -2077,9 +2074,7 @@ fn recovered_enum_from_valid_impl(
                     })
                 }
                 Fields::Unnamed(fields) => {
-                    let bindings = (0..fields.unnamed.len())
-                        .map(|index| format_ident!("field_{index}"))
-                        .collect::<Vec<_>>();
+                    let bindings = enum_variant_private_payload_bindings(&variant.fields);
                     let pattern_bindings = bindings.clone();
                     let conversions = fields
                         .unnamed
@@ -2148,12 +2143,8 @@ fn recovered_enum_from_valid_impl(
 
 #[requires(true)]
 #[ensures(true)]
-fn field_binding_ident(index: usize, field: &syn::Field) -> Ident {
-    field
-        .ident
-        .as_ref()
-        .map(|ident| format_ident!("converted_{}", unraw(ident)))
-        .unwrap_or_else(|| format_ident!("converted_{index}"))
+fn field_binding_ident(index: usize, _field: &syn::Field) -> Ident {
+    format_ident!("__jbotci_tree_converted_{index}")
 }
 
 #[requires(true)]
@@ -2741,7 +2732,7 @@ fn convert_valid_atom(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 
 #[requires(true)]
 #[ensures(true)]
-fn items_use_wrapper(items: &[Item], wrapper: &str) -> bool {
+fn items_use_wrapper(items: &[Item], wrapper: &str) -> ::core::primitive::bool {
     items.iter().any(|item| match item {
         Item::Struct(item) => fields_use_wrapper(&item.fields, wrapper),
         Item::Enum(item) => item
@@ -2755,7 +2746,7 @@ fn items_use_wrapper(items: &[Item], wrapper: &str) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn fields_use_wrapper(fields: &Fields, wrapper: &str) -> bool {
+fn fields_use_wrapper(fields: &Fields, wrapper: &str) -> ::core::primitive::bool {
     fields
         .iter()
         .any(|field| type_uses_wrapper(&field.ty, wrapper))
@@ -2763,7 +2754,7 @@ fn fields_use_wrapper(fields: &Fields, wrapper: &str) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn type_uses_wrapper(ty: &Type, wrapper: &str) -> bool {
+fn type_uses_wrapper(ty: &Type, wrapper: &str) -> ::core::primitive::bool {
     match ty {
         Type::Path(path) => {
             if path
@@ -2860,7 +2851,7 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
                 }
             }
 
-            pub fn is_variant(self) -> bool {
+            pub fn is_variant(self) -> ::core::primitive::bool {
                 match self {
                     #(#is_variant_arms,)*
                 }
@@ -2868,7 +2859,7 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
         }
 
         impl ::core::cmp::PartialEq for NodeRef<'_> {
-            fn eq(&self, other: &Self) -> bool {
+            fn eq(&self, other: &Self) -> ::core::primitive::bool {
                 match (*self, *other) {
                     #(#equality_arms,)*
                     _ => false,
@@ -3041,7 +3032,7 @@ fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_mac
                     &'tree self,
                     _target: NodeRef<'tree>,
                     _path: &mut ::jbotci_tree::TreePath,
-                ) -> bool {
+                ) -> ::core::primitive::bool {
                     false
                 }
 
@@ -3115,7 +3106,7 @@ fn wrapper_trait_impls(
                     &'tree self,
                     target: NodeRef<'tree>,
                     path: &mut ::jbotci_tree::TreePath,
-                ) -> bool {
+                ) -> ::core::primitive::bool {
                     match self {
                         ::jbotci_tree::Recovered::Valid(value) => {
                             value.path_to_node_from(target, path)
@@ -3156,7 +3147,7 @@ fn wrapper_trait_impls(
                     &'tree self,
                     target: NodeRef<'tree>,
                     path: &mut ::jbotci_tree::TreePath,
-                ) -> bool {
+                ) -> ::core::primitive::bool {
                     self.payload().path_to_node_from(target, path)
                 }
 
@@ -3201,7 +3192,7 @@ fn wrapper_trait_impls(
                     &'tree self,
                     target: NodeRef<'tree>,
                     path: &mut ::jbotci_tree::TreePath,
-                ) -> bool {
+                ) -> ::core::primitive::bool {
                     if self.value.path_to_node_from(target, path) {
                         return true;
                     }
@@ -3254,7 +3245,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 (**self).path_to_node_from(target, path)
             }
 
@@ -3284,7 +3275,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 (**self).path_to_node_from(target, path)
             }
 
@@ -3316,7 +3307,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 self.as_ref()
                     .is_some_and(|value| value.path_to_node_from(target, path))
             }
@@ -3351,7 +3342,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 path.push(::jbotci_tree::TreePathStep::sequence_index(0));
                 if self.0.path_to_node_from(target, path) {
                     return true;
@@ -3401,7 +3392,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 path.push(::jbotci_tree::TreePathStep::sequence_index(0));
                 if self.first.path_to_node_from(target, path) {
                     return true;
@@ -3454,7 +3445,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 path.push(::jbotci_tree::TreePathStep::sequence_index(0));
                 if self.first.path_to_node_from(target, path) {
                     return true;
@@ -3504,7 +3495,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 for (index, value) in self.iter().enumerate() {
                     path.push(::jbotci_tree::TreePathStep::sequence_index(index));
                     if value.path_to_node_from(target, path) {
@@ -3545,7 +3536,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 for (index, value) in self.iter().enumerate() {
                     path.push(::jbotci_tree::TreePathStep::sequence_index(index));
                     if value.path_to_node_from(target, path) {
@@ -3590,7 +3581,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 for (index, value) in self.iter().enumerate() {
                     path.push(::jbotci_tree::TreePathStep::sequence_index(index));
                     if value.path_to_node_from(target, path) {
@@ -3635,7 +3626,7 @@ fn wrapper_trait_impls(
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 for (index, value) in self.iter().enumerate() {
                     path.push(::jbotci_tree::TreePathStep::sequence_index(index));
                     if value.path_to_node_from(target, path) {
@@ -4089,6 +4080,14 @@ fn walk_enum_variant_function(
             {}
         }),
     }
+}
+
+#[requires(true)]
+#[ensures(ret.len() == fields.len())]
+fn enum_variant_private_payload_bindings(fields: &Fields) -> Vec<Ident> {
+    (0..fields.len())
+        .map(|index| format_ident!("__jbotci_tree_payload_{index}"))
+        .collect()
 }
 
 #[requires(true)]
@@ -4551,7 +4550,7 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 let node = NodeRef::#ident(self);
                 if node == target {
                     return true;
@@ -4588,24 +4587,27 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
             let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident)?;
             match &variant.fields {
                 Fields::Named(fields) => {
-                    let bindings = fields
-                        .named
-                        .iter()
-                        .map(|field| field.ident.as_ref().unwrap());
-                    let pattern_bindings = bindings.clone();
-                    let visits = field_visits(&variant.fields, |_index, field| {
-                        let ident = field.ident.as_ref().unwrap();
+                    let bindings = (0..fields.named.len())
+                        .map(|index| format_ident!("__jbotci_tree_payload_{index}"))
+                        .collect::<Vec<_>>();
+                    let visits = field_visits(&variant.fields, |index, _field| {
+                        let ident = &bindings[index];
                         quote!(#ident)
                     })?;
-                    let paths = field_paths(&variant.fields, |_index, field| {
-                        let ident = field.ident.as_ref().unwrap();
+                    let paths = field_paths(&variant.fields, |index, _field| {
+                        let ident = &bindings[index];
                         quote!(#ident)
                     })?;
-                    let child_lookups = field_child_lookups(&variant.fields, |_index, field| {
-                        let ident = field.ident.as_ref().unwrap();
+                    let child_lookups = field_child_lookups(&variant.fields, |index, _field| {
+                        let ident = &bindings[index];
                         quote!(#ident)
                     })?;
-                    let pattern = quote!(#pattern_ident::#variant_ident { #(#pattern_bindings,)* });
+                    let pattern = enum_variant_payload_pattern(
+                        &pattern_ident,
+                        variant_ident,
+                        &variant.fields,
+                        &bindings,
+                    );
                     let visit_arm = quote! {
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
@@ -4639,9 +4641,8 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                 }
                 Fields::Unnamed(fields) => {
                     let bindings = (0..fields.unnamed.len())
-                        .map(|index| format_ident!("field_{index}"))
+                        .map(|index| format_ident!("__jbotci_tree_payload_{index}"))
                         .collect::<Vec<_>>();
-                    let pattern_bindings = bindings.clone();
                     let visits = field_visits(&variant.fields, |index, _field| {
                         let ident = &bindings[index];
                         quote!(#ident)
@@ -4654,7 +4655,12 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         let ident = &bindings[index];
                         quote!(#ident)
                     })?;
-                    let pattern = quote!(#pattern_ident::#variant_ident (#(#pattern_bindings,)*));
+                    let pattern = enum_variant_payload_pattern(
+                        &pattern_ident,
+                        variant_ident,
+                        &variant.fields,
+                        &bindings,
+                    );
                     let visit_arm = quote! {
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
@@ -4739,7 +4745,7 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                 &'tree self,
                 target: NodeRef<'tree>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> bool {
+            ) -> ::core::primitive::bool {
                 match #match_value {
                     #(#path_arms)*
                 }
@@ -4775,7 +4781,7 @@ fn data_pattern_ident(wrapper: &Ident, uses_data: bool) -> Ident {
 
 #[requires(true)]
 #[ensures(true)]
-fn uses_data_wrapper(attrs: &[Attribute]) -> bool {
+fn uses_data_wrapper(attrs: &[Attribute]) -> ::core::primitive::bool {
     attrs
         .iter()
         .any(|attr| is_type_invariant(attr) && !attr_is_true_contract_marker(attr))
@@ -4783,7 +4789,7 @@ fn uses_data_wrapper(attrs: &[Attribute]) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn is_type_invariant(attr: &Attribute) -> bool {
+fn is_type_invariant(attr: &Attribute) -> ::core::primitive::bool {
     bityzba_attribute_name(attr.path()).is_some_and(|name| {
         name == "invariant" || name == "expensive_invariant" || name == "test_invariant"
     })
@@ -4791,7 +4797,7 @@ fn is_type_invariant(attr: &Attribute) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn attr_is_true_contract_marker(attr: &Attribute) -> bool {
+fn attr_is_true_contract_marker(attr: &Attribute) -> ::core::primitive::bool {
     let syn::Meta::List(list) = &attr.meta else {
         return false;
     };
@@ -4888,7 +4894,7 @@ where
 
 #[requires(true)]
 #[ensures(true)]
-fn field_is_option(ty: &Type) -> bool {
+fn field_is_option(ty: &Type) -> ::core::primitive::bool {
     let Type::Path(path) = ty else {
         return false;
     };

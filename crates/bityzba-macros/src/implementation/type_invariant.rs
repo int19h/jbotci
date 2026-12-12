@@ -235,6 +235,13 @@ fn generate_struct(
     let deserialize_impl = shape.deserialize_impl();
     let default_impl = shape.default_impl();
     let invariant_expr = invariant_expression(&contracts, quote! { true });
+    let legacy_field_bindings =
+        invariant_uses_field_aliases(&contracts, &field_idents).then(|| {
+            quote! {
+                let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
+                let _ = (#(&#field_idents,)*);
+            }
+        });
     let invariant_docs = invariant_docs(&contracts);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
@@ -377,8 +384,7 @@ fn generate_struct(
         impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
             fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 {
-                    let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
-                    let _ = (#(&#field_idents,)*);
+                    #legacy_field_bindings
                     #invariant_expr
                 }
             }
@@ -818,6 +824,48 @@ fn invariant_expression(contracts: &[Contract], extra_check: TokenStream) -> Tok
         })
         .collect::<Vec<_>>();
     quote! { true #(&& #checks)* && (#extra_check) }
+}
+
+fn invariant_uses_field_aliases(contracts: &[Contract], field_idents: &[Ident]) -> bool {
+    struct AliasVisitor<'a> {
+        fields: &'a BTreeSet<String>,
+        found: bool,
+    }
+
+    impl Visit<'_> for AliasVisitor<'_> {
+        fn visit_expr_path(&mut self, path: &syn::ExprPath) {
+            if path.qself.is_none()
+                && path.path.leading_colon.is_none()
+                && path
+                    .path
+                    .get_ident()
+                    .is_some_and(|ident| self.fields.contains(&unraw(ident).to_string()))
+            {
+                self.found = true;
+            }
+            visit::visit_expr_path(self, path);
+        }
+
+        fn visit_macro(&mut self, _mac: &syn::Macro) {
+            self.found = true;
+        }
+    }
+
+    let fields = field_idents
+        .iter()
+        .map(|ident| unraw(ident).to_string())
+        .collect::<BTreeSet<_>>();
+    contracts
+        .iter()
+        .flat_map(|contract| &contract.assertions)
+        .any(|expr| {
+            let mut visitor = AliasVisitor {
+                fields: &fields,
+                found: false,
+            };
+            visitor.visit_expr(expr);
+            visitor.found
+        })
 }
 
 fn invariant_docs(contracts: &[Contract]) -> String {

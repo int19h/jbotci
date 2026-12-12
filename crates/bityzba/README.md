@@ -86,7 +86,8 @@ trait's visibility. Its name must be unique in the crate. Give each impl the
 path to the dispatcher, as in `#[contract_trait(dispatch = crate::api::my_trait_routes)]`.
 An impl in another crate uses that crate's path, as in
 `#[contract_trait(dispatch = upstream::api::my_trait_routes)]`.
-Declare each trait member directly when you use a dispatcher.
+Declare each trait member directly when you use a dispatcher. Impl members must also be
+explicit: an opaque member macro is rejected because routing cannot certify its output.
 
 ## Function And Impl Invariants
 
@@ -110,9 +111,11 @@ impl Buffer {
 `#[invariant]` on a named-field struct or enum creates a wrapper type and an
 unchecked data type named `TypeData`. Values of the wrapper type are valid by
 construction. Public `is_valid()` is not the model for invariant-bearing types.
-Named struct fields are bound by reference inside type invariant expressions,
-so `start <= end` is equivalent to comparing the borrowed fields; existing
-`self.field` expressions remain valid.
+Named struct fields are bound by reference inside legacy type invariant expressions,
+so `start <= end` is equivalent to comparing the borrowed fields. Use the projection
+form `self.field` to reference fields without creating any field aliases. For example,
+`#[invariant(self.gate > 0)]` works even when an enclosing constant is named `gate`.
+Legacy unqualified field expressions and opaque macro arguments keep the forced field bindings.
 
 On structs and data-less enums, `#[invariant(true)]` and
 `#[expensive_invariant(true)]` are explicit "audited no data invariant" markers

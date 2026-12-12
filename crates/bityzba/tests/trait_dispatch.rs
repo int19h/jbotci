@@ -64,7 +64,7 @@ impl Mapper for () {}
 
 #[test]
 fn a_method_type_parameter_can_share_its_traits_name() {
-    assert_eq!(().map(6), 6);
+    assert_eq!(<() as Mapper>::map(&(), 6), 6);
 }
 
 mod api {
@@ -112,4 +112,117 @@ fn impls_in_other_modules_name_the_dispatcher_by_path() {
     assert_eq!(7u16.unit(), 2);
     let checked = std::panic::catch_unwind(|| 3u8.scale(0));
     assert_eq!(checked.is_err(), !cfg!(feature = "disable_contracts"));
+}
+
+struct DispatchFirst(u8);
+struct InvariantFirst(u8);
+
+#[contract_trait(dispatch = invariant_step_routes)]
+trait InvariantStep {
+    #[bityzba::requires(x > 0)]
+    fn step(&mut self, x: u8);
+}
+
+#[contract_trait(dispatch = invariant_step_routes)]
+#[bityzba::invariant(self.0 < 5)]
+#[bityzba::expensive_invariant(self.0 < 4)]
+impl InvariantStep for DispatchFirst {
+    fn step(&mut self, x: u8) {
+        self.0 = x;
+    }
+}
+
+#[bityzba::expensive_invariant(self.0 < 4)]
+#[bityzba::invariant(self.0 < 5)]
+#[contract_trait(dispatch = invariant_step_routes)]
+impl InvariantStep for InvariantFirst {
+    fn step(&mut self, x: u8) {
+        self.0 = x;
+    }
+}
+
+fn check_impl_invariants<T: InvariantStep>(value: &mut T) {
+    let cheap = !cfg!(feature = "disable_contracts");
+    let expensive = cfg!(all(
+        feature = "expensive_contracts",
+        not(feature = "disable_contracts")
+    ));
+    assert_eq!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.step(0))).is_err(),
+        cheap
+    );
+    value.step(3);
+    assert_eq!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.step(4))).is_err(),
+        expensive
+    );
+    assert_eq!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.step(5))).is_err(),
+        cheap
+    );
+}
+
+#[test]
+fn impl_invariants_survive_both_attribute_orders() {
+    check_impl_invariants(&mut DispatchFirst(0));
+    check_impl_invariants(&mut InvariantFirst(0));
+}
+
+#[contract_trait(dispatch = prior_routes)]
+trait Prior {
+    fn before(&self) -> u8 {
+        3
+    }
+}
+
+#[contract_trait(dispatch = dispatched_mapper_routes)]
+trait DispatchedMapper<T>: Prior {
+    fn map<DispatchedMapper>(&self, item: DispatchedMapper) -> DispatchedMapper {
+        item
+    }
+
+    fn convert(&self, item: T) -> T;
+}
+
+#[contract_trait(dispatch = prior_routes)]
+impl Prior for () {}
+
+pub(crate) use DispatchedMapper as RenamedMapper;
+pub(crate) use dispatched_mapper_routes as separately_imported_routes;
+
+#[contract_trait(dispatch = separately_imported_routes)]
+impl RenamedMapper<u8> for () {
+    fn convert(&self, item: u8) -> u8 {
+        item + 1
+    }
+}
+
+#[test]
+fn slots_stay_with_their_declaration_and_unshadowed_trait() {
+    assert_eq!(().before(), 3);
+    assert_eq!(<() as DispatchedMapper<u8>>::map(&(), 7u16), 7);
+    assert_eq!(<() as RenamedMapper<u8>>::convert(&(), 8), 9);
+}
+
+mod renamed_api {
+    pub(crate) use crate::api::Scaled as RenamedScaled;
+    pub(crate) use crate::api::api_routes as separate_routes;
+}
+
+#[contract_trait(dispatch = crate::renamed_api::separate_routes)]
+impl crate::renamed_api::RenamedScaled for u32 {
+    fn scale(&self, factor: u8) -> u8 {
+        u8::try_from(*self * u32::from(factor)).unwrap()
+    }
+}
+
+#[test]
+fn a_renamed_trait_uses_a_separately_imported_dispatcher() {
+    use renamed_api::RenamedScaled;
+
+    assert_eq!(3u32.scale(4), 12);
+    assert_eq!(
+        std::panic::catch_unwind(|| 3u32.scale(0)).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
 }

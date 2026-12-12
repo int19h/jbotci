@@ -24,8 +24,13 @@ impl RecoveryItemState for RecoveryTreeItem {
 pub struct LeafValue(usize);
 
 mod foreign {
+    pub use std::fmt::Debug as Deserialize;
     pub use std::fmt::Debug as Serialize;
 }
+
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, PrettyDebug)]
+pub struct DebugOnlyValue(usize);
 
 tree_model! {
     #![tree_recovered]
@@ -40,7 +45,13 @@ tree_model! {
 
     #[invariant(true)]
     #[derive(foreign::Serialize, Clone, PartialEq, Eq)]
-    pub struct ForeignDerive(pub LeafValue);
+    pub struct ForeignDerive(pub DebugOnlyValue);
+
+    #[invariant(true)]
+    #[derive(foreign::Deserialize, Clone, PartialEq, Eq)]
+    pub struct ForeignRead {
+        pub data: LeafValue,
+    }
 
     pub type r#Alias = Box<Leaf>;
 
@@ -282,9 +293,168 @@ check_invariant_enum!(control_enum, Control, uppercase_enum_uses_data_companion)
 #[requires(true)]
 #[ensures(true)]
 fn recovered_newtype_preserves_foreign_serde_names() {
-    let strict = ForeignDerive(LeafValue(3));
-    assert_eq!(format!("{strict:?}"), "ForeignDerive(LeafValue(3))");
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_deserialize<'de, T: Deserialize<'de>>() {}
+
+    let strict = ForeignDerive(DebugOnlyValue(3));
+    assert_eq!(format!("{strict:?}"), "ForeignDerive(DebugOnlyValue(3))");
     let recovered = recovered::ForeignDerive::from_valid(strict.clone());
     assert!(format!("{recovered:?}").starts_with("ForeignDerive("));
     assert_eq!(recovered.try_into_valid().unwrap(), strict);
+    assert_deserialize::<recovered::ForeignRead>();
+}
+
+mod payload_names {
+    use super::RecoveryTreeItem;
+    #[allow(unused_imports)]
+    use bityzba::{ensures, invariant, requires};
+    use jbotci_tree::{PrettyDebug, tree_model};
+    use serde::{Deserialize, Serialize};
+
+    #[invariant(true)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, PrettyDebug)]
+    pub struct LeafValue(usize);
+
+    tree_model! {
+        #![tree_recovered]
+        #![tree_view]
+
+        #[invariant(true)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct Leaf {
+            pub value: LeafValue,
+        }
+
+        #[invariant(::Named =>
+            node.value.0 > 0
+            && visitor.value.0 > 0
+            && target.value.0 > 0
+            && path.value.0 > 0
+            && steps.value.0 > 0
+            && field_ref.value.0 > 0
+            && value.value.0 > 0
+        )]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum PayloadNames {
+            Named {
+                node: Leaf,
+                visitor: Leaf,
+                target: Leaf,
+                path: Leaf,
+                steps: Leaf,
+                field_ref: Leaf,
+                value: Leaf,
+            },
+            Unit,
+        }
+    }
+
+    #[invariant(true)]
+    #[derive(Default)]
+    struct Names {
+        fields: Vec<&'static str>,
+        constructors: Vec<&'static str>,
+    }
+
+    impl<'tree> jbotci_tree::TreeVisitor<'tree> for Names {
+        type Node = NodeRef<'tree>;
+        type Atom = AtomRef<'tree>;
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn enter_node(&mut self, node: Self::Node) {
+            self.constructors.push(node.constructor_name());
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn enter_field(&mut self, field: jbotci_tree::FieldRef) {
+            if let Some(name) = field.name {
+                self.fields.push(name);
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tree_payloads_do_not_capture_visitor_or_path_locals() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn leaf() -> Leaf {
+            Leaf {
+                value: LeafValue(1),
+            }
+        }
+
+        let value = bityzba::new!(PayloadNames::Named {
+            node: leaf(),
+            visitor: leaf(),
+            target: leaf(),
+            path: leaf(),
+            steps: leaf(),
+            field_ref: leaf(),
+            value: leaf(),
+        });
+        let mut names = Names::default();
+        value.visit_in_order(&mut names);
+        assert_eq!(
+            names.fields,
+            [
+                "node",
+                "value",
+                "visitor",
+                "value",
+                "target",
+                "value",
+                "path",
+                "value",
+                "steps",
+                "value",
+                "field_ref",
+                "value",
+                "value",
+                "value",
+            ]
+        );
+        assert_eq!(
+            names.constructors,
+            [
+                "Named", "Leaf", "Leaf", "Leaf", "Leaf", "Leaf", "Leaf", "Leaf",
+            ]
+        );
+
+        let PayloadNamesData::Named {
+            node,
+            visitor,
+            target,
+            path,
+            steps,
+            field_ref,
+            value: value_field,
+        } = value.as_data()
+        else {
+            panic!("constructed the named payload")
+        };
+        for (name, child) in [
+            ("node", node),
+            ("visitor", visitor),
+            ("target", target),
+            ("path", path),
+            ("steps", steps),
+            ("field_ref", field_ref),
+            ("value", value_field),
+        ] {
+            let target = NodeRef::Leaf(child);
+            let path = value.path_to_node(target).unwrap();
+            assert_eq!(path.to_string(), name);
+            assert_eq!(value.node_at_path(&path), Some(target));
+        }
+
+        use self::view::AsView;
+        assert!(matches!(value.as_view(), jbotci_tree::view::Slot::Valid(_)));
+        let recovered = recovered::PayloadNames::from_valid(value.clone());
+        assert_eq!(recovered.try_into_valid().unwrap(), value);
+    }
 }
