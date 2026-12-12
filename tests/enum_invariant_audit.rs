@@ -202,6 +202,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies an exhausted output budget.",
     ),
     (
+        "apps/jbotci-server/src/work.rs:WorkError::MemoryLimit",
+        "admission memory error names the lane it concerns",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Message",
+        "a fully assembled message and its prepared wire body are valid by construction",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Text",
+        "a text payload and its prepared wire body are valid by construction",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::OutputLimit",
+        "the unit variant identifies an exhausted output budget",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Private",
+        "the unit variant selects a private failure report",
+    ),
+    (
         "apps/jbotci-server/src/discord/assemble.rs:AssembleError::OutputLimit",
         "The unit variant identifies a refused output allocation.",
     ),
