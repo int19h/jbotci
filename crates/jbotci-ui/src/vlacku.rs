@@ -247,12 +247,28 @@ pub(super) fn VlackuPage(
     // The layout is decided from boxes the browser has laid out, so it is
     // re-decided whenever those boxes change shape, and once now that there are
     // boxes to measure.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount = use_desktop_mount_id();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount_attr = Some(desktop_mount.to_string());
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mount_attr: Option<String> = None;
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mounted = Some(use_vlacku_controls_observer(desktop_mount, vlacku_controls));
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mounted: Option<Callback<()>> = None;
+    #[cfg(target_arch = "wasm32")]
     let observe_controls = use_vlacku_controls_observer(vlacku_controls);
     use_effect(move || {
+        #[cfg(target_arch = "wasm32")]
         observe_controls();
         schedule_vlacku_controls_layout_measure(vlacku_controls);
     });
-    use_vlacku_filters_dismissal(vlacku_controls);
+    use_vlacku_filters_dismissal(
+        vlacku_controls,
+        #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+        desktop_mount,
+    );
     // The dropdown belongs to this page: it must not still be open when the
     // page is entered again.
     use_drop(move || vlacku_controls.close_filters());
@@ -267,6 +283,8 @@ pub(super) fn VlackuPage(
     });
     let snapshot = snapshot.read().clone();
     render_vlacku_page(
+        desktop_mount_attr,
+        desktop_mounted,
         vlacku_draft_state,
         vlacku_committed_state,
         vlacku_controls,
@@ -284,6 +302,8 @@ pub(super) fn VlackuPage(
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_vlacku_page(
+    desktop_mount_attr: Option<String>,
+    desktop_mounted: Option<Callback<()>>,
     mut vlacku_draft_state: Signal<VlackuDraftState>,
     mut vlacku_committed_state: Signal<VlackuWebState>,
     vlacku_controls: VlackuControlsState,
@@ -311,6 +331,12 @@ pub(super) fn render_vlacku_page(
     );
     rsx! {
         section { class: "spa-page dictionary-page vlacku-page",
+            "data-jbotci-mount": desktop_mount_attr,
+            onmounted: move |_| {
+                if let Some(mounted) = desktop_mounted {
+                    mounted.call(());
+                }
+            },
             h1 { class: "sr-only", "jbotci vlacku" }
             div { class: "{shell_class}",
                 { render_vlacku_controls(vlacku_draft_state, vlacku_committed_state, vlacku_controls, &snapshot.draft_state, &snapshot.word_type_options) }
@@ -398,62 +424,48 @@ pub(super) fn render_semantic_search_message(
 #[ensures(true)]
 pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> impl Fn() + Copy {
     let mut observer = use_signal(|| None::<ElementResizeObserver>);
-    use_drop(move || {
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-    });
+    use_drop(move || drop(observer.write().take()));
+    let on_resize = use_callback(move |()| update_vlacku_controls_layout_now(controls));
     move || {
         let mut observer = observer;
-        if observer.peek().is_some() {
+        let Some(form) = vlacku_controls_form() else {
+            drop(observer.write().take());
+            return;
+        };
+        if observer
+            .peek()
+            .as_ref()
+            .is_some_and(|attached| attached.watches(&form))
+        {
             return;
         }
-        // The form is rendered unconditionally by this page, so it is the same
-        // element for as long as this hook lives and one attachment is enough.
-        if let Some(attached) = observe_vlacku_controls(controls) {
+        drop(observer.write().take());
+        if let Some(attached) = observe_vlacku_controls(form, on_resize) {
             observer.set(Some(attached));
             schedule_vlacku_controls_layout_after_fonts_ready(controls);
         }
     }
 }
 
-/// The desktop webview has no `web_sys`, so the observer is installed in the page
-/// itself, by the measurement (see `measure_vlacku_controls_metrics_desktop`), and
-/// reports back through the notifier that the layout bridge leaves on `window`.
-/// Doing it there means a failed install is simply tried again by the next
-/// measurement, which the bridge asks for on every resize, load and font event;
-/// nothing here can latch a failure. What is left to do from here is to release the
-/// observer when the page goes away.
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> impl Fn() + Copy {
-    let _ = controls;
-    use_drop(|| {
-        let _ = document::eval(
-            r#"
-            const state = window.__jbotciVlackuControls;
-            if (state) {
-                if (state.observer) {
-                    state.observer.disconnect();
-                }
-                state.observer = null;
-                state.form = null;
-            }
-            return null;
-            "#,
-        );
-    });
-    || {}
-}
-
-/// The headless build has no document, so there is nothing to watch.
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> impl Fn() + Copy {
-    let _ = controls;
-    || {}
+fn use_vlacku_controls_observer(
+    mount: DesktopMountId,
+    controls: VlackuControlsState,
+) -> Callback<()> {
+    use_desktop_page_observer(
+        "vlacku-controls",
+        mount,
+        r#"
+        observePageBoxes(bridge, (root) => [
+            root.querySelector(".dictionary-form > .dictionary-controls"),
+            root.querySelector(".dictionary-form > .vlacku-controls-probes > .is-single-row"),
+            root.querySelector(".dictionary-form > .vlacku-controls-probes > .is-split-rows"),
+        ]);
+        "#,
+        move || schedule_vlacku_controls_layout_measure(controls),
+    )
 }
 
 /// Dismiss the dropdown on what happens elsewhere on the page, for as long as it
@@ -464,13 +476,18 @@ pub(super) fn use_vlacku_controls_observer(controls: VlackuControlsState) -> imp
 /// the layout leaves `Compact` (which closes it), and when the page goes away.
 #[requires(true)]
 #[ensures(true)]
+#[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
 pub(super) fn use_vlacku_filters_dismissal(controls: VlackuControlsState) {
     let mut dismissal = use_signal(|| None::<VlackuFiltersDismissal>);
+    #[cfg(target_arch = "wasm32")]
+    let install = use_vlacku_filter_handlers(controls);
+    #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+    let install = move || install_vlacku_filters_dismissal(controls);
     use_effect(move || {
         let open = controls.dropdown_is_open();
         let installed = dismissal.peek().is_some();
         if open && !installed {
-            dismissal.set(install_vlacku_filters_dismissal(controls));
+            dismissal.set(install());
         } else if !open && installed {
             // Dropping the value removes the listeners.
             dismissal.set(None);
@@ -478,6 +495,20 @@ pub(super) fn use_vlacku_filters_dismissal(controls: VlackuControlsState) {
     });
     use_drop(move || {
         let _ = dismissal.write().take();
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_vlacku_filters_dismissal(controls: VlackuControlsState, mount: DesktopMountId) {
+    let slot = use_desktop_bridge_slot();
+    use_effect(move || {
+        if controls.dropdown_is_open() {
+            mount_vlacku_filters_dismissal(slot, mount, controls);
+        } else {
+            clear_desktop_bridge(slot);
+        }
     });
 }
 
@@ -528,7 +559,11 @@ pub(super) fn render_vlacku_controls(
                         next.query = event.value();
                         next.count = VLACKU_WEB_DEFAULT_COUNT;
                         vlacku_draft_state.write().apply_state(next.clone());
-                        schedule_vlacku_search_commit(vlacku_committed_state, next);
+                        schedule_vlacku_search_commit(
+                            vlacku_committed_state,
+                            next,
+                            VLACKU_SEARCH_DEBOUNCE_MS,
+                        );
                     },
                 }
             }

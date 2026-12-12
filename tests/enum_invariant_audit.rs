@@ -3114,6 +3114,62 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the test child accepts every string. The enum adds no constraint",
     ),
     (
+        "crates/jbotci-ui/src/browser_dom.rs:WaitRegistration::Frame",
+        "The frame owns any ID the browser returns and a callback that accepts a timestamp.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_dom.rs:WaitRegistration::Timeout",
+        "The timeout owns any ID the browser returns and a callback that takes no arguments.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::CancelPush",
+        "The test command cancels a push and carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Passes",
+        "This test command carries the pass request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Push",
+        "The test command queues the fixture route and carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Scroll",
+        "The test command scrolls to the fixture anchor and carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::CancelCuktaSearch",
+        "The test command clears the Cukta search timer and carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/desktop_dom.rs:DesktopBridgeCommand::Placement",
+        "The placement record carries the target and both coordinates together.",
+    ),
+    (
+        "crates/jbotci-ui/src/desktop_dom.rs:DesktopBridgeCommand::Stop",
+        "The stop command carries no data because it acts on its own channel.",
+    ),
+    (
+        "crates/jbotci-ui/src/desktop_dom.rs:DesktopBridgeMessage::Event",
+        "The channel accepts all values of its event type.",
+    ),
+    (
+        "crates/jbotci-ui/src/desktop_dom.rs:DesktopBridgeMessage::Failed",
+        "The channel accepts any error text from the webview.",
+    ),
+    (
+        "crates/jbotci-ui/src/routing.rs:RouteTimerSlot::CuktaSearch",
+        "The variant selects the Cukta search timer and carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/routing.rs:RouteTimerSlot::VlackuSearch",
+        "The variant selects the Vlacku search timer and carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/routing.rs:RouteTimerSlot::VlackuUrl",
+        "The variant selects the Vlacku URL timer and carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/compound_dom_tests.rs:CompoundDomRoute::CompoundDomPage",
         "the DOM test router has one payload-free page and no route parameters to constrain",
     ),

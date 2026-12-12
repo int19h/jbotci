@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use bityzba::{data, invariant, new, requires};
 #[allow(unused_imports)]
-use bityzba::{ensures, expensive_invariant};
+use bityzba::{ensures, expensive_ensures, expensive_invariant};
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
     LeadingPauseContext, LeadingPauseVowelMode, MorphologyError, MorphologyOptions, Phonemes, Word,
@@ -2866,7 +2866,8 @@ fn append_word_pronunciation_targets(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn append_phoneme_targets(
     text: &str,
     output: &mut Vec<PronunciationTargetId>,

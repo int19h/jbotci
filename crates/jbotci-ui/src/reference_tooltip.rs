@@ -125,8 +125,8 @@ pub(super) fn focus_reference_tooltip_card(marker: &HoveredReference) -> bool {
     }
     #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
     spawn(async move {
-        let _ = document::eval(
-            "document.getElementById('reference-tooltip-overlay')?.focus({preventScroll:true});",
+        let _ = eval_in_app_shell(
+            "jbotciShell.querySelector('#reference-tooltip-overlay')?.focus({preventScroll:true});",
         )
         .await;
     });
@@ -138,8 +138,8 @@ pub(super) fn focus_reference_tooltip_card(marker: &HoveredReference) -> bool {
 #[ensures(true)]
 fn focus_reference_tooltip_anchor() {
     spawn(async move {
-        let _ = document::eval(
-            "document.querySelector('[data-reference-tooltip-anchor] .reference-tooltip-trigger')?.focus({preventScroll:true});",
+        let _ = eval_in_app_shell(
+            "jbotciShell.querySelector('[data-reference-tooltip-anchor] .reference-tooltip-trigger')?.focus({preventScroll:true});",
         ).await;
     });
 }
@@ -221,7 +221,11 @@ fn schedule_reference_tooltip_position() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let callback = Closure::once_into_js(move || {
+    let Ok(frame) = super::browser_dom::BrowserWait::frame(window) else {
+        return;
+    };
+    spawn(async move {
+        frame.wait().await;
         if let Some(document) = web_sys::window().and_then(|window| window.document())
             && let Ok(Some(host)) = document.query_selector("[data-reference-tooltip-anchor]")
         {
@@ -229,7 +233,6 @@ fn schedule_reference_tooltip_position() {
             position_dictionary_tooltip(&host);
         }
     });
-    let _ = window.request_animation_frame(callback.unchecked_ref());
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -237,7 +240,7 @@ fn schedule_reference_tooltip_position() {
 #[ensures(true)]
 fn schedule_reference_tooltip_position() {
     spawn(async move {
-        let _ = document::eval(
+        let _ = eval_in_app_shell(
             "document.dispatchEvent(new Event('jbotci-position-reference-tooltip'));",
         )
         .await;

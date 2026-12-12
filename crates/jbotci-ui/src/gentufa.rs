@@ -110,44 +110,20 @@ fn measure_gentufa_toolbar_metrics() -> Option<GentufaToolbarMetrics> {
 #[requires(true)]
 #[ensures(true)]
 async fn measure_gentufa_toolbar_metrics() -> Option<GentufaToolbarMetrics> {
-    document::eval(
-        r#"
-        const live = document.getElementById("gentufa-view-toolbar");
-        const probe = document.getElementById("gentufa-toolbar-fit-probe");
-        const firstRowProbe = document.getElementById("gentufa-toolbar-first-row-fit-probe");
+    eval_in_app_shell(
+        r##"
+        const live = jbotciShell.querySelector("#gentufa-view-toolbar");
+        const probe = jbotciShell.querySelector("#gentufa-toolbar-fit-probe");
+        const firstRowProbe = jbotciShell.querySelector("#gentufa-toolbar-first-row-fit-probe");
         if (!live || !probe || !firstRowProbe) {
             return null;
-        }
-        const state = window.__jbotciGentufaToolbar
-            || (window.__jbotciGentufaToolbar = { observer: null, live: null });
-        if (state.live !== live) {
-            if (state.observer) {
-                state.observer.disconnect();
-            }
-            state.observer = new ResizeObserver(() => {
-                if (!document.contains(live) || !document.contains(probe) || !document.contains(firstRowProbe)) {
-                    if (state.observer) {
-                        state.observer.disconnect();
-                    }
-                    state.observer = null;
-                    state.live = null;
-                    return;
-                }
-                if (window.__jbotciGentufaToolbarNotify) {
-                    window.__jbotciGentufaToolbarNotify();
-                }
-            });
-            state.observer.observe(live);
-            state.observer.observe(probe);
-            state.observer.observe(firstRowProbe);
-            state.live = live;
         }
         return {
             available_width: live.getBoundingClientRect().width,
             one_row_required_width: probe.getBoundingClientRect().width,
             two_rows_required_width: firstRowProbe.getBoundingClientRect().width,
         };
-        "#,
+        "##,
     )
     .join()
     .await
@@ -157,16 +133,14 @@ async fn measure_gentufa_toolbar_metrics() -> Option<GentufaToolbarMetrics> {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-fn observe_gentufa_toolbar(layout: Signal<GentufaToolbarLayout>) -> Option<ElementResizeObserver> {
-    let document = web_sys::window()?.document()?;
-    let live = document.get_element_by_id("gentufa-view-toolbar")?;
+fn observe_gentufa_toolbar(
+    document: &web_sys::Document,
+    live: web_sys::Element,
+    on_resize: Callback<()>,
+) -> Option<ElementResizeObserver> {
     let probe = document.get_element_by_id("gentufa-toolbar-fit-probe")?;
     let first_row_probe = document.get_element_by_id("gentufa-toolbar-first-row-fit-probe")?;
-    ElementResizeObserver::attach(
-        live.clone(),
-        &[&live, &probe, &first_row_probe],
-        move || measure_and_update_gentufa_toolbar_layout(layout),
-    )
+    ElementResizeObserver::attach(live.clone(), &[&live, &probe, &first_row_probe], on_resize)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -185,17 +159,16 @@ pub(super) fn use_gentufa_toolbar_observer(
     layout: Signal<GentufaToolbarLayout>,
 ) -> impl Fn() + Copy {
     let mut observer = use_signal(|| None::<ElementResizeObserver>);
-    use_drop(move || {
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-    });
+    use_drop(move || drop(observer.write().take()));
+    let on_resize = use_callback(move |()| measure_and_update_gentufa_toolbar_layout(layout));
     move || {
         let mut observer = observer;
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            drop(observer.write().take());
             return;
         };
         let Some(live) = document.get_element_by_id("gentufa-view-toolbar") else {
+            drop(observer.write().take());
             return;
         };
         if observer
@@ -205,12 +178,8 @@ pub(super) fn use_gentufa_toolbar_observer(
         {
             return;
         }
-        // A failed parse removes the toolbar. Reattach when a later parse
-        // creates a new one instead of watching the removed element forever.
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-        if let Some(attached) = observe_gentufa_toolbar(layout) {
+        drop(observer.write().take());
+        if let Some(attached) = observe_gentufa_toolbar(&document, live, on_resize) {
             observer.set(Some(attached));
             platform::schedule_after_fonts_ready(&document, move || async move {
                 schedule_gentufa_toolbar_layout_measure(layout);
@@ -222,36 +191,22 @@ pub(super) fn use_gentufa_toolbar_observer(
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn use_gentufa_toolbar_observer(
+fn use_gentufa_toolbar_observer(
+    mount: DesktopMountId,
     layout: Signal<GentufaToolbarLayout>,
-) -> impl Fn() + Copy {
-    let _ = layout;
-    use_drop(|| {
-        let _ = document::eval(
-            r#"
-            const state = window.__jbotciGentufaToolbar;
-            if (state) {
-                if (state.observer) {
-                    state.observer.disconnect();
-                }
-                state.observer = null;
-                state.live = null;
-            }
-            return null;
-            "#,
-        );
-    });
-    || {}
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn use_gentufa_toolbar_observer(
-    layout: Signal<GentufaToolbarLayout>,
-) -> impl Fn() + Copy {
-    let _ = layout;
-    || {}
+) -> Callback<()> {
+    use_desktop_page_observer(
+        "gentufa-toolbar",
+        mount,
+        r##"
+        observePageBoxes(bridge, (root) => [
+            root.querySelector("#gentufa-view-toolbar"),
+            root.querySelector("#gentufa-toolbar-fit-probe"),
+            root.querySelector("#gentufa-toolbar-first-row-fit-probe"),
+        ]);
+        "##,
+        move || schedule_gentufa_toolbar_layout_measure(layout),
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -326,11 +281,23 @@ pub(super) fn GentufaPage(
         )
     });
     let snapshot = snapshot.read().clone();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount = use_desktop_mount_id();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount_attr = Some(desktop_mount.to_string());
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mount_attr: Option<String> = None;
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mounted = Some(use_gentufa_toolbar_observer(desktop_mount, toolbar_layout));
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mounted: Option<Callback<()>> = None;
+    #[cfg(target_arch = "wasm32")]
     let observe_toolbar = use_gentufa_toolbar_observer(toolbar_layout);
     use_effect(move || {
         let _ = parsed_text.read();
         let _ = parsed_dialect.read();
         let _ = activity.read();
+        #[cfg(target_arch = "wasm32")]
         observe_toolbar();
         schedule_gentufa_toolbar_layout_measure(toolbar_layout);
     });
@@ -338,6 +305,12 @@ pub(super) fn GentufaPage(
     rsx! {
         section {
             class: "spa-page parse-page spa-gentufa-page",
+            "data-jbotci-mount": desktop_mount_attr,
+            onmounted: move |_| {
+                if let Some(mounted) = desktop_mounted {
+                    mounted.call(());
+                }
+            },
             h1 { class: "sr-only", "jbotci gentufa" }
             div { class: "page-container",
                 div { class: "input-form",
@@ -804,8 +777,8 @@ pub(super) fn next_text_output_for_arrow(
 fn focus_text_output_tab(output: GentufaTextOutput) {
     let id = output.tab_id();
     spawn(async move {
-        let _ = document::eval(&format!(
-            "document.getElementById('{id}')?.focus({{preventScroll:true}});"
+        let _ = eval_in_app_shell(&format!(
+            "jbotciShell.querySelector('#{id}')?.focus({{preventScroll:true}});"
         ))
         .await;
     });
@@ -2246,24 +2219,18 @@ pub(super) fn refresh_reference_hover(mut state: Signal<ReferenceInteractionStat
     );
 }
 
-/// Whether the per-frame arrow loop is running. The guard clears
-/// the flag when the loop task ends for any reason (the arrows
-/// went away, or the page dropped), so the loop can never be left
-/// wedged on by a dropped task.
-#[cfg(target_arch = "wasm32")]
-static REFERENCE_OVERLAY_FRAME_LOOP_RUNNING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[invariant(true)]
-struct ReferenceOverlayFrameLoopGuard;
+struct ReferenceOverlayClaim {
+    pending: Rc<Cell<bool>>,
+}
 
-#[cfg(target_arch = "wasm32")]
-impl Drop for ReferenceOverlayFrameLoopGuard {
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+impl Drop for ReferenceOverlayClaim {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(!self.pending.get())]
     fn drop(&mut self) {
-        REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.pending.set(false);
     }
 }
 
@@ -2275,15 +2242,16 @@ impl Drop for ReferenceOverlayFrameLoopGuard {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-fn start_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) {
-    if REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+fn start_reference_overlay_frame_loop(
+    state: Signal<ReferenceInteractionState>,
+    pending: Rc<Cell<bool>>,
+) {
+    if pending.replace(true) {
         return;
     }
-    // Registered in the owning component's scope, so an unmount
-    // or a VirtualDom drop cancels the task instead of leaving
-    // it on the JS queue to run against dropped state.
+    let claim = ReferenceOverlayClaim { pending };
     spawn(async move {
-        let _guard = ReferenceOverlayFrameLoopGuard;
+        let _claim = claim;
         loop {
             platform::wait_animation_frame().await;
             // A dropped box ends the loop quietly rather than
@@ -2307,9 +2275,10 @@ fn start_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) {
+    let pending = use_hook(|| Rc::new(Cell::new(false)));
     use_effect(move || {
         if state.read().arrow_target().is_some() {
-            start_reference_overlay_frame_loop(state);
+            start_reference_overlay_frame_loop(state, pending.clone());
         }
     });
 }
@@ -2319,23 +2288,6 @@ pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractio
 #[ensures(true)]
 pub(super) fn use_reference_overlay_frame_loop(_state: Signal<ReferenceInteractionState>) {}
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[invariant(true)]
-struct ReferenceOverlayPendingGuard;
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-impl Drop for ReferenceOverlayPendingGuard {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        REFERENCE_OVERLAY_REMEASURE_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// Ask for the overlay to be measured again on the next animation
 /// frame. Invalidations from every label-moving change (a scroll
 /// of any element, a window resize, a layout change) funnel here,
@@ -2343,20 +2295,23 @@ static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceInteractionState>) {
+pub(super) fn schedule_reference_overlay_remeasure(
+    state: Signal<ReferenceInteractionState>,
+    pending: Rc<Cell<bool>>,
+) {
     // While no arrow shows there is nothing to re-measure, so no
     // task, message, or thread is started for it.
     if state.peek().arrow_target().is_none() {
         return;
     }
-    if REFERENCE_OVERLAY_REMEASURE_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if pending.replace(true) {
         return;
     }
     // The guard owns the clear, so a scope drop that cancels the
     // scheduled task cannot wedge the flag at `true`.
-    let guard = ReferenceOverlayPendingGuard;
+    let claim = ReferenceOverlayClaim { pending };
     platform::schedule_visual_measure_task(move || async move {
-        let _guard = guard;
+        let _claim = claim;
         refresh_reference_hover(state);
     });
 }
@@ -2605,7 +2560,7 @@ pub(super) struct DesktopReferenceMarkerMetrics {
 pub(super) async fn measure_reference_overlay_desktop(
     hovered: &HoveredReference,
 ) -> Option<ArrowOverlay> {
-    let metrics: DesktopReferenceOverlayMetrics = document::eval(
+    let metrics: DesktopReferenceOverlayMetrics = eval_in_app_shell(
         r#"
         const rectFor = (element) => {
             const rect = element.getBoundingClientRect();
@@ -2616,14 +2571,14 @@ pub(super) async fn measure_reference_overlay_desktop(
                 bottom: rect.bottom,
             };
         };
-        const overlay = document.querySelector(".parse-page .arrow-overlay");
+        const overlay = jbotciShell.querySelector(".parse-page .arrow-overlay");
         const overlayRect = overlay ? overlay.getBoundingClientRect() : { width: 1, height: 1, left: 0, top: 0 };
         return {
             width: Math.max(overlayRect.width || 1, 1),
             height: Math.max(overlayRect.height || 1, 1),
             overlay_left: overlayRect.left || 0,
             overlay_top: overlayRect.top || 0,
-            markers: Array.from(document.querySelectorAll(".parse-page .ref-var[data-ref-role]")).map((element) => ({
+            markers: Array.from(jbotciShell.querySelectorAll(".parse-page .ref-var[data-ref-role]")).map((element) => ({
                 role: element.getAttribute("data-ref-role") || "",
                 base: element.getAttribute("data-ref-base") || "",
                 label: element.getAttribute("data-ref-label") || "",
