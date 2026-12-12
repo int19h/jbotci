@@ -470,20 +470,21 @@ impl ElementResizeObserver {
     pub(super) fn attach(
         root: web_sys::Element,
         watched: &[&web_sys::Element],
-        mut on_resize: impl FnMut() + 'static,
+        on_resize: Callback<()>,
     ) -> Option<Self> {
         let callback = Closure::<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>::new(
-            move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| on_resize(),
+            move |_entries: js_sys::Array, _observer: web_sys::ResizeObserver| on_resize.call(()),
         );
         let observer = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()).ok()?;
-        for element in watched {
-            observer.observe(element);
-        }
-        Some(Self {
+        let registration = Self {
             observer,
             root,
             _callback: callback,
-        })
+        };
+        for element in watched {
+            registration.observer.observe(element);
+        }
+        Some(registration)
     }
 
     /// Whether this observer is still watching the root that is in the document.
@@ -492,10 +493,13 @@ impl ElementResizeObserver {
     pub(super) fn watches(&self, root: &web_sys::Element) -> bool {
         self.root.is_same_node(Some(root))
     }
+}
 
+#[cfg(target_arch = "wasm32")]
+impl Drop for ElementResizeObserver {
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn disconnect(&self) {
+    fn drop(&mut self) {
         self.observer.disconnect();
     }
 }
@@ -512,34 +516,15 @@ impl ElementResizeObserver {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn observe_cukta_edition_row(
-    fit: CuktaEditionReleaseFitState,
+    row: web_sys::Element,
+    on_resize: Callback<()>,
 ) -> Option<ElementResizeObserver> {
-    let row = cukta_edition_row()?;
     let probe = row
         .query_selector(":scope > .cll-edition-fit-probe")
         .ok()
         .flatten()?;
-    // A box change supersedes whatever is already in flight: what is on screen
-    // now is newer than any measurement still being awaited.
-    ElementResizeObserver::attach(row.clone(), &[&row, &probe], move || {
-        update_cukta_edition_release_fit_now(fit, &fit.claim_measurement());
-    })
+    ElementResizeObserver::attach(row.clone(), &[&row, &probe], on_resize)
 }
-
-/// What the message the desktop bridge relays for the edition row is called.
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-const DESKTOP_EDITION_FIT_MESSAGE: &str = "edition-fit";
-
-/// What the message the desktop bridge relays for the vlacku controls is called.
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-const DESKTOP_VLACKU_CONTROLS_MESSAGE: &str = "vlacku-controls";
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-const DESKTOP_GENTUFA_TOOLBAR_MESSAGE: &str = "gentufa-toolbar";
-
-/// What the message asking for a fresh arrow measurement is called.
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-const DESKTOP_REFERENCE_OVERLAY_MESSAGE: &str = "reference-overlay";
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[invariant(true)]
@@ -549,114 +534,15 @@ pub(super) struct CuktaEditionFitMetrics {
     pub(super) required_width: f64,
 }
 
-/// Measure the desktop webview's edition row, and make sure that row is being
-/// watched so the tag cannot be painted in a box that has already changed.
-///
-/// The webview has no `web_sys`, so the observer that the browser build installs
-/// from Rust is installed here instead, in the page itself. It is attached
-/// lazily by each measurement: the row element is created afresh every time the
-/// cukta page is mounted, and a measurement is already scheduled on mount, on
-/// every layout-key change, and on every window event, so checking the attach
-/// here is enough to keep it on the current row without watching the document
-/// for mutations.
-///
-/// The observer takes the tag out of the painted row for the frame it is in and
-/// then reports, through the notifier the bridge leaves on `window`, so that the
-/// verdict the renderer reads is brought up to date and the element removed
-/// rather than merely hidden. Hiding alone would not be enough: the renderer
-/// would still believe the tag fits, and the guard is what holds the line only
-/// until that is corrected.
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn measure_cukta_edition_release_fit_desktop() -> Option<bool> {
-    let metrics: CuktaEditionFitMetrics = document::eval(
-        r#"
-        const state = window.__jbotciCuktaEditionFit
-            || (window.__jbotciCuktaEditionFit = { observer: null, row: null });
-        const measure = (row) => {
-            const probe = row && row.querySelector(":scope > .cll-edition-fit-probe");
-            if (!row || !probe) {
-                return null;
-            }
-            const style = window.getComputedStyle(row);
-            const inset = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"]
-                .reduce((sum, property) => {
-                    const value = Number.parseFloat(style[property]);
-                    return sum + (Number.isFinite(value) && value >= 0 ? value : 0);
-                }, 0);
-            const availableWidth = row.getBoundingClientRect().width - inset;
-            const requiredWidth = probe.getBoundingClientRect().width;
-            if (!(availableWidth > 0) || !(requiredWidth > 0)) {
-                return null;
-            }
-            return { available_width: availableWidth, required_width: requiredWidth };
-        };
-        // Mirrors `cukta_edition_release_fits`, which stays the authority for the
-        // rendered state: exact, with no tolerance. A row that cannot be measured
-        // is not a fit.
-        const fitsOf = (metrics) => metrics !== null
-            && metrics.required_width <= metrics.available_width;
-        // Marks the row, not the slot: the slot is created and destroyed by the
-        // renderer as the verdict moves, so a mark on it is erased by the next
-        // render that replaces it, while the row is rendered unconditionally and
-        // kept. The renderer never writes this attribute, so nothing it does can
-        // clear the mark.
-        const applyToDom = (row, fits) => {
-            if (!row) {
-                return;
-            }
-            if (fits) {
-                row.removeAttribute("data-cukta-edition-fit");
-            } else {
-                row.setAttribute("data-cukta-edition-fit", "unfit");
-            }
-        };
-        const row = document.querySelector(".cll-toc-head .cll-edition");
-        if (state.row !== row) {
-            if (state.observer) {
-                state.observer.disconnect();
-                state.observer = null;
-            }
-            state.row = row;
-            if (row) {
-                // Runs after layout and before paint, so a row that has just
-                // become too narrow loses the tag in the frame that narrowed it,
-                // whether that was a splitter drag, an overlay clamped to the
-                // viewport, or a zoom.
-                state.observer = new ResizeObserver(() => {
-                    const current = state.row;
-                    if (!current || !current.isConnected) {
-                        return;
-                    }
-                    applyToDom(current, fitsOf(measure(current)));
-                    // Hiding the tag for this frame is only half the job: the
-                    // renderer still believes it fits, so it would go on putting
-                    // the element back, marked row or not. Tell the bridge, so
-                    // the verdict is remeasured and the element removed rather
-                    // than merely hidden.
-                    if (window.__jbotciCuktaEditionFitNotify) {
-                        window.__jbotciCuktaEditionFitNotify();
-                    }
-                });
-                state.observer.observe(row);
-                const probe = row.querySelector(":scope > .cll-edition-fit-probe");
-                if (probe) {
-                    state.observer.observe(probe);
-                }
-            }
-        }
-        if (!row) {
-            return null;
-        }
-        const metrics = measure(row);
-        applyToDom(row, fitsOf(metrics));
-        return metrics;
-        "#,
-    )
-    .join()
-    .await
-    .ok()?;
+    let script = format!(
+        "{}\nreturn measureEdition(...editionBoxes(jbotciShell));",
+        include_str!("desktop/edition-boxes.js"),
+    );
+    let metrics: CuktaEditionFitMetrics = eval_in_app_shell(&script).join().await.ok()?;
     Some(cukta_edition_release_fits(
         metrics.available_width.max(0.0),
         metrics.required_width.max(0.0),
@@ -794,9 +680,9 @@ pub(super) async fn scroll_active_topbar_nav_into_view_scheduled() {
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn scroll_active_topbar_nav_into_view_scheduled() {
-    let _ = document::eval(
+    let _ = eval_in_app_shell(
         r#"
-        const active = document.querySelector('.app-topbar-nav-carousel-track [data-topbar-nav-active="true"]');
+        const active = jbotciShell.querySelector('.app-topbar-nav-carousel-track [data-topbar-nav-active="true"]');
         if (active) {
             active.scrollIntoView({ block: "nearest", inline: "center" });
         }
@@ -884,11 +770,11 @@ pub(super) struct TopbarLayoutMetrics {
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn measure_topbar_settings_layout_desktop() -> Option<TopbarLayout> {
-    let metrics: TopbarLayoutMetrics = document::eval(
+    let metrics: TopbarLayoutMetrics = eval_in_app_shell(
         r#"
-        const inner = document.querySelector(".app-topbar-inner");
+        const inner = jbotciShell.querySelector(".app-topbar-inner");
         const stylesReady = () => {
-            const shell = document.querySelector(".spa-shell.app-page");
+            const shell = jbotciShell;
             if (!shell) {
                 return false;
             }
@@ -937,7 +823,7 @@ pub(super) async fn measure_topbar_settings_layout_desktop() -> Option<TopbarLay
             if (!inner) {
                 return 0;
             }
-            const probe = document.querySelector(selector);
+            const probe = jbotciShell.querySelector(selector);
             if (!probe) {
                 return 0;
             }
@@ -1348,9 +1234,9 @@ pub(super) fn update_vlacku_controls_layout_now(controls: VlackuControlsState) {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn observe_vlacku_controls(
-    controls: VlackuControlsState,
+    form: web_sys::Element,
+    on_resize: Callback<()>,
 ) -> Option<ElementResizeObserver> {
-    let form = vlacku_controls_form()?;
     let live = form
         .query_selector(":scope > .dictionary-controls")
         .ok()
@@ -1363,9 +1249,7 @@ pub(super) fn observe_vlacku_controls(
         watched.push(probes.item(index)?.dyn_into::<web_sys::Element>().ok()?);
     }
     let watched_refs: Vec<&web_sys::Element> = watched.iter().collect();
-    ElementResizeObserver::attach(form.clone(), &watched_refs, move || {
-        update_vlacku_controls_layout_now(controls);
-    })
+    ElementResizeObserver::attach(form, &watched_refs, on_resize)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1397,47 +1281,12 @@ pub(super) async fn measure_vlacku_controls_layout_scheduled() -> Option<VlackuC
 pub(super) async fn measure_vlacku_controls_metrics_desktop() -> Option<VlackuControlsMetrics> {
     // The page reports `null` for anything it cannot measure; numbers that
     // break the metrics' invariant are rejected when they are deserialized.
-    let metrics: Option<VlackuControlsMetrics> = document::eval(
+    let metrics: Option<VlackuControlsMetrics> = eval_in_app_shell(
         r#"
-        const form = document.querySelector(".vlacku-page .dictionary-form");
+        const form = jbotciShell.querySelector(".vlacku-page .dictionary-form");
         const controls = form && form.querySelector(":scope > .dictionary-controls");
         const single = form && form.querySelector(":scope > .vlacku-controls-probes > .is-single-row");
         const split = form && form.querySelector(":scope > .vlacku-controls-probes > .is-split-rows");
-        // The observer is keyed by the form node: a page that is entered again
-        // has a new form, and the observer left on the old one is released here.
-        // The key is only recorded once everything is being watched, so a
-        // measurement that finds the page half-built tries again next time
-        // instead of leaving the controls unwatched for the rest of the visit.
-        const state = window.__jbotciVlackuControls
-            || (window.__jbotciVlackuControls = { observer: null, form: null });
-        if (state.form !== form) {
-            if (state.observer) {
-                state.observer.disconnect();
-            }
-            state.observer = null;
-            state.form = null;
-            if (form && controls && single && split) {
-                // Runs after layout and before paint.
-                const observer = new ResizeObserver(() => {
-                    if (!form.isConnected) {
-                        observer.disconnect();
-                        if (state.observer === observer) {
-                            state.observer = null;
-                            state.form = null;
-                        }
-                        return;
-                    }
-                    if (window.__jbotciVlackuControlsNotify) {
-                        window.__jbotciVlackuControlsNotify();
-                    }
-                });
-                observer.observe(controls);
-                observer.observe(single);
-                observer.observe(split);
-                state.observer = observer;
-                state.form = form;
-            }
-        }
         if (!controls || !single || !split) {
             return null;
         }
@@ -1498,7 +1347,7 @@ pub(super) fn schedule_vlacku_controls_layout_after_fonts_ready(controls: Vlacku
 
 /// The Filters button, which is part of the dropdown as far as dismissal goes: a
 /// press on it is the button's own toggle, not a press outside.
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(target_arch = "wasm32")]
 const VLACKU_FILTERS_BUTTON_SELECTOR: &str =
     ".vlacku-page .dictionary-form > .dictionary-controls > .filters-button";
 
@@ -1515,23 +1364,7 @@ const VLACKU_FILTERS_BUTTON_SELECTOR: &str =
 #[cfg(target_arch = "wasm32")]
 #[invariant(true)]
 pub(super) struct VlackuFiltersDismissal {
-    document: web_sys::Document,
-    listeners: Vec<(&'static str, Closure<dyn FnMut(web_sys::Event)>)>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Drop for VlackuFiltersDismissal {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        for (name, listener) in &self.listeners {
-            let _ = self.document.remove_event_listener_with_callback_and_bool(
-                name,
-                listener.as_ref().unchecked_ref(),
-                true,
-            );
-        }
-    }
+    _listeners: [super::browser_dom::DomListener; 3],
 }
 
 /// Whether `event` happened outside the dropdown and its button.
@@ -1587,141 +1420,69 @@ pub(super) fn focus_vlacku_filters_button() {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_vlacku_filters_dismissal(
+pub(super) fn use_vlacku_filter_handlers(
     controls: VlackuControlsState,
-) -> Option<VlackuFiltersDismissal> {
-    let document = web_sys::window()?.document()?;
-    // A press or a focus elsewhere only closes the dropdown. It is not stopped,
-    // so that it still reaches what was pressed.
-    let dismiss_outside = move |event: web_sys::Event| {
+) -> impl Fn() -> Option<VlackuFiltersDismissal> {
+    use super::browser_dom::DomListener;
+
+    let dismiss_outside = use_callback(move |event: web_sys::Event| {
         if event_is_outside_vlacku_filters(&event) {
             controls.close_filters();
         }
-    };
-    let escape = move |event: web_sys::Event| {
+    });
+    let escape = use_callback(move |event: web_sys::Event| {
         let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
             return;
         };
         if key.key() != "Escape" {
             return;
         }
-        // Escape belongs to the dropdown while it is open: it is stopped so that
-        // the page-find field does not also clear its query, and its default is
-        // prevented so that a search field does not clear itself either.
+        // Keep Escape from clearing the page-find query or the search field.
         event.stop_propagation();
         event.prevent_default();
         controls.close_filters();
         focus_vlacku_filters_button();
-    };
-    let listeners = vec![
-        (
-            "pointerdown",
-            Closure::<dyn FnMut(web_sys::Event)>::new(dismiss_outside),
-        ),
-        (
-            "focusin",
-            Closure::<dyn FnMut(web_sys::Event)>::new(dismiss_outside),
-        ),
-        ("keydown", Closure::<dyn FnMut(web_sys::Event)>::new(escape)),
-    ];
-    for (name, listener) in &listeners {
-        document
-            .add_event_listener_with_callback_and_bool(
-                name,
-                listener.as_ref().unchecked_ref(),
-                true,
-            )
-            .ok()?;
-    }
-    Some(VlackuFiltersDismissal {
-        document,
-        listeners,
-    })
-}
-
-/// The desktop webview has no `web_sys`, so the same listeners are installed by a
-/// script. It reports a dismissal back, and removes its own listeners when it is
-/// told to stop, which is what dropping this does.
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[invariant(true)]
-pub(super) struct VlackuFiltersDismissal {
-    script: document::Eval,
-    watcher: Task,
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-impl Drop for VlackuFiltersDismissal {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        // The script is waiting for this message to remove its listeners.
-        let _ = self.script.send("stop");
-        self.watcher.cancel();
+    });
+    move || {
+        let document = web_sys::window()?.document()?;
+        Some(VlackuFiltersDismissal {
+            _listeners: [
+                DomListener::attach(
+                    document.as_ref(),
+                    "pointerdown",
+                    true,
+                    dismiss_outside.into_closure(),
+                )
+                .ok()?,
+                DomListener::attach(
+                    document.as_ref(),
+                    "focusin",
+                    true,
+                    dismiss_outside.into_closure(),
+                )
+                .ok()?,
+                DomListener::attach(document.as_ref(), "keydown", true, escape.into_closure())
+                    .ok()?,
+            ],
+        })
     }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_vlacku_filters_dismissal(
+pub(super) fn mount_vlacku_filters_dismissal(
+    slot: DesktopBridgeSlot,
+    mount: DesktopMountId,
     controls: VlackuControlsState,
-) -> Option<VlackuFiltersDismissal> {
-    let script = document::eval(&format!(
-        r#"
-        const panelId = "{panel_id}";
-        const buttonSelector = "{button_selector}";
-        const dismiss = () => {{
-            try {{
-                dioxus.send("dismiss");
-            }} catch (_error) {{
-            }}
-        }};
-        const isOutside = (event) => {{
-            const target = event.target;
-            if (!(target instanceof Node)) {{
-                return true;
-            }}
-            const panel = document.getElementById(panelId);
-            const button = document.querySelector(buttonSelector);
-            return !((panel && panel.contains(target)) || (button && button.contains(target)));
-        }};
-        // A press or a focus elsewhere only closes the dropdown, and is not stopped.
-        const onOutside = (event) => {{
-            if (isOutside(event)) {{
-                dismiss();
-            }}
-        }};
-        // Escape belongs to the dropdown while it is open.
-        const onKey = (event) => {{
-            if (event.key !== "Escape") {{
-                return;
-            }}
-            event.stopPropagation();
-            event.preventDefault();
-            const button = document.querySelector(buttonSelector);
-            if (button) {{
-                button.focus();
-            }}
-            dismiss();
-        }};
-        document.addEventListener("pointerdown", onOutside, true);
-        document.addEventListener("focusin", onOutside, true);
-        document.addEventListener("keydown", onKey, true);
-        await dioxus.recv();
-        document.removeEventListener("pointerdown", onOutside, true);
-        document.removeEventListener("focusin", onOutside, true);
-        document.removeEventListener("keydown", onKey, true);
-        "#,
-        panel_id = VLACKU_FILTER_PANEL_ID,
-        button_selector = VLACKU_FILTERS_BUTTON_SELECTOR,
-    ));
-    let watcher = spawn(async move {
-        let mut script = script;
-        while script.recv::<String>().await.is_ok() {
-            controls.close_filters();
-        }
-    });
-    Some(VlackuFiltersDismissal { script, watcher })
+) {
+    mount_bridge(
+        slot,
+        "vlacku-filters",
+        mount,
+        include_str!("desktop/filters.js"),
+        move |(): (), _| controls.close_filters(),
+    );
 }
 
 /// The headless build has no document to listen on, and so never has anything to
@@ -1864,14 +1625,14 @@ pub(super) fn scroll_active_topbar_nav_into_view() {
 pub(super) async fn scroll_page_find_match_desktop(match_index: usize) {
     let script = format!(
         r#"
-        const element = document.querySelector('[data-page-find-match-index="{match_index}"]');
+        const element = jbotciShell.querySelector('[data-page-find-match-index="{match_index}"]');
         if (element) {{
             element.scrollIntoView({{ block: "center", inline: "nearest" }});
         }}
         return null;
         "#
     );
-    let _ = document::eval(&script).await;
+    let _ = eval_in_app_shell(&script).await;
 }
 
 #[requires(true)]
@@ -3045,8 +2806,26 @@ pub(super) async fn embedding_status_json() -> Result<String, String> {
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+async fn run_native_embedding_task<T>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(task());
+    });
+    receiver
+        .await
+        .map_err(|_| "native task was cancelled before it completed".to_owned())?
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_status_json() -> Result<String, String> {
-    platform::run_native_task(native_embedding_status_json_result).await
+    run_native_embedding_task(native_embedding_status_json_result).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
@@ -3079,7 +2858,7 @@ pub(super) async fn embedding_setup_json(corpus_json: &str) -> Result<String, St
 pub(super) async fn embedding_setup_json(corpus_json: &str) -> Result<String, String> {
     let _ = corpus_json;
     let model_key = load_embedding_model_key();
-    platform::run_native_task(move || native_embedding_setup_json_result(model_key)).await
+    run_native_embedding_task(move || native_embedding_setup_json_result(model_key)).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
@@ -3101,7 +2880,7 @@ pub(super) async fn embedding_remove_json() -> Result<String, String> {
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_remove_json() -> Result<String, String> {
     let model_key = load_embedding_model_key();
-    platform::run_native_task(move || native_embedding_remove_json_result(model_key)).await
+    run_native_embedding_task(move || native_embedding_remove_json_result(model_key)).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
@@ -3155,7 +2934,7 @@ pub(super) async fn embedding_search_json(
     let corpus_id = corpus_id.to_owned();
     let query = query.to_owned();
     let kind_filters = kind_filters.to_owned();
-    platform::run_native_task(move || {
+    run_native_embedding_task(move || {
         native_embedding_search_json_result(
             &model_key,
             &corpus_id,
@@ -3470,7 +3249,7 @@ pub(super) fn native_embedding_worker_search_json(
     }
 }
 
-#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "desktop")))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(!query.trim().is_empty())]
 #[requires(count > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
@@ -3692,7 +3471,7 @@ pub(super) fn native_cukta_target_filter(kind_filters: &[String]) -> jbotci_cll:
     }
 }
 
-#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "desktop")))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 pub(super) fn native_embedding_search_setup_error(
@@ -4343,331 +4122,61 @@ pub(super) fn script_class(script: GentufaScript) -> &'static str {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[invariant(true)]
+struct ShellDomHandlers {
+    _listeners: [super::browser_dom::DomListener; 9],
+}
+
+#[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_browser_dom_handlers(
+pub(super) fn use_shell_dom_handlers(
     jvozba_available: Signal<bool>,
     topbar_settings_layout: Signal<TopbarSettingsLayout>,
     topbar_settings_open: Signal<bool>,
     topbar_nav_layout: Signal<TopbarNavLayout>,
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
-    vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
-    reference_hover: Signal<ReferenceInteractionState>,
-) {
-    let should_install = BROWSER_STATE_HANDLERS_INSTALLED.with(|installed| {
-        if installed.get() {
-            false
-        } else {
-            installed.set(true);
-            true
-        }
+) -> impl FnMut() {
+    use super::browser_dom::DomListener;
+
+    let handlers = use_hook(|| Rc::new(RefCell::new(None::<ShellDomHandlers>)));
+    use_drop({
+        let handlers = handlers.clone();
+        move || drop(handlers.borrow_mut().take())
     });
-    if !should_install {
-        return;
-    }
-    // The vlacku controls are measured from a resize observer on this host, which
-    // sees every change of those boxes, so no window event has to ask for it.
-    let _ = vlacku_controls;
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Some(document) = window.document() else {
-        return;
-    };
-    let tooltip_pointer_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
-        position_dictionary_tooltip_from_event(&event);
-    }) as Box<dyn FnMut(_)>);
-    for event_name in ["mouseover", "click"] {
-        let _ = document.add_event_listener_with_callback(
-            event_name,
-            tooltip_pointer_closure.as_ref().unchecked_ref(),
-        );
-    }
-    tooltip_pointer_closure.forget();
 
-    let tooltip_focus_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
-        position_dictionary_tooltip_from_event(&event);
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback(
-        "focusin",
-        tooltip_focus_closure.as_ref().unchecked_ref(),
-    );
-    tooltip_focus_closure.forget();
-
-    let page_find_keydown_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
+    let tooltip_pointer = use_callback(|event| position_dictionary_tooltip_from_event(&event));
+    let tooltip_focus = use_callback(|event| position_dictionary_tooltip_from_event(&event));
+    let keydown = use_callback(|event: web_sys::Event| {
         if event_is_page_find_shortcut(&event) {
             event.prevent_default();
             focus_page_find_input();
         }
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback_and_bool(
-        "keydown",
-        page_find_keydown_closure.as_ref().unchecked_ref(),
-        true,
-    );
-    page_find_keydown_closure.forget();
+    });
 
-    let resize_layout = topbar_settings_layout;
-    let resize_open = topbar_settings_open;
-    let resize_nav_layout = topbar_nav_layout;
-    let resize_jvozba_available = jvozba_available;
-    let resize_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
-    let resize_cukta_edition_release_fits = cukta_edition_release_fits;
-    let _ = reference_hover;
-    let resize_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
+    let update_layout = move || {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
-        schedule_topbar_settings_layout_measure(resize_layout, resize_open, resize_nav_layout);
-        update_vlacku_jvozba_availability(resize_jvozba_available);
-        update_cukta_toc_forced_autohide(resize_cukta_toc_forced_autohide);
-        schedule_cukta_edition_release_fit_measure(resize_cukta_edition_release_fits);
+        schedule_topbar_settings_layout_measure(
+            topbar_settings_layout,
+            topbar_settings_open,
+            topbar_nav_layout,
+        );
+        update_vlacku_jvozba_availability(jvozba_available);
+        update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
+        schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_sync();
+    };
+    let resize = use_callback(move |_: web_sys::Event| {
+        update_layout();
         reposition_active_dictionary_tooltip();
-    }) as Box<dyn FnMut(_)>);
-    let _ =
-        window.add_event_listener_with_callback("resize", resize_closure.as_ref().unchecked_ref());
-    resize_closure.forget();
-
-    let load_layout = topbar_settings_layout;
-    let load_open = topbar_settings_open;
-    let load_nav_layout = topbar_nav_layout;
-    let load_jvozba_available = jvozba_available;
-    let load_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
-    let load_cukta_edition_release_fits = cukta_edition_release_fits;
-    let window_load_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
-        schedule_gentufa_block_reference_layout();
-        schedule_gentufa_tree_layout();
-        schedule_topbar_settings_layout_measure(load_layout, load_open, load_nav_layout);
-        update_vlacku_jvozba_availability(load_jvozba_available);
-        update_cukta_toc_forced_autohide(load_cukta_toc_forced_autohide);
-        schedule_cukta_edition_release_fit_measure(load_cukta_edition_release_fits);
-        schedule_vlacku_jvozba_pane_metrics_sync();
-    }) as Box<dyn FnMut(_)>);
-    let _ = window
-        .add_event_listener_with_callback("load", window_load_closure.as_ref().unchecked_ref());
-    window_load_closure.forget();
-
-    let stylesheet_layout = topbar_settings_layout;
-    let stylesheet_open = topbar_settings_open;
-    let stylesheet_nav_layout = topbar_nav_layout;
-    let stylesheet_cukta_edition_release_fits = cukta_edition_release_fits;
-    let stylesheet_load_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
+    });
+    let page_load = use_callback(move |_: web_sys::Event| update_layout());
+    let stylesheet_load = use_callback(move |event| {
         if event_target_is_stylesheet_link(&event) {
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
-            schedule_gentufa_block_reference_layout();
-            schedule_gentufa_tree_layout();
-            schedule_topbar_settings_layout_measure(
-                stylesheet_layout,
-                stylesheet_open,
-                stylesheet_nav_layout,
-            );
-            schedule_cukta_edition_release_fit_measure(stylesheet_cukta_edition_release_fits);
-            schedule_vlacku_jvozba_pane_metrics_sync();
-        }
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback_and_bool(
-        "load",
-        stylesheet_load_closure.as_ref().unchecked_ref(),
-        true,
-    );
-    stylesheet_load_closure.forget();
-    schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
-    schedule_gentufa_tree_layout_after_fonts_ready(&document);
-    schedule_topbar_settings_layout_after_fonts_ready(
-        &document,
-        topbar_settings_layout,
-        topbar_settings_open,
-        topbar_nav_layout,
-    );
-    schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
-    schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
-
-    let document_scroll_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
-        reposition_active_dictionary_tooltip();
-        save_current_scroll_position();
-    }) as Box<dyn FnMut(_)>);
-    let _ = document.add_event_listener_with_callback_and_bool(
-        "scroll",
-        document_scroll_closure.as_ref().unchecked_ref(),
-        true,
-    );
-    document_scroll_closure.forget();
-
-    let window_scroll_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
-        reposition_active_dictionary_tooltip();
-        save_current_scroll_position();
-    }) as Box<dyn FnMut(_)>);
-    let _ = window
-        .add_event_listener_with_callback("scroll", window_scroll_closure.as_ref().unchecked_ref());
-    window_scroll_closure.forget();
-    restore_scroll_for_current_url();
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn install_browser_dom_handlers(
-    jvozba_available: Signal<bool>,
-    topbar_settings_layout: Signal<TopbarSettingsLayout>,
-    topbar_settings_open: Signal<bool>,
-    topbar_nav_layout: Signal<TopbarNavLayout>,
-    cukta_toc_forced_autohide: Signal<bool>,
-    cukta_edition_release_fits: CuktaEditionReleaseFitState,
-    vlacku_controls: VlackuControlsState,
-    gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
-    reference_hover: Signal<ReferenceInteractionState>,
-) {
-    if DESKTOP_DOM_HANDLERS_INSTALLED.set(()).is_err() {
-        return;
-    }
-    install_desktop_tooltip_bridge();
-    spawn(async move {
-        let mut eval = document::eval(
-            r#"
-            window.addEventListener("keydown", (event) => {
-                if ((event.ctrlKey || event.metaKey) && !event.altKey && String(event.key || "").toLowerCase() === "f") {
-                    event.preventDefault();
-                    const input = document.getElementById("app-page-find-input");
-                    if (input) {
-                        input.focus();
-                        if (typeof input.select === "function") {
-                            input.select();
-                        }
-                    }
-                }
-            }, true);
-            const sendLayout = () => {
-                try {
-                    dioxus.send("layout");
-                } catch (_error) {
-                }
-            };
-            // The cukta edition row's resize observer is installed by the
-            // measurement below, which is a separate evaluation with no channel
-            // of its own. This bridge owns the channel, so it leaves a way to
-            // reach it: the observer hides the tag for the frame it is in, and
-            // then calls this so the verdict the renderer reads is brought up to
-            // date and the element itself is removed.
-            window.__jbotciCuktaEditionFitNotify = () => {
-                try {
-                    dioxus.send("edition-fit");
-                } catch (_error) {
-                }
-            };
-            // Likewise for the vlacku controls' observer, which the measurement
-            // installs and which reports the boxes it watches changing size.
-            window.__jbotciVlackuControlsNotify = () => {
-                try {
-                    dioxus.send("vlacku-controls");
-                } catch (_error) {
-                }
-            };
-            window.__jbotciGentufaToolbarNotify = () => {
-                try {
-                    dioxus.send("gentufa-toolbar");
-                } catch (_error) {
-                }
-            };
-            const scheduleLayout = () => requestAnimationFrame(sendLayout);
-            let referenceOverlayScheduled = false;
-            const arrowsShowing = () =>
-                document.querySelector(".parse-page .arrow-overlay path.arrow-path") !== null;
-            const scheduleReferenceOverlay = () => {
-                // While no arrow shows there is no re-measure
-                // message and no frame work; the small query below
-                // on each event is the whole idle cost.
-                if (!arrowsShowing()) {
-                    return;
-                }
-                if (referenceOverlayScheduled) {
-                    return;
-                }
-                referenceOverlayScheduled = true;
-                requestAnimationFrame(() => {
-                    referenceOverlayScheduled = false;
-                    try {
-                        dioxus.send("reference-overlay");
-                    } catch (_error) {
-                    }
-                });
-            };
-            // A capturing scroll listener sees the scroll of every
-            // element. The resize observer watches the boxes whose
-            // layout actually holds the labels (the body box is
-            // locked to the viewport and never fires for them),
-            // because the block and tree layout passes resize those
-            // boxes after the fact.
-            document.addEventListener("scroll", scheduleReferenceOverlay, true);
-            if (window.ResizeObserver && document.body) {
-                const referenceObserver = new ResizeObserver(scheduleReferenceOverlay);
-                // A WeakSet, so replaced boxes can be collected
-                // instead of being kept for the window's life.
-                const observedReferenceBoxes = new WeakSet();
-                const observeReferenceBoxes = () => {
-                    for (const element of document.querySelectorAll(
-                        "main.spa-main, .parse-page .page-container, .blocks-grid, table.parse-table",
-                    )) {
-                        if (!observedReferenceBoxes.has(element)) {
-                            observedReferenceBoxes.add(element);
-                            referenceObserver.observe(element);
-                        }
-                    }
-                };
-                observeReferenceBoxes();
-                // Looking for new boxes only matters while arrows
-                // show, so the mutation callback does nothing
-                // while none do.
-                new MutationObserver(() => {
-                    if (arrowsShowing()) {
-                        observeReferenceBoxes();
-                    }
-                }).observe(document.body, {
-                    childList: true,
-                    subtree: true,
-                });
-            }
-            if (window.visualViewport) {
-                window.visualViewport.addEventListener("resize", scheduleReferenceOverlay);
-                window.visualViewport.addEventListener("scroll", scheduleReferenceOverlay);
-            }
-            if (document.fonts && document.fonts.addEventListener) {
-                document.fonts.addEventListener("loadingdone", scheduleReferenceOverlay);
-            }
-            window.addEventListener("resize", scheduleLayout);
-            window.addEventListener("load", sendLayout);
-            for (const link of Array.from(document.querySelectorAll('link[rel~="stylesheet"]'))) {
-                link.addEventListener("load", scheduleLayout, { once: true });
-            }
-            if (document.fonts && document.fonts.ready) {
-                document.fonts.ready.then(sendLayout).catch(() => {});
-            }
-            scheduleLayout();
-            await new Promise(() => {});
-            "#,
-        );
-        while let Ok(message) = eval.recv::<String>().await {
-            // The edition row's observer reports only its own finding, so it
-            // does not drag every other measurement along with it.
-            if message == DESKTOP_EDITION_FIT_MESSAGE {
-                schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
-                continue;
-            }
-            if message == DESKTOP_VLACKU_CONTROLS_MESSAGE {
-                schedule_vlacku_controls_layout_measure(vlacku_controls);
-                continue;
-            }
-            if message == DESKTOP_GENTUFA_TOOLBAR_MESSAGE {
-                schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
-                continue;
-            }
-            if message == DESKTOP_REFERENCE_OVERLAY_MESSAGE {
-                schedule_reference_overlay_remeasure(reference_hover);
-                continue;
-            }
-            schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
-            schedule_reference_overlay_remeasure(reference_hover);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(
@@ -4675,21 +4184,99 @@ pub(super) fn install_browser_dom_handlers(
                 topbar_settings_open,
                 topbar_nav_layout,
             );
-            update_vlacku_jvozba_availability(jvozba_available);
-            update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
             schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
-            // A measurement that was missed, because the page had no boxes yet,
-            // is made up for by the next resize, load or font event.
-            schedule_vlacku_controls_layout_measure(vlacku_controls);
             schedule_vlacku_jvozba_pane_metrics_sync();
         }
     });
+    let scroll = use_callback(|_: web_sys::Event| {
+        reposition_active_dictionary_tooltip();
+        save_current_scroll_position();
+    });
+
+    move || {
+        if handlers.borrow().is_some() {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Some(document) = window.document() else {
+            return;
+        };
+
+        let install = || -> Result<ShellDomHandlers, JsValue> {
+            Ok(ShellDomHandlers {
+                _listeners: [
+                    DomListener::attach(
+                        document.as_ref(),
+                        "mouseover",
+                        false,
+                        tooltip_pointer.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "click",
+                        false,
+                        tooltip_pointer.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "focusin",
+                        false,
+                        tooltip_focus.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "keydown",
+                        true,
+                        keydown.into_closure(),
+                    )?,
+                    DomListener::attach(window.as_ref(), "resize", false, resize.into_closure())?,
+                    DomListener::attach(window.as_ref(), "load", false, page_load.into_closure())?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "load",
+                        true,
+                        stylesheet_load.into_closure(),
+                    )?,
+                    DomListener::attach(document.as_ref(), "scroll", true, scroll.into_closure())?,
+                    DomListener::attach(window.as_ref(), "scroll", false, scroll.into_closure())?,
+                ],
+            })
+        };
+        let Ok(installed) = install() else {
+            return;
+        };
+        handlers.replace(Some(installed));
+
+        schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
+        schedule_gentufa_tree_layout_after_fonts_ready(&document);
+        schedule_topbar_settings_layout_after_fonts_ready(
+            &document,
+            topbar_settings_layout,
+            topbar_settings_open,
+            topbar_nav_layout,
+        );
+        schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
+        schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
+        restore_scroll_for_current_url();
+    }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[invariant(true)]
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum DesktopLayoutEvent {
+    Layout,
+    ReferenceOverlay,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_browser_dom_handlers(
+pub(super) fn use_shell_dom_handlers(
+    mount: DesktopMountId,
     jvozba_available: Signal<bool>,
     topbar_settings_layout: Signal<TopbarSettingsLayout>,
     topbar_settings_open: Signal<bool>,
@@ -4699,18 +4286,38 @@ pub(super) fn install_browser_dom_handlers(
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
     reference_hover: Signal<ReferenceInteractionState>,
-) {
-    let _ = (
-        reference_hover,
-        jvozba_available,
-        topbar_settings_layout,
-        topbar_settings_open,
-        topbar_nav_layout,
-        cukta_toc_forced_autohide,
-        cukta_edition_release_fits,
-        vlacku_controls,
-        gentufa_toolbar_layout,
-    );
+) -> impl FnMut() {
+    let layout_slot = use_desktop_bridge_slot();
+    let tooltip_slot = use_desktop_bridge_slot();
+    let overlay_pending = use_hook(|| Rc::new(Cell::new(false)));
+    move || {
+        let overlay_pending = overlay_pending.clone();
+        mount_bridge(
+            layout_slot,
+            "shell-layout",
+            mount,
+            include_str!("desktop/shell.js"),
+            move |message: DesktopLayoutEvent, _eval| {
+                schedule_reference_overlay_remeasure(reference_hover, overlay_pending.clone());
+                if matches!(message, DesktopLayoutEvent::Layout) {
+                    schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
+                    schedule_gentufa_block_reference_layout();
+                    schedule_gentufa_tree_layout();
+                    schedule_topbar_settings_layout_measure(
+                        topbar_settings_layout,
+                        topbar_settings_open,
+                        topbar_nav_layout,
+                    );
+                    update_vlacku_jvozba_availability(jvozba_available);
+                    update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
+                    schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
+                    schedule_vlacku_controls_layout_measure(vlacku_controls);
+                    schedule_vlacku_jvozba_pane_metrics_sync();
+                }
+            },
+        );
+        mount_desktop_tooltip_bridge(tooltip_slot, mount);
+    }
 }
 
 #[requires(true)]
@@ -5024,9 +4631,9 @@ pub(super) fn gentufa_tree_layout_from_metrics(
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn measure_gentufa_tree_layout_desktop() -> Option<DesktopGentufaTreeMetrics> {
-    document::eval(
+    eval_in_app_shell(
         r#"
-        const wrap = document.querySelector(".parse-page .table-wrap");
+        const wrap = jbotciShell.querySelector(".parse-page .table-wrap");
         const svg = wrap && wrap.querySelector(".tree-lines");
         if (!wrap || !svg) {
             return null;
@@ -5105,7 +4712,7 @@ pub(super) async fn apply_gentufa_tree_layout_desktop(layout: DesktopGentufaTree
     let script = format!(
         r#"
         const layout = {layout_json};
-        const svg = document.querySelector(".parse-page .table-wrap .tree-lines");
+        const svg = jbotciShell.querySelector(".parse-page .table-wrap .tree-lines");
         if (svg) {{
             while (svg.firstChild) {{
                 svg.removeChild(svg.firstChild);
@@ -5125,7 +4732,7 @@ pub(super) async fn apply_gentufa_tree_layout_desktop(layout: DesktopGentufaTree
         return null;
         "#
     );
-    let _ = document::eval(&script).await;
+    let _ = eval_in_app_shell(&script).await;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -5273,7 +4880,7 @@ pub(super) async fn adjust_gentufa_block_reference_layout_desktop() {
 #[ensures(true)]
 pub(super) async fn measure_block_reference_fit_metrics_desktop()
 -> Option<Vec<BlockReferenceFitMetrics>> {
-    document::eval(
+    eval_in_app_shell(
         r#"
         const parseMetrics = [];
         const rectFor = (element) => {
@@ -5285,14 +4892,14 @@ pub(super) async fn measure_block_reference_fit_metrics_desktop()
                 bottom: rect.bottom,
             };
         };
-        for (const block of Array.from(document.querySelectorAll(".parse-page .block"))) {
+        for (const block of Array.from(jbotciShell.querySelectorAll(".parse-page .block"))) {
             block.style.removeProperty("--block-reference-fit-width");
         }
-        for (const sizer of Array.from(document.querySelectorAll(".parse-page .block-row-height-sizer"))) {
+        for (const sizer of Array.from(jbotciShell.querySelectorAll(".parse-page .block-row-height-sizer"))) {
             sizer.style.removeProperty("height");
             sizer.style.removeProperty("min-height");
         }
-        for (const block of Array.from(document.querySelectorAll(".parse-page .block"))) {
+        for (const block of Array.from(jbotciShell.querySelectorAll(".parse-page .block"))) {
             const blockId = block.getAttribute("data-block-id") || "";
             const label = block.querySelector(".block-label-text");
             const referenceTarget = block.querySelector(".block-ref-target");
@@ -5340,7 +4947,7 @@ pub(super) async fn apply_block_reference_fit_updates_desktop(updates: &[BlockRe
     let script = format!(
         r#"
         const updates = {updates_json};
-        const blocks = new Map(Array.from(document.querySelectorAll(".parse-page .block")).map(
+        const blocks = new Map(Array.from(jbotciShell.querySelectorAll(".parse-page .block")).map(
             (block) => [block.getAttribute("data-block-id") || "", block],
         ));
         for (const update of updates) {{
@@ -5353,7 +4960,7 @@ pub(super) async fn apply_block_reference_fit_updates_desktop(updates: &[BlockRe
         return null;
         "#
     );
-    let _ = document::eval(&script).await;
+    let _ = eval_in_app_shell(&script).await;
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -5361,7 +4968,7 @@ pub(super) async fn apply_block_reference_fit_updates_desktop(updates: &[BlockRe
 #[ensures(true)]
 pub(super) async fn measure_block_reference_height_metrics_desktop()
 -> Option<BlockReferenceHeightLayoutMetrics> {
-    document::eval(
+    eval_in_app_shell(
         r#"
         const rectFor = (element) => {
             const rect = element.getBoundingClientRect();
@@ -5377,7 +4984,7 @@ pub(super) async fn measure_block_reference_height_metrics_desktop()
             return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
         };
         const rowHeights = [];
-        for (const probe of Array.from(document.querySelectorAll(".parse-page .block-row-height-probe"))) {
+        for (const probe of Array.from(jbotciShell.querySelectorAll(".parse-page .block-row-height-probe"))) {
             const row = parseRequiredInt(probe.getAttribute("data-block-row"));
             if (row === null) {
                 continue;
@@ -5388,7 +4995,7 @@ pub(super) async fn measure_block_reference_height_metrics_desktop()
             rowHeights[row] = probe.getBoundingClientRect().height;
         }
         const blocks = [];
-        for (const block of Array.from(document.querySelectorAll(".parse-page .block"))) {
+        for (const block of Array.from(jbotciShell.querySelectorAll(".parse-page .block"))) {
             const blockId = block.getAttribute("data-block-id") || "";
             const row = parseRequiredInt(block.getAttribute("data-row"));
             const rowSpanRaw = parseRequiredInt(block.getAttribute("data-rowspan"));
@@ -5436,7 +5043,7 @@ pub(super) async fn apply_block_reference_height_updates_desktop(
     let script = format!(
         r#"
         const updates = {updates_json};
-        for (const sizer of Array.from(document.querySelectorAll(".parse-page .block-row-height-sizer"))) {{
+        for (const sizer of Array.from(jbotciShell.querySelectorAll(".parse-page .block-row-height-sizer"))) {{
             const row = Number.parseInt(sizer.getAttribute("data-block-row") || "", 10);
             if (!Number.isFinite(row)) {{
                 continue;
@@ -5454,7 +5061,7 @@ pub(super) async fn apply_block_reference_height_updates_desktop(
         return null;
         "#
     );
-    let _ = document::eval(&script).await;
+    let _ = eval_in_app_shell(&script).await;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -6249,198 +5856,19 @@ pub(super) struct DesktopTooltipPlacement {
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn install_desktop_tooltip_bridge() {
-    spawn(async move {
-        let mut script = format!(
-            "const tooltipViewportMargin = {};\n",
-            DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX
-        );
-        script.push_str(&format!(
-            "const tooltipHostGap = {};\n",
-            DICTIONARY_TOOLTIP_HOST_GAP_PX
-        ));
-        script.push_str(r#"
-            let nextTooltipId = 1;
-            const hostSelector = ".dictionary-tooltip-host, .reference-tooltip-host";
-            const stylesReady = () => {
-                const shell = document.querySelector(".spa-shell.app-page");
-                if (!shell) {
-                    return false;
-                }
-                const shellStyle = window.getComputedStyle(shell);
-                return String(shellStyle.getPropertyValue("--topbar-bg") || "").trim().length > 0;
-            };
-            const tooltipForHost = (host) => {
-                if (host.classList.contains("reference-tooltip-host")) {
-                    return host.hasAttribute("data-reference-tooltip-anchor")
-                        ? document.getElementById("reference-tooltip-overlay") : null;
-                }
-                for (const child of Array.from(host.children)) {
-                    if (
-                        child.classList &&
-                        (child.classList.contains("rich-reference-tooltip-stack") ||
-                            child.classList.contains("rich-dictionary-tooltip"))
-                    ) {
-                        return child;
-                    }
-                }
-                return host.querySelector(".rich-reference-tooltip-stack, .rich-dictionary-tooltip");
-            };
-            const rectFor = (element) => {
-                const rect = element.getBoundingClientRect();
-                return {
-                    left: rect.left,
-                    top: rect.top,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                };
-            };
-            const rectTop = (selector) => {
-                const element = document.querySelector(selector);
-                return element ? element.getBoundingClientRect().top : 0;
-            };
-            const rectBottom = (selector) => {
-                const element = document.querySelector(selector);
-                return element ? element.getBoundingClientRect().bottom : 0;
-            };
-            const visibleViewportTop = () => Math.max(
-                0,
-                rectBottom(".app-topbar"),
-                rectTop("[data-app-scroll='main']"),
-            );
-            const hideInactiveTooltip = (host) => {
-                const tooltip = tooltipForHost(host);
-                if (!tooltip) {
-                    return;
-                }
-                if (tooltip.closest("[data-reference-tooltip-mode='label-click']")) {
-                    return;
-                }
-                tooltip.removeAttribute("data-jbotci-position-ready");
-                tooltip.style.setProperty("visibility", "hidden");
-                tooltip.style.setProperty("pointer-events", "none");
-                tooltip.style.setProperty("transition", "none");
-                tooltip.style.removeProperty("transform");
-            };
-            const activateHost = (activeHost) => {
-                for (const host of Array.from(document.querySelectorAll(hostSelector))) {
-                    const tooltip = tooltipForHost(host);
-                    if (!tooltip) {
-                        continue;
-                    }
-                    if (host === activeHost) {
-                        tooltip.removeAttribute("data-jbotci-position-ready");
-                        tooltip.style.removeProperty("visibility");
-                        tooltip.style.removeProperty("pointer-events");
-                        tooltip.style.removeProperty("transform");
-                        tooltip.style.removeProperty("transition");
-                    } else {
-                        hideInactiveTooltip(host);
-                    }
-                }
-            };
-            const hostForId = (id) => Array.from(document.querySelectorAll(hostSelector)).find(
-                (host) => host.dataset.jbotciTooltipId === String(id),
-            );
-            const measureHost = (target) => {
-                if (!stylesReady()) {
-                    return;
-                }
-                const element = target instanceof Element ? target : target && target.parentElement;
-                const host = element && element.closest ? element.closest(hostSelector) : null;
-                if (!host) {
-                    return;
-                }
-                if (!host.dataset.jbotciTooltipId) {
-                    host.dataset.jbotciTooltipId = String(nextTooltipId++);
-                }
-                const tooltip = tooltipForHost(host);
-                if (!tooltip) {
-                    return;
-                }
-                activateHost(host);
-                const referenceStack = tooltip.classList.contains("rich-reference-tooltip-stack");
-                const fullHeight = Math.max(1, Number(window.innerHeight || 1) - visibleViewportTop() - 2 * tooltipViewportMargin);
-                const hostRect = host.getBoundingClientRect();
-                const gap = tooltipHostGap;
-                const above = Math.min(fullHeight, Math.max(0, hostRect.top - gap - visibleViewportTop() - tooltipViewportMargin));
-                const below = Math.min(fullHeight, Math.max(0, Number(window.innerHeight || 1) - tooltipViewportMargin - hostRect.bottom - gap));
-                const constrainedStack = referenceStack || tooltip.classList.contains("dictionary-tooltip-stack");
-                const heightLimit = constrainedStack ? Math.max(1, above, below) : fullHeight;
-                tooltip.style.setProperty("--dictionary-tooltip-max-height", `${heightLimit}px`);
-                if (referenceStack) {
-                    tooltip.style.overflow = tooltip.scrollHeight > tooltip.clientHeight || tooltip.scrollWidth > tooltip.clientWidth
-                        ? "auto" : "visible";
-                }
-                const tooltipRect = tooltip.getBoundingClientRect();
-                dioxus.send({
-                    id: host.dataset.jbotciTooltipId,
-                    host_rect: rectFor(host),
-                    tooltip_size: {
-                        width: tooltipRect.width,
-                        height: tooltipRect.height,
-                    },
-                    viewport: {
-                        top: visibleViewportTop(),
-                        width: Number(window.innerWidth || 1),
-                        height: Number(window.innerHeight || 1),
-                    },
-                });
-            };
-            const scheduleMeasure = (event) => {
-                const target = event.target;
-                const host = target instanceof Element ? target.closest(".reference-tooltip-host") : null;
-                if (host && event.type === "click") {
-                    for (const anchor of document.querySelectorAll("[data-reference-tooltip-anchor]")) {
-                        anchor.removeAttribute("data-reference-tooltip-anchor");
-                    }
-                    host.setAttribute("data-reference-tooltip-anchor", "true");
-                }
-                requestAnimationFrame(() => requestAnimationFrame(() => measureHost(target)));
-            };
-            document.addEventListener("mouseover", scheduleMeasure, true);
-            document.addEventListener("focusin", scheduleMeasure, true);
-            document.addEventListener("click", scheduleMeasure, true);
-            const measureActiveHosts = () => {
-                for (const host of document.querySelectorAll(hostSelector)) {
-                    const tooltip = tooltipForHost(host);
-                    if (tooltip && tooltip.hasAttribute("data-jbotci-position-ready")) {
-                        measureHost(host);
-                    }
-                }
-            };
-            document.addEventListener("jbotci-position-reference-tooltip", () => {
-                const host = document.querySelector("[data-reference-tooltip-anchor]");
-                if (host) {
-                    requestAnimationFrame(() => measureHost(host));
-                }
-            });
-            window.addEventListener("resize", measureActiveHosts);
-            document.addEventListener("scroll", measureActiveHosts, true);
-            (async () => {
-                while (true) {
-                    const placement = await dioxus.recv();
-                    const host = hostForId(placement.id);
-                    if (!host) {
-                        continue;
-                    }
-                    const tooltip = tooltipForHost(host);
-                    if (!tooltip) {
-                        continue;
-                    }
-                    const left = `${Number(placement.left).toFixed(2)}px`;
-                    const top = `${Number(placement.top).toFixed(2)}px`;
-                    tooltip.style.setProperty("--dictionary-tooltip-left", left);
-                    tooltip.style.setProperty("--dictionary-tooltip-top", top);
-                    tooltip.style.setProperty("left", left);
-                    tooltip.style.setProperty("top", top);
-                    tooltip.setAttribute("data-jbotci-position-ready", "true");
-                }
-            })();
-            await new Promise(() => {});
-            "#);
-        let mut eval = document::eval(&script);
-        while let Ok(measure) = eval.recv::<DesktopTooltipMeasure>().await {
+fn mount_desktop_tooltip_bridge(slot: DesktopBridgeSlot, mount: DesktopMountId) {
+    let handler = format!(
+        "({{ root, listen, frame, send }}) => {{ const tooltipViewportMargin = {}; const tooltipHostGap = {}; {} }}",
+        DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
+        DICTIONARY_TOOLTIP_HOST_GAP_PX,
+        include_str!("desktop/tooltip.js"),
+    );
+    mount_bridge(
+        slot,
+        "shell-tooltip",
+        mount,
+        &handler,
+        |measure: DesktopTooltipMeasure, eval| {
             let position = platform::place_tooltip(
                 platform_rect_from_reference_rect(measure.host_rect),
                 measure.tooltip_size,
@@ -6448,13 +5876,17 @@ pub(super) fn install_desktop_tooltip_bridge() {
                 DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
                 DICTIONARY_TOOLTIP_HOST_GAP_PX,
             );
-            let _ = eval.send(DesktopTooltipPlacement {
-                id: measure.id,
-                left: position.left,
-                top: position.top,
-            });
-        }
-    });
+            if let Err(error) =
+                eval.send(DesktopBridgeCommand::Placement(DesktopTooltipPlacement {
+                    id: measure.id,
+                    left: position.left,
+                    top: position.top,
+                }))
+            {
+                eprintln!("Desktop tooltip placement: {error}");
+            }
+        },
+    );
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -6814,20 +6246,20 @@ pub(super) async fn sync_vlacku_jvozba_pane_metrics_desktop() {
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn measure_vlacku_jvozba_pane_metrics_desktop() -> Option<JvozbaPaneMetrics> {
-    document::eval(
+    eval_in_app_shell(
         r#"
-        if (!document.querySelector("[data-jvozba-pane='1']")) {
+        if (!jbotciShell.querySelector("[data-jvozba-pane='1']")) {
             return null;
         }
         const rectBottom = (selector) => {
-            const element = document.querySelector(selector);
+            const element = jbotciShell.querySelector(selector);
             return element ? element.getBoundingClientRect().bottom : null;
         };
         const rectTop = (selector) => {
-            const element = document.querySelector(selector);
+            const element = jbotciShell.querySelector(selector);
             return element ? element.getBoundingClientRect().top : null;
         };
-        const appScroll = document.querySelector("[data-app-scroll='main']");
+        const appScroll = jbotciShell.querySelector("[data-app-scroll='main']");
         return {
             topbar_bottom: rectBottom(".app-topbar") ?? 0,
             form_bottom: rectBottom(".vlacku-page .dictionary-form .dictionary-query-row"),
@@ -6854,7 +6286,7 @@ pub(super) async fn apply_vlacku_jvozba_pane_layout_desktop(layout: platform::Jv
     let script = format!(
         r#"
         const layout = {layout_json};
-        const pane = document.querySelector("[data-jvozba-pane='1']");
+        const pane = jbotciShell.querySelector("[data-jvozba-pane='1']");
         if (pane) {{
             pane.style.setProperty("--jvozba-pane-top", `${{Number(layout.top).toFixed(2)}}px`);
             pane.style.setProperty("--jvozba-pane-bottom", `${{Number(layout.bottom).toFixed(2)}}px`);
@@ -6864,7 +6296,7 @@ pub(super) async fn apply_vlacku_jvozba_pane_layout_desktop(layout: platform::Jv
         return null;
         "#
     );
-    let _ = document::eval(&script).await;
+    let _ = eval_in_app_shell(&script).await;
 }
 
 #[cfg(target_arch = "wasm32")]

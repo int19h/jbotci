@@ -4,6 +4,8 @@ use super::*;
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn App() -> Element {
+    #[cfg(all(target_arch = "wasm32", feature = "web"))]
+    super::browser_history::use_browser_history();
     rsx! {
         Router::<JbotciRoute> {}
     }
@@ -185,6 +187,8 @@ pub(super) fn critical_startup_css() -> &'static str {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn AppShell() -> Element {
+    #[cfg(target_arch = "wasm32")]
+    use_route_timers();
     use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
     let current_route_location = use_route::<JbotciRoute>();
     #[cfg(test)]
@@ -438,7 +442,27 @@ pub(super) fn AppShell() -> Element {
     let topbar_gentufa_route =
         gentufa_route_for_committed_state(&committed_gentufa_state, parsed_text_explicit_value);
     let topbar_settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
-    install_browser_dom_handlers(
+    #[cfg(target_arch = "wasm32")]
+    let mut mount_shell_dom_handlers = use_shell_dom_handlers(
+        jvozba_available,
+        topbar_settings_layout,
+        topbar_settings_open,
+        topbar_nav_layout,
+        cukta_toc_forced_autohide,
+        cukta_edition_release_fits,
+        toolbar_layout,
+    );
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount = use_desktop_mount_id();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    use_context_provider(move || DesktopShellMount(desktop_mount));
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount_attr = Some(desktop_mount.to_string());
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mount_attr: Option<String> = None;
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let mut mount_shell_dom_handlers = use_shell_dom_handlers(
+        desktop_mount,
         jvozba_available,
         topbar_settings_layout,
         topbar_settings_open,
@@ -1091,6 +1115,11 @@ pub(super) fn AppShell() -> Element {
         document::Link { rel: "shortcut icon", r#type: "image/png", href: "{favicon_href}" }
         document::Link { rel: "apple-touch-icon", href: "{apple_touch_icon_href}" }
         div { class: "{app_class}",
+            "data-jbotci-mount": desktop_mount_attr,
+            onmounted: move |_| {
+                #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+                mount_shell_dom_handlers();
+            },
             onclick: move |_| close_reference_cards(reference_hover, false),
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
