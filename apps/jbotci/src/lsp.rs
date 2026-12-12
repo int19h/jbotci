@@ -581,7 +581,7 @@ impl DocumentStore {
         publisher: DiagnosticsPublisher,
         prepare: impl for<'snapshot> FnOnce(
             Option<&'snapshot DocumentSnapshot>,
-            String,
+            LineIndex,
             i64,
         ) -> PreparedDocumentAnalysis
         + Send
@@ -640,7 +640,7 @@ impl DocumentStore {
         publisher: DiagnosticsPublisher,
         prepare: impl for<'snapshot> FnOnce(
             Option<&'snapshot DocumentSnapshot>,
-            String,
+            LineIndex,
             i64,
         ) -> PreparedDocumentAnalysis
         + Send
@@ -725,7 +725,7 @@ impl DocumentStore {
 
     /// `prepare` turns the current text into an analysis.
     ///
-    /// Production passes `PreparedDocumentAnalysis::prepare`.
+    /// Production passes `PreparedDocumentAnalysis::prepare_indexed`.
     /// A test passes its own function.
     /// Generation checks, permits, the exit guard, and publication stay in this function.
     #[requires(true)]
@@ -737,7 +737,7 @@ impl DocumentStore {
         publisher: DiagnosticsPublisher,
         prepare: impl for<'snapshot> FnOnce(
             Option<&'snapshot DocumentSnapshot>,
-            String,
+            LineIndex,
             i64,
         ) -> PreparedDocumentAnalysis
         + Send
@@ -748,7 +748,8 @@ impl DocumentStore {
         let permits = Arc::clone(&self.worker_permits);
         let task = tokio::spawn(async move {
             let debounce_deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
-            let Some((text, version, confirmed)) = store.analysis_input(&task_uri, identity) else {
+            let Some((line_index, version, confirmed)) = store.analysis_input(&task_uri, identity)
+            else {
                 return;
             };
             // The guard owns every exit after this identity is current.
@@ -761,7 +762,7 @@ impl DocumentStore {
             };
             let prepared = match run_with_worker_permit(
                 Arc::clone(&permits),
-                move || prepare(confirmed.as_deref(), text, i64::from(version)),
+                move || prepare(confirmed.as_deref(), line_index, i64::from(version)),
                 #[cfg(test)]
                 None,
             )
@@ -848,12 +849,12 @@ impl DocumentStore {
         &self,
         uri: &Url,
         identity: AnalysisIdentity,
-    ) -> Option<(String, i32, Option<Arc<DocumentSnapshot>>)> {
+    ) -> Option<(LineIndex, i32, Option<Arc<DocumentSnapshot>>)> {
         let table = self.lock_documents();
         let document = table.documents.get(uri)?;
         (document.revision.identity == identity).then(|| {
             (
-                document.text_index.text().to_owned(),
+                document.text_index.clone(),
                 document.revision.version,
                 document.confirmed_snapshot.as_ref().map(Arc::clone),
             )
@@ -1217,7 +1218,7 @@ impl ServerState {
             document.text,
             document.version,
             Arc::clone(&self.diagnostics_publisher),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
     }
 
@@ -1243,7 +1244,7 @@ impl ServerState {
             params.content_changes,
             self.position_encoding,
             Arc::clone(&self.diagnostics_publisher),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
     }
 
@@ -2687,14 +2688,14 @@ mod tests {
             "coi".to_owned(),
             1,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         store.open(
             second.clone(),
             "coi".to_owned(),
             1,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         let table = store.documents.lock().expect("document store poisoned");
         let first_epoch = table
@@ -3215,7 +3216,7 @@ mod tests {
             old_source.to_owned(),
             1,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         let initial = expect_ready(
             store.diagnostics_for_current(&uri).await,
@@ -3263,7 +3264,7 @@ mod tests {
                 job_release_rx
                     .recv()
                     .expect("the test releases the analysis job");
-                PreparedDocumentAnalysis::prepare(confirmed, text, version)
+                PreparedDocumentAnalysis::prepare_indexed(confirmed, text, version)
             },
         ));
         wait_for_signal(job_arrived_rx, "analysis did not reach the hold").await;
@@ -3393,7 +3394,7 @@ mod tests {
             "coi".to_owned(),
             1,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         let other_report = expect_ready(
             tokio::time::timeout(
@@ -3426,7 +3427,7 @@ mod tests {
                 }],
                 ServerPositionEncoding::Utf16,
                 no_diagnostics_publisher(),
-                PreparedDocumentAnalysis::prepare,
+                PreparedDocumentAnalysis::prepare_indexed,
             ),
             "the next change returns"
         );
@@ -3436,7 +3437,7 @@ mod tests {
             "coi".to_owned(),
             1,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
     }
 
@@ -3506,7 +3507,7 @@ mod tests {
                 "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do".to_owned(),
                 1,
                 no_diagnostics_publisher(),
-                PreparedDocumentAnalysis::prepare,
+                PreparedDocumentAnalysis::prepare_indexed,
             );
             let published = expect_ready(
                 tokio::time::timeout(Duration::from_secs(60), store.diagnostics_for_current(&uri))
@@ -3615,7 +3616,7 @@ mod tests {
             old_source.to_owned(),
             1,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         let initial = expect_ready(
             store.diagnostics_for_current(&uri).await,
@@ -3670,7 +3671,7 @@ mod tests {
             }],
             ServerPositionEncoding::Utf16,
             publisher,
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         ));
         wait_for_signal(arrived_rx, "publisher did not arrive").await;
         {
@@ -3690,7 +3691,7 @@ mod tests {
             new_source.to_owned(),
             2,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         release_tx.send(()).expect("release the publisher");
         let sent =
@@ -3725,7 +3726,7 @@ mod tests {
             "mi ku i do".to_owned(),
             1,
             Arc::clone(&publisher),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         assert!(store.change(
             &uri,
@@ -3737,7 +3738,7 @@ mod tests {
             }],
             ServerPositionEncoding::Utf16,
             publisher,
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         ));
 
         let snapshot = expect_ready(
@@ -3768,7 +3769,7 @@ mod tests {
             old_source.to_owned(),
             1,
             Arc::clone(&publisher),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         let initial = expect_ready(
             store.diagnostics_for_current(&uri).await,
@@ -3786,7 +3787,7 @@ mod tests {
             }],
             ServerPositionEncoding::Utf16,
             publisher,
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         ));
 
         let provisional = expect_ready(
@@ -3855,7 +3856,7 @@ mod tests {
             new_source.to_owned(),
             2,
             no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare,
+            PreparedDocumentAnalysis::prepare_indexed,
         );
         let reopened = expect_ready(
             store.diagnostics_for_current(&uri).await,

@@ -3,7 +3,8 @@
 //! `JBOTCI_BASELINE` names the comparison binary.
 //! That binary is the renderer this branch is based on.
 //! The test does not guess a binary. An old binary can draw a different fold mark.
-//! Every compared case must match that stderr byte for byte.
+//! Every compared case must match its exit status and both output streams.
+//! The Unix baseline runs with a raw terminal on stderr to set its width.
 //! Any byte mismatch or raw C0 control leak fails the sweep.
 
 #[allow(unused_imports)]
@@ -12,7 +13,7 @@ use jbotci_cli::test_harness::*;
 use std::collections::HashSet;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,14 @@ mod test_process;
 struct SweepCase {
     name: String,
     text: String,
+}
+
+#[invariant(true)]
+#[derive(PartialEq, Eq)]
+struct SweepOutput {
+    status: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: String,
 }
 
 #[expensive_invariant(failed.iter().all(|tag| !tag.is_empty()))]
@@ -47,13 +56,19 @@ fn excerpt_sweep_matches_the_baseline() {
         cases.len()
     );
     let baseline = baseline_binary();
+    // A baseline on a non-Unix host uses the default width of piped stderr.
+    let widths: &[u16] = if !cfg!(unix) && baseline.is_some() {
+        &[80]
+    } else {
+        &[80, 120, 200]
+    };
     let workers = 8usize;
     let chunk = cases.len().div_ceil(workers);
     let baseline_ref = baseline.as_deref();
     let parts = thread::scope(|scope| {
         let mut joins = Vec::new();
         for piece in cases.chunks(chunk) {
-            joins.push(scope.spawn(move || run_chunk(piece, baseline_ref)));
+            joins.push(scope.spawn(move || run_chunk(piece, baseline_ref, widths)));
         }
         joins
             .into_iter()
@@ -85,7 +100,7 @@ fn excerpt_sweep_matches_the_baseline() {
         }
     }
     let summary = format!(
-        "SWEEP inputs={} byte_equal={} parity_failures={} control_leaks={} baseline={} cases={}",
+        "SWEEP inputs={} byte_equal={} parity_failures={} control_leaks={} baseline={} cases={} widths={widths:?}",
         totals.inputs,
         totals.byte_equal,
         totals.parity_failures,
@@ -116,7 +131,7 @@ fn excerpt_sweep_matches_the_baseline() {
 
 #[requires(true)]
 #[ensures(true)]
-fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
+fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>, widths: &[u16]) -> SweepTotals {
     let mut totals = new!(SweepTotals {
         inputs: 0,
         byte_equal: 0,
@@ -128,46 +143,50 @@ fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
     .into_data();
     for case in cases {
         let mut equal_runs = 0usize;
-        let mut compared = false;
-        for ascii in [false, true] {
-            for color in [false, true] {
-                totals.inputs += 1;
-                let mode = mode_name(ascii, color);
-                let tag = format!("{} {mode}", case.name);
-                let head = render_head(&case.text, ascii, color);
-                if control_leak(&head, color) {
-                    totals.control_leaks += 1;
-                    remember(&mut totals.failed, &tag);
-                    note(
-                        &mut totals.notes,
-                        format!("{tag}: raw terminal control in head stderr"),
-                    );
+        for &width in widths {
+            for detailed in [false, true] {
+                for ascii in [false, true] {
+                    for color in [false, true] {
+                        totals.inputs += 1;
+                        let mode = mode_name(ascii, color);
+                        let detail = if detailed { "detailed" } else { "summary" };
+                        let tag = format!("{} {width} columns {mode} {detail}", case.name);
+                        let head = render_head(&case.text, width, ascii, color, detailed);
+                        if control_leak(&head.stderr, color) {
+                            totals.control_leaks += 1;
+                            remember(&mut totals.failed, &tag);
+                            note(
+                                &mut totals.notes,
+                                format!("{tag}: raw terminal control in head stderr"),
+                            );
+                        }
+                        let Some(binary) = baseline else {
+                            continue;
+                        };
+                        let main =
+                            render_baseline(binary, &case.text, width, ascii, color, detailed);
+                        if head == main {
+                            equal_runs += 1;
+                            continue;
+                        }
+                        totals.parity_failures += 1;
+                        remember(&mut totals.failed, &tag);
+                        note(
+                            &mut totals.notes,
+                            format!(
+                                "{tag}: exit {:?} vs {:?}, stdout equal {}\nHEAD stderr:\n{}\nBASE stderr:\n{}",
+                                head.status,
+                                main.status,
+                                head.stdout == main.stdout,
+                                clip(&head.stderr),
+                                clip(&main.stderr),
+                            ),
+                        );
+                    }
                 }
-                let Some(binary) = baseline else {
-                    continue;
-                };
-                compared = true;
-                let main_text = render_baseline(binary, &case.text, ascii, color);
-                if head == main_text {
-                    equal_runs += 1;
-                    continue;
-                }
-                totals.parity_failures += 1;
-                remember(&mut totals.failed, &tag);
-                note(
-                    &mut totals.notes,
-                    format!(
-                        "{tag}: byte mismatch\nHEAD:\n{}\nMAIN:\n{}",
-                        clip(&head),
-                        clip(&main_text)
-                    ),
-                );
             }
         }
-        if !compared {
-            continue;
-        }
-        if equal_runs == 4 {
+        if baseline.is_some() && equal_runs == widths.len() * 8 {
             totals.byte_equal += 1;
         }
     }
@@ -863,9 +882,9 @@ fn baseline_binary() -> Option<PathBuf> {
     None
 }
 
-#[requires(true)]
+#[requires(width > 0)]
 #[ensures(true)]
-fn render_head(text: &str, ascii: bool, color: bool) -> String {
+fn render_head(text: &str, width: u16, ascii: bool, color: bool, detailed: bool) -> SweepOutput {
     let color_arg = if color {
         "--color=always"
     } else {
@@ -875,24 +894,42 @@ fn render_head(text: &str, ascii: bool, color: bool) -> String {
     if ascii {
         args.push("--ascii");
     }
+    if detailed {
+        args.push("--detailed-errors");
+    }
     let cli = Cli::try_parse_from(args).expect("sweep args parse");
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    run_cli_with_stdin_and_width(
+    let status = run_cli_with_stdin_and_width(
         cli,
         &mut stdout,
         &mut stderr,
         CliColorPolicy::never(),
-        80,
+        usize::from(width),
         text,
     )
     .expect("head render");
-    String::from_utf8(stderr).expect("head stderr is utf-8")
+    SweepOutput {
+        status: Some(match status {
+            CliStatus::Success => 0,
+            CliStatus::Failure => 1,
+            other => panic!("unexpected gentufa status {other:?}"),
+        }),
+        stdout,
+        stderr: String::from_utf8(stderr).expect("head stderr is UTF-8"),
+    }
 }
 
-#[requires(binary.is_file())]
+#[requires(binary.is_file() && width > 0)]
 #[ensures(true)]
-fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> String {
+fn render_baseline(
+    binary: &Path,
+    text: &str,
+    width: u16,
+    ascii: bool,
+    color: bool,
+    detailed: bool,
+) -> SweepOutput {
     let mut command = Command::new(binary);
     command.arg(if color {
         "--color=always"
@@ -903,30 +940,172 @@ fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> Strin
     if ascii {
         command.arg("--ascii");
     }
+    if detailed {
+        command.arg("--detailed-errors");
+    }
     let mut input = tempfile::tempfile().expect("create baseline input");
     input
         .write_all(text.as_bytes())
         .expect("write baseline input");
     input.rewind().expect("rewind baseline input");
-    let mut stderr = tempfile::tempfile().expect("create baseline stderr");
+    let mut stdout = tempfile::tempfile().expect("create baseline stdout");
     command.stdin(input);
-    command.stdout(Stdio::null());
-    command.stderr(stderr.try_clone().expect("open baseline stderr"));
+    command.stdout(stdout.try_clone().expect("open baseline stdout"));
+    #[cfg(unix)]
+    let master = {
+        let (master, slave) = baseline_terminal(width);
+        command.stderr(slave);
+        master
+    };
+    #[cfg(not(unix))]
+    let mut stderr_file = {
+        assert_eq!(width, 80);
+        let stderr = tempfile::tempfile().expect("create baseline stderr");
+        command.stderr(stderr.try_clone().expect("open baseline stderr"));
+        stderr
+    };
     command.env_remove("FORCE_COLOR");
     command.env_remove("NO_COLOR");
     command.env_remove("CLICOLOR");
     command.env_remove("CLICOLOR_FORCE");
     let mut child = test_process::TestProcess::new(command.spawn().expect("baseline render"));
-    child
-        .wait_until(Instant::now() + Duration::from_secs(60))
+    drop(command);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    #[cfg(unix)]
+    let stderr = read_baseline_terminal(master, deadline);
+    let status = child
+        .wait_until(deadline)
         .expect("baseline wait")
         .expect("baseline exits before its deadline");
-    stderr.rewind().expect("rewind baseline stderr");
-    let mut output = String::new();
-    stderr
-        .read_to_string(&mut output)
-        .expect("baseline stderr is utf-8");
-    output
+    stdout.rewind().expect("rewind baseline stdout");
+    let mut stdout_bytes = Vec::new();
+    stdout
+        .read_to_end(&mut stdout_bytes)
+        .expect("read baseline stdout");
+    #[cfg(not(unix))]
+    let stderr = {
+        stderr_file.rewind().expect("rewind baseline stderr");
+        let mut bytes = Vec::new();
+        stderr_file
+            .read_to_end(&mut bytes)
+            .expect("read baseline stderr");
+        bytes
+    };
+    SweepOutput {
+        status: status.code(),
+        stdout: stdout_bytes,
+        stderr: String::from_utf8(stderr).expect("baseline stderr is UTF-8"),
+    }
+}
+
+#[cfg(unix)]
+#[requires(width > 0)]
+#[ensures(true)]
+fn baseline_terminal(width: u16) -> (std::fs::File, std::fs::File) {
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let mut master = -1;
+    let mut slave = -1;
+    let mut size = libc::winsize {
+        ws_row: 24,
+        ws_col: width,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: openpty writes the two descriptors to initialized storage.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &raw mut size,
+        )
+    };
+    assert_eq!(
+        result,
+        0,
+        "open baseline terminal: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: A successful openpty returned two owned descriptors.
+    let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        // SAFETY: Both descriptors belong to this call.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    let slave_fd = slave.as_raw_fd();
+    let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: The terminal is open and tcgetattr initializes attributes on success.
+    assert_eq!(
+        unsafe { libc::tcgetattr(slave_fd, attributes.as_mut_ptr()) },
+        0
+    );
+    // SAFETY: tcgetattr succeeded and initialized the attributes.
+    let mut attributes = unsafe { attributes.assume_init() };
+    // Keep stderr bytes intact, including line breaks.
+    attributes.c_oflag &= !libc::OPOST;
+    // SAFETY: attributes comes from this terminal and remains valid for the call.
+    assert_eq!(
+        unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, &attributes) },
+        0
+    );
+    assert_eq!(
+        terminal_size::terminal_size_of(&slave).map(|(columns, _)| columns.0),
+        Some(width),
+    );
+    let master_fd = master.as_raw_fd();
+    // SAFETY: The file owns this open descriptor through both calls.
+    let flags = unsafe { libc::fcntl(master_fd, libc::F_GETFL) };
+    assert!(flags >= 0, "read baseline terminal flags");
+    assert_eq!(
+        unsafe { libc::fcntl(master_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+        0,
+        "set baseline terminal to nonblocking"
+    );
+    (master, slave)
+}
+
+/// Drain the nonblocking terminal within the child deadline.
+#[cfg(unix)]
+#[requires(true)]
+#[ensures(true)]
+fn read_baseline_terminal(mut master: std::fs::File, deadline: Instant) -> Vec<u8> {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsRawFd;
+
+    let mut stderr = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut descriptor = libc::pollfd {
+        fd: master.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)
+            .expect("baseline terminal closes before its deadline");
+        let millis = i32::try_from(remaining.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+        // SAFETY: The descriptor refers to the open master and poll updates one entry.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, millis) };
+        let read = match ready {
+            0 => continue,
+            ready if ready < 0 => Err(Error::last_os_error()),
+            _ => master.read(&mut buffer),
+        };
+        match read {
+            Ok(0) => return stderr,
+            Ok(count) => stderr.extend_from_slice(&buffer[..count]),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+            // Linux reports EIO when the slave closes.
+            Err(error) if ready > 0 && error.raw_os_error() == Some(libc::EIO) => return stderr,
+            Err(error) => panic!("read baseline terminal: {error}"),
+        }
+    }
 }
 
 #[requires(true)]

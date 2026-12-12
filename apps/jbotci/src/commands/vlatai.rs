@@ -86,10 +86,15 @@ pub(crate) fn render_vlatai_text(
         let source_label = vlatai_source_label(index);
         out.push_str(&format!("valsi: {}\n", analysis.input));
         out.push_str(&format!("status: {}\n", vlatai_status(analysis)));
-        let diagnostics = vlatai_diagnostics(analysis, Some(SourceId(source_label.clone())))?;
+        let source = IndexedSource::borrowed(&analysis.input);
+        let diagnostics = jbotci_web_core::vlatai_indexed_diagnostics(
+            analysis,
+            &source,
+            Some(SourceId(source_label.clone())),
+        )?;
         out.push_str(&render_source_diagnostics(
             &source_label,
-            &analysis.input,
+            &source,
             &diagnostics,
             color_enabled,
             diagnostic_detail,

@@ -8,6 +8,7 @@ version = "0.12.18"
 dependencies = [
  "anstream",
  "anstyle",
+ "bityzba",
  "divan",
  "memchr",
  "snapbox",
@@ -91,6 +92,31 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "bityzba"
+version = "0.3.0"
+dependencies = [
+ "bityzba-macros",
+]
+
+[[package]]
+name = "bityzba-contract-syntax"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "bityzba-macros"
+version = "0.3.0"
+dependencies = [
+ "bityzba-contract-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "bstr"
