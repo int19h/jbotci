@@ -1039,7 +1039,7 @@ impl WithIndicators<WordLike> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_source_attributions<'a>(
+    pub(crate) fn visit_source_attributions<'a>(
         &'a self,
         visitor: &mut impl FnMut(&'a SourceSpan, Option<&'a SourceSpan>),
     ) {

@@ -14,8 +14,9 @@ use jbotci_syntax::{
     partition_syntax_text_units, syntax_text_structure, syntax_tokens,
 };
 use jbotci_web_core::{
-    GentufaMorphologyAnalysis, GentufaWebOptions, analyze_gentufa_morphology_source,
-    analyze_gentufa_syntax_diagnostics_for_words, complete_gentufa_source_analysis,
+    GentufaMorphologyAnalysis, GentufaWebOptions,
+    analyze_gentufa_indexed_syntax_diagnostics_for_words, analyze_gentufa_morphology_indexed,
+    complete_gentufa_indexed_analysis,
 };
 
 use super::{DocumentSnapshot, ResolvedDiagnostic};
@@ -89,7 +90,7 @@ impl DiagnosticSnapshot {
 #[invariant(provisional.is_some() == (*gate == IncrementalDiagnosticGate::Passed))]
 #[derive(Debug)]
 pub struct PreparedDocumentAnalysis {
-    text: Arc<str>,
+    line_index: LineIndex,
     version: i64,
     morphology: GentufaMorphologyAnalysis,
     provisional: Option<Arc<DiagnosticSnapshot>>,
@@ -102,12 +103,22 @@ impl PreparedDocumentAnalysis {
     #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
     #[ensures(ret.version == version)]
     pub fn prepare(confirmed: Option<&DocumentSnapshot>, text: String, version: i64) -> Self {
+        Self::prepare_indexed(confirmed, LineIndex::new(Arc::from(text)), version)
+    }
+
+    /// Prepare morphology and provisional diagnostics for an existing document version.
+    #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
+    #[ensures(ret.version == version)]
+    pub fn prepare_indexed(
+        confirmed: Option<&DocumentSnapshot>,
+        line_index: LineIndex,
+        version: i64,
+    ) -> Self {
         let started = Instant::now();
-        let text: Arc<str> = Arc::from(text);
         let options = GentufaWebOptions::default();
         let morphology_started = Instant::now();
-        let morphology = analyze_gentufa_morphology_source(
-            &text,
+        let morphology = analyze_gentufa_morphology_indexed(
+            line_index.indexed_source(),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
@@ -115,7 +126,7 @@ impl PreparedDocumentAnalysis {
         let morphology_duration = morphology_started.elapsed();
         let (gate, provisional) = confirmed.map_or(
             (IncrementalDiagnosticGate::NoConfirmedParagraph, None),
-            |confirmed| provisional_diagnostics(confirmed, Arc::clone(&text), version, &morphology),
+            |confirmed| provisional_diagnostics(confirmed, &line_index, version, &morphology),
         );
         let total = started.elapsed();
         let provisional_duration = provisional.as_ref().map(|_| total);
@@ -125,7 +136,7 @@ impl PreparedDocumentAnalysis {
             total,
         });
         new!(PreparedDocumentAnalysis {
-            text,
+            line_index,
             version,
             morphology,
             provisional,
@@ -157,19 +168,19 @@ impl PreparedDocumentAnalysis {
     #[ensures(true)]
     pub fn confirm(self) -> DocumentSnapshot {
         let data!(PreparedDocumentAnalysis {
-            text,
+            line_index,
             version,
             morphology,
             ..
         }) = self.into_data();
         let options = GentufaWebOptions::default();
-        let analysis = complete_gentufa_source_analysis(
-            &text,
+        let analysis = complete_gentufa_indexed_analysis(
+            line_index.indexed_source(),
             &options,
             morphology,
             &jbotci_interrupt::CancellationToken::never(),
         );
-        DocumentSnapshot::from_analysis(text, version, analysis)
+        DocumentSnapshot::from_analysis(line_index, version, analysis)
     }
 }
 
@@ -222,11 +233,11 @@ enum DiagnosticParagraphSide {
 #[ensures(ret.1.is_some() == (ret.0 == IncrementalDiagnosticGate::Passed))]
 fn provisional_diagnostics(
     confirmed: &DocumentSnapshot,
-    text: Arc<str>,
+    line_index: &LineIndex,
     version: i64,
     morphology: &GentufaMorphologyAnalysis,
 ) -> (IncrementalDiagnosticGate, Option<Arc<DiagnosticSnapshot>>) {
-    let edit = document_edit(&confirmed.text, &text);
+    let edit = document_edit(&confirmed.line_index, line_index);
     // Recovery can store skipped tokens before earlier source tokens in a field.
     // Partition the same token stream that the confirmed parse read.
     if !matches!(
@@ -327,9 +338,9 @@ fn provisional_diagnostics(
     }
 
     let local_syntax = if morphology.morphology().errors.is_empty() {
-        analyze_gentufa_syntax_diagnostics_for_words(
+        analyze_gentufa_indexed_syntax_diagnostics_for_words(
             context.entry,
-            &text,
+            line_index.indexed_source(),
             &GentufaWebOptions::default(),
             morphology,
             &new_words[context_word_start..new_word_range.end],
@@ -394,11 +405,10 @@ fn provisional_diagnostics(
     } else {
         morphology.diagnostics().to_vec()
     };
-    let line_index = LineIndex::new(Arc::clone(&text));
     let provisional = Arc::new(new!(DiagnosticSnapshot {
-        text,
+        text: line_index.shared_text(),
         version,
-        line_index,
+        line_index: line_index.clone(),
         diagnostics,
     }));
     (IncrementalDiagnosticGate::Passed, Some(provisional))
@@ -406,44 +416,38 @@ fn provisional_diagnostics(
 
 #[requires(true)]
 #[ensures(true)]
-fn document_edit(old: &str, new: &str) -> DocumentEdit {
+fn document_edit(old: &LineIndex, new: &LineIndex) -> DocumentEdit {
     let prefix_chars = old
+        .text()
         .chars()
-        .zip(new.chars())
+        .zip(new.text().chars())
         .take_while(|(left, right)| left == right)
         .count();
-    let old_char_len = old.chars().count();
-    let new_char_len = new.chars().count();
+    let old_char_len = old.char_len();
+    let new_char_len = new.char_len();
     let suffix_limit = old_char_len
         .saturating_sub(prefix_chars)
         .min(new_char_len.saturating_sub(prefix_chars));
     let suffix_chars = old
+        .text()
         .chars()
         .rev()
-        .zip(new.chars().rev())
+        .zip(new.text().chars().rev())
         .take(suffix_limit)
         .take_while(|(left, right)| left == right)
         .count();
     let old_char_end = old_char_len - suffix_chars;
     let new_char_end = new_char_len - suffix_chars;
     new!(DocumentEdit {
-        old_byte_start: byte_offset_for_char(old, prefix_chars),
-        old_byte_end: byte_offset_for_char(old, old_char_end),
-        new_byte_start: byte_offset_for_char(new, prefix_chars),
-        new_byte_end: byte_offset_for_char(new, new_char_end),
+        old_byte_start: old.offsets_for_char(prefix_chars).byte,
+        old_byte_end: old.offsets_for_char(old_char_end).byte,
+        new_byte_start: new.offsets_for_char(prefix_chars).byte,
+        new_byte_end: new.offsets_for_char(new_char_end).byte,
         old_char_start: prefix_chars,
         old_char_end,
         new_char_start: prefix_chars,
         new_char_end,
     })
-}
-
-#[requires(char_offset <= text.chars().count())]
-#[ensures(ret <= text.len() && text.is_char_boundary(ret))]
-fn byte_offset_for_char(text: &str, char_offset: usize) -> usize {
-    text.char_indices()
-        .nth(char_offset)
-        .map_or(text.len(), |(byte, _)| byte)
 }
 
 #[requires(true)]

@@ -33,7 +33,7 @@ use bityzba::expensive_ensures;
 use bityzba::{invariant, requires};
 pub use diagnostics::{
     DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DiagnosticRenderOptions, render_diagnostics,
-    render_diagnostics_with_limit,
+    render_diagnostics_with_limit, render_indexed_diagnostics_with_limit,
 };
 pub use indentation::{Indentation, InvalidIndentation};
 pub use jbotci_diagnostics::DiagnosticDetailMode;

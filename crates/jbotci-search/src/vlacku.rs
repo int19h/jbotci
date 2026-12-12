@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 
-use bityzba::{data, invariant, new, requires};
+use bityzba::{data, expensive_invariant, invariant, new, requires};
+#[cfg(test)]
+use jbotci_dictionary::normalize_lookup_pattern;
 use jbotci_dictionary::{
     Dictionary, DictionaryEntry, DictionaryLujvoEntry, DictionarySoundEntry, EntryIndex, Keyword,
-    LookupKey, LookupPatternError, LookupPatternPart, WordType, normalize_lookup_pattern,
-    normalize_lookup_query,
+    LookupKey, LookupPatternError, LookupPatternPart, WordType,
+    normalize_lookup_pattern_cancellable, normalize_lookup_query_cancellable,
 };
-use jbotci_interrupt::CancellationToken;
+use jbotci_interrupt::{CancellationToken, WorkCounter};
 use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like, decompose_lujvo_word};
 use jbotci_morphology::{
     LujvoPart, ModifierSegmentation, MorphologyOptions, MorphologyRecognitionCache, Selmaho, Word,
@@ -19,7 +21,61 @@ use jbotci_phonetic::{
     AlineSimilarityScratch, PreparedAlineQuery, compare_similarity_then_index, prepare_sound_query,
     sound_query_to_sequence,
 };
-use regex::Regex;
+use regex_automata::{
+    nfa::thompson::{self, NFA as ThompsonNfa, State as ThompsonState, WhichCaptures},
+    util::{
+        look::LookMatcher,
+        primitives::StateID,
+        syntax::{self as regex_automata_syntax, Config as RegexSyntaxConfig},
+    },
+};
+use regex_syntax::{
+    hir::{self, Class as HirClass, Hir, HirKind},
+    utf8::Utf8Sequences,
+};
+
+/// Compiled NFA memory cap matching `regex::Regex::new`'s 10 MiB default
+/// (`regex` 1.13.2 `src/builders.rs:60-85`, `regex-automata` 0.4.19
+/// `src/meta/regex.rs:3196`). Updating `regex` or `regex-automata` requires
+/// re-verifying this limit and the per-entry step bound below.
+const REGEX_COMPILE_SIZE_LIMIT: usize = 10 * (1 << 20);
+
+/// Worst-case stock `regex::Regex::is_match` NFA state evaluations and
+/// DFA/prefilter byte transitions per `(static/reverse NFA step-state, haystack
+/// byte position)` across all strategies in `regex-automata` 0.4.19 (`Pre` <= 2,
+/// `ReverseAnchored` <= 8, `Core` <= 9, `ReverseSuffix` <= 14,
+/// `ReverseInner` <= 28; see `CompiledRegex::polled_nfa`). Used by the plain
+/// ASCII syntax shortcut; `Hir`-analyzed patterns refine this using the exact
+/// strategy rates below. Updating `regex` or `regex-automata` requires a new
+/// read of upstream `meta/strategy.rs` to re-verify these constants.
+const REGEX_STOCK_STEPS_PER_STATE_BYTE: usize = 28;
+const REGEX_STOCK_CORE_FWD_RATE: usize = 9;
+const REGEX_STOCK_REV_ANCHORED_REV_RATE: usize = 6;
+// One initialization (4 * S_rev) and at most five visits per state
+// at each of four reachable offsets in a fixed Unicode sequence.
+const REGEX_STOCK_FIXED_REVERSE_RATE: usize = 24;
+const REGEX_STOCK_REV_ANCHORED_FWD_RATE: usize = 2;
+const REGEX_STOCK_REV_SUFFIX_REV_RATE: usize = 11;
+const REGEX_STOCK_REV_SUFFIX_FWD_RATE: usize = 3;
+const REGEX_STOCK_REV_INNER_REV_RATE: usize = 11;
+const REGEX_STOCK_REV_INNER_FWD_RATE: usize = 17;
+
+/// Maximum worst-case counted state-evaluation and byte-transition work units
+/// allowed for a single unpolled `regex::Regex::is_match` call on one
+/// dictionary entry (`2^23` = 8,388,608 evaluations).
+///
+/// The counted unit is NFA state evaluations (`PikeVM`, `BoundedBacktracker`,
+/// and lazy-DFA `determinize` active/closure state visits) plus full-DFA,
+/// `OnePass`, and prefilter byte transitions. Lazy-DFA cache maintenance
+/// uses separate units. The 2 MiB cache capacity bounds the accounted data
+/// for one clear, and the efficiency check charges later clears to bytes searched.
+/// The budget gives a structural work cap, with no wall-clock guarantee.
+/// See `CompiledRegex::polled_nfa` for the cache accounting. Choosing `2^23`
+/// bounds per-entry unpolled state evaluations by a fixed constant independent of dictionary size while
+/// keeping ordinary regexes (including `\w{n}`, `\p{L}{n}`, `[^x]{n}`, and
+/// `/(?:a?){200}a{200}q/`) on the stock engine across dictionary headwords,
+/// delegating larger products to the 256-step polled Thompson matcher.
+const REGEX_STOCK_MATCH_STEP_BUDGET: usize = 1 << 23;
 
 pub const DEFAULT_VLACKU_RESULT_COUNT: usize = 20;
 pub const OFFICIAL_AUTHOR_USERNAME: &str = "officialdata";
@@ -91,8 +147,10 @@ pub struct VlackuSearchOptions {
     /// Source words stay out of the result list.
     /// `decompose_lujvo` shows that decomposition and adds the source words.
     pub show_entry_decomposition: bool,
-    /// The flag for morphology of the query. A caller with no deadline holds
-    /// [`CancellationToken::never`]. The dictionary walk itself does not read it.
+    /// Cooperative cancellation flag polled across query normalization,
+    /// morphology, pattern compilation and evaluation, dictionary and
+    /// candidate walks, card construction, and output assembly. A caller with
+    /// no deadline holds [`CancellationToken::never`].
     pub cancellation: CancellationToken,
 }
 
@@ -484,25 +542,54 @@ impl WordKindTypeKey {
     options.skip == 0 || requests.len() <= 1,
     "a window applies to each search on its own, so several of them at once would skip into whichever ran first"
 )]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 pub fn run_vlacku_requests(
     dictionary: &Dictionary<'_>,
     requests: &[VlackuRequest],
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
+    options.cancellation.check_entry()?;
+    let mut results = Vec::with_capacity(requests.len());
+    for request in requests {
+        options.cancellation.check()?;
+        results.push(run_single_request(dictionary, request, options)?);
+    }
+    let output = assemble_vlacku_output(results, &options.cancellation)?;
+    options.cancellation.check_exit()?;
+    Ok(output)
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn assemble_vlacku_output(
+    results: Vec<VlackuSearchOutput>,
+    cancellation: &CancellationToken,
+) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     let mut cards = Vec::new();
     let mut diagnostics = Vec::new();
     let mut outcome = VlackuOutcome::Found;
     let mut hidden = false;
-
-    for request in requests {
-        let result = run_single_request(dictionary, request, options)?;
-        outcome = outcome.max(result.outcome);
-        diagnostics.extend(result.diagnostics);
-        cards.extend(result.cards);
-        hidden = hidden || result.vote_filter_hid_results;
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "search.output",
+        ));
+        for result in results {
+            outcome = outcome.max(result.outcome);
+            hidden = hidden || result.vote_filter_hid_results;
+            for diagnostic in result.diagnostics {
+                cancellation.check()?;
+                #[cfg(test)]
+                record_output_item_converted();
+                diagnostics.push(diagnostic);
+            }
+            for card in result.cards {
+                cancellation.check()?;
+                #[cfg(test)]
+                record_output_item_converted();
+                cards.push(card);
+            }
+        }
     }
-
     let empty = cards.is_empty();
     Ok(VlackuSearchOutput {
         cards,
@@ -680,10 +767,36 @@ pub fn grouped_word_type_filter_key(normalized_type: &str) -> String {
 }
 
 #[requires(true)]
-#[ensures(ret == (query.trim().starts_with('/') || query.trim().chars().any(is_glob_wildcard)))]
+#[ensures(true)]
+#[expensive_ensures(ret == (query.trim().starts_with('/') || query.trim().chars().any(is_glob_wildcard)))]
 pub fn vlacku_exact_query_is_pattern(query: &str) -> bool {
-    let query = query.trim();
-    query.starts_with('/') || query.chars().any(is_glob_wildcard)
+    vlacku_exact_query_is_pattern_cancellable(query, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt pattern detection")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(
+    ret.as_ref().is_ok_and(|is_pattern| {
+        *is_pattern == (query.trim().starts_with('/') || query.trim().chars().any(is_glob_wildcard))
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn vlacku_exact_query_is_pattern_cancellable(
+    query: &str,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    let mut work = WorkCounter::new();
+    let query = work.trim_str(query, cancellation)?;
+    if query.starts_with('/') {
+        return Ok(true);
+    }
+    for ch in query.chars() {
+        let _ = work.poll(1, cancellation)?;
+        if is_glob_wildcard(ch) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[requires(true)]
@@ -830,17 +943,18 @@ fn entry_vote_count(entry: &DictionaryEntry<'_>) -> i32 {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn run_single_request(
     dictionary: &Dictionary<'_>,
     request: &VlackuRequest,
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
+    options.cancellation.check_entry()?;
     match request.as_data() {
         data!(VlackuRequest::Valsi(query)) => {
             cards_for_valsi(dictionary, query, None, None, options)
         }
-        data!(VlackuRequest::Rafsi(query)) => Ok(cards_for_rafsi(dictionary, query, options)),
+        data!(VlackuRequest::Rafsi(query)) => cards_for_rafsi(dictionary, query, options),
         data!(VlackuRequest::Lujvo(query)) => {
             cards_for_lujvo(dictionary, query, None, None, options)
         }
@@ -1037,20 +1151,39 @@ fn word_like_lookup_target(word_like: &WordLike) -> Option<ParsedWordLookupTarge
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
 pub fn word_like_lookup_text(word_like: &WordLike) -> Option<String> {
+    word_like_lookup_text_cancellable(word_like, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt word lookup spelling")
+}
+
+#[requires(true)]
+#[ensures(
+    ret.as_ref()
+        .is_ok_and(|value| value.as_ref().is_none_or(|text| !text.is_empty()))
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn word_like_lookup_text_cancellable(
+    word_like: &WordLike,
+    cancellation: &CancellationToken,
+) -> Result<Option<String>, jbotci_interrupt::Interrupted> {
     match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => Some(word_lookup_text(word)),
-        data!(WordLike::LerfuWord { base, .. }) => letteral_lookup_text(base),
-        data!(WordLike::ZeiCompound { left, right, .. }) => Some(format!(
-            "{} zei {}",
-            word_like_lookup_text(left)?,
-            word_lookup_text(right)
-        )),
+        data!(WordLike::PlainWord(word)) => Ok(Some(word_lookup_text(word))),
+        data!(WordLike::LerfuWord { base, .. }) => {
+            cancellation.check()?;
+            letteral_lookup_text_cancellable(base, cancellation)
+        }
+        data!(WordLike::ZeiCompound { left, right, .. }) => {
+            cancellation.check()?;
+            let Some(left_text) = word_like_lookup_text_cancellable(left, cancellation)? else {
+                return Ok(None);
+            };
+            Ok(Some(format!("{left_text} zei {}", word_lookup_text(right))))
+        }
         data!(WordLike::QuotedWord { .. })
         | data!(WordLike::SelmahoQuotedWord { .. })
         | data!(WordLike::DelimitedNonLojbanQuote { .. })
         | data!(WordLike::ReplacementQuote { .. })
         | data!(WordLike::QuotedWords { .. })
-        | data!(WordLike::DelimitedWordQuote { .. }) => None,
+        | data!(WordLike::DelimitedWordQuote { .. }) => Ok(None),
     }
 }
 
@@ -1061,21 +1194,32 @@ fn word_lookup_text(word: &Word) -> String {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-fn letteral_lookup_text(base: &WordLike) -> Option<String> {
-    let base_text = word_like_lookup_text(base)?;
-    let normalized = normalize_lookup_query(&base_text);
+#[ensures(
+    ret.as_ref()
+        .is_ok_and(|value| value.as_ref().is_none_or(|text| !text.is_empty()))
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn letteral_lookup_text_cancellable(
+    base: &WordLike,
+    cancellation: &CancellationToken,
+) -> Result<Option<String>, jbotci_interrupt::Interrupted> {
+    let Some(base_text) = word_like_lookup_text_cancellable(base, cancellation)? else {
+        return Ok(None);
+    };
+    let normalized = normalize_lookup_query_cancellable(&base_text, cancellation)?;
     let mut chars = normalized.chars();
-    let first = chars.next()?;
+    let Some(first) = chars.next() else {
+        return Ok(None);
+    };
     if chars.next().is_none() {
         if is_lojban_consonant(first) {
-            return Some(format!("{first}y"));
+            return Ok(Some(format!("{first}y")));
         }
         if is_lojban_vowel(first) {
-            return Some(format!("{first}bu"));
+            return Ok(Some(format!("{first}bu")));
         }
     }
-    Some(format!("{normalized} bu"))
+    Ok(Some(format!("{normalized} bu")))
 }
 
 /// Source expansion needs one plain word. Other morphology errors stay
@@ -1179,32 +1323,38 @@ fn headword_for_parsed_text(
 /// morphology. Gaps fail the whole analysis because every consumer treats
 /// separator noise as invalid.
 #[requires(true)]
-#[ensures(true)]
-fn analyze_headword(headword: &str) -> HeadwordAnalysis {
-    let Ok((analysis, _)) =
-        exact_query_analysis(headword, &jbotci_interrupt::CancellationToken::never())
-    else {
-        return new!(HeadwordAnalysis::Invalid);
-    };
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn analyze_headword_cancellable(
+    headword: &str,
+    cancellation: &CancellationToken,
+) -> Result<HeadwordAnalysis, jbotci_interrupt::Interrupted> {
+    let (analysis, _) = exact_query_analysis(headword, cancellation)?;
     match analysis.into_data() {
         data!(ExactQueryAnalysis::SingleWord { raw_word, .. }) => {
-            if headword_gaps_are_lojban_orthography(headword, std::slice::from_ref(raw_word.span()))
-            {
-                new!(HeadwordAnalysis::ValidSingleWord { word: raw_word })
+            if headword_gaps_are_lojban_orthography_cancellable(
+                headword,
+                std::slice::from_ref(raw_word.span()),
+                cancellation,
+            )? {
+                Ok(new!(HeadwordAnalysis::ValidSingleWord { word: raw_word }))
             } else {
-                new!(HeadwordAnalysis::Invalid)
+                Ok(new!(HeadwordAnalysis::Invalid))
             }
         }
         data!(ExactQueryAnalysis::Segmented(segmentation)) => {
             let segmentation = segmentation.into_data();
-            if headword_gaps_are_lojban_orthography(headword, &segmentation.source_spans) {
-                new!(HeadwordAnalysis::ValidMultiWord)
+            if headword_gaps_are_lojban_orthography_cancellable(
+                headword,
+                &segmentation.source_spans,
+                cancellation,
+            )? {
+                Ok(new!(HeadwordAnalysis::ValidMultiWord))
             } else {
-                new!(HeadwordAnalysis::Invalid)
+                Ok(new!(HeadwordAnalysis::Invalid))
             }
         }
         data!(ExactQueryAnalysis::EmptyOrTerminated) | data!(ExactQueryAnalysis::Rejected) => {
-            new!(HeadwordAnalysis::Invalid)
+            Ok(new!(HeadwordAnalysis::Invalid))
         }
     }
 }
@@ -1229,7 +1379,7 @@ fn word_identity(word: &Word) -> WordKey {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_for_valsi<'runtime>(
     dictionary: &Dictionary<'_>,
     query: &str,
@@ -1238,8 +1388,8 @@ fn cards_for_valsi<'runtime>(
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     let raw_query = query;
-    if vlacku_exact_query_is_pattern(query) {
-        return Ok(cards_for_valsi_pattern(dictionary, query, options));
+    if vlacku_exact_query_is_pattern_cancellable(query, &options.cancellation)? {
+        return cards_for_valsi_pattern(dictionary, query, options);
     }
 
     // Query validity comes only from the typed text. This scan precedes lookup
@@ -1269,14 +1419,16 @@ fn cards_for_valsi<'runtime>(
         data!(ExactQueryAnalysis::EmptyOrTerminated) => (None, None, false),
         data!(ExactQueryAnalysis::Rejected) => (None, None, true),
     };
-    let (key, rejection) = match LookupKey::from_typed(query) {
+    let (key, rejection) = match LookupKey::from_typed_cancellable(query, &options.cancellation)? {
         Ok(key) => (key, None),
         Err(error) => {
-            let Some(key) = stored_key_for_rejected_exact_query(
+            let Some(key) = stored_key_for_rejected_exact_query_cancellable(
                 dictionary,
                 raw_query,
                 ExactStoredLookup::Headword,
-            ) else {
+                &options.cancellation,
+            )?
+            else {
                 return Ok(rejected_lookup_output(query, &error));
             };
             (key, Some(error))
@@ -1342,12 +1494,15 @@ fn cards_for_valsi<'runtime>(
     let parsed_word = parsed_word.or(case_b_word.clone());
     let parsed_cache = parsed_cache.or(case_b_cache);
     let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), raw_words.is_none());
-    let classification = raw_words
-        .as_ref()
-        .and_then(|words| classify_exact_words(&words.words, query));
+    let classification = match raw_words.as_ref() {
+        Some(words) => {
+            classify_exact_words_cancellable(&words.words, query, &options.cancellation)?
+        }
+        None => None,
+    };
     let entries = if rejection.is_some() {
         dictionary
-            .words_with_stored_spelling(raw_query)
+            .words_with_stored_spelling_cancellable(raw_query, &options.cancellation)?
             .collect::<Vec<_>>()
     } else {
         dictionary.lookup_words(&key).collect::<Vec<_>>()
@@ -1357,16 +1512,18 @@ fn cards_for_valsi<'runtime>(
         // exact phrase match first, then the result for each word on its own
         // (`ma u` shows the headword `ma;u`, then `ma` and `u`).
         let words = if query.contains(' ') {
-            lookup_words
-                .and_then(|words| resolve_segmented_lookup(dictionary, &words.words))
-                .unwrap_or_default()
+            match lookup_words {
+                Some(words) => {
+                    resolve_segmented_lookup(dictionary, &words.words, &options.cancellation)?
+                        .unwrap_or_default()
+                }
+                None => Vec::new(),
+            }
         } else {
             Vec::new()
         };
-        let mut seen = entries
-            .iter()
-            .map(|entry| std::ptr::from_ref(*entry))
-            .collect::<HashSet<_>>();
+        let mut seen = HashSet::with_capacity(entries.len() + words.len());
+        let mut work = WorkCounter::new();
         // An exact entry whose word is text this request already parsed
         // reuses that parse for its headword instead of analyzing the
         // headword again. Anything else parses on first read, so entries
@@ -1387,18 +1544,24 @@ fn cards_for_valsi<'runtime>(
                     .and_then(|word| headword_for_parsed_text(entry_word, word, query))
             })
         };
-        let candidates = entries
-            .into_iter()
-            .chain(
-                words
-                    .into_iter()
-                    .filter(|entry| seen.insert(std::ptr::from_ref(*entry))),
-            )
-            .map(|entry| match exact_headword(entry.word) {
+        let mut candidates = Vec::with_capacity(entries.len() + words.len());
+        for entry in entries {
+            let _ = work.poll(1, &options.cancellation)?;
+            seen.insert(std::ptr::from_ref(entry));
+            candidates.push(match exact_headword(entry.word) {
                 Some(headword) => VlackuCandidate::entry_with_headword(entry, headword),
                 None => VlackuCandidate::entry(entry),
-            })
-            .collect::<Vec<_>>();
+            });
+        }
+        for entry in words {
+            let _ = work.poll(1, &options.cancellation)?;
+            if seen.insert(std::ptr::from_ref(entry)) {
+                candidates.push(match exact_headword(entry.word) {
+                    Some(headword) => VlackuCandidate::entry_with_headword(entry, headword),
+                    None => VlackuCandidate::entry(entry),
+                });
+            }
+        }
         let (cards, vote_filter_hid_results) = cards_with_optional_lujvo_sources(
             dictionary,
             query,
@@ -1416,15 +1579,18 @@ fn cards_for_valsi<'runtime>(
         return Ok(with_query_diagnostic(output, diagnostic));
     }
 
-    if let Some(entries) =
-        lookup_words.and_then(|words| resolve_segmented_lookup(dictionary, &words.words))
+    if let Some(words) = lookup_words
+        && let Some(entries) =
+            resolve_segmented_lookup(dictionary, &words.words, &options.cancellation)?
     {
-        let candidates = entries
-            .into_iter()
-            .map(VlackuCandidate::entry)
-            .collect::<Vec<_>>();
+        let mut candidates = Vec::with_capacity(entries.len());
+        let mut work = WorkCounter::new();
+        for entry in entries {
+            let _ = work.poll(1, &options.cancellation)?;
+            candidates.push(VlackuCandidate::entry(entry));
+        }
         let (cards, vote_filter_hid_results) =
-            cards_for_candidates(dictionary, candidates, options, false);
+            cards_for_candidates(dictionary, candidates, options, false)?;
         let mut output = found_or_missing(cards);
         output.vote_filter_hid_results = vote_filter_hid_results;
         return Ok(with_query_diagnostic(output, diagnostic));
@@ -1452,58 +1618,65 @@ fn cards_for_valsi<'runtime>(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_for_rafsi(
     dictionary: &Dictionary<'_>,
     query: &str,
     options: &VlackuSearchOptions,
-) -> VlackuSearchOutput {
-    if vlacku_exact_query_is_pattern(query) {
+) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
+    if vlacku_exact_query_is_pattern_cancellable(query, &options.cancellation)? {
         return cards_for_rafsi_pattern(dictionary, query, options);
     }
 
     let raw_query = query;
-    let (key, rejection) = match LookupKey::from_typed(query) {
+    let (key, rejection) = match LookupKey::from_typed_cancellable(query, &options.cancellation)? {
         Ok(key) => (key, None),
         Err(error) => {
-            let Some(key) = stored_key_for_rejected_exact_query(
+            let Some(key) = stored_key_for_rejected_exact_query_cancellable(
                 dictionary,
                 raw_query,
                 ExactStoredLookup::Rafsi,
-            ) else {
-                return rejected_lookup_output(query, &error);
+                &options.cancellation,
+            )?
+            else {
+                return Ok(rejected_lookup_output(query, &error));
             };
             (key, Some(error))
         }
     };
     let matches = if rejection.is_some() {
         dictionary
-            .rafsi_with_stored_spelling(raw_query)
+            .rafsi_with_stored_spelling_cancellable(raw_query, &options.cancellation)?
             .collect::<Vec<_>>()
     } else {
         dictionary.lookup_rafsi(&key).collect::<Vec<_>>()
     };
     let mut seen = HashSet::new();
-    let candidates = matches
-        .into_iter()
-        .filter(|matched| seen.insert(matched.entry_index))
-        .map(|matched| VlackuCandidate::entry(matched.entry))
-        .collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+    let mut work = WorkCounter::new();
+    for matched in matches {
+        let _ = work.poll(1, &options.cancellation)?;
+        if seen.insert(matched.entry_index) {
+            candidates.push(VlackuCandidate::entry(matched.entry));
+        }
+    }
     if key.is_empty() && candidates.is_empty() {
-        return invalid_output(format!("{INVALID_LOJBAN_WORD_MESSAGE_PREFIX}{raw_query}"));
+        return Ok(invalid_output(format!(
+            "{INVALID_LOJBAN_WORD_MESSAGE_PREFIX}{raw_query}"
+        )));
     }
     let (cards, vote_filter_hid_results) =
-        cards_for_candidates(dictionary, candidates, options, false);
+        cards_for_candidates(dictionary, candidates, options, false)?;
     let mut output = found_or_missing(cards);
     output.vote_filter_hid_results = vote_filter_hid_results;
     if let Some(error) = rejection {
         output.diagnostics = vec![invalid_lojban_word_message(raw_query, Some(&error))];
     }
-    output
+    Ok(output)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_for_lujvo<'runtime>(
     dictionary: &Dictionary<'_>,
     query: &str,
@@ -1535,14 +1708,16 @@ fn cards_for_lujvo<'runtime>(
             },
         };
     let raw_words = analysis.words();
-    let (key, rejection) = match LookupKey::from_typed(query) {
+    let (key, rejection) = match LookupKey::from_typed_cancellable(query, &options.cancellation)? {
         Ok(key) => (key, None),
         Err(error) => {
-            let Some(key) = stored_key_for_rejected_exact_query(
+            let Some(key) = stored_key_for_rejected_exact_query_cancellable(
                 dictionary,
                 raw_query,
                 ExactStoredLookup::Headword,
-            ) else {
+                &options.cancellation,
+            )?
+            else {
                 return Ok(rejected_lookup_output(query, &error));
             };
             (key, Some(error))
@@ -1550,12 +1725,15 @@ fn cards_for_lujvo<'runtime>(
     };
     let query = key.as_str();
     let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), raw_words.is_none());
-    let classification = raw_words
-        .as_ref()
-        .and_then(|words| classify_exact_words(&words.words, query));
+    let classification = match raw_words.as_ref() {
+        Some(words) => {
+            classify_exact_words_cancellable(&words.words, query, &options.cancellation)?
+        }
+        None => None,
+    };
     let exact_entries = if rejection.is_some() {
         dictionary
-            .words_with_stored_spelling(raw_query)
+            .words_with_stored_spelling_cancellable(raw_query, &options.cancellation)?
             .collect::<Vec<_>>()
     } else {
         dictionary.lookup_words(&key).collect::<Vec<_>>()
@@ -1564,32 +1742,32 @@ fn cards_for_lujvo<'runtime>(
     if !exact_entries.is_empty() {
         // A lujvo lookup is about the word's parts, so its own card shows them
         // whether or not source words were asked for.
-        let candidates: Vec<VlackuCandidate<'_>> = exact_entries
-            .into_iter()
-            .map(|entry| {
-                // An exact entry for the queried word reuses the query parse
-                // for its headword instead of analyzing the headword again.
-                // Anything else parses on first read, so entries the page
-                // never shows cost no parse.
-                let headword = if own_query_word {
-                    plan_word
-                        .as_ref()
-                        .and_then(|word| headword_for_parsed_text(entry.word, word, raw_query))
-                } else {
-                    None
-                };
-                new!(VlackuCandidate::Entry {
-                    entry,
-                    similarity: Some(1.0),
-                    decomposition: EntryDecomposition::Always,
-                    ignore_votes: false,
-                    headword: match headword {
-                        Some(analysis) => std::sync::OnceLock::from(analysis),
-                        None => std::sync::OnceLock::new(),
-                    },
-                })
-            })
-            .collect();
+        let mut candidates: Vec<VlackuCandidate<'_>> = Vec::with_capacity(exact_entries.len());
+        let mut work = WorkCounter::new();
+        for entry in exact_entries {
+            let _ = work.poll(1, &options.cancellation)?;
+            // An exact entry for the queried word reuses the query parse
+            // for its headword instead of analyzing the headword again.
+            // Anything else parses on first read, so entries the page
+            // never shows cost no parse.
+            let headword = if own_query_word {
+                plan_word
+                    .as_ref()
+                    .and_then(|word| headword_for_parsed_text(entry.word, word, raw_query))
+            } else {
+                None
+            };
+            candidates.push(new!(VlackuCandidate::Entry {
+                entry,
+                similarity: Some(1.0),
+                decomposition: EntryDecomposition::Always,
+                ignore_votes: false,
+                headword: match headword {
+                    Some(analysis) => std::sync::OnceLock::from(analysis),
+                    None => std::sync::OnceLock::new(),
+                },
+            }));
+        }
         let (cards, vote_filter_hid_results) = cards_with_optional_lujvo_sources(
             dictionary,
             query,
@@ -1633,12 +1811,12 @@ fn cards_for_lujvo<'runtime>(
             diagnostic,
         ));
     };
+    let missing_card =
+        unknown_card_cancellable(classification, decomposition, &options.cancellation)?;
     let (cards, vote_filter_hid_results) = cards_with_optional_lujvo_sources(
         dictionary,
         query,
-        vec![new!(VlackuCandidate::Missing {
-            card: unknown_card(classification, decomposition),
-        })],
+        vec![new!(VlackuCandidate::Missing { card: missing_card })],
         &lujvo_options,
         SourceAdmission::Always,
         None,
@@ -1659,58 +1837,116 @@ fn cards_for_lujvo<'runtime>(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_for_valsi_pattern(
     dictionary: &Dictionary<'_>,
     pattern: &str,
     options: &VlackuSearchOptions,
-) -> VlackuSearchOutput {
-    let compiled = match compile_exact_pattern(pattern) {
+) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
+    let compiled = match compile_exact_pattern_cancellable(pattern, &options.cancellation)? {
         Ok(compiled) => compiled,
-        Err(message) => return invalid_output(message),
+        Err(message) => return Ok(invalid_output(message)),
     };
-    let (cards, vote_filter_hid_results) = cards_for_matching_entries(
-        dictionary,
-        dictionary
-            .pattern_index()
-            .iter()
-            .filter(|entry| compiled.matches(entry.word_key))
-            .filter_map(|entry| dictionary.entry_for_index(entry.entry_index)),
-        options,
-    );
+    let mut scratch = PatternScratch::empty();
+    let stage = jbotci_interrupt::CancellationStage::new("search.valsi-pattern");
+    let (cards, vote_filter_hid_results) = match &compiled {
+        ExactPattern::Glob(glob) => cards_for_matching_raw_entries(
+            dictionary,
+            dictionary.pattern_index().iter(),
+            stage,
+            options,
+            |entry, cancellation| {
+                #[cfg(test)]
+                record_pattern_entry_tested();
+                if glob.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                    Ok(dictionary.entry_for_index(entry.entry_index))
+                } else {
+                    Ok(None)
+                }
+            },
+        )?,
+        ExactPattern::Regex(regex) => cards_for_matching_raw_entries(
+            dictionary,
+            dictionary.pattern_index().iter(),
+            stage,
+            options,
+            |entry, cancellation| {
+                #[cfg(test)]
+                record_pattern_entry_tested();
+                if regex.is_match_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                    Ok(dictionary.entry_for_index(entry.entry_index))
+                } else {
+                    Ok(None)
+                }
+            },
+        )?,
+    };
     let mut output = found_or_missing(cards);
     output.vote_filter_hid_results = vote_filter_hid_results;
-    output
+    Ok(output)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_for_rafsi_pattern(
     dictionary: &Dictionary<'_>,
     pattern: &str,
     options: &VlackuSearchOptions,
-) -> VlackuSearchOutput {
-    let compiled = match compile_exact_pattern(pattern) {
+) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
+    let compiled = match compile_exact_pattern_cancellable(pattern, &options.cancellation)? {
         Ok(compiled) => compiled,
-        Err(message) => return invalid_output(message),
+        Err(message) => return Ok(invalid_output(message)),
     };
-    let (cards, vote_filter_hid_results) = cards_for_matching_entries(
-        dictionary,
-        dictionary
-            .pattern_index()
-            .iter()
-            .filter(|entry| {
-                entry
-                    .rafsi_keys
-                    .iter()
-                    .any(|rafsi_key| compiled.matches(rafsi_key))
-            })
-            .filter_map(|entry| dictionary.entry_for_index(entry.entry_index)),
-        options,
-    );
+    let mut scratch = PatternScratch::empty();
+    let mut rafsi_work = 0usize;
+    let stage = jbotci_interrupt::CancellationStage::new("search.rafsi-pattern");
+    let (cards, vote_filter_hid_results) = match &compiled {
+        ExactPattern::Glob(glob) => cards_for_matching_raw_entries(
+            dictionary,
+            dictionary.pattern_index().iter(),
+            stage,
+            options,
+            |entry, cancellation| {
+                #[cfg(test)]
+                record_pattern_entry_tested();
+                for rafsi_key in entry.rafsi_keys {
+                    rafsi_work += 1;
+                    if rafsi_work >= WorkCounter::CHUNK {
+                        rafsi_work = 0;
+                        cancellation.check()?;
+                    }
+                    if glob.matches_cancellable(rafsi_key, &mut scratch, cancellation)? {
+                        return Ok(dictionary.entry_for_index(entry.entry_index));
+                    }
+                }
+                Ok(None)
+            },
+        )?,
+        ExactPattern::Regex(regex) => cards_for_matching_raw_entries(
+            dictionary,
+            dictionary.pattern_index().iter(),
+            stage,
+            options,
+            |entry, cancellation| {
+                #[cfg(test)]
+                record_pattern_entry_tested();
+                for rafsi_key in entry.rafsi_keys {
+                    rafsi_work += 1;
+                    if rafsi_work >= WorkCounter::CHUNK {
+                        rafsi_work = 0;
+                        cancellation.check()?;
+                    }
+                    if regex.is_match_cancellable(rafsi_key, &mut scratch, cancellation)? {
+                        return Ok(dictionary.entry_for_index(entry.entry_index));
+                    }
+                }
+                Ok(None)
+            },
+        )?,
+    };
     let mut output = found_or_missing(cards);
     output.vote_filter_hid_results = vote_filter_hid_results;
-    output
+    Ok(output)
 }
 
 /// What a card will be built from, before it is built. Deciding which
@@ -1790,19 +2026,30 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
         })
     }
 
-    /// The analyzed headword, parsed on first read. Candidates are built
-    /// before filtering and deduplication, so an entry the page never
-    /// shows never parses its headword.
+    /// The analyzed headword, parsed on first read with `cancellation`.
+    /// Candidates are built before filtering and deduplication, so an entry
+    /// the page never shows never parses its headword.
     #[requires(true)]
-    #[ensures(ret.is_some() == matches!(self.as_data(), data!(VlackuCandidate::Entry { .. })))]
-    fn headword(&self) -> Option<&HeadwordAnalysis> {
+    #[ensures(
+        ret.as_ref().is_ok_and(|value| {
+            value.is_some() == matches!(self.as_data(), data!(VlackuCandidate::Entry { .. }))
+        }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+    )]
+    fn headword_cancellable(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<&HeadwordAnalysis>, jbotci_interrupt::Interrupted> {
         match self.as_data() {
             data!(VlackuCandidate::Entry {
                 entry,
                 headword,
                 ..
-            }) => Some(Self::analyzed_headword(headword, entry.word)),
-            data!(VlackuCandidate::Missing { .. }) => None,
+            }) => Ok(Some(Self::analyzed_headword_cancellable(
+                headword,
+                entry.word,
+                cancellation,
+            )?)),
+            data!(VlackuCandidate::Missing { .. }) => Ok(None),
         }
     }
 
@@ -1810,12 +2057,22 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
     /// read. Cards and filter decisions share this one source instead
     /// of parsing the headword again each.
     #[requires(true)]
-    #[ensures(headword.get().is_some_and(|stored| std::ptr::eq(ret, stored)))]
-    fn analyzed_headword<'headword>(
+    #[ensures(
+        ret.as_ref().is_ok_and(|value| {
+            headword.get().is_some_and(|stored| std::ptr::eq(*value, stored))
+        }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+    )]
+    fn analyzed_headword_cancellable<'headword>(
         headword: &'headword std::sync::OnceLock<HeadwordAnalysis>,
         entry_word: &str,
-    ) -> &'headword HeadwordAnalysis {
-        headword.get_or_init(|| analyze_headword(entry_word))
+        cancellation: &CancellationToken,
+    ) -> Result<&'headword HeadwordAnalysis, jbotci_interrupt::Interrupted> {
+        if let Some(stored) = headword.get() {
+            return Ok(stored);
+        }
+        let analysis = analyze_headword_cancellable(entry_word, cancellation)?;
+        let _ = headword.set(analysis);
+        Ok(headword.get().expect("headword cell initialized"))
     }
 
     /// The same candidate with votes ignored. The owned form moves the
@@ -1943,8 +2200,13 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
-    fn into_card(self, dictionary: &Dictionary<'dictionary>, decompose_lujvo: bool) -> VlackuCard {
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    fn into_card_cancellable(
+        self,
+        dictionary: &Dictionary<'dictionary>,
+        decompose_lujvo: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<VlackuCard, jbotci_interrupt::Interrupted> {
         match self.into_data() {
             data!(VlackuCandidate::Entry {
                 entry,
@@ -1952,27 +2214,41 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
                 decomposition: EntryDecomposition::AsRequested,
                 headword,
                 ..
-            }) => dictionary_entry_card_with_analysis(
-                dictionary,
-                entry,
-                similarity,
-                decompose_lujvo,
-                Self::analyzed_headword(&headword, entry.word),
-            ),
+            }) => {
+                let analysis =
+                    Self::analyzed_headword_cancellable(&headword, entry.word, cancellation)?;
+                dictionary_entry_card_with_analysis_cancellable(
+                    dictionary,
+                    entry,
+                    similarity,
+                    decompose_lujvo,
+                    analysis,
+                    cancellation,
+                )
+            }
             data!(VlackuCandidate::Entry {
                 entry,
                 similarity,
                 decomposition: EntryDecomposition::Always,
                 headword,
                 ..
-            }) => entry_card_with_dictionary_decomposition(
-                dictionary,
-                entry,
-                similarity,
-                dictionary_lujvo_decomposition_for_entry(dictionary, entry),
-                Self::analyzed_headword(&headword, entry.word),
-            ),
-            data!(VlackuCandidate::Missing { card }) => card,
+            }) => {
+                let analysis =
+                    Self::analyzed_headword_cancellable(&headword, entry.word, cancellation)?;
+                entry_card_with_dictionary_decomposition_cancellable(
+                    dictionary,
+                    entry,
+                    similarity,
+                    dictionary_lujvo_decomposition_for_entry(dictionary, entry),
+                    analysis,
+                    cancellation,
+                )
+            }
+            data!(VlackuCandidate::Missing { card }) => {
+                #[cfg(test)]
+                record_card_finished();
+                Ok(card)
+            }
         }
     }
 }
@@ -1984,21 +2260,29 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
 /// a lookup found in its own right are not compared this way: a word that
 /// segments into the same word twice has two of them, and says so.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn extend_unique_candidates<'dictionary>(
     target: &mut Vec<VlackuCandidate<'dictionary>>,
     source: impl IntoIterator<Item = VlackuCandidate<'dictionary>>,
     dictionary: &'dictionary Dictionary<'dictionary>,
     options: &VlackuSearchOptions,
-) {
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    let mut work = WorkCounter::new();
     for candidate in source {
-        if !target
-            .iter()
-            .any(|existing| existing.is_same_result_as(&candidate, dictionary, options))
-        {
+        let _ = work.poll(1, &options.cancellation)?;
+        let mut duplicate = false;
+        for existing in target.iter() {
+            let _ = work.poll(1, &options.cancellation)?;
+            if existing.is_same_result_as(&candidate, dictionary, options) {
+                duplicate = true;
+                break;
+            }
+        }
+        if !duplicate {
             target.push(candidate);
         }
     }
+    Ok(())
 }
 
 /// The cards one page of a lookup's results holds: the reader's filters, then
@@ -2007,13 +2291,16 @@ fn extend_unique_candidates<'dictionary>(
 /// window would hold a card. An empty page evaluates every candidate, so
 /// the flag is exact exactly when a caller would read it.
 #[requires(true)]
-#[ensures(ret.0.len() <= options.count)]
+#[ensures(
+    ret.as_ref().is_ok_and(|(cards, _)| cards.len() <= options.count)
+        || (ret.is_err() && options.cancellation.is_cancelled_uninstrumented())
+)]
 fn cards_for_candidates<'dictionary>(
     dictionary: &'dictionary Dictionary<'dictionary>,
     candidates: Vec<VlackuCandidate<'dictionary>>,
     options: &VlackuSearchOptions,
     similarity_mode: bool,
-) -> (Vec<VlackuCard>, bool) {
+) -> Result<(Vec<VlackuCard>, bool), jbotci_interrupt::Interrupted> {
     let unfiltered = options.min_votes.is_some().then(|| {
         options.clone().with_data(data! {
             min_votes: None
@@ -2024,9 +2311,16 @@ fn cards_for_candidates<'dictionary>(
     // Dropping the vote filter only admits more results, so a kept
     // candidate counts here too.
     let mut unfiltered_count = 0usize;
-    let cards: Vec<VlackuCard> = candidates
-        .into_iter()
-        .filter(|candidate| {
+    let mut skipped = 0usize;
+    let mut window = Vec::new();
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "search.candidates",
+        ));
+        for candidate in candidates {
+            options.cancellation.check()?;
+            #[cfg(test)]
+            record_candidate_tested();
             let keep = candidate.passes(options, similarity_mode);
             if unfiltered
                 .as_ref()
@@ -2035,30 +2329,82 @@ fn cards_for_candidates<'dictionary>(
             {
                 unfiltered_count += 1;
             }
-            keep
-        })
-        .skip(options.skip)
-        .take(options.count)
-        .map(|candidate| candidate.into_card(dictionary, shows_entry_decomposition(options)))
-        .collect();
+            if !keep {
+                continue;
+            }
+            if skipped < options.skip {
+                skipped += 1;
+                continue;
+            }
+            window.push(candidate);
+            if window.len() == options.count {
+                break;
+            }
+        }
+    }
+    for candidate in &window {
+        options.cancellation.check()?;
+        let _ = candidate.headword_cancellable(&options.cancellation)?;
+    }
+    let mut cards = Vec::with_capacity(window.len());
+    {
+        let _cards_stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.cards"));
+        let decompose = shows_entry_decomposition(options);
+        for candidate in window {
+            options.cancellation.check()?;
+            #[cfg(test)]
+            record_card_built();
+            cards.push(candidate.into_card_cancellable(
+                dictionary,
+                decompose,
+                &options.cancellation,
+            )?);
+        }
+    }
     let empty = cards.is_empty();
     // A zero-size page holds nothing by request, not by vote.
-    (
+    Ok((
         cards,
         empty && options.count >= 1 && unfiltered_count > options.skip,
-    )
+    ))
 }
 
+#[inline]
 #[requires(true)]
-#[ensures(ret.0.len() <= options.count)]
-fn cards_for_matching_entries<'dictionary>(
+#[ensures(
+    ret.as_ref().is_ok_and(|(cards, _)| cards.len() <= options.count)
+        || (ret.is_err() && options.cancellation.is_cancelled_uninstrumented())
+)]
+fn cards_for_matching_raw_entries<'dictionary, Raw>(
     dictionary: &Dictionary<'dictionary>,
-    entries: impl IntoIterator<Item = &'dictionary DictionaryEntry<'dictionary>>,
+    raw_items: impl IntoIterator<Item = Raw>,
+    stage: jbotci_interrupt::CancellationStage,
     options: &VlackuSearchOptions,
-) -> (Vec<VlackuCard>, bool) {
-    cards_for_matching_entries_with_builder(entries, options, |entry| {
-        dictionary_entry_card(dictionary, entry, Some(1.0), options.decompose_lujvo)
-    })
+    match_raw: impl FnMut(
+        Raw,
+        &CancellationToken,
+    ) -> Result<
+        Option<&'dictionary DictionaryEntry<'dictionary>>,
+        jbotci_interrupt::Interrupted,
+    >,
+) -> Result<(Vec<VlackuCard>, bool), jbotci_interrupt::Interrupted> {
+    cards_for_matching_raw_entries_with_builder(
+        raw_items,
+        stage,
+        options,
+        match_raw,
+        |entry, analysis, cancellation| {
+            dictionary_entry_card_with_analysis_cancellable(
+                dictionary,
+                entry,
+                Some(1.0),
+                options.decompose_lujvo,
+                analysis,
+                cancellation,
+            )
+        },
+    )
 }
 
 /// Whether an entry passes every filter but the vote filter.
@@ -2079,28 +2425,48 @@ fn dictionary_entry_passes_without_votes(
     )
 }
 
+#[inline]
 #[requires(true)]
-#[ensures(ret.0.len() <= options.count)]
-fn cards_for_matching_entries_with_builder<'dictionary>(
-    entries: impl IntoIterator<Item = &'dictionary DictionaryEntry<'dictionary>>,
+#[ensures(
+    ret.as_ref().is_ok_and(|(cards, _)| cards.len() <= options.count)
+        || (ret.is_err() && options.cancellation.is_cancelled_uninstrumented())
+)]
+fn cards_for_matching_raw_entries_with_builder<'dictionary, Raw>(
+    raw_items: impl IntoIterator<Item = Raw>,
+    stage: jbotci_interrupt::CancellationStage,
     options: &VlackuSearchOptions,
-    mut build_card: impl FnMut(&'dictionary DictionaryEntry<'dictionary>) -> VlackuCard,
-) -> (Vec<VlackuCard>, bool) {
-    // Filtering is cheap and reads the entry in place; building a card is the
-    // expensive half. Skipping happens before the card is built, so the work
-    // is the size of the window rather than of everything up to it. The flag
-    // tells whether the vote filter hid every result of this page: without
-    // `min_votes` the same window would hold a card. An empty page evaluates
-    // every entry, so the flag is exact exactly when a caller would read it.
+    mut match_raw: impl FnMut(
+        Raw,
+        &CancellationToken,
+    ) -> Result<
+        Option<&'dictionary DictionaryEntry<'dictionary>>,
+        jbotci_interrupt::Interrupted,
+    >,
+    mut build_card: impl FnMut(
+        &'dictionary DictionaryEntry<'dictionary>,
+        &HeadwordAnalysis,
+        &CancellationToken,
+    ) -> Result<VlackuCard, jbotci_interrupt::Interrupted>,
+) -> Result<(Vec<VlackuCard>, bool), jbotci_interrupt::Interrupted> {
+    // Raw items poll before matching, filtering, and skipping, so zero-match
+    // and deeply skipped or filtered pattern walks check the flag on every
+    // dictionary entry. Filtering reads the entry in place; building a card is
+    // the expensive half and runs only for the window.
     let unfiltered = options.min_votes.is_some();
     // Survivors of every filter but the vote filter, up to one past the
     // skipped prefix: that many proves the unfiltered window is non-empty.
     // Dropping the vote filter only admits more results, so a kept entry
     // counts here too.
     let mut unfiltered_count = 0usize;
-    let cards: Vec<VlackuCard> = entries
-        .into_iter()
-        .filter(|entry| {
+    let mut skipped = 0usize;
+    let mut window = Vec::new();
+    {
+        let _stage = jbotci_interrupt::enter_stage(stage);
+        for raw in raw_items {
+            options.cancellation.check()?;
+            let Some(entry) = match_raw(raw, &options.cancellation)? else {
+                continue;
+            };
             let keep = dictionary_entry_passes_vlacku_filters(entry, options, Some(1.0), false);
             if unfiltered
                 && dictionary_entry_passes_without_votes(entry, options, Some(1.0), false)
@@ -2108,22 +2474,46 @@ fn cards_for_matching_entries_with_builder<'dictionary>(
             {
                 unfiltered_count += 1;
             }
-            keep
-        })
-        .skip(options.skip)
-        .take(options.count)
-        .map(|entry| build_card(entry))
-        .collect();
+            if !keep {
+                continue;
+            }
+            if skipped < options.skip {
+                skipped += 1;
+                continue;
+            }
+            window.push(entry);
+            if window.len() == options.count {
+                break;
+            }
+        }
+    }
+    let mut analyzed_window = Vec::with_capacity(window.len());
+    for entry in window {
+        options.cancellation.check()?;
+        let analysis = analyze_headword_cancellable(entry.word, &options.cancellation)?;
+        analyzed_window.push((entry, analysis));
+    }
+    let mut cards = Vec::with_capacity(analyzed_window.len());
+    {
+        let _cards_stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.cards"));
+        for (entry, analysis) in &analyzed_window {
+            options.cancellation.check()?;
+            #[cfg(test)]
+            record_card_built();
+            cards.push(build_card(entry, analysis, &options.cancellation)?);
+        }
+    }
     let empty = cards.is_empty();
     // A zero-size page holds nothing by request, not by vote.
-    (
+    Ok((
         cards,
         empty && options.count >= 1 && unfiltered_count > options.skip,
-    )
+    ))
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_for_sound(
     dictionary: &Dictionary<'_>,
     query: &str,
@@ -2152,18 +2542,31 @@ fn cards_for_sound(
     let full_scored_len = scored.len();
     retain_best_sound_scores(&mut scored, options.skip.saturating_add(options.count));
 
-    let cards = scored
-        .into_iter()
-        .skip(options.skip)
-        .map(|scored| {
-            dictionary_entry_card(
+    let window_len = scored.len().saturating_sub(options.skip);
+    let mut analyzed_window = Vec::with_capacity(window_len);
+    for scored in scored.into_iter().skip(options.skip) {
+        options.cancellation.check()?;
+        let analysis = analyze_headword_cancellable(scored.entry.word, &options.cancellation)?;
+        analyzed_window.push((scored, analysis));
+    }
+    let mut cards = Vec::with_capacity(analyzed_window.len());
+    {
+        let _cards_stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.cards"));
+        for (scored, analysis) in &analyzed_window {
+            options.cancellation.check()?;
+            #[cfg(test)]
+            record_card_built();
+            cards.push(dictionary_entry_card_with_analysis_cancellable(
                 dictionary,
                 scored.entry,
                 Some(scored.similarity),
                 options.decompose_lujvo,
-            )
-        })
-        .collect::<Vec<_>>();
+                analysis,
+                &options.cancellation,
+            )?);
+        }
+    }
     // An empty page may still hide results behind the vote filter. Scored
     // entries already survived every filter; word-type survivors of ranking
     // get one similarity check each here, without re-ranking or rebuilding
@@ -2177,10 +2580,13 @@ fn cards_for_sound(
                 min_votes: None
             });
             let mut scratch = AlineSimilarityScratch::default();
+            let _unfiltered_stage = jbotci_interrupt::enter_stage(
+                jbotci_interrupt::CancellationStage::new("search.sound-unfiltered"),
+            );
             for sound_entry in unfiltered {
-                if options.cancellation.is_cancelled() {
-                    return Err(jbotci_interrupt::Interrupted);
-                }
+                options.cancellation.check()?;
+                #[cfg(test)]
+                record_sound_unfiltered_scored();
                 let similarity = prepared_query
                     .similarity_with_scratch(sound_entry.pronunciation_targets, &mut scratch)
                     as f32;
@@ -2277,6 +2683,21 @@ fn rank_sound_entries<'dictionary>(
 #[cfg(test)]
 thread_local! {
     static SOUND_RANK_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PATTERN_ENTRIES_TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GLOB_NORMALIZE_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GLOB_ROW_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GLOB_DP_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REGEX_MATCH_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SEGMENTED_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CANDIDATES_TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CARDS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CARDS_FINISHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SOUND_UNFILTERED_SCORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OUTPUT_ITEMS_CONVERTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HIR_STEP_STATE_BOUND_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HIR_REV_STEP_STATE_BOUND_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static HIR_FLATTEN_CONCAT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Return similarity tables started since the last read, then reset to zero.
@@ -2286,6 +2707,198 @@ thread_local! {
 #[ensures(SOUND_RANK_TABLES.with(std::cell::Cell::get) == 0)]
 fn take_sound_rank_tables() -> usize {
     SOUND_RANK_TABLES.with(|tables| tables.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_pattern_entry_tested() {
+    PATTERN_ENTRIES_TESTED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(PATTERN_ENTRIES_TESTED.with(std::cell::Cell::get) == 0)]
+fn take_pattern_entries_tested() -> usize {
+    PATTERN_ENTRIES_TESTED.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_glob_normalize_chunk() {
+    GLOB_NORMALIZE_CHUNKS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(GLOB_NORMALIZE_CHUNKS.with(std::cell::Cell::get) == 0)]
+fn take_glob_normalize_chunks() -> usize {
+    GLOB_NORMALIZE_CHUNKS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_glob_row_chunk() {
+    GLOB_ROW_CHUNKS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(GLOB_ROW_CHUNKS.with(std::cell::Cell::get) == 0)]
+fn take_glob_row_chunks() -> usize {
+    GLOB_ROW_CHUNKS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_glob_dp_chunk() {
+    GLOB_DP_CHUNKS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(GLOB_DP_CHUNKS.with(std::cell::Cell::get) == 0)]
+fn take_glob_dp_chunks() -> usize {
+    GLOB_DP_CHUNKS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_regex_match_chunk() {
+    REGEX_MATCH_CHUNKS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(REGEX_MATCH_CHUNKS.with(std::cell::Cell::get) == 0)]
+fn take_regex_match_chunks() -> usize {
+    REGEX_MATCH_CHUNKS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_hir_step_state_bound_call(include_reverse_unicode_fanout: bool) {
+    HIR_STEP_STATE_BOUND_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    if include_reverse_unicode_fanout {
+        HIR_REV_STEP_STATE_BOUND_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    }
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(HIR_STEP_STATE_BOUND_CALLS.with(std::cell::Cell::get) == 0)]
+fn take_hir_step_state_bound_calls() -> usize {
+    HIR_STEP_STATE_BOUND_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(HIR_REV_STEP_STATE_BOUND_CALLS.with(std::cell::Cell::get) == 0)]
+fn take_hir_rev_step_state_bound_calls() -> usize {
+    HIR_REV_STEP_STATE_BOUND_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_hir_flatten_concat_build() {
+    HIR_FLATTEN_CONCAT_BUILDS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(HIR_FLATTEN_CONCAT_BUILDS.with(std::cell::Cell::get) == 0)]
+fn take_hir_flatten_concat_builds() -> usize {
+    HIR_FLATTEN_CONCAT_BUILDS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_segmented_lookup() {
+    SEGMENTED_LOOKUPS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(SEGMENTED_LOOKUPS.with(std::cell::Cell::get) == 0)]
+fn take_segmented_lookups() -> usize {
+    SEGMENTED_LOOKUPS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_candidate_tested() {
+    CANDIDATES_TESTED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(CANDIDATES_TESTED.with(std::cell::Cell::get) == 0)]
+fn take_candidates_tested() -> usize {
+    CANDIDATES_TESTED.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_card_built() {
+    CARDS_BUILT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(CARDS_BUILT.with(std::cell::Cell::get) == 0)]
+fn take_cards_built() -> usize {
+    CARDS_BUILT.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_card_finished() {
+    CARDS_FINISHED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(CARDS_FINISHED.with(std::cell::Cell::get) == 0)]
+fn take_cards_finished() -> usize {
+    CARDS_FINISHED.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_sound_unfiltered_scored() {
+    SOUND_UNFILTERED_SCORED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(SOUND_UNFILTERED_SCORED.with(std::cell::Cell::get) == 0)]
+fn take_sound_unfiltered_scored() -> usize {
+    SOUND_UNFILTERED_SCORED.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_output_item_converted() {
+    OUTPUT_ITEMS_CONVERTED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(OUTPUT_ITEMS_CONVERTED.with(std::cell::Cell::get) == 0)]
+fn take_output_items_converted() -> usize {
+    OUTPUT_ITEMS_CONVERTED.with(|count| count.replace(0))
 }
 
 #[requires(true)]
@@ -2370,30 +2983,40 @@ enum ExactStoredLookup {
 /// The caller must retain the typed error as a diagnostic. No other lookup kind
 /// uses this fallback, and a normalized collision without the raw spelling misses.
 #[requires(true)]
-#[expensive_ensures(ret.as_ref().is_some_and(|key| {
-    *key == LookupKey::from_stored(query)
-        && match kind {
-            ExactStoredLookup::Headword => dictionary.words_with_stored_spelling(query).next().is_some(),
-            ExactStoredLookup::Rafsi => dictionary.rafsi_with_stored_spelling(query).next().is_some(),
-        }
-}) || ret.is_none())]
-fn stored_key_for_rejected_exact_query(
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(
+    ret.as_ref().is_ok_and(|result| {
+        result.as_ref().is_some_and(|key| {
+            *key == LookupKey::from_stored(query)
+                && match kind {
+                    ExactStoredLookup::Headword => {
+                        dictionary.words_with_stored_spelling(query).next().is_some()
+                    }
+                    ExactStoredLookup::Rafsi => {
+                        dictionary.rafsi_with_stored_spelling(query).next().is_some()
+                    }
+                }
+        }) || result.is_none()
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn stored_key_for_rejected_exact_query_cancellable(
     dictionary: &Dictionary<'_>,
     query: &str,
     kind: ExactStoredLookup,
-) -> Option<LookupKey> {
-    let key = LookupKey::from_stored(query);
+    cancellation: &CancellationToken,
+) -> Result<Option<LookupKey>, jbotci_interrupt::Interrupted> {
+    let key = LookupKey::from_stored_cancellable(query, cancellation)?;
     let found = match kind {
         ExactStoredLookup::Headword => dictionary
-            .words_with_stored_spelling(query)
+            .words_with_stored_spelling_cancellable(query, cancellation)?
             .next()
             .is_some(),
         ExactStoredLookup::Rafsi => dictionary
-            .rafsi_with_stored_spelling(query)
+            .rafsi_with_stored_spelling_cancellable(query, cancellation)?
             .next()
             .is_some(),
     };
-    found.then_some(key)
+    Ok(found.then_some(key))
 }
 
 #[requires(true)]
@@ -2463,12 +3086,12 @@ fn missing_exact_output<'runtime>(
                 }
                 None => None,
             };
+            let missing_card =
+                unknown_card_cancellable(classification, decomposition, &options.cancellation)?;
             let (cards, vote_filter_hid_results) = cards_with_optional_lujvo_sources(
                 dictionary,
                 query,
-                vec![new!(VlackuCandidate::Missing {
-                    card: unknown_card(classification, decomposition),
-                })],
+                vec![new!(VlackuCandidate::Missing { card: missing_card })],
                 options,
                 SourceAdmission::Always,
                 lexical_word,
@@ -2503,7 +3126,7 @@ enum SourceAdmission {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
     dictionary: &'dictionary Dictionary<'dictionary>,
     query: &str,
@@ -2520,15 +3143,19 @@ fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
     let case_b_word = exemption.and_then(ExactVoteExemption::key_word);
     let initial_len = candidates.len();
     let mut any_initial_exempt = false;
+    let mut work = WorkCounter::new();
     if exemption.is_some() {
         let mut kept = Vec::with_capacity(candidates.len());
         for candidate in std::mem::take(&mut candidates) {
+            let _ = work.poll(1, &options.cancellation)?;
             let exempt = if let Some(key_word) = case_b_word {
-                candidate.headword().is_some_and(|headword| {
-                    headword
-                        .single_word()
-                        .is_some_and(|word| word_identity(word) == *key_word)
-                })
+                candidate
+                    .headword_cancellable(&options.cancellation)?
+                    .is_some_and(|headword| {
+                        headword
+                            .single_word()
+                            .is_some_and(|word| word_identity(word) == *key_word)
+                    })
             } else {
                 true
             };
@@ -2548,10 +3175,12 @@ fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
     let mut should_decompose_sources = false;
     if options.decompose_lujvo {
         for candidate in &candidates {
-            let morphology_allows_sources = match candidate.headword() {
-                Some(headword) => headword.single_word().is_some(),
-                None => admission == SourceAdmission::Always,
-            };
+            let _ = work.poll(1, &options.cancellation)?;
+            let morphology_allows_sources =
+                match candidate.headword_cancellable(&options.cancellation)? {
+                    Some(headword) => headword.single_word().is_some(),
+                    None => admission == SourceAdmission::Always,
+                };
             if morphology_allows_sources
                 && (admission == SourceAdmission::Always || candidate.passes(options, false))
             {
@@ -2561,20 +3190,15 @@ fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
         }
     }
     if should_decompose_sources {
-        if let Some(decomposition) = dictionary_lujvo_decomposition_for_query(dictionary, query) {
-            extend_unique_candidates(
-                &mut candidates,
-                candidates_for_dictionary_lujvo_decomposition(dictionary, decomposition, options)?,
-                dictionary,
-                options,
-            );
+        if let Some(decomposition) =
+            dictionary_lujvo_decomposition_for_query(dictionary, query, &options.cancellation)?
+        {
+            let source =
+                candidates_for_dictionary_lujvo_decomposition(dictionary, decomposition, options)?;
+            extend_unique_candidates(&mut candidates, source, dictionary, options)?;
         } else if let Some(decomposition) = runtime {
-            extend_unique_candidates(
-                &mut candidates,
-                candidates_for_lujvo_decomposition(dictionary, decomposition, options)?,
-                dictionary,
-                options,
-            );
+            let source = candidates_for_lujvo_decomposition(dictionary, decomposition, options)?;
+            extend_unique_candidates(&mut candidates, source, dictionary, options)?;
         } else if let Some(decomposition) = decompose_query(
             dictionary,
             query,
@@ -2583,97 +3207,103 @@ fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
             parsed_cache,
             &options.cancellation,
         )? {
-            extend_unique_candidates(
-                &mut candidates,
-                candidates_for_lujvo_decomposition(dictionary, &decomposition, options)?,
-                dictionary,
-                options,
-            );
+            let source = candidates_for_lujvo_decomposition(dictionary, &decomposition, options)?;
+            extend_unique_candidates(&mut candidates, source, dictionary, options)?;
         }
     }
     if any_initial_exempt && exemption.is_some_and(|exemption| exemption.kind() == WordKind::Lujvo)
     {
         let tail = candidates.split_off(initial_len);
-        candidates.extend(tail.into_iter().map(VlackuCandidate::exempted));
+        for candidate in tail {
+            let _ = work.poll(1, &options.cancellation)?;
+            candidates.push(candidate.exempted());
+        }
     }
-    let (cards, vote_filter_hid_results) =
-        cards_for_candidates(dictionary, candidates, options, false);
-    Ok((cards, vote_filter_hid_results))
+    cards_for_candidates(dictionary, candidates, options, false)
 }
 
 #[requires(true)]
-#[ensures(ret.is_none_or(|decomposition| !decomposition.segments.is_empty()))]
+#[ensures(
+    ret.as_ref().is_ok_and(|value| {
+        value.is_none_or(|decomposition| !decomposition.segments.is_empty())
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
 fn dictionary_lujvo_decomposition_for_query<'dictionary>(
     dictionary: &'dictionary Dictionary<'dictionary>,
     query: &str,
-) -> Option<&'dictionary DictionaryLujvoEntry<'dictionary>> {
-    dictionary
-        .lookup_words(&LookupKey::from_stored(query))
-        .find_map(|entry| dictionary_lujvo_decomposition_for_entry(dictionary, entry))
+    cancellation: &CancellationToken,
+) -> Result<Option<&'dictionary DictionaryLujvoEntry<'dictionary>>, jbotci_interrupt::Interrupted> {
+    let key = LookupKey::from_stored_cancellable(query, cancellation)?;
+    let mut work = WorkCounter::new();
+    for entry in dictionary.lookup_words(&key) {
+        let _ = work.poll(1, cancellation)?;
+        if let Some(decomposition) = dictionary_lujvo_decomposition_for_entry(dictionary, entry) {
+            return Ok(Some(decomposition));
+        }
+    }
+    Ok(None)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn candidates_for_lujvo_decomposition<'dictionary>(
     dictionary: &'dictionary Dictionary<'dictionary>,
     decomposition: &LujvoDecomposition<'_>,
     options: &VlackuSearchOptions,
 ) -> Result<Vec<VlackuCandidate<'dictionary>>, jbotci_interrupt::Interrupted> {
     let mut candidates = Vec::new();
+    let mut work = WorkCounter::new();
     for source in decomposition
         .segments
         .iter()
         .flat_map(|segment| &segment.sources)
     {
+        let _ = work.poll(1, &options.cancellation)?;
         if let Some(entry) = dictionary.entry_for_index(source.entry_index) {
             extend_unique_candidates(
                 &mut candidates,
                 std::iter::once(VlackuCandidate::entry(entry)),
                 dictionary,
                 options,
-            );
+            )?;
         }
     }
     if let Some(surface) = final_rafsi_surface(decomposition) {
-        extend_unique_candidates(
-            &mut candidates,
-            candidates_for_lujvo_final_segment(dictionary, surface, &options.cancellation)?,
-            dictionary,
-            options,
-        );
+        let final_candidates =
+            candidates_for_lujvo_final_segment(dictionary, surface, &options.cancellation)?;
+        extend_unique_candidates(&mut candidates, final_candidates, dictionary, options)?;
     }
     Ok(candidates)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || options.cancellation.is_cancelled_uninstrumented())]
 fn candidates_for_dictionary_lujvo_decomposition<'dictionary>(
     dictionary: &'dictionary Dictionary<'dictionary>,
     decomposition: &DictionaryLujvoEntry<'_>,
     options: &VlackuSearchOptions,
 ) -> Result<Vec<VlackuCandidate<'dictionary>>, jbotci_interrupt::Interrupted> {
     let mut candidates = Vec::new();
+    let mut work = WorkCounter::new();
     for source in decomposition
         .segments
         .iter()
         .flat_map(|segment| segment.sources)
     {
+        let _ = work.poll(1, &options.cancellation)?;
         if let Some(entry) = dictionary.entry_for_index(source.entry_index) {
             extend_unique_candidates(
                 &mut candidates,
                 std::iter::once(VlackuCandidate::entry(entry)),
                 dictionary,
                 options,
-            );
+            )?;
         }
     }
     if let Some(surface) = final_dictionary_rafsi_surface(decomposition) {
-        extend_unique_candidates(
-            &mut candidates,
-            candidates_for_lujvo_final_segment(dictionary, surface, &options.cancellation)?,
-            dictionary,
-            options,
-        );
+        let final_candidates =
+            candidates_for_lujvo_final_segment(dictionary, surface, &options.cancellation)?;
+        extend_unique_candidates(&mut candidates, final_candidates, dictionary, options)?;
     }
     Ok(candidates)
 }
@@ -2705,13 +3335,13 @@ fn final_dictionary_rafsi_surface<'a>(
 }
 
 #[requires(!surface.is_empty())]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn candidates_for_lujvo_final_segment<'dictionary>(
     dictionary: &'dictionary Dictionary<'dictionary>,
     surface: &str,
     cancellation: &CancellationToken,
 ) -> Result<Vec<VlackuCandidate<'dictionary>>, jbotci_interrupt::Interrupted> {
-    let key = LookupKey::from_stored(surface);
+    let key = LookupKey::from_stored_cancellable(surface, cancellation)?;
     let Some(classification) = classify_exact_word(surface, key.as_str(), cancellation)? else {
         return Ok(Vec::new());
     };
@@ -2721,38 +3351,57 @@ fn candidates_for_lujvo_final_segment<'dictionary>(
 
     let entries = dictionary.lookup_words(&key).collect::<Vec<_>>();
     if entries.is_empty() {
-        Ok(vec![new!(VlackuCandidate::Missing {
-            card: unknown_card(classification, None),
-        })])
+        let card = unknown_card_cancellable(classification, None, cancellation)?;
+        Ok(vec![new!(VlackuCandidate::Missing { card })])
     } else {
-        Ok(entries.into_iter().map(VlackuCandidate::entry).collect())
+        let mut candidates = Vec::with_capacity(entries.len());
+        let mut work = WorkCounter::new();
+        for entry in entries {
+            let _ = work.poll(1, cancellation)?;
+            candidates.push(VlackuCandidate::entry(entry));
+        }
+        Ok(candidates)
     }
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|entries| entries.len() == words.len()))]
+#[ensures(
+    ret.as_ref().is_ok_and(|value| {
+        value.as_ref().is_none_or(|entries| entries.len() == words.len())
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
 fn resolve_segmented_lookup<'lookup, 'a>(
     dictionary: &'lookup Dictionary<'a>,
     words: &[WordLike],
-) -> Option<Vec<&'lookup DictionaryEntry<'a>>> {
+    cancellation: &CancellationToken,
+) -> Result<Option<Vec<&'lookup DictionaryEntry<'a>>>, jbotci_interrupt::Interrupted> {
     if words.is_empty() {
-        return None;
+        return Ok(None);
     }
 
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "search.segmented-lookup",
+    ));
     let mut entries = Vec::with_capacity(words.len());
     for word in words {
-        let surface = word_like_lookup_text(word)?;
-        let Some(entry) = dictionary.lookup_word(&LookupKey::from_stored(&surface)) else {
-            return None;
+        cancellation.check()?;
+        #[cfg(test)]
+        record_segmented_lookup();
+        let Some(surface) = word_like_lookup_text_cancellable(word, cancellation)? else {
+            return Ok(None);
+        };
+        let key = LookupKey::from_stored_cancellable(&surface, cancellation)?;
+        let Some(entry) = dictionary.lookup_word(&key) else {
+            return Ok(None);
         };
         entries.push(entry);
     }
-    Some(entries)
+    Ok(Some(entries))
 }
 
 // A raw word already carries the parser's validated morphology and span.
 #[invariant(::RawWord(_) => true)]
-#[invariant(::KeyWord(word) => !word.phonemes.as_str().chars().any(|ch| matches!(ch, 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ý')))]
+#[expensive_invariant(::KeyWord(word) => !word.phonemes.as_str().chars().any(|ch| matches!(ch, 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ý')))]
 #[derive(Debug, Clone)]
 enum ExactVoteExemption {
     RawWord(Word),
@@ -2836,7 +3485,7 @@ impl ExactVoteExemption {
     }
 }
 
-#[invariant(::SingleWord { segmentation, raw_word } => {
+#[expensive_invariant(::SingleWord { segmentation, raw_word } => {
     segmentation.words.len() == 1
         && segmentation.words[0]
             .bare_word()
@@ -2919,20 +3568,26 @@ fn exact_query_analysis(
         None,
         &lex_regions,
     ) {
-        Ok((segmentation, regions))
+        Ok((segmentation, regions)) => {
             if !segmentation.words.is_empty()
-                && faho_tail_is_orthography(raw_query, segmentation.faho_terminator.as_ref()) =>
-        {
-            // Hand a single surviving word its own region's cache, so the
-            // lujvo plan reuses the warm tables instead of re-segmenting the
-            // whole query.
-            let cache = single_segmentation_word(Some(&segmentation)).and_then(|word| {
-                let span = word.span();
-                warm_cache_for_span(&regions, span.byte_start, span.byte_end).cloned()
-            });
-            Ok((new!(ExactQueryAnalysis::Segmented(segmentation)), cache))
+                && faho_tail_is_orthography_cancellable(
+                    raw_query,
+                    segmentation.faho_terminator.as_ref(),
+                    cancellation,
+                )?
+            {
+                // Hand a single surviving word its own region's cache, so the
+                // lujvo plan reuses the warm tables instead of re-segmenting the
+                // whole query.
+                let cache = single_segmentation_word(Some(&segmentation)).and_then(|word| {
+                    let span = word.span();
+                    warm_cache_for_span(&regions, span.byte_start, span.byte_end).cloned()
+                });
+                Ok((new!(ExactQueryAnalysis::Segmented(segmentation)), cache))
+            } else {
+                Ok((new!(ExactQueryAnalysis::EmptyOrTerminated), None))
+            }
         }
-        Ok(_) => Ok((new!(ExactQueryAnalysis::EmptyOrTerminated), None)),
         Err(error) if error.is_interrupted() => Err(jbotci_interrupt::Interrupted),
         Err(_) => Ok((new!(ExactQueryAnalysis::Rejected), None)),
     }
@@ -2941,14 +3596,23 @@ fn exact_query_analysis(
 #[requires(terminator.as_ref().is_none_or(|span| {
     span.byte_end <= text.len() && text.is_char_boundary(span.byte_end)
 }))]
-#[ensures(true)]
-fn faho_tail_is_orthography(text: &str, terminator: Option<&jbotci_source::SourceSpan>) -> bool {
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn faho_tail_is_orthography_cancellable(
+    text: &str,
+    terminator: Option<&jbotci_source::SourceSpan>,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
     let Some(terminator) = terminator else {
-        return true;
+        return Ok(true);
     };
-    text[terminator.byte_end..]
-        .chars()
-        .all(is_faho_tail_orthography_character)
+    let mut work = WorkCounter::new();
+    for ch in text[terminator.byte_end..].chars() {
+        let _ = work.poll(1, cancellation)?;
+        if !is_faho_tail_orthography_character(ch) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Decide whether a dictionary headword has usable morphology.
@@ -2970,8 +3634,9 @@ pub fn vlacku_headword_has_morphology(text: &str) -> bool {
 /// Check source gaps against every span recognized by the modifier pass.
 /// Outside those spans, only whitespace, pause periods, and syllable commas are
 /// valid orthography. Other silent separators make the headword invalid.
-#[requires(spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start))]
-#[requires(spans.iter().all(|span| {
+#[requires(true)]
+#[expensive_requires(spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start))]
+#[expensive_requires(spans.iter().all(|span| {
     span.byte_start <= span.byte_end
         && span.byte_end <= text.len()
         && text.is_char_boundary(span.byte_start)
@@ -2979,22 +3644,60 @@ pub fn vlacku_headword_has_morphology(text: &str) -> bool {
 }))]
 #[ensures(true)]
 fn headword_gaps_are_lojban_orthography(text: &str, spans: &[jbotci_source::SourceSpan]) -> bool {
-    let mut byte_cursor = 0;
-    for span in spans {
-        if byte_cursor < span.byte_start
-            && !headword_gap_is_orthography(&text[byte_cursor..span.byte_start])
-        {
-            return false;
-        }
-        byte_cursor = byte_cursor.max(span.byte_end);
-    }
-    byte_cursor == text.len() || headword_gap_is_orthography(&text[byte_cursor..])
+    headword_gaps_are_lojban_orthography_cancellable(text, spans, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt headword gap checks")
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn headword_gap_is_orthography(gap: &str) -> bool {
-    gap.chars().all(is_headword_gap_orthography_character)
+#[expensive_requires(spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start))]
+#[expensive_requires(spans.iter().all(|span| {
+    span.byte_start <= span.byte_end
+        && span.byte_end <= text.len()
+        && text.is_char_boundary(span.byte_start)
+        && text.is_char_boundary(span.byte_end)
+}))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn headword_gaps_are_lojban_orthography_cancellable(
+    text: &str,
+    spans: &[jbotci_source::SourceSpan],
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    let mut byte_cursor = 0;
+    let mut work = WorkCounter::new();
+    for span in spans {
+        let _ = work.poll(1, cancellation)?;
+        if byte_cursor < span.byte_start
+            && !headword_gap_is_orthography_cancellable(
+                &text[byte_cursor..span.byte_start],
+                &mut work,
+                cancellation,
+            )?
+        {
+            return Ok(false);
+        }
+        byte_cursor = byte_cursor.max(span.byte_end);
+    }
+    if byte_cursor == text.len() {
+        Ok(true)
+    } else {
+        headword_gap_is_orthography_cancellable(&text[byte_cursor..], &mut work, cancellation)
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn headword_gap_is_orthography_cancellable(
+    gap: &str,
+    work: &mut WorkCounter,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    for ch in gap.chars() {
+        let _ = work.poll(1, cancellation)?;
+        if !is_headword_gap_orthography_character(ch) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Segment the query with the caller's flag. A morphology error that is not
@@ -3069,7 +3772,7 @@ fn decompose_query<'borrow, 'dictionary>(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn classify_exact_word(
     raw_query: &str,
     normalized_query: &str,
@@ -3081,26 +3784,35 @@ fn classify_exact_word(
     let Some(words) = segment_query(raw_query, cancellation)? else {
         return Ok(None);
     };
-    Ok(classify_exact_words(&words, normalized_query))
+    classify_exact_words_cancellable(&words, normalized_query, cancellation)
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn classify_exact_words(words: &[WordLike], normalized_query: &str) -> Option<WordClassification> {
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn classify_exact_words_cancellable(
+    words: &[WordLike],
+    normalized_query: &str,
+    cancellation: &CancellationToken,
+) -> Result<Option<WordClassification>, jbotci_interrupt::Interrupted> {
     if normalized_query.is_empty() {
-        return None;
+        return Ok(None);
     }
     let [word_like] = words else {
-        return None;
+        return Ok(None);
     };
     let Some(word) = word_like.bare_word() else {
-        return None;
+        return Ok(None);
     };
-    Some(new!(WordClassification {
-        word: word_like_lookup_text(word_like).unwrap_or_else(|| normalized_query.to_owned()),
+    let mut work = WorkCounter::new();
+    let word_text = match word_like_lookup_text_cancellable(word_like, cancellation)? {
+        Some(text) => text,
+        None => work.clone_str(normalized_query, cancellation)?,
+    };
+    Ok(Some(new!(WordClassification {
+        word: word_text,
         word_type: word_kind_type_key(word.kind()),
         selmaho: word.selmaho_kind(),
-    }))
+    })))
 }
 
 #[requires(true)]
@@ -3123,25 +3835,70 @@ pub fn dictionary_entry_card(
     similarity: Option<f32>,
     decompose_lujvo: bool,
 ) -> VlackuCard {
-    let headword = analyze_headword(entry.word);
-    dictionary_entry_card_with_analysis(dictionary, entry, similarity, decompose_lujvo, &headword)
+    dictionary_entry_card_cancellable(
+        dictionary,
+        entry,
+        similarity,
+        decompose_lujvo,
+        &CancellationToken::never(),
+    )
+    .expect("a never-cancelled token cannot interrupt card construction")
+}
+
+/// Build a card for one dictionary entry while polling `cancellation` across
+/// headword analysis and field conversion.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(
+    ret.as_ref().is_ok_and(|card| card.word == entry.word)
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+pub fn dictionary_entry_card_cancellable(
+    dictionary: &Dictionary<'_>,
+    entry: &DictionaryEntry<'_>,
+    similarity: Option<f32>,
+    decompose_lujvo: bool,
+    cancellation: &CancellationToken,
+) -> Result<VlackuCard, jbotci_interrupt::Interrupted> {
+    cancellation.check_entry()?;
+    let headword = analyze_headword_cancellable(entry.word, cancellation)?;
+    dictionary_entry_card_with_analysis_cancellable(
+        dictionary,
+        entry,
+        similarity,
+        decompose_lujvo,
+        &headword,
+        cancellation,
+    )
 }
 
 /// A dictionary entry card that reuses the headword analysis its lookup
 /// already computed instead of parsing the headword again.
 #[requires(true)]
-#[expensive_ensures(ret.word == entry.word)]
-fn dictionary_entry_card_with_analysis(
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(
+    ret.as_ref().is_ok_and(|card| card.word == entry.word)
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn dictionary_entry_card_with_analysis_cancellable(
     dictionary: &Dictionary<'_>,
     entry: &DictionaryEntry<'_>,
     similarity: Option<f32>,
     decompose_lujvo: bool,
     headword: &HeadwordAnalysis,
-) -> VlackuCard {
+    cancellation: &CancellationToken,
+) -> Result<VlackuCard, jbotci_interrupt::Interrupted> {
     let decomposition = decompose_lujvo
         .then(|| dictionary_lujvo_decomposition_for_entry(dictionary, entry))
         .flatten();
-    entry_card_with_dictionary_decomposition(dictionary, entry, similarity, decomposition, headword)
+    entry_card_with_dictionary_decomposition_cancellable(
+        dictionary,
+        entry,
+        similarity,
+        decomposition,
+        headword,
+        cancellation,
+    )
 }
 
 /// The parts the dictionary already worked out for this entry, if it has
@@ -3160,68 +3917,114 @@ fn dictionary_lujvo_decomposition_for_entry<'dictionary>(
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn entry_card_with_dictionary_decomposition(
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn entry_card_with_dictionary_decomposition_cancellable(
     dictionary: &Dictionary<'_>,
     entry: &DictionaryEntry<'_>,
     similarity: Option<f32>,
     decomposition: Option<&DictionaryLujvoEntry<'_>>,
     headword: &HeadwordAnalysis,
-) -> VlackuCard {
+    cancellation: &CancellationToken,
+) -> Result<VlackuCard, jbotci_interrupt::Interrupted> {
     let invalid_lojban_word = !headword.has_morphology();
     let decomposition = decomposition.filter(|_| !invalid_lojban_word);
-    new!(VlackuCard {
+    let mut work = WorkCounter::new();
+    let word = work.clone_str(entry.word, cancellation)?;
+    let word_type = work.clone_str(entry.word_type.as_str(), cancellation)?;
+    let selmaho = match entry.selmaho {
+        Some(selmaho) => Some(work.clone_str(selmaho.0, cancellation)?),
+        None => None,
+    };
+    let username = work.clone_str(entry.user.username, cancellation)?;
+    let realname = match entry.user.realname.filter(|name| !name.trim().is_empty()) {
+        Some(name) => Some(work.clone_str(name, cancellation)?),
+        None => None,
+    };
+    let mut rafsi = Vec::with_capacity(entry.rafsi.len());
+    for item in entry.rafsi {
+        rafsi.push(work.clone_str(item.form, cancellation)?);
+    }
+    let mut glosses = Vec::with_capacity(entry.gloss_keywords.len());
+    for keyword in entry.gloss_keywords {
+        glosses.push(format_keyword_cancellable(
+            keyword,
+            &mut work,
+            cancellation,
+        )?);
+    }
+    let definition = work.clone_str(entry.definition, cancellation)?;
+    let notes = work.clone_str(entry.notes, cancellation)?;
+    let etymology = match entry
+        .etymology
+        .filter(|etymology| !etymology.trim().is_empty())
+    {
+        Some(text) => Some(work.clone_str(text, cancellation)?),
+        None => None,
+    };
+    let decomposition = match decomposition {
+        Some(item) => {
+            composition_from_dictionary_decomposition_cancellable(item, &mut work, cancellation)?
+        }
+        None => Vec::new(),
+    };
+    #[cfg(test)]
+    record_card_finished();
+    Ok(new!(VlackuCard {
         entry_index: dictionary.entry_index_for_entry(entry),
-        word: entry.word.to_owned(),
-        word_type: entry.word_type.as_str().to_owned(),
+        word,
+        word_type,
         known: true,
         invalid_lojban_word,
-        selmaho: entry.selmaho.map(|selmaho| selmaho.0.to_owned()),
-        author: Some(new!(VlackuAuthor {
-            username: entry.user.username.to_owned(),
-            realname: entry
-                .user
-                .realname
-                .filter(|realname| !realname.trim().is_empty())
-                .map(str::to_owned),
-        })),
+        selmaho,
+        author: Some(new!(VlackuAuthor { username, realname })),
         is_official: entry.user.username == OFFICIAL_AUTHOR_USERNAME,
         similarity,
         votes: Some(entry_vote_count(entry)),
-        rafsi: entry
-            .rafsi
-            .iter()
-            .map(|rafsi| rafsi.form.to_owned())
-            .collect(),
-        glosses: entry.gloss_keywords.iter().map(format_keyword).collect(),
-        definition: entry.definition.to_owned(),
-        notes: entry.notes.to_owned(),
-        etymology: entry
-            .etymology
-            .filter(|etymology| !etymology.trim().is_empty())
-            .map(str::to_owned),
-        decomposition: decomposition
-            .map(composition_from_dictionary_decomposition)
-            .unwrap_or_default(),
-    })
+        rafsi,
+        glosses,
+        definition,
+        notes,
+        etymology,
+        decomposition,
+    }))
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn unknown_card(
     classification: WordClassification,
     decomposition: Option<&LujvoDecomposition<'_>>,
 ) -> VlackuCard {
+    unknown_card_cancellable(classification, decomposition, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt unknown card construction")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn unknown_card_cancellable(
+    classification: WordClassification,
+    decomposition: Option<&LujvoDecomposition<'_>>,
+    cancellation: &CancellationToken,
+) -> Result<VlackuCard, jbotci_interrupt::Interrupted> {
     let classification = classification.into_data();
-    new!(VlackuCard {
+    let mut work = WorkCounter::new();
+    let word_type = work.clone_str(classification.word_type.as_str(), cancellation)?;
+    let selmaho = match classification.selmaho {
+        Some(selmaho) => Some(work.clone_str(selmaho.name(), cancellation)?),
+        None => None,
+    };
+    let decomposition = match decomposition {
+        Some(item) => composition_from_decomposition_cancellable(item, &mut work, cancellation)?,
+        None => Vec::new(),
+    };
+    Ok(new!(VlackuCard {
         entry_index: None,
         word: classification.word,
-        word_type: classification.word_type.as_str().to_owned(),
+        word_type,
         known: false,
         invalid_lojban_word: false,
-        selmaho: classification
-            .selmaho
-            .map(|selmaho| selmaho.name().to_owned()),
+        selmaho,
         author: None,
         is_official: false,
         similarity: None,
@@ -3231,70 +4034,100 @@ fn unknown_card(
         definition: String::new(),
         notes: String::new(),
         etymology: None,
-        decomposition: decomposition
-            .map(composition_from_decomposition)
-            .unwrap_or_default(),
+        decomposition,
+    }))
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn composition_from_decomposition_cancellable(
+    decomposition: &LujvoDecomposition<'_>,
+    work: &mut WorkCounter,
+    cancellation: &CancellationToken,
+) -> Result<Vec<VlackuCompositionPiece>, jbotci_interrupt::Interrupted> {
+    let mut pieces = Vec::with_capacity(decomposition.segments.len());
+    for segment in &decomposition.segments {
+        let _ = work.poll(1, cancellation)?;
+        pieces.push(composition_piece_cancellable(
+            segment.kind,
+            segment.segment.phonemes().as_str(),
+            &segment.sources,
+            work,
+            cancellation,
+        )?);
+    }
+    Ok(pieces)
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn composition_from_dictionary_decomposition_cancellable(
+    decomposition: &DictionaryLujvoEntry<'_>,
+    work: &mut WorkCounter,
+    cancellation: &CancellationToken,
+) -> Result<Vec<VlackuCompositionPiece>, jbotci_interrupt::Interrupted> {
+    let mut pieces = Vec::with_capacity(decomposition.segments.len());
+    for segment in decomposition.segments {
+        let _ = work.poll(1, cancellation)?;
+        pieces.push(composition_piece_cancellable(
+            segment.kind,
+            segment.surface,
+            segment.sources,
+            work,
+            cancellation,
+        )?);
+    }
+    Ok(pieces)
+}
+
+#[requires(true)]
+#[ensures(
+    ret.as_ref()
+        .is_ok_and(|piece| piece.kind == kind && piece.surface.len() == surface.len())
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+#[expensive_ensures(
+    ret.as_ref()
+        .is_ok_and(|piece| piece.kind == kind && piece.surface == surface)
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn composition_piece_cancellable(
+    kind: VlackuCompositionKind,
+    surface: &str,
+    entries: &[jbotci_dictionary::DictionaryLujvoSource<'_>],
+    work: &mut WorkCounter,
+    cancellation: &CancellationToken,
+) -> Result<VlackuCompositionPiece, jbotci_interrupt::Interrupted> {
+    let surface = work.clone_str(surface, cancellation)?;
+    let mut sources = Vec::with_capacity(entries.len());
+    for source in entries {
+        let word = work.clone_str(source.word, cancellation)?;
+        sources.push(new!(VlackuCompositionSource {
+            entry_index: source.entry_index,
+            word,
+        }));
+    }
+    Ok(VlackuCompositionPiece {
+        kind,
+        surface,
+        sources,
     })
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn composition_from_decomposition(
-    decomposition: &LujvoDecomposition<'_>,
-) -> Vec<VlackuCompositionPiece> {
-    decomposition
-        .segments
-        .iter()
-        .map(|segment| {
-            composition_piece(
-                segment.kind,
-                segment.segment.phonemes().as_str(),
-                &segment.sources,
-            )
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn composition_from_dictionary_decomposition(
-    decomposition: &DictionaryLujvoEntry<'_>,
-) -> Vec<VlackuCompositionPiece> {
-    decomposition
-        .segments
-        .iter()
-        .map(|segment| composition_piece(segment.kind, segment.surface, segment.sources))
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(ret.kind == kind && ret.surface == surface)]
-fn composition_piece(
-    kind: VlackuCompositionKind,
-    surface: &str,
-    entries: &[jbotci_dictionary::DictionaryLujvoSource<'_>],
-) -> VlackuCompositionPiece {
-    VlackuCompositionPiece {
-        kind,
-        surface: surface.to_owned(),
-        sources: entries
-            .iter()
-            .map(|source| {
-                new!(VlackuCompositionSource {
-                    entry_index: source.entry_index,
-                    word: source.word.to_owned(),
-                })
-            })
-            .collect(),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn format_keyword(keyword: &Keyword<'_>) -> String {
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn format_keyword_cancellable(
+    keyword: &Keyword<'_>,
+    work: &mut WorkCounter,
+    cancellation: &CancellationToken,
+) -> Result<String, jbotci_interrupt::Interrupted> {
+    let word = work.clone_str(keyword.word, cancellation)?;
     match keyword.meaning {
-        Some(meaning) => format!("{} ({meaning})", keyword.word),
-        None => keyword.word.to_owned(),
+        Some(meaning) => {
+            let meaning = work.clone_str(meaning, cancellation)?;
+            Ok(format!("{word} ({meaning})"))
+        }
+        None => Ok(word),
     }
 }
 
@@ -3319,16 +4152,23 @@ fn passes_filters(card: &VlackuCard, options: &VlackuSearchOptions, similarity_m
 #[invariant(::Regex(_) => true)]
 enum ExactPattern {
     Glob(GlobPattern),
-    Regex(Regex),
+    Regex(CompiledRegex),
 }
 
 impl ExactPattern {
+    #[cfg(test)]
+    #[inline]
     #[requires(true)]
-    #[ensures(true)]
-    fn matches(&self, target: &str) -> bool {
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    fn matches_cancellable(
+        &self,
+        target: &str,
+        scratch: &mut PatternScratch,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, jbotci_interrupt::Interrupted> {
         match self {
-            Self::Glob(pattern) => pattern.matches(target),
-            Self::Regex(pattern) => pattern.is_match(target),
+            Self::Glob(pattern) => pattern.matches_cancellable(target, scratch, cancellation),
+            Self::Regex(pattern) => pattern.is_match_cancellable(target, scratch, cancellation),
         }
     }
 }
@@ -3340,10 +4180,25 @@ struct GlobPattern {
 }
 
 impl GlobPattern {
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     fn matches(&self, target: &str) -> bool {
-        glob_matches(&self.tokens, target)
+        let mut scratch = PatternScratch::empty();
+        self.matches_cancellable(target, &mut scratch, &CancellationToken::never())
+            .expect("a never-cancelled token cannot interrupt glob matching")
+    }
+
+    #[inline]
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    fn matches_cancellable(
+        &self,
+        target: &str,
+        scratch: &mut PatternScratch,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, jbotci_interrupt::Interrupted> {
+        glob_matches_cancellable(&self.tokens, target, scratch, cancellation)
     }
 }
 
@@ -3361,28 +4216,1014 @@ enum GlobToken {
     AnyMany,
 }
 
+#[invariant(
+    glob_previous.len() == glob_current.len()
+        && regex_curr.len() <= regex_visited_gen.len()
+        && regex_next.len() <= regex_visited_gen.len()
+)]
+#[expensive_invariant(
+    glob_previous.len() == glob_current.len()
+        && regex_curr.len() <= regex_visited_gen.len()
+        && regex_next.len() <= regex_visited_gen.len()
+        && regex_curr.iter().all(|sid| sid.as_usize() < regex_visited_gen.len())
+        && regex_next.iter().all(|sid| sid.as_usize() < regex_visited_gen.len())
+)]
+#[derive(Debug, Clone)]
+struct PatternScratch {
+    glob_chars: Vec<char>,
+    glob_previous: Vec<bool>,
+    glob_current: Vec<bool>,
+    regex_curr: Vec<StateID>,
+    regex_next: Vec<StateID>,
+    regex_stack: Vec<StateID>,
+    regex_visited_gen: Vec<u32>,
+    regex_generation: u32,
+    regex_work: usize,
+}
+
+impl PatternScratch {
+    #[requires(true)]
+    #[ensures(ret.glob_previous.is_empty() && ret.glob_current.is_empty())]
+    fn empty() -> Self {
+        new!(PatternScratch {
+            glob_chars: Vec::new(),
+            glob_previous: Vec::new(),
+            glob_current: Vec::new(),
+            regex_curr: Vec::new(),
+            regex_next: Vec::new(),
+            regex_stack: Vec::new(),
+            regex_visited_gen: Vec::new(),
+            regex_generation: 0,
+            regex_work: 0,
+        })
+    }
+
+    #[inline]
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_mut<R>(&mut self, mutate: impl FnOnce(&mut PatternScratchData) -> R) -> R {
+        let mut data = std::mem::replace(self, Self::empty()).into_data();
+        let result = mutate(&mut data);
+        *self = Self::from_data(data);
+        result
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn thompson_nfa_graph_is_well_formed(nfa: &ThompsonNfa) -> bool {
+    let states = nfa.states();
+    let len = states.len();
+    if len == 0
+        || nfa.start_anchored().as_usize() >= len
+        || nfa.start_unanchored().as_usize() >= len
+    {
+        return false;
+    }
+    states.iter().all(|state| match *state {
+        ThompsonState::ByteRange { ref trans } => {
+            trans.start <= trans.end && trans.next.as_usize() < len
+        }
+        ThompsonState::Sparse(ref sparse) => {
+            sparse
+                .transitions
+                .iter()
+                .all(|trans| trans.start <= trans.end && trans.next.as_usize() < len)
+                && sparse
+                    .transitions
+                    .windows(2)
+                    .all(|pair| pair[0].end < pair[1].start)
+        }
+        ThompsonState::Dense(ref dense) => {
+            dense.transitions.len() == 256
+                && dense.transitions.iter().all(|next| next.as_usize() < len)
+        }
+        ThompsonState::Look { next, .. } | ThompsonState::Capture { next, .. } => {
+            next.as_usize() < len
+        }
+        ThompsonState::Union { ref alternates } => {
+            alternates.iter().all(|alt| alt.as_usize() < len)
+        }
+        ThompsonState::BinaryUnion { alt1, alt2 } => alt1.as_usize() < len && alt2.as_usize() < len,
+        ThompsonState::Fail | ThompsonState::Match { .. } => true,
+    })
+}
+
+#[requires(true)]
+#[ensures(ret >= nfa.states().len())]
+fn nfa_step_states(nfa: &ThompsonNfa) -> usize {
+    let mut total = nfa.states().len();
+    for state in nfa.states() {
+        if let ThompsonState::Union { ref alternates } = *state {
+            total = total.saturating_add(alternates.len().saturating_sub(2));
+        }
+    }
+    total
+}
+
+/// Sound upper bound on active/closure NFA step-states evaluated per haystack
+/// byte position in a forward `thompson::NFA` (`PikeVM`, `BoundedBacktracker`,
+/// and lazy-DFA `determinize`), derived from `regex-automata` 0.4.19
+/// `src/nfa/thompson/compiler.rs:980-1622, 1778-1894` and
+/// `src/nfa/thompson/builder.rs:445-552`. Updating `regex-automata` or
+/// `regex-syntax` requires re-verifying these rules.
+#[requires(true)]
+#[ensures(ret >= 5)]
+fn hir_root_fwd_step_states_upper_bound(hir: &Hir) -> usize {
+    // Root `Compiler::compile` (`regex-automata` 0.4.19
+    // `src/nfa/thompson/compiler.rs:988-1007`) adds at most an unanchored
+    // `(?s-u:.)*?` prefix (2 non-empty states), implicit group 0 (2 `Capture`
+    // states), and 1 `Match` state = 5 states around `c(hir)`.
+    5usize.saturating_add(hir_expr_step_states_upper_bound(
+        hir,
+        RegexStepStateBound::Forward,
+    ))
+}
+
+/// Sound upper bound on `max(nfa_step_states(&nfa_fwd), nfa_step_states(&nfa_rev))`
+/// derived directly from `regex-automata` 0.4.19 `src/nfa/thompson/compiler.rs:980-1622`
+/// and `src/nfa/thompson/builder.rs:445-552` (`State::Empty` removal). Updating
+/// `regex-automata` or `regex-syntax` requires re-verifying these rules.
+#[requires(true)]
+#[ensures(ret >= 5)]
+fn hir_root_rev_step_states_upper_bound(hir: &Hir) -> usize {
+    5usize.saturating_add(hir_expr_step_states_upper_bound(
+        hir,
+        RegexStepStateBound::Reverse,
+    ))
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy)]
+enum RegexStepStateBound {
+    Forward,
+    Reverse,
+    SimplifiedReverse,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_expr_step_states_upper_bound(hir: &Hir, bound: RegexStepStateBound) -> usize {
+    #[cfg(test)]
+    record_hir_step_state_bound_call(!matches!(bound, RegexStepStateBound::Forward));
+    match *hir.kind() {
+        HirKind::Empty => 0,
+        HirKind::Look(_) => 1,
+        HirKind::Literal(hir::Literal(ref bytes)) => match bound {
+            RegexStepStateBound::SimplifiedReverse => bytes.len().saturating_mul(3),
+            _ => bytes.len(),
+        },
+        HirKind::Class(HirClass::Bytes(ref cls)) => match bound {
+            RegexStepStateBound::SimplifiedReverse => {
+                1usize.saturating_add(cls.ranges().len().saturating_mul(2))
+            }
+            _ => 1,
+        },
+        HirKind::Class(HirClass::Unicode(ref cls)) => {
+            if cls.is_ascii() && !matches!(bound, RegexStepStateBound::SimplifiedReverse) {
+                1
+            } else if matches!(bound, RegexStepStateBound::Forward) {
+                // Forward `c_unicode_class` (`regex-automata` 0.4.19
+                // `src/nfa/thompson/compiler.rs:1450-1464, 1778-1894`) always
+                // streams sorted `Utf8Sequences` through `Utf8Compiler`,
+                // emitting a deterministic depth-`<= 4` DAG of `Sparse` /
+                // `ByteRange` states with pairwise-disjoint byte ranges and
+                // zero internal epsilon states. At any haystack offset `at`,
+                // `haystack[at - d .. at]` reaches at most one state at each
+                // UTF-8 byte depth `d in 0..=3` (in fact at most two states
+                // total, `start` at depth 0 plus at most one continuation state
+                // at `d in 1..=3` because lead bytes `0xC2..=0xF4` and
+                // continuation bytes `0x80..=0xBF` are disjoint), and at most
+                // one outgoing transition fires on `haystack[at]`. Charging 4
+                // active step-states bounds `BoundedBacktracker` (`<= 2`),
+                // `PikeVM` (`<= 4 <= 2 * 4`), and uncached `Hybrid`
+                // `determinize` (`<= 6 <= 4 * 4`).
+                4
+            } else {
+                // Reverse `c_unicode_class_reverse_with_suffix`
+                // (`compiler.rs:1526-1563`) emits 1 root `Union` state with one
+                // alternate and at most `seq.len()` `ByteRange` states per
+                // `Utf8Sequence` across `cls.iter()`; this also upper-bounds
+                // static `nfa_step_states(&nfa_fwd)`.
+                let mut units = 1usize;
+                for rng in cls.iter() {
+                    for seq in Utf8Sequences::new(rng.start(), rng.end()) {
+                        units = units.saturating_add(seq.len().saturating_add(1));
+                    }
+                }
+                units
+            }
+        }
+        HirKind::Capture(ref cap) => {
+            2usize.saturating_add(hir_expr_step_states_upper_bound(&cap.sub, bound))
+        }
+        HirKind::Concat(ref subs) => subs.iter().fold(0usize, |acc, sub| {
+            acc.saturating_add(hir_expr_step_states_upper_bound(sub, bound))
+        }),
+        HirKind::Alternation(ref subs) => {
+            let branches = subs.iter().fold(0usize, |acc, sub| {
+                acc.saturating_add(hir_expr_step_states_upper_bound(sub, bound))
+            });
+            // Bounds both `c_alt_iter` (`1` `Union` + `max(0, len - 2)` extra
+            // alternates + branches) and `LiteralTrie` (`<= sum(bytes.len())`).
+            subs.len().saturating_sub(1).max(1).saturating_add(branches)
+        }
+        HirKind::Repetition(ref rep) => {
+            let sub = hir_expr_step_states_upper_bound(&rep.sub, bound);
+            match (rep.min, rep.max) {
+                (0, Some(1)) => 1usize.saturating_add(sub),
+                (min, None) => {
+                    if min == 0 {
+                        2usize.saturating_add(sub)
+                    } else {
+                        (min as usize).saturating_mul(sub).saturating_add(1)
+                    }
+                }
+                (min, Some(max)) => {
+                    if max == 0 {
+                        0
+                    } else if min == max {
+                        (max as usize).saturating_mul(sub)
+                    } else {
+                        (max as usize)
+                            .saturating_mul(sub)
+                            .saturating_add((max - min) as usize)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Necessary condition for `ReverseSuffix::new` (`regex-automata` 0.4.19
+/// `src/meta/strategy.rs:1190-1208`, `src/util/prefilter/mod.rs:693-726`) using
+/// the identical `regex-syntax` 0.8.12 `Extractor` (`ExtractKind::Suffix`) and
+/// `Seq::optimize_for_suffix_by_preference`. Updating `regex-automata` or
+/// `regex-syntax` requires re-verifying this eligibility condition.
+#[requires(true)]
+#[ensures(true)]
+fn hir_can_use_reverse_suffix(hir: &Hir) -> bool {
+    let mut extractor = hir::literal::Extractor::new();
+    extractor.kind(hir::literal::ExtractKind::Suffix);
+    let mut suffixes = hir::literal::Seq::empty();
+    suffixes.union(&mut extractor.extract(hir));
+    suffixes.optimize_for_suffix_by_preference();
+    suffixes
+        .longest_common_suffix()
+        .is_some_and(|lcs| !lcs.is_empty())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn collect_flattened_concat_for_reverse_inner(hir: &Hir, out: &mut Vec<Hir>) -> Option<()> {
+    // Collect each maximal Capture/Concat chain once. Hir::concat drops empty
+    // children and merges adjacent literals after the whole chain is collected.
+    match *hir.kind() {
+        HirKind::Capture(ref cap) => collect_flattened_concat_for_reverse_inner(&cap.sub, out)?,
+        HirKind::Concat(ref subs) => {
+            for sub in subs {
+                collect_flattened_concat_for_reverse_inner(sub, out)?;
+            }
+        }
+        _ => out.push(flatten_hir_captures_for_reverse_inner(hir)?),
+    }
+    Some(())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn flatten_hir_captures_for_reverse_inner(hir: &Hir) -> Option<Hir> {
+    if hir.properties().explicit_captures_len() == 0 {
+        return Some(hir.clone());
+    }
+    Some(match *hir.kind() {
+        HirKind::Repetition(ref rep) => {
+            Hir::repetition(rep.with(flatten_hir_captures_for_reverse_inner(&rep.sub)?))
+        }
+        HirKind::Capture(ref cap) => flatten_hir_captures_for_reverse_inner(&cap.sub)?,
+        HirKind::Concat(ref subs) => {
+            let mut flat_subs = Vec::with_capacity(subs.len());
+            for sub in subs {
+                collect_flattened_concat_for_reverse_inner(sub, &mut flat_subs)?;
+            }
+            #[cfg(test)]
+            record_hir_flatten_concat_build();
+            Hir::concat(flat_subs)
+        }
+        // A captured alternation can splice a growing branch list, union
+        // growing character classes, or lift a shared prefix during rebuilding.
+        // Price its enclosing expression without materializing those rewrites.
+        HirKind::Alternation(_) => return None,
+        _ => unreachable!("an HIR leaf cannot contain a capture"),
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn extract_inner_prefix_literals(hir: &Hir) -> Option<Vec<hir::literal::Literal>> {
+    // Mirrors `reverse_inner::prefilter_with_literals` (`regex-automata` 0.4.19
+    // `src/meta/reverse_inner.rs:210-237`) and `Prefilter::new`'s non-empty
+    // needle check (`src/util/prefilter/mod.rs:590-600`), omitting
+    // `pre.is_fast()` so eligibility remains a sound superset.
+    let mut extractor = hir::literal::Extractor::new();
+    extractor.kind(hir::literal::ExtractKind::Prefix);
+    let mut prefixes = extractor.extract(hir);
+    prefixes.make_inexact();
+    prefixes.optimize_for_prefix_by_preference();
+    let lits = prefixes.literals()?;
+    if lits.is_empty() || lits.iter().any(|lit| lit.is_empty()) {
+        return None;
+    }
+    Some(lits.to_vec())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_byte_class_contains(cls: &hir::ClassBytes, byte: u8) -> bool {
+    cls.ranges()
+        .iter()
+        .any(|range| range.start() <= byte && byte <= range.end())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_unicode_class_contains(cls: &hir::ClassUnicode, ch: char) -> bool {
+    cls.ranges()
+        .iter()
+        .any(|range| range.start() <= ch && ch <= range.end())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_can_consume_byte_for_prefix(hir: &Hir, byte: u8) -> bool {
+    // Mirrors `prefix::hir_can_consume_byte` (`regex-automata` 0.4.19
+    // `src/meta/prefix.rs:200-223`).
+    match *hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => false,
+        HirKind::Literal(ref lit) => lit.0.contains(&byte),
+        HirKind::Class(HirClass::Bytes(ref cls)) => hir_byte_class_contains(cls, byte),
+        HirKind::Class(HirClass::Unicode(ref cls)) => {
+            byte > 0x7F || hir_unicode_class_contains(cls, char::from(byte))
+        }
+        HirKind::Repetition(ref rep) => hir_can_consume_byte_for_prefix(&rep.sub, byte),
+        HirKind::Capture(ref cap) => hir_can_consume_byte_for_prefix(&cap.sub, byte),
+        HirKind::Concat(ref subs) | HirKind::Alternation(ref subs) => subs
+            .iter()
+            .any(|sub| hir_can_consume_byte_for_prefix(sub, byte)),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_class_is_disjoint_from_literal(cls: &HirClass, lit: &[u8]) -> bool {
+    match *cls {
+        HirClass::Bytes(ref bytes_cls) => lit
+            .iter()
+            .all(|&byte| !hir_byte_class_contains(bytes_cls, byte)),
+        HirClass::Unicode(ref uni_cls) => std::str::from_utf8(lit).is_ok_and(|text| {
+            text.chars()
+                .all(|ch| !hir_unicode_class_contains(uni_cls, ch))
+        }),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_classes_are_disjoint(left: &HirClass, right: &HirClass) -> bool {
+    match (left, right) {
+        (HirClass::Bytes(left), HirClass::Bytes(right)) => {
+            let (mut intersection, other) = if left.ranges().len() <= right.ranges().len() {
+                (left.clone(), right)
+            } else {
+                (right.clone(), left)
+            };
+            intersection.intersect(other);
+            intersection.ranges().is_empty()
+        }
+        (HirClass::Unicode(left), HirClass::Unicode(right)) => {
+            let (mut intersection, other) = if left.ranges().len() <= right.ranges().len() {
+                (left.clone(), right)
+            } else {
+                (right.clone(), left)
+            };
+            intersection.intersect(other);
+            intersection.ranges().is_empty()
+        }
+        _ => false,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_is_disjoint_from_separator_class(hir: &Hir, separator: &HirClass) -> bool {
+    match *hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Literal(ref lit) => hir_class_is_disjoint_from_literal(separator, &lit.0),
+        HirKind::Class(ref cls) => hir_classes_are_disjoint(cls, separator),
+        HirKind::Repetition(ref rep) => hir_is_disjoint_from_separator_class(&rep.sub, separator),
+        HirKind::Capture(ref cap) => hir_is_disjoint_from_separator_class(&cap.sub, separator),
+        HirKind::Concat(ref subs) | HirKind::Alternation(ref subs) => subs
+            .iter()
+            .all(|sub| hir_is_disjoint_from_separator_class(sub, separator)),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hir_required_separator_class(mut hir: &Hir) -> Option<&HirClass> {
+    while let HirKind::Capture(ref cap) = *hir.kind() {
+        hir = &cap.sub;
+    }
+    match *hir.kind() {
+        HirKind::Class(ref cls) => Some(cls),
+        HirKind::Repetition(ref rep) if rep.min > 0 => {
+            let mut sub = &*rep.sub;
+            while let HirKind::Capture(ref cap) = *sub.kind() {
+                sub = &cap.sub;
+            }
+            match *sub.kind() {
+                HirKind::Class(ref cls) => Some(cls),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+#[requires(separator < prefix_slice.len())]
+#[ensures(true)]
+fn slice_has_disjoint_class_separator_at(
+    prefix_slice: &[Hir],
+    separator: usize,
+    literals: &[hir::literal::Literal],
+) -> bool {
+    let Some(separator_class) = hir_required_separator_class(&prefix_slice[separator]) else {
+        return false;
+    };
+    literals
+        .iter()
+        .all(|lit| hir_class_is_disjoint_from_literal(separator_class, lit.as_bytes()))
+        && prefix_slice.iter().enumerate().all(|(idx, item)| {
+            idx == separator || hir_is_disjoint_from_separator_class(item, separator_class)
+        })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn reverse_inner_slice_has_no_earlier_match(
+    prefix_slice: &[Hir],
+    literals: &[hir::literal::Literal],
+) -> bool {
+    // Mirrors `reverse_inner::has_no_earlier_match` (`regex-automata` 0.4.19
+    // `src/meta/reverse_inner.rs:54-101`) and `src/meta/prefix.rs:21-198` on a
+    // canonical flattened concatenation prefix slice.
+    if literals.is_empty() || literals.iter().any(|lit| lit.is_empty()) {
+        return false;
+    }
+    if literals.len() == 1 {
+        let lit = literals[0].as_bytes();
+        let may_contain = lit.is_empty()
+            || lit.iter().all(|&byte| {
+                prefix_slice
+                    .iter()
+                    .any(|item| hir_can_consume_byte_for_prefix(item, byte))
+            });
+        if !may_contain {
+            return true;
+        }
+    }
+    let fixed_length = prefix_slice.iter().all(|item| {
+        let props = item.properties();
+        props
+            .minimum_len()
+            .is_some_and(|min| props.maximum_len() == Some(min))
+    });
+    if fixed_length {
+        return true;
+    }
+    if prefix_slice.len() < 2 {
+        return false;
+    }
+    let Some(first) = prefix_slice
+        .iter()
+        .position(|item| item.properties().maximum_len() != Some(0))
+    else {
+        return false;
+    };
+    let Some(last) = prefix_slice
+        .iter()
+        .rposition(|item| item.properties().maximum_len() != Some(0))
+    else {
+        return false;
+    };
+    slice_has_disjoint_class_separator_at(prefix_slice, last, literals)
+        || (first != last && slice_has_disjoint_class_separator_at(prefix_slice, first, literals))
+}
+
+/// Sound upper bound on `nfa_step_states(&ri.nfarev)` across every split that
+/// `ReverseInner::new` (`regex-automata` 0.4.19
+/// `src/meta/strategy.rs:1570-1655`, `src/meta/reverse_inner.rs:130-283`) can
+/// choose, or `None` when `ReverseInner::new` is guaranteed to return `Err`.
+/// Updating `regex-automata` or `regex-syntax` requires re-verifying these
+/// conditions.
+#[requires(true)]
+#[ensures(ret.is_none_or(|states| states >= 5))]
+fn hir_max_reverse_inner_step_states(hir: &Hir) -> Option<usize> {
+    let mut cur = hir;
+    while let HirKind::Capture(ref cap) = *cur.kind() {
+        cur = &cap.sub;
+    }
+    let HirKind::Concat(ref raw_subs) = *cur.kind() else {
+        return None;
+    };
+    let owned_concat;
+    let concat: &[Hir] = if cur.properties().explicit_captures_len() == 0 {
+        raw_subs.as_slice()
+    } else {
+        let Some(flattened) = flatten_hir_captures_for_reverse_inner(cur) else {
+            // The stock engine may normalize captured branches into classes or
+            // lift a prefix and expose a new split. Bound any reverse prefix by
+            // pricing the whole expression before those edits. Assign each
+            // class a root plus the cost of every UTF-8 sequence (even for
+            // ASCII classes, which may merge into a Unicode class).
+            // Utf8Sequences in regex-syntax 0.8.12 (src/utf8.rs:339-386)
+            // partitions each encoding-width segment into aligned byte
+            // ranges. Overlapping blocks of unequal depth are nested. Blocks
+            // at the same depth and prefix coalesce. A range union therefore
+            // cannot increase the combined sequence count at any width.
+            // A literal costs three per byte to cover a sequence, one branch
+            // edge and one class root if alternation turns it into a class.
+            // Removing captures, lifting common prefixes and truncating the
+            // concat can only lower the sum. Splicing nested alternations
+            // preserves the total branch charge (each arity minus one).
+            return Some(5usize.saturating_add(hir_expr_step_states_upper_bound(
+                cur,
+                RegexStepStateBound::SimplifiedReverse,
+            )));
+        };
+        match flattened.into_kind() {
+            HirKind::Concat(xs) => {
+                owned_concat = xs;
+                owned_concat.as_slice()
+            }
+            _ => return None,
+        }
+    };
+    if concat.len() < 2 {
+        return None;
+    }
+    // The cursor advances only at eligible splits. Each child contributes at
+    // most once, and a pattern with no eligible split needs no reverse counts.
+    let mut prefix_rev_sum = 0usize;
+    let mut prefix_rev_cursor = 0usize;
+    let mut max_prefix_states: Option<usize> = None;
+    for i in 1..concat.len() {
+        if let Some(lits) = extract_inner_prefix_literals(&concat[i]) {
+            let can_pass = if concat.len() > 8 {
+                true
+            } else {
+                reverse_inner_slice_has_no_earlier_match(&concat[..i], &lits)
+                    || (i + 1 < concat.len()
+                        && extract_inner_prefix_literals(&Hir::concat(concat[i..].to_vec()))
+                            .is_some_and(|lits2| {
+                                reverse_inner_slice_has_no_earlier_match(&concat[..i], &lits2)
+                            }))
+            };
+            if can_pass {
+                while prefix_rev_cursor < i {
+                    prefix_rev_sum =
+                        prefix_rev_sum.saturating_add(hir_expr_step_states_upper_bound(
+                            &concat[prefix_rev_cursor],
+                            RegexStepStateBound::Reverse,
+                        ));
+                    prefix_rev_cursor += 1;
+                }
+                let s_rev_prefix = 5usize.saturating_add(prefix_rev_sum);
+                max_prefix_states =
+                    Some(max_prefix_states.map_or(s_rev_prefix, |prev| prev.max(s_rev_prefix)));
+            }
+        }
+    }
+    max_prefix_states
+}
+
+/// Recognizes the HIR shape for the one-time charge on a reverse-anchored
+/// scan. From the end of valid UTF-8, each class consumes exactly one scalar
+/// and each literal consumes a fixed byte string aligned to scalar boundaries.
+/// Each occurrence therefore starts at just one position, or never starts.
+/// Concat and exact repetition visit each occurrence at most once.
+#[requires(true)]
+#[ensures(true)]
+fn hir_is_fixed_unicode_sequence(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(hir::Look::End) | HirKind::Class(HirClass::Unicode(_)) => {
+            true
+        }
+        HirKind::Class(HirClass::Bytes(class)) => class.is_ascii(),
+        HirKind::Literal(hir::Literal(bytes)) => std::str::from_utf8(bytes).is_ok(),
+        HirKind::Capture(capture) => hir_is_fixed_unicode_sequence(&capture.sub),
+        HirKind::Concat(children) => children.iter().all(hir_is_fixed_unicode_sequence),
+        HirKind::Repetition(rep) => {
+            rep.max == Some(rep.min) && hir_is_fixed_unicode_sequence(&rep.sub)
+        }
+        HirKind::Alternation(_) | HirKind::Look(_) => false,
+    }
+}
+
+/// Bounds the counted work of a stock search. The cost can include a
+/// one-time reverse scan charge in addition to a rate per haystack position `P = target.len() + 1`
+/// for `stock.is_match(target)` across every strategy that `strategy::new`
+/// (`regex-automata` 0.4.19 `src/meta/strategy.rs:81-191`) can select for
+/// `hir`. Updating `regex` or `regex-automata` requires re-verifying these
+/// strategy selection conditions and per-strategy rates.
+#[requires(true)]
+#[ensures(ret.steps_per_position >= 5 * REGEX_STOCK_CORE_FWD_RATE)]
+fn hir_stock_work(hir: &Hir) -> RegexStockWork {
+    let s_fwd = hir_root_fwd_step_states_upper_bound(hir);
+    let props = hir.properties();
+    let anchored_start = props.look_set_prefix().contains(hir::Look::Start);
+    let anchored_end = props.look_set_suffix().contains(hir::Look::End);
+
+    let mut max_rate = s_fwd.saturating_mul(REGEX_STOCK_CORE_FWD_RATE);
+    if !anchored_start {
+        let mut s_rev_full_cache: Option<usize> = None;
+        if anchored_end {
+            let s_rev_full =
+                *s_rev_full_cache.get_or_insert_with(|| hir_root_rev_step_states_upper_bound(hir));
+            let rev_anchored_rate = s_rev_full
+                .saturating_mul(REGEX_STOCK_REV_ANCHORED_REV_RATE)
+                .saturating_add(s_fwd.saturating_mul(REGEX_STOCK_REV_ANCHORED_FWD_RATE));
+            if hir_is_fixed_unicode_sequence(hir) {
+                let per_position = RegexStockWork::per_position(max_rate.max(rev_anchored_rate));
+                let per_search = new!(RegexStockWork {
+                    steps_per_position: max_rate,
+                    fixed_steps: s_rev_full.saturating_mul(REGEX_STOCK_FIXED_REVERSE_RATE),
+                });
+                // ReverseAnchored runs first. ReverseSuffix and ReverseInner
+                // also require a forward DFA or hybrid, so if ReverseAnchored
+                // cannot be built for this pattern, stock uses Core.
+                return if per_search.max_positions() > per_position.max_positions() {
+                    per_search
+                } else {
+                    per_position
+                };
+            }
+            max_rate = max_rate.max(rev_anchored_rate);
+        }
+        if hir_can_use_reverse_suffix(hir) {
+            let s_rev_full =
+                *s_rev_full_cache.get_or_insert_with(|| hir_root_rev_step_states_upper_bound(hir));
+            let rev_suffix_rate = s_rev_full
+                .saturating_mul(REGEX_STOCK_REV_SUFFIX_REV_RATE)
+                .saturating_add(s_fwd.saturating_mul(REGEX_STOCK_REV_SUFFIX_FWD_RATE));
+            max_rate = max_rate.max(rev_suffix_rate);
+        }
+        if let Some(s_rev_inner) = hir_max_reverse_inner_step_states(hir) {
+            let rev_inner_rate = s_rev_inner
+                .saturating_mul(REGEX_STOCK_REV_INNER_REV_RATE)
+                .saturating_add(s_fwd.saturating_mul(REGEX_STOCK_REV_INNER_FWD_RATE));
+            max_rate = max_rate.max(rev_inner_rate);
+        }
+    }
+    RegexStockWork::per_position(max_rate)
+}
+
+/// In UTF-8 mode with the default LF line terminator, these three ASCII
+/// assertions can match between two non-ASCII bytes. At a scalar split,
+/// neither side supplies the word byte or decoded scalar that the other
+/// word assertions need. The anchors require a text or line boundary
+/// (regex-automata 0.4.19, src/util/look.rs:907-1262).
+#[requires(true)]
+#[ensures(true)]
+fn hir_can_split_utf8_empty(props: &hir::Properties) -> bool {
+    let look_set = props.look_set();
+    props.minimum_len().unwrap_or(0) == 0
+        && (look_set.contains(hir::Look::WordAsciiNegate)
+            || look_set.contains(hir::Look::WordStartHalfAscii)
+            || look_set.contains(hir::Look::WordEndHalfAscii))
+}
+
+/// Syntax-level upper bound on `hir_root_rev_step_states_upper_bound` for
+/// pure-ASCII `(?i){body}` patterns without backslash escapes, inline flag
+/// directives, negated/POSIX/set-difference character classes, or overflowed
+/// bounds (using a small local `Vec` stack only when `body` contains
+/// parenthesized groups). Derived from `regex-syntax` 0.8.12
+/// `src/unicode_tables/case_folding_simple.rs` (where `'K'`/`'k'` -> `U+212A`
+/// and `'S'`/`'s'` -> `U+017F` are the only ASCII codepoints with non-ASCII
+/// simple case folds) and `regex-automata` 0.4.19
+/// `src/nfa/thompson/compiler.rs:980-1622`. Returns `None` whenever `body` uses
+/// constructs requiring full `Hir` translation. Updating `regex-syntax` or
+/// `regex-automata` requires re-verifying these weights.
+#[requires(true)]
+#[ensures(ret.is_none_or(|bound| bound >= 5))]
+#[expensive_ensures(
+    ret.is_none_or(|fast_bound| {
+        let pattern_source = format!("(?i){body}");
+        match regex_automata_syntax::parse_with(
+            &pattern_source,
+            &RegexSyntaxConfig::new().utf8(true),
+        ) {
+            Ok(hir) => {
+                fast_bound >= hir_root_rev_step_states_upper_bound(&hir)
+                    && (hir.properties().explicit_captures_len() != 0
+                        || RegexStockWork::per_position(
+                            fast_bound.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE),
+                        )
+                        .max_positions()
+                            <= hir_stock_work(&hir).max_positions())
+                    && !hir_can_split_utf8_empty(hir.properties())
+            }
+            Err(_) => true,
+        }
+    })
+)]
+fn fast_ascii_step_states_upper_bound(body: &str) -> Option<usize> {
+    if !body.is_ascii() || body.contains('\\') {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    // When `body` contains `'k'`/`'K'`, `'s'`/`'S'`, `'.'`, or `'['`,
+    // `Hir::alternation` (`regex-syntax` 0.8.12 `src/hir/mod.rs`) can merge an
+    // ASCII branch into a non-ASCII `ClassUnicode`, where an ASCII letter `{C, c}`
+    // contributes two 1-byte `Utf8Sequence`s (`2 + 2 = 4` units). When none of
+    // those appear, every `Hir` node stays pure ASCII (`1` unit per byte).
+    let plain_char_cost = if bytes
+        .iter()
+        .any(|b| matches!(*b, b'k' | b'K' | b's' | b'S' | b'.' | b'['))
+    {
+        4usize
+    } else {
+        1usize
+    };
+    let mut stack: Vec<(usize, usize, usize, usize, Option<usize>)> = Vec::new();
+    let mut capture_cost = 0usize;
+    let mut branch_sum = 0usize;
+    let mut alt_count = 0usize;
+    let mut group_sum = 0usize;
+    let mut last_atom: Option<usize> = None;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' => {
+                let next_capture_cost = if bytes.get(index + 1) == Some(&b'?') {
+                    if bytes.get(index + 2) == Some(&b':') {
+                        index += 3;
+                        0usize
+                    } else {
+                        return None;
+                    }
+                } else {
+                    index += 1;
+                    2usize
+                };
+                stack.push((capture_cost, branch_sum, alt_count, group_sum, last_atom));
+                capture_cost = next_capture_cost;
+                branch_sum = 0;
+                alt_count = 0;
+                group_sum = 0;
+                last_atom = None;
+            }
+            b')' => {
+                let (parent_capture, parent_branch, parent_alt, parent_group, parent_last) =
+                    stack.pop()?;
+                let last_branch = group_sum.checked_add(last_atom.unwrap_or(0))?;
+                let branches = branch_sum.checked_add(last_branch)?;
+                let body_cost = if alt_count > 0 {
+                    branches.checked_add(alt_count)?
+                } else {
+                    branches
+                };
+                let child_total = capture_cost.checked_add(body_cost)?;
+                capture_cost = parent_capture;
+                branch_sum = parent_branch;
+                alt_count = parent_alt;
+                group_sum = parent_group.checked_add(parent_last.unwrap_or(0))?;
+                last_atom = Some(child_total);
+                index += 1;
+            }
+            b'|' => {
+                let branch = group_sum.checked_add(last_atom.unwrap_or(0))?;
+                branch_sum = branch_sum.checked_add(branch)?;
+                alt_count = alt_count.checked_add(1)?;
+                group_sum = 0;
+                last_atom = None;
+                index += 1;
+            }
+            b'?' | b'*' | b'+' => {
+                let sub = last_atom?;
+                let extra = if bytes[index] == b'*' { 2usize } else { 1usize };
+                last_atom = Some(sub.checked_add(extra)?);
+                index += 1;
+                if bytes.get(index) == Some(&b'?') {
+                    index += 1;
+                }
+            }
+            b'{' => {
+                let sub = last_atom?;
+                index += 1;
+                let min_start = index;
+                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                    index += 1;
+                }
+                if index == min_start {
+                    return None;
+                }
+                let min: usize = body[min_start..index].parse().ok()?;
+                let rep_cost = if bytes.get(index) == Some(&b'}') {
+                    index += 1;
+                    min.checked_mul(sub)?
+                } else if bytes.get(index) == Some(&b',') {
+                    index += 1;
+                    if bytes.get(index) == Some(&b'}') {
+                        index += 1;
+                        if min == 0 {
+                            sub.checked_add(2)?
+                        } else {
+                            min.checked_mul(sub)?.checked_add(1)?
+                        }
+                    } else {
+                        let max_start = index;
+                        while index < bytes.len() && bytes[index].is_ascii_digit() {
+                            index += 1;
+                        }
+                        if index == max_start || bytes.get(index) != Some(&b'}') {
+                            return None;
+                        }
+                        let max: usize = body[max_start..index].parse().ok()?;
+                        if max < min {
+                            return None;
+                        }
+                        index += 1;
+                        if max == 0 {
+                            0
+                        } else if min == max {
+                            max.checked_mul(sub)?
+                        } else {
+                            max.checked_mul(sub)?.checked_add(max - min)?
+                        }
+                    }
+                } else {
+                    return None;
+                };
+                last_atom = Some(rep_cost);
+                if bytes.get(index) == Some(&b'?') {
+                    index += 1;
+                }
+            }
+            b'[' => {
+                index += 1;
+                if index >= bytes.len() || matches!(bytes[index], b']' | b'^') {
+                    return None;
+                }
+                let class_start = index;
+                while index < bytes.len() && bytes[index] != b']' {
+                    if matches!(bytes[index], b'[' | b':' | b'\\' | b'&' | b'~')
+                        || (bytes[index] == b'-' && bytes.get(index + 1) == Some(&b'-'))
+                    {
+                        return None;
+                    }
+                    index += 1;
+                }
+                if bytes.get(index) != Some(&b']') {
+                    return None;
+                }
+                let class_len = index - class_start;
+                let class_cost = 8usize.checked_add(class_len.checked_mul(4)?)?;
+                group_sum = group_sum.checked_add(last_atom.unwrap_or(0))?;
+                last_atom = Some(class_cost);
+                index += 1;
+            }
+            b'}' | b']' => return None,
+            byte => {
+                let atom_cost = match byte {
+                    b'^' | b'$' => 1,
+                    b'.' => 42,
+                    b'k' | b'K' => 9,
+                    b's' | b'S' => 8,
+                    _ => plain_char_cost,
+                };
+                group_sum = group_sum.checked_add(last_atom.unwrap_or(0))?;
+                last_atom = Some(atom_cost);
+                index += 1;
+            }
+        }
+    }
+    if !stack.is_empty() {
+        return None;
+    }
+    let last_branch = group_sum.checked_add(last_atom.unwrap_or(0))?;
+    let branches = branch_sum.checked_add(last_branch)?;
+    let root_expr = if alt_count > 0 {
+        branches.checked_add(alt_count)?
+    } else {
+        branches
+    };
+    5usize.checked_add(root_expr)
+}
+
+#[invariant(*steps_per_position > 0)]
+#[derive(Debug, Clone)]
+struct RegexStockWork {
+    steps_per_position: usize,
+    fixed_steps: usize,
+}
+
+impl RegexStockWork {
+    #[requires(steps_per_position > 0)]
+    #[ensures(ret.steps_per_position == steps_per_position && ret.fixed_steps == 0)]
+    fn per_position(steps_per_position: usize) -> Self {
+        new!(RegexStockWork {
+            steps_per_position,
+            fixed_steps: 0,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret <= REGEX_STOCK_MATCH_STEP_BUDGET)]
+    fn max_positions(&self) -> usize {
+        REGEX_STOCK_MATCH_STEP_BUDGET.saturating_sub(self.fixed_steps) / self.steps_per_position
+    }
+}
+
+#[invariant(
+    !nfa.states().is_empty()
+        && nfa.start_anchored().as_usize() < nfa.states().len()
+        && nfa.start_unanchored().as_usize() < nfa.states().len()
+)]
+#[expensive_invariant(
+    !nfa.states().is_empty()
+        && nfa.start_anchored().as_usize() < nfa.states().len()
+        && nfa.start_unanchored().as_usize() < nfa.states().len()
+        && thompson_nfa_graph_is_well_formed(nfa)
+)]
+#[derive(Debug, Clone)]
+struct PolledThompsonRegex {
+    nfa: ThompsonNfa,
+    min_match_len: usize,
+}
+
+#[invariant(
+    !stock.as_str().is_empty()
+        && *max_stock_positions == stock_work.max_positions()
+)]
+#[derive(Debug, Clone)]
+struct CompiledRegex {
+    stock: regex::Regex,
+    hir: Option<Hir>,
+    stock_work: RegexStockWork,
+    max_stock_positions: usize,
+    min_match_len_bound: usize,
+    max_anchored_len_bound: usize,
+    can_split_utf8_empty: bool,
+    polled: std::sync::OnceLock<Option<PolledThompsonRegex>>,
+}
+
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.is_ok() || ret.as_ref().err().is_some_and(|message| !message.is_empty()))]
 fn compile_exact_pattern(pattern: &str) -> Result<ExactPattern, String> {
+    compile_exact_pattern_cancellable(pattern, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt pattern compilation")
+}
+
+#[requires(true)]
+#[ensures(
+    ret.as_ref().is_ok_and(|inner| {
+        inner.is_ok() || inner.as_ref().err().is_some_and(|message| !message.is_empty())
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn compile_exact_pattern_cancellable(
+    pattern: &str,
+    cancellation: &CancellationToken,
+) -> Result<Result<ExactPattern, String>, jbotci_interrupt::Interrupted> {
+    cancellation.check_entry()?;
     if pattern.starts_with('/') {
-        compile_regex_pattern(pattern).map(ExactPattern::Regex)
+        Ok(compile_regex_pattern_cancellable(pattern, cancellation)?.map(ExactPattern::Regex))
     } else {
-        compile_glob_pattern(pattern).map(ExactPattern::Glob)
+        Ok(compile_glob_pattern_cancellable(pattern, cancellation)?.map(ExactPattern::Glob))
     }
 }
 
 #[requires(pattern.starts_with('/'))]
-#[ensures(ret.is_ok() || ret.as_ref().err().is_some_and(|message| !message.is_empty()))]
-fn compile_regex_pattern(pattern: &str) -> Result<Regex, String> {
+#[ensures(
+    ret.as_ref().is_ok_and(|inner| {
+        inner.is_ok() || inner.as_ref().err().is_some_and(|message| !message.is_empty())
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn compile_regex_pattern_cancellable(
+    pattern: &str,
+    cancellation: &CancellationToken,
+) -> Result<Result<CompiledRegex, String>, jbotci_interrupt::Interrupted> {
+    cancellation.check_entry()?;
     let Some(body) = regex_pattern_body(pattern) else {
-        return Err(format!(
+        return Ok(Err(format!(
             "Invalid regex pattern `{pattern}`: regex searches must be written as /.../."
-        ));
+        )));
     };
     if body.is_empty() {
-        return Err(format!(
+        return Ok(Err(format!(
             "Invalid regex pattern `{pattern}`: regex body must not be empty."
-        ));
+        )));
     }
 
     // Regex is matched as an unanchored substring (like grep), so the caller's
@@ -3390,9 +5231,658 @@ fn compile_regex_pattern(pattern: &str) -> Result<Regex, String> {
     // anchors to the start, `/^kla$/` requires the whole word. (Glob patterns,
     // by contrast, always describe the whole word.) Case-insensitive by default;
     // the caller can override with an inline `(?-i)` flag.
+    //
+    // Longest unpolled call in `vlacku`: calling stock `regex::Regex::new` on
+    // `(?i){body}` (`regex` 1.13.2 `src/builders.rs:50-85`, `regex-automata`
+    // 0.4.19 `src/meta/strategy.rs:81-191`) as the authoritative admission
+    // decision (preserving main's exact admission set and error text), plus
+    // computing the structural NFA step-state and strategy-rate bound (via
+    // `fast_ascii_step_states_upper_bound` on short plain ASCII patterns or
+    // `Hir` parsing in `regex-automata` 0.4.19 `src/util/syntax.rs`, and, at
+    // most once on demand if an entry is not rejected by
+    // `is_impossible_for_target` and exceeds `REGEX_STOCK_MATCH_STEP_BUDGET`,
+    // building the `Core::new` forward `thompson::NFA` under the 10 MiB
+    // `nfa_size_limit`). Each unpolled compile step is linear in the
+    // caller-supplied pattern plus the fixed engine size limits
+    // (`nfa_size_limit` = 10 MiB, `onepass_size_limit` = 1 MiB,
+    // `dfa_size_limit` = 40 KiB / `dfa_state_limit` = 30):
+    // O(|pattern| + fixed_engine_size_limits). Updating `regex`,
+    // `regex-automata`, or `regex-syntax` requires re-verifying these bounds.
     let pattern_source = format!("(?i){body}");
-    Regex::new(&pattern_source)
-        .map_err(|error| format!("Invalid regex pattern `{pattern}`: {error}"))
+    let stock = match regex::Regex::new(&pattern_source) {
+        Ok(stock) => stock,
+        Err(error) => {
+            return Ok(Err(format!("Invalid regex pattern `{pattern}`: {error}")));
+        }
+    };
+    let (hir, stock_work, min_match_len_bound, max_anchored_len_bound, can_split_utf8_empty) =
+        if let Some(fast_upper) =
+            fast_ascii_step_states_upper_bound(body).filter(|&upper| upper <= 768)
+        {
+            (
+                None,
+                RegexStockWork::per_position(
+                    fast_upper.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE),
+                ),
+                0,
+                usize::MAX,
+                false,
+            )
+        } else {
+            let parsed_hir = regex_automata_syntax::parse_with(
+                &pattern_source,
+                &RegexSyntaxConfig::new().utf8(true),
+            )
+            .expect("stock Regex::new accepted pattern_source under the identical syntax::Config");
+            let stock_work = hir_stock_work(&parsed_hir);
+            let props = parsed_hir.properties();
+            // An absent minimum is inconclusive. In regex-syntax 0.8.12,
+            // alternation and repetition can inherit it from an empty class
+            // even when another branch or zero repetitions can match.
+            let min_bound = props.minimum_len().unwrap_or(0);
+            let max_bound = if props.look_set_prefix().contains(hir::Look::Start)
+                && props.look_set_suffix().contains(hir::Look::End)
+            {
+                props.maximum_len().unwrap_or(usize::MAX)
+            } else {
+                usize::MAX
+            };
+            let split_empty = hir_can_split_utf8_empty(props);
+            (
+                Some(parsed_hir),
+                stock_work,
+                min_bound,
+                max_bound,
+                split_empty,
+            )
+        };
+    let max_stock_positions = stock_work.max_positions();
+    let compiled = new!(CompiledRegex {
+        stock,
+        hir,
+        stock_work,
+        max_stock_positions,
+        min_match_len_bound,
+        max_anchored_len_bound,
+        can_split_utf8_empty,
+        polled: std::sync::OnceLock::new(),
+    });
+    cancellation.check_exit()?;
+    Ok(Ok(compiled))
+}
+
+/// Builds the `Core::new` forward `thompson::NFA` on demand when a matchable
+/// target exceeds `REGEX_STOCK_MATCH_STEP_BUDGET`. The `#[expensive_ensures]`
+/// postcondition validates `hir_root_rev_step_states_upper_bound` against the
+/// forward NFA built here (the reverse NFA is never built by `vlacku`).
+#[requires(!pattern_source.is_empty())]
+#[ensures(true)]
+#[expensive_ensures(
+    ret.as_ref().is_none_or(|polled| {
+        let owned_hir;
+        let check_hir = match cached_hir {
+            Some(existing) => existing,
+            None => {
+                owned_hir = regex_automata_syntax::parse_with(
+                    pattern_source,
+                    &RegexSyntaxConfig::new().utf8(true),
+                )
+                .expect("stock Regex::new accepted pattern_source");
+                &owned_hir
+            }
+        };
+        nfa_step_states(&polled.nfa) <= hir_root_rev_step_states_upper_bound(check_hir)
+    })
+)]
+fn build_polled_thompson_regex(
+    pattern_source: &str,
+    cached_hir: Option<&Hir>,
+) -> Option<PolledThompsonRegex> {
+    let owned_hir;
+    let hir = match cached_hir {
+        Some(existing) => existing,
+        None => {
+            owned_hir = regex_automata_syntax::parse_with(
+                pattern_source,
+                &RegexSyntaxConfig::new().utf8(true),
+            )
+            .expect("stock Regex::new accepted pattern_source under the identical syntax::Config");
+            &owned_hir
+        }
+    };
+    let min_match_len = hir.properties().minimum_len().unwrap_or(0);
+    let mut lookm = LookMatcher::new();
+    lookm.set_line_terminator(b'\n');
+    let forward_config = thompson::Config::new()
+        .utf8(true)
+        .reverse(false)
+        .nfa_size_limit(Some(REGEX_COMPILE_SIZE_LIMIT))
+        .shrink(false)
+        .which_captures(WhichCaptures::All)
+        .look_matcher(lookm);
+    match thompson::Compiler::new()
+        .configure(forward_config)
+        .build_many_from_hir(&[hir])
+    {
+        Ok(nfa_fwd) => Some(new!(PolledThompsonRegex {
+            nfa: nfa_fwd,
+            min_match_len,
+        })),
+        Err(_) => {
+            // Upstream proof (`regex` 1.13.2 `src/builders.rs:50-85`,
+            // `regex-automata` 0.4.19 `src/meta/strategy.rs:81-191, 465-550`):
+            // `Regex::new` returns `Ok` only via a `Pre<P>` literal strategy
+            // (`Pre::from_prefixes` at line 118 or
+            // `Pre::from_alternation_literals` at line 138) or via `Core::new`
+            // at line 158. `Core::new` runs this identical forward
+            // `thompson::Compiler` build first (`strategy.rs:475-479`) under
+            // the 10 MiB `nfa_size_limit`, and no post-NFA step in `Core::new`
+            // or `strategy::new` can turn an NFA `BuildError` into `Ok`.
+            // Therefore, when `Regex::new` accepts and the forward Thompson
+            // build fails, `stock` necessarily selected a `Pre<P>` literal
+            // strategy (and if `stock` selected `Pre<P>` while the forward NFA
+            // still fits 10 MiB, `match_thompson_nfa_cancellable` evaluates
+            // that equivalent forward NFA with 256-step polling).
+            //
+            // Per-entry search bound (`regex-automata` 0.4.19
+            // `src/meta/strategy.rs:392-419`, `src/util/prefilter/*.rs`,
+            // `aho-corasick` 1.1.5 `src/automaton.rs:1285-1360`,
+            // `src/nfa/contiguous.rs:186-247, 479`, `src/dfa.rs:218-226`,
+            // `src/packed/teddy/builder.rs:113`, `memchr` 2.8.3
+            // `src/memmem/mod.rs:94-96`, `regex-syntax` 0.8.12
+            // `src/hir/literal.rs:160-167, 620-626`): `Pre::from_prefixes` uses
+            // `Memchr{,2,3}`, `Memmem`, `Teddy`, `ByteSet`, or `AhoCorasick`
+            // `DFA`, and `Pre::from_alternation_literals` uses `AhoCorasick`
+            // `ContiguousNFA` with `prefilter(false)` (at most `|target|`
+            // failure links and `2 * |target|` state probes), so
+            // `stock.is_match(target)` costs O(|target|) per entry. Updating
+            // `regex`, `regex-automata`, `aho-corasick`, or `memchr` requires a
+            // new read of this fallback cost bound.
+            None
+        }
+    }
+}
+
+macro_rules! poll_local_regex_work {
+    ($work:ident, $delta:expr, $cancellation:expr) => {{
+        $work = $work.saturating_add($delta);
+        if $work >= WorkCounter::CHUNK {
+            $work %= WorkCounter::CHUNK;
+            $cancellation.check()?;
+            #[cfg(test)]
+            record_regex_match_chunk();
+        }
+    }};
+}
+
+#[requires(true)]
+#[ensures(
+    ret.as_ref().is_ok_and(|value| *value != 0)
+        || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn next_regex_generation(
+    generation: &mut u32,
+    visited_gen: &mut [u32],
+    work: &mut usize,
+    cancellation: &CancellationToken,
+) -> Result<u32, jbotci_interrupt::Interrupted> {
+    *generation = generation.wrapping_add(1);
+    if *generation == 0 {
+        for chunk in visited_gen.chunks_mut(WorkCounter::CHUNK) {
+            let mut local_work = *work;
+            let res: Result<(), jbotci_interrupt::Interrupted> = (|| {
+                poll_local_regex_work!(local_work, chunk.len(), cancellation);
+                Ok(())
+            })();
+            *work = local_work;
+            res?;
+            chunk.fill(0);
+        }
+        *generation = 1;
+    }
+    Ok(*generation)
+}
+
+impl CompiledRegex {
+    /// Rejects targets outside the known HIR byte lengths before routing.
+    /// An absent minimum gives no lower bound. A maximum applies only to
+    /// patterns anchored at both ends (regex-automata 0.4.19,
+    /// src/meta/regex.rs:2098-2137, regex-syntax 0.8.12,
+    /// src/hir/mod.rs:2360-2378, 2503-2508, 2603-2609).
+    #[inline]
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_impossible_for_target(&self, target: &str) -> bool {
+        let len = target.len();
+        len < self.min_match_len_bound || len > self.max_anchored_len_bound
+    }
+
+    #[inline]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fits_stock_budget_for_target(&self, target: &str) -> bool {
+        // An empty match inside a scalar makes `empty::skip_splits` retry
+        // from the next byte of the input range, potentially scanning the
+        // same prefix again (regex-automata 0.4.19, src/util/empty.rs:243-263).
+        // `hir_can_split_utf8_empty` identifies the assertions that can cause
+        // this. An ASCII target has no interior scalar positions.
+        //
+        // The constructor subtracts any fixed work from B, then divides
+        // the remaining budget by the per-position rate. Updating
+        // `regex-automata` requires a new read of `empty::skip_splits` for this
+        // bound.
+        (!self.can_split_utf8_empty || target.is_ascii()) && target.len() < self.max_stock_positions
+    }
+
+    /// Upstream per-entry `stock.is_match(target)` state-evaluation and
+    /// byte-transition bound (`regex` 1.13.2 `src/regex/string.rs:177`,
+    /// `regex-automata` 0.4.19 `src/meta/regex.rs:531-541`,
+    /// `src/meta/strategy.rs:81-191, 344, 641-662, 772-800, 916-978,
+    /// 1064-1076, 1166-1321, 1449-1467, 1570-1775, 1854-1870`):
+    /// - Counted unit: NFA state evaluations (`PikeVM`, `BoundedBacktracker`,
+    ///   and lazy-DFA `determinize` active/closure state visits) plus full-DFA,
+    ///   `OnePass`, and prefilter byte transitions. The state-evaluation budget
+    ///   does not bound hashing, copying, or cache resets in those units.
+    ///   In regex-automata 0.4.19, the 2 MiB `hybrid_cache_capacity` bounds
+    ///   the accounted data per cache clear (`src/meta/regex.rs:3239`,
+    ///   `src/hybrid/dfa.rs:2772-2810`). A cache can clear more than three
+    ///   times. After the first three clears since a cache reset, each clear
+    ///   needs at least 10 searched bytes per stored state, or the lazy DFA
+    ///   gives up (`src/meta/wrappers.rs:589-590, 1113-1114`,
+    ///   `src/hybrid/dfa.rs:2360-2427`). A clear consumes that progress
+    ///   credit (`src/hybrid/dfa.rs:2457-2472`). Only the first clear per cache
+    ///   in a call can use credit from earlier calls. The bounded probe bytes
+    ///   in the current call pay for each later efficiency-checked clear.
+    /// - Let `P = target.len() + 1` (`H = target.len()`), `S_fwd =
+    ///   hir_root_fwd_step_states_upper_bound(hir)` (`>= 5`, charging 4 active
+    ///   UTF-8 depth slots per non-ASCII `ClassUnicode` compiled by
+    ///   `Utf8Compiler`), and `S_rev = hir_root_rev_step_states_upper_bound(hir)`
+    ///   (counting extra `State::Union` alternates beyond 2 so partial epsilon
+    ///   removal in `src/nfa/thompson/builder.rs:445-552` never hides fan-out).
+    /// - A known positive minimum rules out empty matches. For a zero or
+    ///   unknown minimum, `hir_can_split_utf8_empty` detects the ASCII word
+    ///   assertions that can match inside a scalar. The stock route excludes
+    ///   those patterns on non-ASCII targets, so `empty::skip_splits`
+    ///   (src/util/empty.rs:243-263) does not retry.
+    /// - Full DFA (`src/dfa/search.rs:45-194`), `OnePass`
+    ///   (`src/dfa/onepass.rs:2114-2186`), and `Pre<P>` perform `<= 2 * P`
+    ///   transitions.
+    /// - `BoundedBacktracker` (`src/nfa/thompson/backtrack.rs:1470, 1841-1871`)
+    ///   visits each reachable `(StateID, offset)` at most once (`<= S_fwd * P`).
+    /// - `PikeVM` (`src/nfa/thompson/pikevm.rs:1276-1385, 1472-1754`) inserts
+    ///   each active/closure state into `curr.set` and `next.set` at most once
+    ///   per position (`<= 2 * S_fwd * P`).
+    /// - Lazy `Hybrid` DFA (`src/hybrid/search.rs:50-295`,
+    ///   `src/hybrid/dfa.rs:2119-2241`, `src/util/determinize/mod.rs:92-579`)
+    ///   evaluates `<= 4 * S` states per uncached byte/EOI transition and
+    ///   `<= 2 * S` per uncached start lookup:
+    ///   - `Core::is_match`: forward DFA/Hybrid (`<= 6 * S_fwd * P`) + prefilter
+    ///     (`<= 2 * P`) + fallback `is_match_nofail` (`<= 2 * S_fwd * P`) <=
+    ///     `(8 * S_fwd + 2) * P <= 9 * S_fwd * P`.
+    ///   - `ReverseAnchored::is_match` (only when `!anchored_start &&
+    ///     anchored_end`): 1 anchored reverse scan (`<= 6 * S_rev * P`) +
+    ///     fallback (`<= 2 * S_fwd * P`).
+    ///     For an end-anchored fixed Unicode sequence, charge reverse work
+    ///     once. The reverse scan seeds only the anchored start
+    ///     (src/meta/strategy.rs:953-975, src/hybrid/search.rs:318-445).
+    ///     Exact repetitions compile separate copies of their child
+    ///     (src/nfa/thompson/compiler.rs:1344-1353). Valid UTF-8 gives each
+    ///     copy of a class one start offset. Its byte states occupy at most
+    ///     four consecutive offsets. The compiler patches the terminal
+    ///     epsilon to the next fragment, and suffix sharing stays within
+    ///     the class (compiler.rs:1526-1563). Literal bytes, assertions,
+    ///     class union roots, and the match state each have one offset.
+    ///     The reversed End assertion is Start, which the initial context
+    ///     handles. It cannot trigger another closure in determinize::next
+    ///     (src/util/determinize/mod.rs:92-351, 485-552).
+    ///     Charge a consuming state at each offset for its entry in the new
+    ///     state, insertion and evaluation in the current set, and two
+    ///     visits for seeding its successor's closure. Charge each epsilon
+    ///     edge followed in closure to its source, including duplicate
+    ///     visits to a destination (determinize/mod.rs:369-477). The union
+    ///     weight covers these edges: n edges cost at most twice the weight
+    ///     1 + max(0, n - 2). Epsilon states have one offset.
+    ///     The fixed charge is (4 + 4 * 5) * S_rev, with the first term for
+    ///     the initial closure and start state (hybrid/dfa.rs:2210-2240).
+    ///     The per-position Core rate also covers reverse byte transitions
+    ///     and the forward no-fail fallback.
+    ///   - `ReverseSuffix::is_match` (only when `!anchored_start` and suffix
+    ///     extraction has non-empty `longest_common_suffix`): prefilter
+    ///     (`<= 2 * P`) + `<= H` reverse starts (`<= 2 * S_rev * H`) and
+    ///     `<= 2 * P + 1` reverse byte/EOI steps (`src/meta/limited.rs:137-169`,
+    ///     `<= 11 * S_rev * P` total reverse) + fallback (`<= 2 * S_fwd * P`)
+    ///     `<= (11 * S_rev + 3 * S_fwd) * P`.
+    ///   - `ReverseInner::is_match` (only when `!anchored_start` and a flattened
+    ///     top-level `Concat` split `i >= 1` passes `has_no_earlier_match`,
+    ///     building `nfarev` on `concat[..i]` with `S_rev_inner` step-states):
+    ///     prefilter (`<= 2 * P`) + `<= 11 * S_rev_inner * P` reverse +
+    ///     forward probes (`src/meta/strategy.rs:1658-1718`: failed probe `r_j`
+    ///     assigns `min_pre_start = stopat_j` at line 1701 and loop tail assigns
+    ///     `min_match_start = litmatch.end` at line 1717; probe `r_{j+1}` passes
+    ///     `litmatch.start >= min_pre_start` at line 1671 so
+    ///     `litmatch_{r_{j+1}}.start >= stopat_j`, and since inner literals are
+    ///     non-empty, at `r_{j+2}` `min_match_start >= litmatch_{r_{j+2}-1}.end
+    ///     > stopat_j`; apart from at most one `litmatch.start == 1` probe at
+    ///     `at_0 == 0` in `limited.rs:156`, `hm_start_{r_{j+2}} >=
+    ///     min_match_start > stopat_j`, so odd probes, even probes, and the
+    ///     at-most-one `at_0 == 0` probe sum to `sum(L_fwd + 1) <= 3 * P` plus
+    ///     `<= H` starts = `<= 14 * S_fwd * P`) + fallback (`<= 2 * S_fwd * P`)
+    ///     `<= (11 * S_rev_inner + 17 * S_fwd) * P`.
+    /// - Updating `regex` or `regex-automata` requires a new read of these
+    ///   upstream routines to re-verify these strategy bounds.
+    #[requires(true)]
+    #[ensures(true)]
+    fn polled_nfa(&self) -> Option<&PolledThompsonRegex> {
+        self.polled
+            .get_or_init(|| build_polled_thompson_regex(self.stock.as_str(), self.hir.as_ref()))
+            .as_ref()
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn uses_stock_for_target(&self, target: &str) -> bool {
+        self.is_impossible_for_target(target)
+            || self.fits_stock_budget_for_target(target)
+            || self.polled_nfa().is_none()
+    }
+
+    #[inline]
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    fn is_match_cancellable(
+        &self,
+        target: &str,
+        scratch: &mut PatternScratch,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, jbotci_interrupt::Interrupted> {
+        if self.is_impossible_for_target(target) {
+            return Ok(false);
+        }
+        if self.fits_stock_budget_for_target(target) {
+            return Ok(self.stock.is_match(target));
+        }
+        self.is_match_above_budget_cancellable(target, scratch, cancellation)
+    }
+
+    #[cold]
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    fn is_match_above_budget_cancellable(
+        &self,
+        target: &str,
+        scratch: &mut PatternScratch,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, jbotci_interrupt::Interrupted> {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "search.regex-match",
+        ));
+        let Some(polled) = self.polled_nfa() else {
+            cancellation.check()?;
+            #[cfg(test)]
+            record_regex_match_chunk();
+            return Ok(self.stock.is_match(target));
+        };
+        match_thompson_nfa_cancellable(
+            &polled.nfa,
+            polled.min_match_len,
+            target,
+            scratch,
+            cancellation,
+        )
+    }
+}
+
+#[requires(
+    !nfa.states().is_empty()
+        && nfa.start_anchored().as_usize() < nfa.states().len()
+        && nfa.start_unanchored().as_usize() < nfa.states().len()
+)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn match_thompson_nfa_cancellable(
+    nfa: &ThompsonNfa,
+    min_match_len: usize,
+    target: &str,
+    scratch: &mut PatternScratch,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    let bytes = target.as_bytes();
+    // The compiler maps an unknown minimum to zero, as permitted by
+    // regex-automata 0.4.19, src/meta/regex.rs:2113-2119. Use that lower
+    // bound to reject short targets and to stop seeding new start positions.
+    if bytes.len() < min_match_len {
+        cancellation.check()?;
+        #[cfg(test)]
+        record_regex_match_chunk();
+        return Ok(false);
+    }
+    let state_count = nfa.states().len();
+    let start_anchored = nfa.start_anchored();
+    let always_start_anchored = nfa.is_always_start_anchored();
+    let utf8_mode = nfa.is_utf8();
+    scratch.with_mut(|data| {
+        let mut work = data.regex_work;
+        let outcome: Result<bool, jbotci_interrupt::Interrupted> = (|| {
+            data.regex_curr.clear();
+            data.regex_next.clear();
+            data.regex_stack.clear();
+            while data.regex_visited_gen.len() < state_count {
+                let step = (state_count - data.regex_visited_gen.len()).min(WorkCounter::CHUNK);
+                poll_local_regex_work!(work, step, cancellation);
+                data.regex_visited_gen
+                    .extend(std::iter::repeat_n(0u32, step));
+            }
+
+            let mut curr_gen: Option<u32> = None;
+            for at in 0..=bytes.len() {
+                poll_local_regex_work!(work, 1, cancellation);
+                let boundary = target.is_char_boundary(at);
+                let can_seed = boundary
+                    && (at == 0 || !always_start_anchored)
+                    && at.saturating_add(min_match_len) <= bytes.len();
+                if can_seed {
+                    let generation = match curr_gen {
+                        Some(existing) => existing,
+                        None => next_regex_generation(
+                            &mut data.regex_generation,
+                            &mut data.regex_visited_gen[..state_count],
+                            &mut work,
+                            cancellation,
+                        )?,
+                    };
+                    epsilon_closure_cancellable(
+                        nfa,
+                        start_anchored,
+                        bytes,
+                        at,
+                        generation,
+                        &mut data.regex_visited_gen[..state_count],
+                        &mut data.regex_stack,
+                        &mut data.regex_curr,
+                        &mut work,
+                        cancellation,
+                    )?;
+                }
+                if data.regex_curr.is_empty() {
+                    curr_gen = None;
+                    if (always_start_anchored && at > 0)
+                        || at.saturating_add(min_match_len) > bytes.len()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                let next_gen = next_regex_generation(
+                    &mut data.regex_generation,
+                    &mut data.regex_visited_gen[..state_count],
+                    &mut work,
+                    cancellation,
+                )?;
+                for index in 0..data.regex_curr.len() {
+                    poll_local_regex_work!(work, 1, cancellation);
+                    let sid = data.regex_curr[index];
+                    match *nfa.state(sid) {
+                        ThompsonState::Match { .. } => {
+                            if !utf8_mode || boundary {
+                                return Ok(true);
+                            }
+                        }
+                        ThompsonState::ByteRange { ref trans } => {
+                            if at < bytes.len() && trans.matches_byte(bytes[at]) {
+                                epsilon_closure_cancellable(
+                                    nfa,
+                                    trans.next,
+                                    bytes,
+                                    at + 1,
+                                    next_gen,
+                                    &mut data.regex_visited_gen[..state_count],
+                                    &mut data.regex_stack,
+                                    &mut data.regex_next,
+                                    &mut work,
+                                    cancellation,
+                                )?;
+                            }
+                        }
+                        ThompsonState::Sparse(ref sparse) => {
+                            if at < bytes.len()
+                                && let Some(next_sid) = sparse.matches_byte(bytes[at])
+                            {
+                                epsilon_closure_cancellable(
+                                    nfa,
+                                    next_sid,
+                                    bytes,
+                                    at + 1,
+                                    next_gen,
+                                    &mut data.regex_visited_gen[..state_count],
+                                    &mut data.regex_stack,
+                                    &mut data.regex_next,
+                                    &mut work,
+                                    cancellation,
+                                )?;
+                            }
+                        }
+                        ThompsonState::Dense(ref dense) => {
+                            if at < bytes.len()
+                                && let Some(next_sid) = dense.matches_byte(bytes[at])
+                            {
+                                epsilon_closure_cancellable(
+                                    nfa,
+                                    next_sid,
+                                    bytes,
+                                    at + 1,
+                                    next_gen,
+                                    &mut data.regex_visited_gen[..state_count],
+                                    &mut data.regex_stack,
+                                    &mut data.regex_next,
+                                    &mut work,
+                                    cancellation,
+                                )?;
+                            }
+                        }
+                        ThompsonState::Fail
+                        | ThompsonState::Look { .. }
+                        | ThompsonState::Union { .. }
+                        | ThompsonState::BinaryUnion { .. }
+                        | ThompsonState::Capture { .. } => {}
+                    }
+                }
+                std::mem::swap(&mut data.regex_curr, &mut data.regex_next);
+                data.regex_next.clear();
+                curr_gen = (!data.regex_curr.is_empty()).then_some(next_gen);
+            }
+            Ok(false)
+        })();
+        data.regex_work = work;
+        outcome
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+#[requires(
+    seed.as_usize() < nfa.states().len()
+        && at <= bytes.len()
+        && visited_gen.len() == nfa.states().len()
+)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn epsilon_closure_cancellable(
+    nfa: &ThompsonNfa,
+    seed: StateID,
+    bytes: &[u8],
+    at: usize,
+    generation: u32,
+    visited_gen: &mut [u32],
+    stack: &mut Vec<StateID>,
+    target_set: &mut Vec<StateID>,
+    work: &mut usize,
+    cancellation: &CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    let mut local_work = *work;
+    stack.clear();
+    stack.push(seed);
+    while let Some(mut sid) = stack.pop() {
+        loop {
+            if local_work >= WorkCounter::CHUNK - 1 {
+                local_work = 0;
+                *work = 0;
+                cancellation.check()?;
+                #[cfg(test)]
+                record_regex_match_chunk();
+            } else {
+                local_work += 1;
+            }
+            let index = sid.as_usize();
+            if visited_gen[index] == generation {
+                break;
+            }
+            visited_gen[index] = generation;
+            match *nfa.state(sid) {
+                ThompsonState::Fail => break,
+                ThompsonState::Match { .. }
+                | ThompsonState::ByteRange { .. }
+                | ThompsonState::Sparse(_)
+                | ThompsonState::Dense(_) => {
+                    target_set.push(sid);
+                    break;
+                }
+                ThompsonState::Look { look, next } => {
+                    if nfa.look_matcher().matches(look, bytes, at) {
+                        sid = next;
+                    } else {
+                        break;
+                    }
+                }
+                ThompsonState::Capture { next, .. } => {
+                    sid = next;
+                }
+                ThompsonState::BinaryUnion { alt1, alt2 } => {
+                    stack.push(alt2);
+                    sid = alt1;
+                }
+                ThompsonState::Union { ref alternates } => {
+                    let Some((&first, rest)) = alternates.split_first() else {
+                        break;
+                    };
+                    for chunk in rest.chunks(WorkCounter::CHUNK).rev() {
+                        local_work = local_work.saturating_add(chunk.len());
+                        if local_work >= WorkCounter::CHUNK {
+                            local_work %= WorkCounter::CHUNK;
+                            *work = local_work;
+                            cancellation.check()?;
+                            #[cfg(test)]
+                            record_regex_match_chunk();
+                        }
+                        for &alt in chunk.iter().rev() {
+                            stack.push(alt);
+                        }
+                    }
+                    sid = first;
+                }
+            }
+        }
+    }
+    *work = local_work;
+    Ok(())
 }
 
 #[requires(pattern.starts_with('/'))]
@@ -3404,41 +5894,94 @@ fn regex_pattern_body(pattern: &str) -> Option<&str> {
     Some(&pattern[1..pattern.len() - 1])
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|pattern| !pattern.tokens.is_empty()) || ret.is_err())]
 fn compile_glob_pattern(pattern: &str) -> Result<GlobPattern, String> {
-    // Tokenize the pattern, then key it as one sequence. The key function
-    // decides which spaces stay and which letters a conversion keeps.
-    let parts = glob_pattern_parts(pattern);
-    let keyed = normalize_lookup_pattern(&parts)
-        .map_err(|error| format!("Invalid glob pattern `{pattern}`: {error}."))?;
-    let mut tokens = Vec::new();
-    for part in &keyed {
-        if let Some(text) = part.text() {
-            for value in text.chars() {
-                tokens.push(GlobToken::Literal(value));
+    compile_glob_pattern_cancellable(pattern, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt glob compilation")
+}
+
+#[requires(true)]
+#[ensures(
+    ret.as_ref().is_ok_and(|inner| {
+        inner.as_ref().is_ok_and(|compiled| !compiled.tokens.is_empty()) || inner.is_err()
+    }) || (ret.is_err() && cancellation.is_cancelled_uninstrumented())
+)]
+fn compile_glob_pattern_cancellable(
+    pattern: &str,
+    cancellation: &CancellationToken,
+) -> Result<Result<GlobPattern, String>, jbotci_interrupt::Interrupted> {
+    cancellation.check_entry()?;
+    let compiled = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "search.glob-normalize",
+        ));
+        // Tokenize the pattern, then key it as one sequence. The key function
+        // decides which spaces stay and which letters a conversion keeps.
+        let mut work = WorkCounter::new();
+        let parts = glob_pattern_parts_cancellable(pattern, &mut work, cancellation)?;
+        let keyed = match normalize_lookup_pattern_cancellable(&parts, cancellation)? {
+            Ok(keyed) => keyed,
+            Err(error) => {
+                return Ok(Err(format!("Invalid glob pattern `{pattern}`: {error}.")));
             }
-        } else if let Some(token) = part.wildcard() {
-            tokens.push(*token);
+        };
+        let mut tokens = Vec::new();
+        for part in &keyed {
+            if work.poll(1, cancellation)? {
+                #[cfg(test)]
+                record_glob_normalize_chunk();
+            }
+            if let Some(text) = part.text() {
+                for value in text.chars() {
+                    if work.poll(1, cancellation)? {
+                        #[cfg(test)]
+                        record_glob_normalize_chunk();
+                    }
+                    tokens.push(GlobToken::Literal(value));
+                }
+            } else if let Some(token) = part.wildcard() {
+                tokens.push(*token);
+            }
         }
-    }
-    if tokens.is_empty() {
-        Err("Glob pattern must contain at least one searchable character.".to_owned())
-    } else {
-        Ok(GlobPattern { tokens })
-    }
+        if tokens.is_empty() {
+            Err("Glob pattern must contain at least one searchable character.".to_owned())
+        } else {
+            Ok(GlobPattern { tokens })
+        }
+    };
+    cancellation.check_exit()?;
+    Ok(compiled)
 }
 
 /// Split `pattern` into literal slices and wildcard tokens.
 ///
 /// Consecutive `*` tokens become one `*` token. The slices borrow `pattern`.
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn glob_pattern_parts(pattern: &str) -> Vec<LookupPatternPart<'_, GlobToken>> {
+    let mut work = WorkCounter::new();
+    glob_pattern_parts_cancellable(pattern, &mut work, &CancellationToken::never())
+        .expect("a never-cancelled token cannot interrupt glob tokenization")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn glob_pattern_parts_cancellable<'pattern>(
+    pattern: &'pattern str,
+    work: &mut WorkCounter,
+    cancellation: &CancellationToken,
+) -> Result<Vec<LookupPatternPart<'pattern, GlobToken>>, jbotci_interrupt::Interrupted> {
     let mut parts = Vec::new();
     let mut literal_start = 0;
     let mut last_was_star = false;
     for (index, value) in pattern.char_indices() {
+        if work.poll(1, cancellation)? {
+            #[cfg(test)]
+            record_glob_normalize_chunk();
+        }
         let wildcard = match value {
             '$' => Some(GlobToken::Consonant),
             '@' => Some(GlobToken::Vowel),
@@ -3462,7 +6005,7 @@ fn glob_pattern_parts(pattern: &str) -> Vec<LookupPatternPart<'_, GlobToken>> {
     if literal_start < pattern.len() {
         parts.push(LookupPatternPart::Literal(&pattern[literal_start..]));
     }
-    parts
+    Ok(parts)
 }
 
 #[requires(true)]
@@ -3471,34 +6014,113 @@ fn is_glob_wildcard(value: char) -> bool {
     matches!(value, '@' | '$' | '?' | '*')
 }
 
+#[cold]
 #[requires(true)]
-#[ensures(true)]
-fn glob_matches(tokens: &[GlobToken], target: &str) -> bool {
-    let target_len = target.chars().count();
-    let mut previous = vec![false; target_len + 1];
-    let mut current = vec![false; target_len + 1];
-    previous[0] = true;
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn poll_glob_row_chunk(
+    cancellation: &CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    let _row_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.glob-row"));
+    cancellation.check()?;
+    #[cfg(test)]
+    record_glob_row_chunk();
+    Ok(())
+}
 
-    for token in tokens {
-        current.fill(false);
-        match token {
-            GlobToken::AnyMany => {
-                current[0] = previous[0];
-                for target_index in 1..=target_len {
-                    current[target_index] = previous[target_index] || current[target_index - 1];
+#[cold]
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn poll_glob_dp_chunk(
+    cancellation: &CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    let _dp_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.glob-dp"));
+    cancellation.check()?;
+    #[cfg(test)]
+    record_glob_dp_chunk();
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn glob_matches_cancellable(
+    tokens: &[GlobToken],
+    target: &str,
+    scratch: &mut PatternScratch,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    scratch.with_mut(|data| {
+        {
+            let mut row_work = 0usize;
+            data.glob_chars.clear();
+            for ch in target.chars() {
+                row_work += 1;
+                if row_work >= WorkCounter::CHUNK {
+                    row_work = 0;
+                    poll_glob_row_chunk(cancellation)?;
                 }
+                data.glob_chars.push(ch);
             }
-            token => {
-                for (target_index, target_char) in target.chars().enumerate() {
-                    let target_position = target_index + 1;
-                    current[target_position] =
-                        previous[target_index] && glob_token_matches(*token, target_char);
+            let row_len = data.glob_chars.len() + 1;
+            data.glob_previous.clear();
+            data.glob_current.clear();
+            for index in 0..row_len {
+                row_work += 2;
+                if row_work >= WorkCounter::CHUNK {
+                    row_work -= WorkCounter::CHUNK;
+                    poll_glob_row_chunk(cancellation)?;
                 }
+                data.glob_previous.push(index == 0);
+                data.glob_current.push(false);
             }
         }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    previous[target_len]
+
+        let target_len = data.glob_chars.len();
+        {
+            let mut dp_work = 0usize;
+            for token in tokens {
+                match token {
+                    GlobToken::AnyMany => {
+                        dp_work += 1;
+                        if dp_work >= WorkCounter::CHUNK {
+                            dp_work = 0;
+                            poll_glob_dp_chunk(cancellation)?;
+                        }
+                        data.glob_current[0] = data.glob_previous[0];
+                        for target_index in 1..=target_len {
+                            dp_work += 1;
+                            if dp_work >= WorkCounter::CHUNK {
+                                dp_work = 0;
+                                poll_glob_dp_chunk(cancellation)?;
+                            }
+                            data.glob_current[target_index] = data.glob_previous[target_index]
+                                || data.glob_current[target_index - 1];
+                        }
+                    }
+                    token => {
+                        dp_work += 1;
+                        if dp_work >= WorkCounter::CHUNK {
+                            dp_work = 0;
+                            poll_glob_dp_chunk(cancellation)?;
+                        }
+                        data.glob_current[0] = false;
+                        for (target_index, &target_char) in data.glob_chars.iter().enumerate() {
+                            dp_work += 1;
+                            if dp_work >= WorkCounter::CHUNK {
+                                dp_work = 0;
+                                poll_glob_dp_chunk(cancellation)?;
+                            }
+                            data.glob_current[target_index + 1] = data.glob_previous[target_index]
+                                && glob_token_matches(*token, target_char);
+                        }
+                    }
+                }
+                std::mem::swap(&mut data.glob_previous, &mut data.glob_current);
+            }
+        }
+        Ok(data.glob_previous[target_len])
+    })
 }
 
 #[requires(true)]
@@ -4107,28 +6729,48 @@ mod tests {
     fn a_window_builds_a_window_of_cards_however_deep_it_is() {
         let dictionary = jbotci_dictionary_data::english();
         let mut built = 0;
-        let (first, _) = cards_for_matching_entries_with_builder(
+        let (first, _) = cards_for_matching_raw_entries_with_builder(
             dictionary.entries().iter(),
+            jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &window(0, 6),
-            |entry| {
+            |entry, _| Ok(Some(entry)),
+            |entry, analysis, cancellation| {
                 built += 1;
-                dictionary_entry_card(dictionary, entry, Some(1.0), false)
+                dictionary_entry_card_with_analysis_cancellable(
+                    dictionary,
+                    entry,
+                    Some(1.0),
+                    false,
+                    analysis,
+                    cancellation,
+                )
             },
-        );
+        )
+        .expect("clear cancellation token");
         assert_eq!((first.len(), built), (6, 6));
 
         // The five-hundredth page of the same result set: the entries before
         // it are still walked, because that is what says which they are, but
         // no card is built for any of them.
         let mut built_deep = 0;
-        let (deep, _) = cards_for_matching_entries_with_builder(
+        let (deep, _) = cards_for_matching_raw_entries_with_builder(
             dictionary.entries().iter(),
+            jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &window(2_500, 6),
-            |entry| {
+            |entry, _| Ok(Some(entry)),
+            |entry, analysis, cancellation| {
                 built_deep += 1;
-                dictionary_entry_card(dictionary, entry, Some(1.0), false)
+                dictionary_entry_card_with_analysis_cancellable(
+                    dictionary,
+                    entry,
+                    Some(1.0),
+                    false,
+                    analysis,
+                    cancellation,
+                )
             },
-        );
+        )
+        .expect("clear cancellation token");
         assert_eq!((deep.len(), built_deep), (6, 6));
         assert_ne!(words(&deep), words(&first));
     }
@@ -6326,17 +8968,22 @@ mod tests {
     fn exact_pattern_cards_stop_after_requested_display_count() {
         let dictionary = jbotci_dictionary_data::english();
         let compiled = compile_exact_pattern("*").expect("match-all glob compiles");
+        let mut scratch = PatternScratch::empty();
         let mut visited = 0;
-        let (cards, _) = cards_for_matching_entries(
+        let (cards, _) = cards_for_matching_raw_entries(
             dictionary,
-            dictionary
-                .pattern_index()
-                .iter()
-                .inspect(|_| visited += 1)
-                .filter(|entry| compiled.matches(entry.word_key))
-                .filter_map(|entry| dictionary.entry_for_index(entry.entry_index)),
+            dictionary.pattern_index().iter().inspect(|_| visited += 1),
+            jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &VlackuSearchOptions::default().with_data(data! { count: 1 }),
-        );
+            |entry, cancellation| {
+                if compiled.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                    Ok(dictionary.entry_for_index(entry.entry_index))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .expect("clear cancellation token");
 
         assert_eq!(cards.len(), 1);
         assert_eq!(visited, 1);
@@ -6353,22 +9000,34 @@ mod tests {
             word_types: vec![WordTypeFilter::Cmavo],
             decompose_lujvo: true,
         });
+        let mut scratch = PatternScratch::empty();
         let mut visited = 0;
         let mut built = 0;
 
-        let (cards, _) = cards_for_matching_entries_with_builder(
-            dictionary
-                .pattern_index()
-                .iter()
-                .inspect(|_| visited += 1)
-                .filter(|entry| compiled.matches(entry.word_key))
-                .filter_map(|entry| dictionary.entry_for_index(entry.entry_index)),
+        let (cards, _) = cards_for_matching_raw_entries_with_builder(
+            dictionary.pattern_index().iter().inspect(|_| visited += 1),
+            jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &options,
-            |entry| {
-                built += 1;
-                dictionary_entry_card(dictionary, entry, Some(1.0), options.decompose_lujvo)
+            |entry, cancellation| {
+                if compiled.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                    Ok(dictionary.entry_for_index(entry.entry_index))
+                } else {
+                    Ok(None)
+                }
             },
-        );
+            |entry, analysis, cancellation| {
+                built += 1;
+                dictionary_entry_card_with_analysis_cancellable(
+                    dictionary,
+                    entry,
+                    Some(1.0),
+                    options.decompose_lujvo,
+                    analysis,
+                    cancellation,
+                )
+            },
+        )
+        .expect("clear cancellation token");
 
         assert_eq!(cards.len(), 2);
         assert_eq!(built, cards.len());
@@ -6394,7 +9053,14 @@ mod tests {
             .iter()
             .filter(|entry| WordTypeFilter::Cmavo.matches_word_type(entry.word_type))
             .take(options.count);
-        let (cards, _) = cards_for_matching_entries(dictionary, entries, &options);
+        let (cards, _) = cards_for_matching_raw_entries(
+            dictionary,
+            entries,
+            jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
+            &options,
+            |entry, _| Ok(Some(entry)),
+        )
+        .expect("clear cancellation token");
 
         assert!(!cards.is_empty());
         assert!(cards.iter().all(|card| {
@@ -8511,6 +11177,2268 @@ mod tests {
                 "the stage trip must be an interrupt, not an invalid-query card"
             );
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn reset_vlacku_stage_counters() {
+        let _ = super::take_sound_rank_tables();
+        let _ = super::take_pattern_entries_tested();
+        let _ = super::take_glob_normalize_chunks();
+        let _ = super::take_glob_row_chunks();
+        let _ = super::take_glob_dp_chunks();
+        let _ = super::take_regex_match_chunks();
+        let _ = super::take_segmented_lookups();
+        let _ = super::take_candidates_tested();
+        let _ = super::take_cards_built();
+        let _ = super::take_cards_finished();
+        let _ = super::take_sound_unfiltered_scored();
+        let _ = super::take_output_items_converted();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_glob_normalization() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.glob-normalize");
+        // Sub-operation 1 (`glob_pattern_parts_cancellable`): > 512 raw input
+        // characters so both trigger modes trip inside wildcard/literal
+        // tokenization before `normalize_lookup_pattern_cancellable` starts.
+        let tokenization_queries = [
+            ("repeated words", format!("{}*", "klama ".repeat(150))),
+            (
+                "ignored zbalermorna suffix",
+                format!("a{}*", "\u{ed8c}".repeat(1024)),
+            ),
+        ];
+
+        for (label, query) in &tokenization_queries {
+            let request = [VlackuRequest::valsi(query.as_str())];
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                    .expect("clear glob normalization completes");
+            assert!(
+                matches!(
+                    clear.outcome,
+                    VlackuOutcome::Found | VlackuOutcome::ValidMissing
+                ),
+                "{label}"
+            );
+            assert!(super::take_glob_normalize_chunks() >= 3, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                let chunks = super::take_glob_normalize_chunks();
+                let entries = super::take_pattern_entries_tested();
+                assert!(
+                    observer.trigger_fired(),
+                    "{label}: glob-normalize trigger must fire"
+                );
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: glob-normalize work must see the root flag"
+                );
+                assert_eq!(
+                    entries, 0,
+                    "{label}: dictionary scan must not start before glob normalization finishes"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        chunks, 1,
+                        "{label}: after-first-clear completes one chunk and stops"
+                    );
+                } else {
+                    assert_eq!(
+                        chunks, 0,
+                        "{label}: at-first-work stops before completing the first chunk"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+
+        // Sub-operation 2 (`normalize_lookup_pattern_cancellable`): 202 < 256
+        // raw characters finish `glob_pattern_parts_cancellable` with zero
+        // polls, then trip inside canonical lookup normalization before token
+        // emission or dictionary scanning starts.
+        {
+            let mark_query = format!("a{}*", "\u{0301}".repeat(200));
+            let request = [VlackuRequest::valsi(mark_query.as_str())];
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                assert!(
+                    observer.trigger_fired(),
+                    "lookup-normalization sub-op trigger must fire"
+                );
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "lookup-normalization sub-op work must see the root flag"
+                );
+                assert_eq!(
+                    super::take_glob_normalize_chunks(),
+                    0,
+                    "must finish tokenization (< 256 chars) and stop inside normalize_lookup_pattern_cancellable before token emission"
+                );
+                assert_eq!(super::take_pattern_entries_tested(), 0);
+                assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+            }
+        }
+
+        // Sub-operation 3 (`tokens` emission loop): 241 < 256 raw characters
+        // (`a` + 120 `?*` pairs) finish both `glob_pattern_parts_cancellable`
+        // (`work = 241`) and `normalize_lookup_pattern_cancellable` (241 parts,
+        // 1 literal char) with zero polls, then trip on the first poll inside
+        // the `for part in &keyed` token-conversion loop.
+        {
+            let emit_query = format!("a{}", "?*".repeat(120));
+            let request = [VlackuRequest::valsi(emit_query.as_str())];
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+            assert!(
+                observer.trigger_fired(),
+                "token-emission sub-op trigger must fire"
+            );
+            assert!(
+                observer.work_saw(stage, &token),
+                "token-emission sub-op work must see the root flag"
+            );
+            assert_eq!(super::take_glob_normalize_chunks(), 0);
+            assert_eq!(super::take_pattern_entries_tested(), 0);
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_valsi_pattern_zero_match_filter_skip_and_regex() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.valsi-pattern");
+        let cases = [
+            (
+                "zero-match glob",
+                VlackuRequest::valsi("zzzzzzzz*"),
+                VlackuSearchOptions::default(),
+                0usize,
+            ),
+            (
+                "broad * with skip and filters",
+                VlackuRequest::valsi("*"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 250,
+                    count: 5,
+                    word_types: vec![WordTypeFilter::Lujvo],
+                    min_votes: Some(2),
+                    decompose_lujvo: true,
+                }),
+                5usize,
+            ),
+            (
+                "zero-match slash regex",
+                VlackuRequest::valsi("/^zzzzzzzz/"),
+                VlackuSearchOptions::default(),
+                0usize,
+            ),
+            (
+                "filtered skipped slash regex",
+                VlackuRequest::valsi("/^kl/"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 25,
+                    count: 5,
+                    word_types: vec![WordTypeFilter::Brivla],
+                    min_votes: Some(1),
+                }),
+                5usize,
+            ),
+        ];
+
+        for (label, request, base_options, expected_cards) in &cases {
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, std::slice::from_ref(request), base_options)
+                    .expect("clear valsi pattern search completes");
+            assert_eq!(clear.cards.len(), *expected_cards, "{label}");
+            assert!(super::take_pattern_entries_tested() > 25, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let options = base_options.clone().with_data(data! {
+                    cancellation: token.clone(),
+                });
+                let result =
+                    super::run_vlacku_requests(dictionary, std::slice::from_ref(request), &options);
+                let entries = super::take_pattern_entries_tested();
+                let cards = super::take_cards_built();
+                assert!(observer.trigger_fired(), "{label}: trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: valsi-pattern work must see the root flag"
+                );
+                assert_eq!(cards, 0, "{label}: card building must not start");
+                if after_first_clear {
+                    assert_eq!(
+                        entries, 1,
+                        "{label}: after-first-clear tests entry 0 and stops at entry 1"
+                    );
+                } else {
+                    assert_eq!(
+                        entries, 0,
+                        "{label}: at-first-work stops before entry 0 is matched"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+
+        for query in ["zzzzzzzz*", "/^zzzzzzzz/"] {
+            assert_exit_check(
+                |token| {
+                    super::run_vlacku_requests(
+                        dictionary,
+                        &[VlackuRequest::valsi(query)],
+                        &options_with(token),
+                    )
+                },
+                |error| matches!(error, jbotci_interrupt::Interrupted),
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_rafsi_pattern_zero_match_filter_skip_and_regex() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.rafsi-pattern");
+        let cases = [
+            (
+                "zero-match rafsi glob",
+                VlackuRequest::rafsi("zzzzzzzz*"),
+                VlackuSearchOptions::default(),
+                0usize,
+            ),
+            (
+                "broad rafsi * with skip and filters",
+                VlackuRequest::rafsi("*"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 150,
+                    count: 5,
+                    word_types: vec![WordTypeFilter::Gismu],
+                    min_votes: Some(1),
+                }),
+                5usize,
+            ),
+            (
+                "zero-match rafsi slash regex",
+                VlackuRequest::rafsi("/^zzzzzzzz/"),
+                VlackuSearchOptions::default(),
+                0usize,
+            ),
+            (
+                "filtered skipped rafsi slash regex",
+                VlackuRequest::rafsi("/^[kl]/"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 20,
+                    count: 5,
+                    word_types: vec![WordTypeFilter::Brivla],
+                    min_votes: Some(1),
+                }),
+                5usize,
+            ),
+        ];
+
+        for (label, request, base_options, expected_cards) in &cases {
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, std::slice::from_ref(request), base_options)
+                    .expect("clear rafsi pattern search completes");
+            assert_eq!(clear.cards.len(), *expected_cards, "{label}");
+            assert!(super::take_pattern_entries_tested() > 20, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let options = base_options.clone().with_data(data! {
+                    cancellation: token.clone(),
+                });
+                let result =
+                    super::run_vlacku_requests(dictionary, std::slice::from_ref(request), &options);
+                let entries = super::take_pattern_entries_tested();
+                let cards = super::take_cards_built();
+                assert!(observer.trigger_fired(), "{label}: trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: rafsi-pattern work must see the root flag"
+                );
+                assert_eq!(cards, 0, "{label}: card building must not start");
+                if after_first_clear {
+                    assert_eq!(
+                        entries, 1,
+                        "{label}: after-first-clear tests entry 0 and stops at entry 1"
+                    );
+                } else {
+                    assert_eq!(
+                        entries, 0,
+                        "{label}: at-first-work stops before entry 0 is matched"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+
+        for query in ["zzzzzzzz*", "/^zzzzzzzz/"] {
+            assert_exit_check(
+                |token| {
+                    super::run_vlacku_requests(
+                        dictionary,
+                        &[VlackuRequest::rafsi(query)],
+                        &options_with(token),
+                    )
+                },
+                |error| matches!(error, jbotci_interrupt::Interrupted),
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_glob_row_setup() {
+        let dictionary = jbotci_dictionary_data::english();
+        // Real dictionary entries #2968 (369 chars) and #20229 (361 chars) each
+        // span four 256-unit row-setup chunks inside `search.glob-row`.
+        let request = [VlackuRequest::valsi("zzzzzzzz*")];
+        let stage = jbotci_interrupt::CancellationStage::new("search.glob-row");
+
+        reset_vlacku_stage_counters();
+        let clear =
+            super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                .expect("clear zero-match glob completes");
+        assert!(clear.cards.is_empty());
+        let total_entries = super::take_pattern_entries_tested();
+        assert_eq!(total_entries, dictionary.pattern_index().len());
+        assert!(super::take_glob_row_chunks() >= 4);
+
+        for after_first_clear in [false, true] {
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+            let row_chunks = super::take_glob_row_chunks();
+            let entries = super::take_pattern_entries_tested();
+            assert!(observer.trigger_fired(), "glob-row trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "glob-row work must see the root flag"
+            );
+            assert!(
+                entries < total_entries,
+                "must stop at the first long real dictionary entry"
+            );
+            if after_first_clear {
+                assert_eq!(
+                    row_chunks, 1,
+                    "after-first-clear completes one row chunk and stops"
+                );
+            } else {
+                assert_eq!(
+                    row_chunks, 0,
+                    "at-first-work stops before completing the first row chunk"
+                );
+            }
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_glob_dp() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.glob-dp");
+        let dp_queries = [
+            (
+                "single-char wildcard DP rows",
+                format!("{}*", "?".repeat(300)),
+            ),
+            ("alternating ? and * AnyMany DP rows", "?*".repeat(150)),
+        ];
+
+        for (label, query) in &dp_queries {
+            let request = [VlackuRequest::valsi(query.as_str())];
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                    .expect("clear glob DP completes");
+            assert!(!clear.cards.is_empty(), "{label}");
+            assert!(super::take_glob_dp_chunks() >= 2, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                let dp_chunks = super::take_glob_dp_chunks();
+                let entries = super::take_pattern_entries_tested();
+                assert!(
+                    observer.trigger_fired(),
+                    "{label}: glob-dp trigger must fire"
+                );
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: glob-dp work must see the root flag"
+                );
+                assert_eq!(
+                    entries, 1,
+                    "{label}: must stop inside the first entry's DP table"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        dp_chunks, 1,
+                        "{label}: after-first-clear completes one DP chunk and stops"
+                    );
+                } else {
+                    assert_eq!(
+                        dp_chunks, 0,
+                        "{label}: at-first-work stops before completing the first DP chunk"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_regex_matching() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.regex-match");
+        // Test both chunked visited-set initialization (> 512 NFA states, above
+        // `REGEX_STOCK_MATCH_STEP_BUDGET` on entry 0) and chunked NFA
+        // transition/closure evaluation (< 256 NFA states, above budget via
+        // empty-branch `Union` fan-out on entry 0) through the public root.
+        let visited_setup_pattern = "/(?:(?-i:b){180000}|)'b?/".to_owned();
+        let closure_eval_pattern = format!(
+            "/(?:{})'(?-u:(?:[\\x00-\\x7f]?){{80}})/",
+            "|".repeat(160_000)
+        );
+        let cases = [
+            ("chunked visited-set setup", visited_setup_pattern.as_str()),
+            (
+                "chunked NFA state evaluation",
+                closure_eval_pattern.as_str(),
+            ),
+        ];
+
+        for (label, raw_pattern) in cases {
+            let request = [VlackuRequest::valsi(raw_pattern)];
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                    .expect("clear regex evaluation completes");
+            assert_eq!(clear.outcome, VlackuOutcome::Found, "{label}");
+            assert!(!clear.cards.is_empty(), "{label}");
+            assert!(super::take_regex_match_chunks() >= 2, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result =
+                    super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+                let match_chunks = super::take_regex_match_chunks();
+                let entries = super::take_pattern_entries_tested();
+                assert!(
+                    observer.trigger_fired(),
+                    "{label}: regex-match trigger must fire"
+                );
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: regex-match work must see the root flag"
+                );
+                assert_eq!(
+                    entries, 1,
+                    "{label}: must stop inside the first entry's NFA match"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        match_chunks, 1,
+                        "{label}: after-first-clear completes one match chunk and stops"
+                    );
+                } else {
+                    assert_eq!(
+                        match_chunks, 0,
+                        "{label}: at-first-work stops before completing the first match chunk"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+
+        // Also test the `Pre<P>` literal fallback (1 short branch + 3,200 plain
+        // 160-byte literals exceeding the 10 MiB NFA limit, with `min_match_len
+        // == 1` so entry 0 enters `search.regex-match`).
+        let large_literal_pattern = format!(
+            "/(?-i:z|{})/",
+            (0..3_200)
+                .map(|idx| {
+                    let mut state = (idx as u64)
+                        .wrapping_add(1)
+                        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    let mut out = String::with_capacity(160);
+                    for _ in 0..10 {
+                        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                        let mut z = state;
+                        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                        z ^= z >> 31;
+                        use std::fmt::Write as _;
+                        let _ = write!(&mut out, "{z:016x}");
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let literal_request = [VlackuRequest::valsi(large_literal_pattern.as_str())];
+        let valsi_stage = jbotci_interrupt::CancellationStage::new("search.valsi-pattern");
+        for after_first_clear in [false, true] {
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result =
+                super::run_vlacku_requests(dictionary, &literal_request, &options_with(&token));
+            let match_chunks = super::take_regex_match_chunks();
+            let entries = super::take_pattern_entries_tested();
+            assert!(
+                observer.trigger_fired(),
+                "literal regex-match trigger must fire"
+            );
+            assert_eq!(entries, 1, "literal regex search stops before entry 1");
+            if after_first_clear {
+                // `CompiledRegex::Literal` executes one O(|headword|) match per
+                // entry after its stage poll; once entry 0's poll trips the
+                // flag, `search.valsi-pattern`'s raw-entry poll stops before
+                // entry 1 enters `is_match_cancellable`.
+                assert!(
+                    observer.work_saw(valsi_stage, &token),
+                    "raw-entry poll stops immediately after entry 0's literal match"
+                );
+                assert_eq!(match_chunks, 1);
+            } else {
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "literal regex-match work must see the root flag"
+                );
+                assert_eq!(match_chunks, 0);
+            }
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+
+        // Also verify chunked byte-step NFA evaluation on a < 256-state NFA
+        // without `State::Union` when target length puts `(states * positions * C)`
+        // above `REGEX_STOCK_MATCH_STEP_BUDGET`.
+        let small_nfa = super::compile_regex_pattern_cancellable(
+            "/(?-u:(?:[\\x00-\\x7f]?){80})zzzz/",
+            &CancellationToken::never(),
+        )
+        .expect("clear compile")
+        .expect("valid small NFA");
+        let long_target = "a".repeat(6_000);
+        assert!(
+            !small_nfa.uses_stock_for_target(&long_target),
+            "169-state NFA on 6,000-byte target exceeds stock step budget"
+        );
+        assert!(
+            small_nfa.polled_nfa().unwrap().nfa.states().len() < WorkCounter::CHUNK,
+            "visited_gen setup uses < 1 chunk so first poll occurs during NFA stepping"
+        );
+        for after_first_clear in [false, true] {
+            reset_vlacku_stage_counters();
+            let mut scratch = super::PatternScratch::empty();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = small_nfa.is_match_cancellable(&long_target, &mut scratch, &token);
+            let match_chunks = super::take_regex_match_chunks();
+            assert!(observer.trigger_fired());
+            assert!(observer.work_saw(stage, &token));
+            assert_eq!(match_chunks, usize::from(after_first_clear));
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_segmented_lookup() {
+        let dictionary = jbotci_dictionary_data::english();
+        let request = [VlackuRequest::valsi("mi do ti ta")];
+        let stage = jbotci_interrupt::CancellationStage::new("search.segmented-lookup");
+
+        reset_vlacku_stage_counters();
+        let clear =
+            super::run_vlacku_requests(dictionary, &request, &VlackuSearchOptions::default())
+                .expect("clear segmented lookup completes");
+        assert_eq!(clear.cards.len(), 4);
+        assert_eq!(super::take_segmented_lookups(), 4);
+
+        for after_first_clear in [false, true] {
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = super::run_vlacku_requests(dictionary, &request, &options_with(&token));
+            let lookups = super::take_segmented_lookups();
+            let cards = super::take_cards_built();
+            assert!(
+                observer.trigger_fired(),
+                "segmented-lookup trigger must fire"
+            );
+            assert!(
+                observer.work_saw(stage, &token),
+                "segmented-lookup work must see the root flag"
+            );
+            assert_eq!(cards, 0, "card building must not start");
+            if after_first_clear {
+                assert_eq!(
+                    lookups, 1,
+                    "after-first-clear resolves word 0 and stops at word 1"
+                );
+            } else {
+                assert_eq!(lookups, 0, "at-first-work stops before word 0 is resolved");
+            }
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_candidate_windowing() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.candidates");
+        let cases = [
+            (
+                "segmented cmavo candidates",
+                VlackuRequest::valsi("mi do ti ta"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 1,
+                    count: 2,
+                    word_types: vec![WordTypeFilter::Cmavo],
+                }),
+                2usize,
+            ),
+            (
+                "exact phrase plus segmented words",
+                VlackuRequest::valsi("ma u"),
+                VlackuSearchOptions::default().with_data(data! {
+                    count: 2,
+                }),
+                2usize,
+            ),
+            (
+                "lujvo source candidates",
+                VlackuRequest::lujvo("bramau"),
+                VlackuSearchOptions::default().with_data(data! {
+                    count: 2,
+                }),
+                2usize,
+            ),
+        ];
+
+        // Exact rafsi lookup reaches `search.candidates` too; even a unique
+        // gismu rafsi stops at candidate 0 on `arm_at_first_work`.
+        {
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let result = super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::rafsi("kla")],
+                &options_with(&token),
+            );
+            assert!(observer.trigger_fired());
+            assert!(observer.work_saw(stage, &token));
+            assert_eq!(super::take_candidates_tested(), 0);
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+
+        for (label, request, base_options, expected_cards) in &cases {
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, std::slice::from_ref(request), base_options)
+                    .expect("clear candidate windowing completes");
+            assert_eq!(clear.cards.len(), *expected_cards, "{label}");
+            assert!(super::take_candidates_tested() >= 2, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let options = base_options.clone().with_data(data! {
+                    cancellation: token.clone(),
+                });
+                let result =
+                    super::run_vlacku_requests(dictionary, std::slice::from_ref(request), &options);
+                let tested = super::take_candidates_tested();
+                let cards = super::take_cards_built();
+                assert!(observer.trigger_fired(), "{label}: trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: candidates work must see the root flag"
+                );
+                assert_eq!(cards, 0, "{label}: card building must not start");
+                if after_first_clear {
+                    assert_eq!(
+                        tested, 1,
+                        "{label}: after-first-clear tests candidate 0 and stops at candidate 1"
+                    );
+                } else {
+                    assert_eq!(
+                        tested, 0,
+                        "{label}: at-first-work stops before candidate 0 is tested"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_card_building_and_chunked_field_copy() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.cards");
+        let cases = [
+            (
+                "valsi glob window cards",
+                VlackuRequest::valsi("*"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 10,
+                    count: 4,
+                    decompose_lujvo: true,
+                }),
+                4usize,
+            ),
+            (
+                "rafsi glob window cards",
+                VlackuRequest::rafsi("*"),
+                VlackuSearchOptions::default().with_data(data! {
+                    skip: 5,
+                    count: 4,
+                }),
+                4usize,
+            ),
+            (
+                "valsi slash regex cards",
+                VlackuRequest::valsi("/^kl/"),
+                VlackuSearchOptions::default().with_data(data! {
+                    count: 4,
+                }),
+                4usize,
+            ),
+            (
+                "candidate window cards",
+                VlackuRequest::valsi("mi do ti ta"),
+                VlackuSearchOptions::default().with_data(data! {
+                    count: 4,
+                }),
+                4usize,
+            ),
+            (
+                "sound window cards",
+                VlackuRequest::sound("[a]"),
+                VlackuSearchOptions::default().with_data(data! {
+                    count: 4,
+                }),
+                4usize,
+            ),
+        ];
+
+        for (label, request, base_options, expected_cards) in &cases {
+            reset_vlacku_stage_counters();
+            let clear =
+                super::run_vlacku_requests(dictionary, std::slice::from_ref(request), base_options)
+                    .expect("clear card building completes");
+            assert_eq!(clear.cards.len(), *expected_cards, "{label}");
+            assert_eq!(super::take_cards_built(), *expected_cards, "{label}");
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let options = base_options.clone().with_data(data! {
+                    cancellation: token.clone(),
+                });
+                let result =
+                    super::run_vlacku_requests(dictionary, std::slice::from_ref(request), &options);
+                let started = super::take_cards_built();
+                let converted = super::take_output_items_converted();
+                assert!(observer.trigger_fired(), "{label}: trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{label}: cards work must see the root flag"
+                );
+                assert_eq!(converted, 0, "{label}: output conversion must not start");
+                if after_first_clear {
+                    assert_eq!(
+                        started, 1,
+                        "{label}: after-first-clear starts at most card 0"
+                    );
+                } else {
+                    assert_eq!(
+                        started, 0,
+                        "{label}: at-first-work stops before card 0 starts"
+                    );
+                }
+                assert!(
+                    matches!(result, Err(jbotci_interrupt::Interrupted)),
+                    "{label}"
+                );
+            }
+        }
+
+        // Single-card exact lookup of `aigne` (4,642-byte notes field, headword
+        // pre-analyzed before `search.cards`) proves `WorkCounter::clone_str`
+        // chunk-polls mid-card inside `search.cards`.
+        reset_vlacku_stage_counters();
+        let source = CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        observer.arm_after_first_clear(&source, stage);
+        let result = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::valsi("aigne")],
+            &VlackuSearchOptions::default().with_data(data! {
+                count: 1,
+                cancellation: token.clone(),
+            }),
+        );
+        assert!(observer.trigger_fired(), "aigne card trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "chunked field copy inside search.cards must see the tripped flag"
+        );
+        assert_eq!(
+            (super::take_cards_built(), super::take_cards_finished()),
+            (1, 0),
+            "card 0 starts and stops mid-copy before finishing"
+        );
+        assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_sound_unfiltered_vote_check() {
+        let dictionary = jbotci_dictionary_data::english();
+        let request = [VlackuRequest::sound("[a]")];
+        let base_options = VlackuSearchOptions::default().with_data(data! {
+            skip: 5,
+            count: 5,
+            min_votes: Some(1_000_000),
+        });
+        let stage = jbotci_interrupt::CancellationStage::new("search.sound-unfiltered");
+
+        reset_vlacku_stage_counters();
+        let clear = super::run_vlacku_requests(dictionary, &request, &base_options)
+            .expect("clear unfiltered sound check completes");
+        assert!(clear.cards.is_empty());
+        assert!(clear.vote_filter_hid_results);
+        assert!(super::take_sound_unfiltered_scored() >= 6);
+
+        for after_first_clear in [false, true] {
+            reset_vlacku_stage_counters();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let options = base_options.clone().with_data(data! {
+                cancellation: token.clone(),
+            });
+            let result = super::run_vlacku_requests(dictionary, &request, &options);
+            let scored = super::take_sound_unfiltered_scored();
+            assert!(
+                observer.trigger_fired(),
+                "sound-unfiltered trigger must fire"
+            );
+            assert!(
+                observer.work_saw(stage, &token),
+                "sound-unfiltered work must see the root flag"
+            );
+            if after_first_clear {
+                assert_eq!(
+                    scored, 1,
+                    "after-first-clear scores entry 0 and stops at entry 1"
+                );
+            } else {
+                assert_eq!(scored, 0, "at-first-work stops before entry 0 is scored");
+            }
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_output_conversion() {
+        let dictionary = jbotci_dictionary_data::english();
+        let stage = jbotci_interrupt::CancellationStage::new("search.output");
+        let batches: [&[VlackuRequest]; 2] = [
+            &[VlackuRequest::valsi("*")],
+            &[
+                VlackuRequest::valsi("klama"),
+                VlackuRequest::rafsi("kla"),
+                VlackuRequest::valsi("xyzzy"),
+            ],
+        ];
+
+        for requests in batches {
+            let base_options = VlackuSearchOptions::default().with_data(data! {
+                count: 4,
+            });
+            reset_vlacku_stage_counters();
+            let clear = super::run_vlacku_requests(dictionary, requests, &base_options)
+                .expect("clear output conversion completes");
+            let expected_items = clear.cards.len() + clear.diagnostics.len();
+            assert!(expected_items >= 3);
+            assert_eq!(super::take_output_items_converted(), expected_items);
+
+            for after_first_clear in [false, true] {
+                reset_vlacku_stage_counters();
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let options = base_options.clone().with_data(data! {
+                    cancellation: token.clone(),
+                });
+                let result = super::run_vlacku_requests(dictionary, requests, &options);
+                let converted = super::take_output_items_converted();
+                assert!(observer.trigger_fired(), "search.output trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "search.output work must see the root flag"
+                );
+                if after_first_clear {
+                    assert_eq!(
+                        converted, 1,
+                        "after-first-clear converts item 0 and stops at item 1"
+                    );
+                } else {
+                    assert_eq!(
+                        converted, 0,
+                        "at-first-work stops before item 0 is converted"
+                    );
+                }
+                assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compiled_regex_matches_reference_regex_engine_and_enforces_size_limit() {
+        let dictionary = jbotci_dictionary_data::english();
+        let valid_patterns = [
+            "/kla/",
+            "/^kl/",
+            "/ma$/",
+            "/^klama$/",
+            "/(?-i)KLA/",
+            "/(?-i)kla/",
+            "/^(?:kl|ba|pr)[aeiou]/",
+            // Unicode classes
+            "/\\p{L}+\\s+\\p{L}+/",
+            "/\\p{Greek}+/",
+            "/[\\p{L}&&[^\\p{ASCII}]]+/",
+            "/\\w+/",
+            "/\\d+/",
+            // Case folding under default (?i) and override (?-i): Kelvin sign
+            // U+212A, Latin long s U+017F, and sharp s U+00DF / U+1E9E
+            "/kelvin/",
+            "/^\u{212a}elvin$/",
+            "/(?-i)kelvin/",
+            "/^s+$/",
+            "/^\u{017f}+$/",
+            "/mass/",
+            "/(?-i)s/",
+            "/\u{00df}/",
+            "/\u{1e9e}/",
+            "/^\u{00df}+$/",
+            "/(?-i)\u{00df}/",
+            // Anchors with and without (?m) / (?Rm) across embedded newlines
+            "/(?m:^kl)/",
+            "/(?m)klama$/",
+            "/(?m)^bajra$/",
+            "/(?Rm)^bajra$/",
+            "/\\Aklama/",
+            "/bajra\\z/",
+            // Word boundaries (Unicode and ASCII)
+            "/\\bma\\b/",
+            "/\\Bma\\B/",
+            "/\\b\u{03b1}\u{03b2}\\b/",
+            "/(?-u:\\b)ma(?-u:\\b)/",
+            "/(?-u:\\B)ma(?-u:\\B)/",
+            r"/(?-u:\b{start-half}\b{end-half})/",
+            r"/(?:[a&&b])?(?-u:\b{start-half}\b{end-half})/",
+            "/\u{2603}?\\b/",
+            // Empty matches
+            "/a*/",
+            "/(?:)*/",
+            "/(a*)*/",
+            "/a{0}/",
+            "/^/",
+            "/$/",
+            "/^$/",
+            "/((?:)+)klama/",
+            // An empty class makes the HIR minimum inconclusive.
+            r"/klama|[a&&b]/",
+            r"/klama|[^\s\S]/",
+            r"/klama(?:[a&&b])?/",
+            r"/kla[^\s\S]*ma/",
+            r"/^klama(?:\P{any})*$/",
+            r"/^(kla|\P{any})ma$/",
+            r"/[a&&b]|^kla/",
+            r"/(?:[a&&b])*/",
+            r"/(?:[a&&b])?(?-u:\B)/",
+            r"/[a&&b]/",
+            // Multi-byte dots, quantifiers, and byte classes
+            "/[aeiou]{3,4}/",
+            "/^.{1}$/",
+            "/^.{2}$/",
+            "/^.{1,3}$/",
+            "/(?s)^.{3}$/",
+            "/(?-u:\\x63)/",
+            "/(?-u:[a-z]{4,5})/",
+            "/(?:a?){4}ma/",
+            "/a*?ma/",
+            "/a+?ma/",
+        ];
+        let mut targets = vec![
+            String::new(),
+            "a".to_owned(),
+            "bbb".to_owned(),
+            "ma".to_owned(),
+            "klama".to_owned(),
+            "KLAMA".to_owned(),
+            "\u{212a}lama".to_owned(),
+            "\u{212a}elvin".to_owned(),
+            "kelvin".to_owned(),
+            "KELVIN".to_owned(),
+            "\u{017f}".to_owned(),
+            "s".to_owned(),
+            "S".to_owned(),
+            "ma\u{017f}s".to_owned(),
+            "\u{00df}".to_owned(),
+            "\u{1e9e}".to_owned(),
+            "ss".to_owned(),
+            "\u{00df}\u{1e9e}".to_owned(),
+            "\u{03b1}\u{03b2}".to_owned(),
+            " \u{03b1}\u{03b2} ".to_owned(),
+            "\u{0448}\u{043e}\u{0438}".to_owned(),
+            "\u{2603}".to_owned(),
+            "\u{2603}\u{2603}a".to_owned(),
+            "aaaaaaaaéa".to_owned(),
+            "\u{1f4a9}".to_owned(),
+            "\u{1d11e}\n\u{2603}".to_owned(),
+            "ca ma".to_owned(),
+            "sakla".to_owned(),
+            "miaou".to_owned(),
+            "bangejebo'iso".to_owned(),
+            "klama\nbajra".to_owned(),
+            "klama\r\nbajra\r\nzarci".to_owned(),
+            "\nbajra\n".to_owned(),
+        ];
+        // Deterministically generated multi-script, multi-line targets.
+        let alphabet = [
+            "a",
+            "A",
+            "c",
+            "ma",
+            "kla",
+            "\n",
+            "\r\n",
+            " ",
+            "\u{212a}",
+            "\u{017f}",
+            "\u{00df}",
+            "\u{1e9e}",
+            "\u{03b1}",
+            "\u{2603}",
+            "\u{1f4a9}",
+            "9",
+            "_",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for len in 0..40 {
+            let mut sample = String::new();
+            for _ in 0..(len % 14) {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let piece = alphabet[((state >> 32) as usize) % alphabet.len()];
+                sample.push_str(piece);
+            }
+            targets.push(sample);
+        }
+
+        let mut scratch = PatternScratch::empty();
+        for raw in valid_patterns {
+            let body = &raw[1..raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}"))
+                .unwrap_or_else(|err| panic!("reference regex `{raw}` failed: {err}"));
+            let compiled = compile_regex_pattern_cancellable(raw, &CancellationToken::never())
+                .expect("clear token")
+                .unwrap_or_else(|err| panic!("stoppable regex `{raw}` failed: {err}"));
+
+            for target in &targets {
+                let actual = compiled
+                    .is_match_cancellable(target, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(
+                    actual,
+                    reference.is_match(target),
+                    "pattern {raw} on {target:?}"
+                );
+            }
+            for entry in dictionary.pattern_index().iter().step_by(37) {
+                let actual = compiled
+                    .is_match_cancellable(entry.word_key, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(
+                    actual,
+                    reference.is_match(entry.word_key),
+                    "pattern {raw} on dictionary key {:?}",
+                    entry.word_key
+                );
+            }
+        }
+
+        for invalid in [
+            "/",
+            "//",
+            "/[unclosed/",
+            "/(?-u:.)/",
+            "/(?-u:\\xff)/",
+            "/(abc/",
+        ] {
+            let result = compile_regex_pattern_cancellable(invalid, &CancellationToken::never())
+                .expect("clear token");
+            assert!(result.is_err(), "expected `{invalid}` to be rejected");
+        }
+
+        // Admission and match parity sweep across repetition counts from well
+        // under to well over the 10 MiB limit (including exact binary-searched
+        // cutoff neighborhoods and Wonder's `/(\p{L}){800}/`).
+        #[invariant(
+            !label.is_empty()
+                && *high_reject > 1
+                && !coarse.is_empty()
+                && !unit_match.is_empty()
+                && !unit_miss.is_empty()
+        )]
+        struct SweepFamily<'a> {
+            label: &'a str,
+            high_reject: usize,
+            coarse: &'a [usize],
+            unit_match: &'a str,
+            unit_miss: &'a str,
+            make_body: fn(usize) -> String,
+        }
+
+        let families = [
+            new!(SweepFamily {
+                label: "captured Unicode letter class (\\p{L}){n}",
+                high_reject: 1_200,
+                coarse: &[1, 2, 5, 20, 50, 100, 150, 200, 300, 400, 600, 800, 1_200],
+                unit_match: "\u{03b1}",
+                unit_miss: "1",
+                make_body: |n| format!("(\\p{{L}}){{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "non-capturing Unicode letter class \\p{L}{n}",
+                high_reject: 1_200,
+                coarse: &[1, 10, 50, 100, 200, 300, 500, 800, 1_200],
+                unit_match: "\u{212a}",
+                unit_miss: "9",
+                make_body: |n| format!("\\p{{L}}{{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "ASCII byte class (?-u:[\\x61-\\x66\\x70-\\x7a]){n}",
+                high_reject: 300_000,
+                coarse: &[1, 10, 500, 5_000, 25_000, 75_000, 150_000, 250_000, 300_000],
+                unit_match: "c",
+                unit_miss: "g",
+                make_body: |n| format!("(?-u:[\\x61-\\x66\\x70-\\x7a]){{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "literal under default (?i) a{n}",
+                high_reject: 350_000,
+                coarse: &[
+                    1, 10, 500, 5_000, 50_000, 120_000, 200_000, 300_000, 350_000,
+                ],
+                unit_match: "A",
+                unit_miss: "b",
+                make_body: |n| format!("a{{{n}}}"),
+            }),
+            new!(SweepFamily {
+                label: "case-sensitive literal (?-i:a){n}",
+                high_reject: 350_000,
+                coarse: &[
+                    1, 10, 500, 5_000, 50_000, 120_000, 200_000, 300_000, 350_000,
+                ],
+                unit_match: "a",
+                unit_miss: "A",
+                make_body: |n| format!("(?-i:a){{{n}}}"),
+            }),
+        ];
+
+        let check_count = |family: &SweepFamily<'_>,
+                           n: usize,
+                           scratch: &mut PatternScratch|
+         -> bool {
+            let body = (family.make_body)(n);
+            let raw = format!("/{body}/");
+            let reference = regex::Regex::new(&format!("(?i){body}"));
+            let actual = compile_regex_pattern_cancellable(&raw, &CancellationToken::never())
+                .expect("clear token");
+            assert_eq!(
+                actual.is_ok(),
+                reference.is_ok(),
+                "{} at n={n}: actual_ok={} reference_ok={}",
+                family.label,
+                actual.is_ok(),
+                reference.is_ok()
+            );
+            match (actual, reference) {
+                (Ok(compiled), Ok(ref_re)) => {
+                    // For moderate n, also verify match parity around the exact
+                    // length threshold n - 1, n, and n + 1.
+                    if n <= 2_048 {
+                        let short = family.unit_match.repeat(n.saturating_sub(1));
+                        let exact = family.unit_match.repeat(n);
+                        let padded = format!(
+                            "{}{}{}",
+                            family.unit_miss,
+                            family.unit_match.repeat(n),
+                            family.unit_miss
+                        );
+                        let broken = format!(
+                            "{}{}{}",
+                            family.unit_match.repeat(n / 2),
+                            family.unit_miss,
+                            family.unit_match.repeat(n - (n / 2))
+                        );
+                        for sample in [&short, &exact, &padded, &broken] {
+                            let got = compiled
+                                .is_match_cancellable(sample, scratch, &CancellationToken::never())
+                                .expect("clear token");
+                            assert_eq!(
+                                got,
+                                ref_re.is_match(sample),
+                                "{} match mismatch at n={n} on len={}",
+                                family.label,
+                                sample.len()
+                            );
+                        }
+                    }
+                    true
+                }
+                (Err(actual_err), Err(ref_err)) => {
+                    let expected_err = format!("Invalid regex pattern `{raw}`: {ref_err}");
+                    assert_eq!(
+                        actual_err, expected_err,
+                        "{} error text mismatch at n={n}",
+                        family.label
+                    );
+                    false
+                }
+                _ => unreachable!("checked is_ok parity above"),
+            }
+        };
+
+        for family in &families {
+            assert!(
+                check_count(family, 1, &mut scratch),
+                "{} must accept n=1",
+                family.label
+            );
+            assert!(
+                !check_count(family, family.high_reject, &mut scratch),
+                "{} must reject n={}",
+                family.label,
+                family.high_reject
+            );
+            for &n in family.coarse {
+                let _ = check_count(family, n, &mut scratch);
+            }
+            // Binary-search the exact maximum accepted repetition count and
+            // check every integer across [max_ok - 3 ..= max_ok + 3].
+            let mut low = 1usize;
+            let mut high = family.high_reject;
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if check_count(family, mid, &mut scratch) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            println!(
+                "REGEX_SWEEP_CUTOFF {}: max_accepted={low} first_rejected={high}",
+                family.label
+            );
+            for n in low.saturating_sub(3)..=(high + 3).min(family.high_reject) {
+                if n >= 1 {
+                    let ok = check_count(family, n, &mut scratch);
+                    assert_eq!(
+                        ok,
+                        n <= low,
+                        "{} non-monotone threshold at n={n} (cutoff={low})",
+                        family.label
+                    );
+                }
+            }
+        }
+        let sampled_dict_keys = dictionary.pattern_index().iter().step_by(37).count();
+
+        // Literal-strategy admission and match parity for both upstream
+        // bypasses before `Core::new` (`Pre::from_prefixes` and
+        // `Pre::from_alternation_literals` in `regex-automata`
+        // `meta/strategy.rs`).
+        let splitmix_hex_160 = |seed_index: usize| -> String {
+            let mut state = (seed_index as u64)
+                .wrapping_add(1)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut out = String::with_capacity(160);
+            for _ in 0..10 {
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^= z >> 31;
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "{z:016x}");
+            }
+            out
+        };
+
+        // 1. `Pre::from_prefixes` sub-strategies:
+        //    - Memchr (1 single-byte literal)
+        //    - Memchr2 / Memchr3 (2 and 3 single-byte literals)
+        //    - Memmem (1 multi-byte case-exact literal)
+        //    - Teddy (<= 64 multi-byte exact literals, including default (?i) fold)
+        //    - ByteSet (10 single-byte exact literals)
+        //    - AhoCorasick DFA (120 exact 12-byte literals: > 64 so Teddy declines,
+        //      <= 250 so Extractor stays exact, <= 500 so Aho-Corasick picks DFA)
+        let prefix_ac_dfa_body = format!(
+            "(?-i:{})",
+            (0..120)
+                .map(|idx| splitmix_hex_160(idx)[..12].to_owned())
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let prefix_literal_patterns = vec![
+            ("Memchr", "/(?-i:q)/".to_owned()),
+            ("Memchr2", "/(?-i:q|x)/".to_owned()),
+            ("Memchr3", "/(?-i:q|x|z)/".to_owned()),
+            ("Memmem", "/(?-i:klamapramibajra)/".to_owned()),
+            ("Teddy folded", "/klama|bajra/".to_owned()),
+            ("ByteSet", "/(?-i:[abcdefghij])/".to_owned()),
+            ("AhoCorasick DFA", format!("/{prefix_ac_dfa_body}/")),
+        ];
+        let mut prefix_targets = targets.clone();
+        prefix_targets.push("zzklamapramibajrazz".to_owned());
+        prefix_targets.push(splitmix_hex_160(0)[..12].to_owned());
+        prefix_targets.push(splitmix_hex_160(119)[..12].to_owned());
+        for (label, raw) in &prefix_literal_patterns {
+            let body = &raw[1..raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}"))
+                .unwrap_or_else(|err| panic!("{label} reference compile failed: {err}"));
+            let compiled = compile_regex_pattern_cancellable(raw, &CancellationToken::never())
+                .expect("clear token")
+                .unwrap_or_else(|err| panic!("{label} compile failed: {err}"));
+            assert!(
+                compiled.polled_nfa().is_some(),
+                "{label} stays within the 10 MiB Thompson NFA budget"
+            );
+            for sample in &prefix_targets {
+                let got = compiled
+                    .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(got, reference.is_match(sample), "{label} on {sample:?}");
+            }
+        }
+
+        // 2. `Pre::from_alternation_literals`: > 3,000 case-exact 160-byte
+        //    literals whose Thompson NFA representation exceeds 30 MiB (> 10 MiB
+        //    limit), accepted by stock `Regex::new` via Aho-Corasick
+        //    `ContiguousNFA` and handled via `CompiledRegex::Literal`.
+        let large_literals = (0..3_200).map(splitmix_hex_160).collect::<Vec<_>>();
+        let large_alt_body = format!("(?-i:{})", large_literals.join("|"));
+        let large_alt_raw = format!("/{large_alt_body}/");
+        let ref_large_alt = regex::Regex::new(&format!("(?i){large_alt_body}"))
+            .expect("stock Regex::new accepts > 3,000-literal alternation via Aho-Corasick");
+        let compiled_large_alt =
+            compile_regex_pattern_cancellable(&large_alt_raw, &CancellationToken::never())
+                .expect("clear token")
+                .expect("vlacku accepts > 3,000-literal alternation matching stock Regex::new");
+        assert!(
+            compiled_large_alt.polled_nfa().is_none(),
+            "> 3,000-literal 160-byte alternation exceeds 10 MiB NFA limit and takes Literal fallback"
+        );
+        let mut mutated_first = large_literals[0].clone();
+        mutated_first.replace_range(
+            159..160,
+            if mutated_first.ends_with('0') {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        let large_alt_samples = [
+            String::new(),
+            "klama".to_owned(),
+            large_literals[0].clone(),
+            large_literals[1_600].clone(),
+            large_literals[3_199].clone(),
+            format!("prefix-{}!suffix", large_literals[2_048]),
+            large_literals[0][..159].to_owned(),
+            mutated_first,
+        ];
+        for sample in &large_alt_samples {
+            let got = compiled_large_alt
+                .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                .expect("clear token");
+            assert_eq!(
+                got,
+                ref_large_alt.is_match(sample),
+                "large literal alternation mismatch on len={}",
+                sample.len()
+            );
+        }
+        // Public `run_vlacku_requests` coverage on both zero-match and
+        // dictionary-matching > 3,000-literal alternations (Valsi and Rafsi).
+        let zero_match_valsi = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::valsi(&large_alt_raw)],
+            &VlackuSearchOptions::default(),
+        )
+        .expect("clear token");
+        assert_eq!(zero_match_valsi.outcome, VlackuOutcome::ValidMissing);
+        assert!(zero_match_valsi.cards.is_empty());
+
+        let mut dict_literals = large_literals.clone();
+        dict_literals[1_500] = "klama".to_owned();
+        dict_literals[2_500] = "kla".to_owned();
+        let dict_large_raw = format!("/(?-i:{})/", dict_literals.join("|"));
+        let hit_valsi = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::valsi(&dict_large_raw)],
+            &VlackuSearchOptions::default().with_data(data! { count: 5 }),
+        )
+        .expect("clear token");
+        assert_eq!(hit_valsi.outcome, VlackuOutcome::Found);
+        assert!(!hit_valsi.cards.is_empty());
+        let hit_rafsi = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::rafsi(&dict_large_raw)],
+            &VlackuSearchOptions::default().with_data(data! { count: 5 }),
+        )
+        .expect("clear token");
+        assert_eq!(hit_rafsi.outcome, VlackuOutcome::Found);
+        assert!(!hit_rafsi.cards.is_empty());
+
+        // Controls: adding an explicit capture or start anchor disables the
+        // upstream literal bypass, forcing `Core::new` where both stock
+        // `Regex::new` and `compile_regex_pattern_cancellable` reject at the
+        // 10 MiB NFA limit with identical error text.
+        for control_prefix in ["()", "^"] {
+            let control_body = format!("{control_prefix}{large_alt_body}");
+            let control_raw = format!("/{control_body}/");
+            let ref_err = regex::Regex::new(&format!("(?i){control_body}"))
+                .expect_err("Core::new rejects > 30 MiB NFA under 10 MiB limit");
+            let actual_err =
+                compile_regex_pattern_cancellable(&control_raw, &CancellationToken::never())
+                    .expect("clear token")
+                    .expect_err("vlacku rejects control pattern matching stock Regex::new");
+            assert_eq!(
+                actual_err,
+                format!("Invalid regex pattern `{control_raw}`: {ref_err}")
+            );
+        }
+
+        // Near-bound parity on both sides of `REGEX_STOCK_MATCH_STEP_BUDGET`:
+        // exact boundary `max_stock_len` (`<= budget`, stock engine) and
+        // `max_stock_len + 1` (`> budget`, polled Thompson matcher), covering
+        // forward-only ASCII, forward-only Unicode classes (`\w{n}`, `\p{L}{n}`,
+        // `[^x]{n}`), all three reverse strategies (`ReverseAnchored`,
+        // `ReverseSuffix`, `ReverseInner`), impossible-match short-circuits,
+        // `State::Union` empty-branch fan-out, asymmetric `LiteralTrie`, and
+        // `can_split_utf8_empty` on non-ASCII.
+        let boundary_raw = "/^(?-i:(?:a?){100}a{100}a*)$/";
+        let boundary_ref = regex::Regex::new("(?i)^(?-i:(?:a?){100}a{100}a*)$").unwrap();
+        let boundary_compiled =
+            compile_regex_pattern_cancellable(boundary_raw, &CancellationToken::never())
+                .expect("clear token")
+                .expect("boundary pattern compiles");
+        let _ = boundary_compiled
+            .polled_nfa()
+            .expect("boundary NFA fits 10 MiB");
+        let max_stock_positions = boundary_compiled.max_stock_positions;
+        assert!(
+            max_stock_positions >= 102,
+            "boundary pattern allows targets >= 101 bytes below budget (got {max_stock_positions})"
+        );
+        let max_stock_len = max_stock_positions - 1;
+        let min_polled_len = max_stock_positions;
+        for (expect_stock, len) in [
+            (true, max_stock_len.saturating_sub(1)),
+            (true, max_stock_len),
+            (false, min_polled_len),
+            (false, min_polled_len + 1),
+        ] {
+            let all_a = "a".repeat(len);
+            let tail_b = format!("{}b", "a".repeat(len.saturating_sub(1)));
+            assert_eq!(
+                boundary_compiled.uses_stock_for_target(&all_a),
+                expect_stock,
+                "budget routing mismatch at len={len}"
+            );
+            for sample in [&all_a, &tail_b] {
+                let got = boundary_compiled
+                    .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(
+                    got,
+                    boundary_ref.is_match(sample),
+                    "near-bound parity mismatch at len={} (stock={expect_stock})",
+                    sample.len()
+                );
+            }
+        }
+
+        // Ordinary Unicode-class patterns (`\w{n}zzz`, `\p{L}{n}zzz`,
+        // `[^x]{n}zzz`) keep `max_stock_positions` well above every dictionary
+        // headword without building `polled`, and agree with `regex::Regex` on
+        // both sides of their strategy-aware routing boundary.
+        for (unicode_raw, match_tail, miss_tail) in [
+            (r"/\w{80}zzz/", "ZZZ", "qqq"),
+            (r"/\p{L}{80}zzz/", "zZz", "123"),
+            (r"/[^x]{80}zzz/", "zzz", "xxx"),
+        ] {
+            let body = &unicode_raw[1..unicode_raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            let compiled =
+                compile_regex_pattern_cancellable(unicode_raw, &CancellationToken::never())
+                    .expect("clear token")
+                    .expect("Unicode-class pattern compiles");
+            assert!(
+                compiled.max_stock_positions > 1_000,
+                "{unicode_raw} must stay on stock across dictionary headwords (got {})",
+                compiled.max_stock_positions
+            );
+            let u_max_stock_len = compiled.max_stock_positions - 1;
+            for (expect_stock, target_len) in [
+                (true, u_max_stock_len - 1),
+                (true, u_max_stock_len),
+                (false, u_max_stock_len + 1),
+                (false, u_max_stock_len + 2),
+            ] {
+                // Build exact byte-length targets mixing 2-byte `é` (`U+00E9`)
+                // and ASCII `a` before the 3-byte tail.
+                let prefix_bytes = target_len - 3;
+                let e_copies = prefix_bytes / 2;
+                let a_copies = prefix_bytes % 2;
+                let prefix = format!("{}{}", "é".repeat(e_copies), "a".repeat(a_copies));
+                let hit = format!("{prefix}{match_tail}");
+                let miss = format!("{prefix}{miss_tail}");
+                assert_eq!(hit.len(), target_len);
+                assert_eq!(miss.len(), target_len);
+                assert!(
+                    !compiled.is_impossible_for_target(&hit),
+                    "{unicode_raw} near-bound len={target_len} must be matchable"
+                );
+                assert_eq!(
+                    compiled.fits_stock_budget_for_target(&hit),
+                    expect_stock,
+                    "{unicode_raw} routing mismatch at len={target_len}"
+                );
+                for sample in [&hit, &miss] {
+                    let got = compiled
+                        .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                        .expect("clear token");
+                    assert_eq!(
+                        got,
+                        reference.is_match(sample),
+                        "{unicode_raw} near-bound parity at len={target_len} (stock={expect_stock})"
+                    );
+                }
+                if expect_stock {
+                    assert!(
+                        compiled.polled.get().is_none(),
+                        "{unicode_raw} below-bound match must not build lazy NFA"
+                    );
+                } else {
+                    assert!(
+                        compiled.polled.get().is_some(),
+                        "{unicode_raw} above-bound match must build and run polled NFA"
+                    );
+                }
+            }
+        }
+
+        // Reverse-eligible Unicode-class patterns (`ReverseAnchored`,
+        // `ReverseSuffix`, `ReverseInner`) charge reverse UTF-8 sequence
+        // fan-out and match `regex::Regex` on both sides of their tighter
+        // routing boundary.
+        for (rev_raw, suffix_hit, suffix_miss) in [
+            (r"/\w{3,4}$/", "éab", "éa!"),
+            (r"/(?-i:\w{3}000)/", "éa000", "éa001"),
+            (r"/(?-i:\w{3}###)\w/", "éa###ž", "éa###!"),
+        ] {
+            let body = &rev_raw[1..rev_raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            let compiled = compile_regex_pattern_cancellable(rev_raw, &CancellationToken::never())
+                .expect("clear token")
+                .expect("reverse-eligible pattern compiles");
+            assert!(
+                compiled.max_stock_positions >= 20 && compiled.max_stock_positions <= 500,
+                "{rev_raw} charges reverse Unicode fan-out (got max_stock_positions={})",
+                compiled.max_stock_positions
+            );
+            let r_max_stock_len = compiled.max_stock_positions - 1;
+            for (expect_stock, target_len) in [
+                (true, r_max_stock_len - 1),
+                (true, r_max_stock_len),
+                (false, r_max_stock_len + 1),
+                (false, r_max_stock_len + 2),
+            ] {
+                let hit = format!("{}{suffix_hit}", "!".repeat(target_len - suffix_hit.len()));
+                let miss = format!(
+                    "{}{suffix_miss}",
+                    "!".repeat(target_len - suffix_miss.len())
+                );
+                assert_eq!(hit.len(), target_len);
+                assert_eq!(miss.len(), target_len);
+                assert_eq!(
+                    compiled.fits_stock_budget_for_target(&hit),
+                    expect_stock,
+                    "{rev_raw} reverse routing mismatch at len={target_len}"
+                );
+                for sample in [&hit, &miss] {
+                    let got = compiled
+                        .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                        .expect("clear token");
+                    assert_eq!(
+                        got,
+                        reference.is_match(sample),
+                        "{rev_raw} reverse near-bound parity at len={target_len}"
+                    );
+                }
+            }
+        }
+
+        // Proven length bounds reject targets before the lazy NFA build.
+        for (imp_raw, imp_target, ok_target) in [
+            (r"/\w{180}$/", "a".repeat(179), "a".repeat(180)),
+            (r"/^\w{5}$/", "a".repeat(21), "é".repeat(5)),
+        ] {
+            let body = &imp_raw[1..imp_raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            let compiled = compile_regex_pattern_cancellable(imp_raw, &CancellationToken::never())
+                .expect("clear token")
+                .expect("impossible-check pattern compiles");
+            assert!(
+                compiled.is_impossible_for_target(&imp_target),
+                "{imp_raw} must detect impossible target len={}",
+                imp_target.len()
+            );
+            let got_imp = compiled
+                .is_match_cancellable(&imp_target, &mut scratch, &CancellationToken::never())
+                .expect("clear token");
+            assert!(!got_imp);
+            assert_eq!(got_imp, reference.is_match(&imp_target));
+            assert!(
+                compiled.polled.get().is_none(),
+                "{imp_raw} impossible target must not build lazy NFA"
+            );
+            if !ok_target.is_empty() {
+                let got_ok = compiled
+                    .is_match_cancellable(&ok_target, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(got_ok, reference.is_match(&ok_target));
+            }
+        }
+
+        let empty_union_raw = format!("/(?:{})klama/", "|".repeat(1_000));
+        let asym_trie_raw = format!(
+            "/\\b(?-i:{}|b)$/",
+            (0..60)
+                .map(|idx| format!("{}{idx:02}", "a".repeat(30)))
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let split_utf8_raw = "/(?:a?){12}z|(?-u:\\B)/".to_owned();
+        let split_utf8_target = format!("{}\u{2603}", "a ".repeat(40));
+        for raw in [&empty_union_raw, &asym_trie_raw, &split_utf8_raw] {
+            let body = &raw[1..raw.len() - 1];
+            let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            let compiled = compile_regex_pattern_cancellable(raw, &CancellationToken::never())
+                .expect("clear token")
+                .unwrap();
+            if raw == &split_utf8_raw {
+                assert!(
+                    !compiled.uses_stock_for_target(&split_utf8_target),
+                    "can_split_utf8_empty on non-ASCII target routes to polled matcher"
+                );
+            }
+            for sample in [
+                "",
+                "klama",
+                "zzzklamazzz",
+                &format!("{}00", "a".repeat(30)),
+                &split_utf8_target,
+            ] {
+                let got = compiled
+                    .is_match_cancellable(sample, &mut scratch, &CancellationToken::never())
+                    .expect("clear token");
+                assert_eq!(
+                    got,
+                    reference.is_match(sample),
+                    "edge pattern on {sample:?}"
+                );
+            }
+        }
+
+        println!(
+            "REGEX_PARITY_SUMMARY: patterns={} prefix_literal_patterns={} large_literal_alts=3200 synthetic_and_generated_targets={} sampled_dict_keys={} total_feature_pairs={}",
+            valid_patterns.len(),
+            prefix_literal_patterns.len(),
+            targets.len(),
+            sampled_dict_keys,
+            valid_patterns.len() * (targets.len() + sampled_dict_keys)
+        );
+
+        for fast_body in [
+            "zzzzzzzz",
+            "klama",
+            "^kla",
+            "^.a.a.a$",
+            "klama|cliva|litru",
+            "^(?:[bcdfgjklmnprstvxz][aeiou]){4}$",
+            "[aeiou]{4}",
+            "a.*e.*i.*o.*u",
+            "^kla$",
+            "zzzz",
+            "(?:a?){200}a{200}q",
+            "(?:a|k)",
+            "(?:[a-z]|m)",
+            "(?:|a){20}",
+            "a{2}{3}?",
+        ] {
+            let fast = fast_ascii_step_states_upper_bound(fast_body)
+                .unwrap_or_else(|| panic!("expected fast ASCII bound for {fast_body:?}"));
+            let hir = regex_automata_syntax::parse_with(
+                &format!("(?i){fast_body}"),
+                &RegexSyntaxConfig::new().utf8(true),
+            )
+            .unwrap();
+            let exact = hir_root_rev_step_states_upper_bound(&hir);
+            assert!(
+                fast >= exact,
+                "fast ASCII bound {fast} < exact Hir bound {exact} for {fast_body:?}"
+            );
+            assert!(
+                RegexStockWork::per_position(fast.saturating_mul(REGEX_STOCK_STEPS_PER_STATE_BYTE))
+                    .max_positions()
+                    <= hir_stock_work(&hir).max_positions(),
+                "fast ASCII rate < exact strategy rate for {fast_body:?}"
+            );
+        }
+        for bailout_body in [r"\w+", "[^a]", "[[:alpha:]]", "(?-i:a)", "ß"] {
+            assert!(
+                fast_ascii_step_states_upper_bound(bailout_body).is_none(),
+                "expected Hir fallback for {bailout_body:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_class_patterns_match_stock_on_both_routes() {
+        let mut scratch = PatternScratch::empty();
+        let cancellation = CancellationToken::never();
+        for body in [
+            r"klama|[a&&b]",
+            r"klama|[^\s\S]",
+            r"klama(?:[a&&b])?",
+            r"kla[^\s\S]*ma",
+            r"^klama(?:\P{any})*$",
+            r"^(kla|\P{any})ma$",
+            r"[a&&b]|^kla",
+            r"(?:[a&&b])*",
+            r"[a&&b]",
+        ] {
+            // The fail branch raises the structural bound without adding a
+            // match. It still fits the 10 MiB compiler limit.
+            for (body, expect_stock) in [
+                (body.to_owned(), true),
+                (format!("{body}|[a&&b](?-i:a){{180000}}"), false),
+            ] {
+                let raw = format!("/{body}/");
+                let compiled = compile_regex_pattern_cancellable(&raw, &cancellation)
+                    .unwrap()
+                    .unwrap();
+                let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+                for target in ["klama", "bajra"] {
+                    assert!(!compiled.is_impossible_for_target(target), "{raw}");
+                    assert_eq!(
+                        compiled.fits_stock_budget_for_target(target),
+                        expect_stock,
+                        "{raw}"
+                    );
+                    assert_eq!(
+                        compiled
+                            .is_match_cancellable(target, &mut scratch, &cancellation)
+                            .unwrap(),
+                        stock.is_match(target),
+                        "{raw} on {target:?}",
+                    );
+                }
+                if expect_stock {
+                    assert!(compiled.polled.get().is_none(), "{raw}");
+                } else {
+                    assert!(compiled.polled.get().is_some_and(Option::is_some), "{raw}");
+                }
+            }
+        }
+
+        let body = r"(?:[a&&b])?(?-u:\B)";
+        let compiled = compile_regex_pattern_cancellable(&format!("/{body}/"), &cancellation)
+            .unwrap()
+            .unwrap();
+        let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+        for (target, expect_stock) in [("klama", true), ("☃", false)] {
+            assert!(!compiled.is_impossible_for_target(target));
+            assert_eq!(compiled.fits_stock_budget_for_target(target), expect_stock);
+            assert_eq!(
+                compiled
+                    .is_match_cancellable(target, &mut scratch, &cancellation)
+                    .unwrap(),
+                stock.is_match(target),
+            );
+        }
+        assert!(compiled.polled.get().is_some_and(Option::is_some));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn utf8_split_assertions_route_empty_matches_to_polled_engine() {
+        let cancellation = CancellationToken::never();
+        let target = "aaaaaaaaéa";
+        for (body, can_split) in [
+            (r"(?-u:\B)", true),
+            (r"(?-u:\b{start-half})", true),
+            (r"(?-u:\b{end-half})", true),
+            (r"(?-u:\b{start-half}\b{end-half})", true),
+            (r"(?:[a&&b])?(?-u:\b{start-half}\b{end-half})", true),
+            (r"a(?-u:\b{start-half}\b{end-half})", false),
+            (r"\b{start-half}\b{end-half}", false),
+        ] {
+            let raw = format!("/{body}/");
+            let compiled = compile_regex_pattern_cancellable(&raw, &cancellation)
+                .unwrap()
+                .unwrap();
+            assert!(!compiled.is_impossible_for_target(target), "{raw}");
+            assert!(compiled.fits_stock_budget_for_target("aaaaaaaaaa"), "{raw}");
+            assert_eq!(
+                compiled.fits_stock_budget_for_target(target),
+                !can_split,
+                "{raw} on {target:?}",
+            );
+            let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            assert_eq!(
+                compiled
+                    .is_match_cancellable(target, &mut PatternScratch::empty(), &cancellation)
+                    .unwrap(),
+                stock.is_match(target),
+                "{raw} on {target:?}",
+            );
+            assert_eq!(
+                compiled.polled.get().is_some_and(Option::is_some),
+                can_split,
+                "{raw} on {target:?}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fixed_unicode_reverse_anchor_accounts_for_one_scan() {
+        let mut scratch = PatternScratch::empty();
+        let cancellation = CancellationToken::never();
+        for (body, suffix) in [
+            (r"\w{5}\d$", "éαअ𐐀a١".to_owned()),
+            (r"\w{10}\d$", format!("{}1", "é".repeat(10))),
+            (r"\w{12}$", "a".repeat(12)),
+            (r"\w{40}$", "éαअ𐐀a".repeat(8)),
+            (r"\p{L}{20}$", "éαअ𐐀a".repeat(4)),
+            (r"a(\w{20})$", format!("a{}", "éαअ𐐀a".repeat(4))),
+        ] {
+            let raw = format!("/{body}/");
+            let compiled = compile_regex_pattern_cancellable(&raw, &cancellation)
+                .unwrap()
+                .unwrap();
+            assert!(compiled.stock_work.fixed_steps > 0, "{raw}");
+            let positions = compiled.max_stock_positions;
+            assert!(positions > 369, "{raw} cutoff={positions}");
+            let stock = regex::Regex::new(&format!("(?i){body}")).unwrap();
+            for (target_len, expect_stock) in [(positions - 1, true), (positions, false)] {
+                let target = format!("{}{suffix}", "!".repeat(target_len - suffix.len()));
+                assert_eq!(
+                    compiled.fits_stock_budget_for_target(&target),
+                    expect_stock,
+                    "{raw}"
+                );
+                assert!(stock.is_match(&target), "{raw}");
+                let miss = "!".repeat(target_len);
+                for sample in [&target, &miss] {
+                    assert_eq!(
+                        compiled
+                            .is_match_cancellable(sample, &mut scratch, &cancellation)
+                            .unwrap(),
+                        stock.is_match(sample),
+                        "{raw} at {target_len} bytes",
+                    );
+                }
+                assert_eq!(compiled.polled.get().is_none(), expect_stock, "{raw}");
+            }
+        }
+
+        // These shapes can start one fragment at several positions or require
+        // more look-around. Keep the general per-position bound for them.
+        for body in [
+            r"\w{3,4}$",
+            r"(?:\w?){10}$",
+            r"(?:\w{5}|\w{6})\d$",
+            r"\b\w{10}$",
+        ] {
+            let compiled = compile_regex_pattern_cancellable(&format!("/{body}/"), &cancellation)
+                .unwrap()
+                .unwrap();
+            assert_eq!(compiled.stock_work.fixed_steps, 0, "{body}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn locked_regex_versions_match_the_routing_proofs() {
+        let lock: toml::Table = toml::from_str(include_str!("../../../Cargo.lock"))
+            .unwrap_or_else(|err| panic!("Cannot read Cargo.lock: {err}"));
+        let packages = lock["package"].as_array().expect("Cargo.lock package list");
+        for (name, cited) in [
+            ("regex", "1.13.2"),
+            ("regex-automata", "0.4.19"),
+            ("regex-syntax", "0.8.12"),
+        ] {
+            let locked: Vec<_> = packages
+                .iter()
+                .filter(|package| package["name"].as_str() == Some(name))
+                .map(|package| package["version"].as_str().expect("locked package version"))
+                .collect();
+            assert_eq!(
+                locked,
+                [cited],
+                "Review the vlacku routing and matcher proofs before updating {name}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn routing_step_state_analysis_grows_linearly_with_eligible_children_and_captures() {
+        let mut scratch = PatternScratch::empty();
+
+        // Each repeated pair has four HIR nodes before capture wrappers.
+        // Every split is eligible beyond eight children. The reverse pass
+        // visits the first 2n - 1 children once, which costs 4n - 2 calls.
+        for n in [8usize, 16, 32, 64, 120] {
+            let mut nested = "(".repeat(n - 1);
+            nested.push_str("[ab]+[cd]+");
+            for _ in 1..n {
+                nested.push_str(")[ab]+[cd]+");
+            }
+            for (shape, expr, forward_calls, builds) in [
+                ("uncaptured", "[ab]+[cd]+".repeat(n), 4 * n + 1, 0),
+                ("flat captures", "([ab]+)([cd]+)".repeat(n), 6 * n + 1, 1),
+                ("nested captures", nested, 6 * n - 1, 1),
+            ] {
+                let body = format!("(?-i:{expr})");
+                let _ = take_hir_step_state_bound_calls();
+                let _ = take_hir_rev_step_state_bound_calls();
+                let _ = take_hir_flatten_concat_builds();
+                let compiled = compile_regex_pattern_cancellable(
+                    &format!("/{body}/"),
+                    &CancellationToken::never(),
+                )
+                .expect("clear token")
+                .expect("valid pattern");
+                let reverse_calls = 4 * n - 2;
+                assert_eq!(
+                    take_hir_step_state_bound_calls(),
+                    forward_calls + reverse_calls,
+                    "{shape}, n={n}"
+                );
+                assert_eq!(
+                    take_hir_rev_step_state_bound_calls(),
+                    reverse_calls,
+                    "{shape}, n={n}"
+                );
+                assert_eq!(take_hir_flatten_concat_builds(), builds, "{shape}, n={n}");
+                println!(
+                    "{shape}, n={n}: {} calls, {reverse_calls} reverse calls, {builds} concat builds",
+                    forward_calls + reverse_calls
+                );
+
+                if builds == 0 {
+                    let forward_states = 5 + 4 * n;
+                    assert_eq!(
+                        compiled.stock_work.steps_per_position,
+                        (5 + reverse_calls) * REGEX_STOCK_REV_INNER_REV_RATE
+                            + forward_states * REGEX_STOCK_REV_INNER_FWD_RATE,
+                    );
+                }
+                let reference = regex::Regex::new(&format!("(?i){body}")).unwrap();
+                for target in ["ac".repeat(n), "b".repeat(2 * n)] {
+                    let got = compiled
+                        .is_match_cancellable(&target, &mut scratch, &CancellationToken::never())
+                        .expect("clear token");
+                    assert_eq!(got, reference.is_match(&target), "{shape}, n={n}");
+                }
+            }
+        }
+
+        // Verify single-pass `collect_flattened_concat_for_reverse_inner`
+        // produces the exact same `Hir` as upstream's bottom-up `flatten` across
+        // nested captures, literal-merging across capture boundaries, and
+        // nested alternations.
+        #[requires(true)]
+        #[ensures(true)]
+        fn reference_bottom_up_flatten(hir: &Hir) -> Hir {
+            match *hir.kind() {
+                HirKind::Empty => Hir::empty(),
+                HirKind::Literal(hir::Literal(ref bytes)) => Hir::literal(bytes.clone()),
+                HirKind::Class(ref cls) => Hir::class(cls.clone()),
+                HirKind::Look(ref look) => Hir::look(*look),
+                HirKind::Repetition(ref rep) => {
+                    Hir::repetition(rep.with(reference_bottom_up_flatten(&rep.sub)))
+                }
+                HirKind::Capture(hir::Capture { ref sub, .. }) => reference_bottom_up_flatten(sub),
+                HirKind::Alternation(ref subs) => {
+                    Hir::alternation(subs.iter().map(reference_bottom_up_flatten).collect())
+                }
+                HirKind::Concat(ref subs) => {
+                    Hir::concat(subs.iter().map(reference_bottom_up_flatten).collect())
+                }
+            }
+        }
+        for expr in [
+            "(?-i:(((foo)(bar))([ab]+))zzz)",
+            "(?-i:(ab1|ab2|cd)zzz)",
+            "(?-i:((((a)(b))((c)(d)))+)zzz)",
+            "(?-i:((((([ab]+[cd]+)[ab]+)[cd]+)[ab]+)[cd]+))",
+        ] {
+            let parsed =
+                regex_automata_syntax::parse_with(expr, &RegexSyntaxConfig::new().utf8(true))
+                    .unwrap();
+            assert_eq!(
+                flatten_hir_captures_for_reverse_inner(&parsed).unwrap(),
+                reference_bottom_up_flatten(&parsed),
+                "single-pass concat flattening must match upstream bottom-up flatten for {expr:?}"
+            );
+        }
+
+        // Captures under alternation can expose a growing list of branches.
+        // The fallback prices the source HIR once without copying that list.
+        for n in [8usize, 16, 32, 64, 120] {
+            let branch = (0..n)
+                .map(|i| format!("(alt{i})"))
+                .collect::<Vec<_>>()
+                .join("|");
+            let expr = format!(
+                "(?-i:[ab]+{}{branch}{}zzz)",
+                "(".repeat(n),
+                "|xx)".repeat(n)
+            );
+            let hir =
+                regex_automata_syntax::parse_with(&expr, &RegexSyntaxConfig::new().utf8(true))
+                    .expect("valid nested alternation");
+            let _ = take_hir_step_state_bound_calls();
+            let _ = take_hir_flatten_concat_builds();
+            let upper = hir_max_reverse_inner_step_states(&hir).expect("conservative bound");
+            let calls = take_hir_step_state_bound_calls();
+            assert_eq!(calls, 5 * n + 4);
+            assert_eq!(take_hir_flatten_concat_builds(), 0);
+            println!("nested alternation, n={n}: {calls} calls, 0 concat builds");
+            let normalized = reference_bottom_up_flatten(&hir);
+            assert!(upper >= hir_root_rev_step_states_upper_bound(&normalized));
+        }
+        for expr in [
+            r"(?-i:[ab]+((\x{007F})|(\x{0080}))zzz)",
+            r"(?-i:[ab]+(([\x{0700}-\x{0800}])|([\x{0750}-\x{0860}]))zzz)",
+            r"(?-i:\w+(([a-z][ab])|([a-z][cd]))zzz)",
+        ] {
+            let hir = regex_automata_syntax::parse_with(expr, &RegexSyntaxConfig::new().utf8(true))
+                .unwrap();
+            let normalized = reference_bottom_up_flatten(&hir);
+            assert!(
+                hir_max_reverse_inner_step_states(&hir).unwrap()
+                    >= hir_root_rev_step_states_upper_bound(&normalized),
+                "conservative bound must cover classes and prefixes exposed by {expr:?}",
+            );
+        }
+
+        // 4. Forward-only Unicode concatenation whose inner literal fails
+        // `has_no_earlier_match` (`concat.len() == 3 <= 8`, `"zzz"` is not
+        // disjoint from `\p{L}+`): lazy cursor stays at 0 so zero reverse
+        // `Utf8Sequences` evaluations run.
+        let _ = take_hir_step_state_bound_calls();
+        let _ = take_hir_rev_step_state_bound_calls();
+        let forward_only = compile_regex_pattern_cancellable(
+            r"/(?-i:\p{L}+zzz\p{L}+)/",
+            &CancellationToken::never(),
+        )
+        .expect("clear token")
+        .expect("valid forward-only Unicode pattern");
+        assert_eq!(take_hir_rev_step_state_bound_calls(), 0);
+        assert!(forward_only.uses_stock_for_target("klamazzzbajra"));
     }
 }
 
