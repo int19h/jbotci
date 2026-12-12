@@ -11,7 +11,9 @@ use jbotci_jvozba::JvozbaBuildLimits;
 pub(crate) use jbotci_gentufa::GentufaRenderLimits as DiagramLimits;
 
 pub(crate) const REQUEST_MEMORY_ENV: &str = "JBOTCI_REQUEST_MEMORY_BYTES";
-pub(crate) const DEFAULT_REQUEST_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+// 25% above the largest measured real-text charged peak (219,365,329 bytes),
+// rounded up to whole MiB. Keep this above every measured fixture and corpus request.
+pub(crate) const DEFAULT_REQUEST_MEMORY_BYTES: usize = 262 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_MEMORY_BYTES: usize =
     (isize::MAX as usize).saturating_sub(2 * std::mem::size_of::<usize>());
 

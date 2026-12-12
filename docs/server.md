@@ -20,7 +20,7 @@ All other limits must be positive integers that fit their storage type.
 | `JBOTCI_RESULT_ENTRIES` | 512 | Entries returned by one operation. |
 | `JBOTCI_TEXT_BYTES` | 1048576 | UTF-8 bytes of text and diagnostics in one operation. |
 | `JBOTCI_RESPONSE_BYTES` | 12582912 | Bytes in the encoded response body. |
-| `JBOTCI_REQUEST_MEMORY_BYTES` | 67108864 | Live charged Rust allocation bytes in one admitted operation. |
+| `JBOTCI_REQUEST_MEMORY_BYTES` | 274726912 | Live charged Rust allocation bytes in one admitted operation. |
 | `JBOTCI_DEADLINE_MS` | 20000 | Milliseconds for admission, computation, and normal response delivery. |
 | `JBOTCI_ERROR_DELIVERY_MS` | 1000 | Extra milliseconds to deliver a coded timeout or overload error. |
 | `JBOTCI_JVOZBA_PIECES` | 24 | Expanded pieces in a compound search. |
@@ -52,7 +52,8 @@ The CLI, LSP, desktop application, and browser worker do not install this server
 
 On the 512 MiB deployment, keep `JBOTCI_COMPUTE_ACTIVE=1`.
 The historical model-loaded baseline is about 380 MiB, and the default response buffer can retain another 12 MiB.
-The request budget must fit beside those costs and the remaining native, stack, queue, and transport costs.
+The measured 262 MiB default does not fit beside those costs on that instance: their total is 654 MiB before native, stack, queue, and transport costs.
+Use a larger host for that default, or set a smaller override with the explicit consequence that large real texts can be refused.
 On a larger host, an operator may raise the budget and worker count explicitly; each admission has an independent live-byte account.
 The account does not provide a whole-service RSS limit, so host-level containment still needs separate headroom.
 
