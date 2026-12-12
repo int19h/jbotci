@@ -1496,7 +1496,7 @@ fn constituents_for(
                         .sources
                         .iter()
                         .map(
-                            |source| new!(jbotci_search::vlacku::VlackuCompositionSource {
+                            |source| new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                                 entry_index: source.entry_index,
                                 word: source.word.to_owned(),
                             })

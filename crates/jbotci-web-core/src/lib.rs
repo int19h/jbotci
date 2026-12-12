@@ -7467,7 +7467,8 @@ fn web_card_from_search_card(
 #[requires(true)]
 #[ensures(true)]
 fn web_author_from_search_author(author: jbotci_search::vlacku::VlackuAuthor) -> VlackuWebAuthor {
-    let data!(jbotci_search::vlacku::VlackuAuthor { username, realname }) = author.into_data();
+    let data!(struct jbotci_search::vlacku::VlackuAuthor { username, realname }) =
+        author.into_data();
     new!(VlackuWebAuthor { username, realname })
 }
 

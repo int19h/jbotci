@@ -296,6 +296,10 @@ let span = span.with_data(data! {
 assert_eq!(span.byte_end, 16); // read-only field access through Deref
 ```
 
+For qualified structs, include the `struct` tag in `new!`, `try_new!`, and `data!`.
+For example, write `new!(struct crate::model::CheckedSpan { start, end })`.
+An unmarked path with two or more names after the module root names an enum variant.
+
 Enums use `new!` with the normal variant shape: named variants use braces, tuple variants use parentheses, and unit variants use a path.
 
 ```rust

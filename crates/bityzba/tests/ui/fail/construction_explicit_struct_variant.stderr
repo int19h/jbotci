@@ -1,0 +1,17 @@
+error[E0599]: no associated function or constant named `PairData` found for struct `thing<u8>` in the current scope
+  --> tests/ui/fail/construction_explicit_struct_variant.rs:10:39
+   |
+ 3 | #[allow(non_camel_case_types)]
+   | - associated function or constant `PairData` not found for this struct
+...
+10 |     let _ = data!(struct thing::<u8>::Pair(3));
+   |                                       ^^^^ associated function or constant not found in `thing<u8>`
+   |
+note: if you're trying to build a new `thing<u8>` consider using one of the following associated functions:
+      thing::<T>::try_from_data
+      thing::<T>::from_data
+  --> tests/ui/fail/construction_explicit_struct_variant.rs:4:1
+   |
+ 4 | #[invariant(::Pair(_) => false)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `invariant` (in Nightly builds, run with -Z macro-backtrace for more info)

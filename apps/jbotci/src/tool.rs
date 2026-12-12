@@ -2326,7 +2326,7 @@ mod cancellation_tests {
             render: RenderLimits::new(bytes, bytes),
             entries: NonZeroUsize::new(8).expect("positive count"),
             jvozba: JvozbaBuildLimits::unlimited(),
-            diagram: new!(jbotci_gentufa::GentufaRenderLimits {
+            diagram: new!(struct jbotci_gentufa::GentufaRenderLimits {
                 max_blocks: 64,
                 max_columns: 64,
                 max_pixels: 4_000_000,

@@ -140,7 +140,7 @@ fn format_fields(name: &Ident, fields: &Fields, values: &[TokenStream]) -> Token
             .map(|field| unraw(field.ident.as_ref().expect("named field")).to_string());
         quote! {
             __pretty_debug_out.record(#name, &[
-                #(::bityzba::new!(::jbotci_tree::pretty_debug::NamedField {
+                #(::bityzba::new!(struct ::jbotci_tree::pretty_debug::NamedField {
                     name: #names,
                     value: #values,
                 }),)*

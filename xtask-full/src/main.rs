@@ -10326,7 +10326,7 @@ fn regenerate_morphology_fixture(fixture: &mut LoadedTestCase) -> std::result::R
         let raw = previous_raw.map(|previous| {
             refreshed_text_expectation(Some(&previous), format_debug_value(&recovered.words))
         });
-        expectation.recovered = Some(new!(fixtures::RecoveredExpectation {
+        expectation.recovered = Some(new!(struct fixtures::RecoveredExpectation {
             status,
             max_errors,
             raw,
@@ -10535,7 +10535,7 @@ fn regenerate_syntax_fixture(fixture: &mut LoadedTestCase) -> std::result::Resul
             )
         });
         let tree = has_tree.then(|| recovered_syntax_tree_expectation(&recovered));
-        expectation.recovered = Some(new!(fixtures::RecoveredExpectation {
+        expectation.recovered = Some(new!(struct fixtures::RecoveredExpectation {
             status,
             max_errors,
             raw,
@@ -15017,7 +15017,7 @@ fn recovered_syntax_tree_expectation(
         recovered.parse_tree.as_ref(),
         &mut visitor,
     );
-    new!(fixtures::RecoveredTreeExpectation {
+    new!(struct fixtures::RecoveredTreeExpectation {
         valid_tokens: visitor.valid_tokens,
         recovery_items: visitor.recovery_items,
     })
@@ -15062,7 +15062,7 @@ impl<'tree> jbotci_tree::TreeVisitor<'tree> for RecoveredSyntaxTreeExpectationVi
             byte_spans.push([span.byte_start, span.byte_end]);
         });
         self.recovery_items
-            .push(new!(fixtures::RecoveredTreeRecoveryItemExpectation {
+            .push(new!(struct fixtures::RecoveredTreeRecoveryItemExpectation {
                 kind: recovered_tree_item_kind(item.recovery_item_kind()),
                 error_index: item.recovery_error_index(),
                 byte_spans,

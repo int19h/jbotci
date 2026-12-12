@@ -5400,7 +5400,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
                     VlackuCompositionPiece {
                         kind: VlackuCompositionKind::Rafsi,
                         surface: "brod".to_owned(),
-                        sources: vec![new!(jbotci_search::vlacku::VlackuCompositionSource {
+                        sources: vec![new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                             entry_index: jbotci_dictionary::EntryIndex(0),
                             word: "broda".to_owned(),
                         })],
@@ -5408,7 +5408,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
                     VlackuCompositionPiece {
                         kind: VlackuCompositionKind::Rafsi,
                         surface: "dau".to_owned(),
-                        sources: vec![new!(jbotci_search::vlacku::VlackuCompositionSource {
+                        sources: vec![new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                             entry_index: jbotci_dictionary::EntryIndex(1),
                             word: "darlu".to_owned(),
                         })],
