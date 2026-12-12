@@ -1986,7 +1986,7 @@ fn setup_installs_into_empty_catalog_and_keeps_other_models() {
     let (first_dir, first) =
         read_latest_pack_manifest(index.path(), &selected[0].model_key).unwrap();
     validate_pack_dir(&first_dir).unwrap();
-    remove_cached_embedding_index(index.path(), &selected[1].model_key).unwrap();
+    remove_cached_embedding_index(index.path(), &selected[1]).unwrap();
     assert_eq!(
         native::setup_embeddings(&options).unwrap().index_source,
         SetupIndexSource::DownloadedPrecomputed

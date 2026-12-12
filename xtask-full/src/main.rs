@@ -2953,27 +2953,82 @@ fn publish_f2llm_webgpu_r2(args: PublishF2LlmWebgpuR2Args) -> Result<()> {
 }
 
 #[requires(path.is_absolute())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(ret.as_ref().is_ok_and(|path| path.is_absolute()) || ret.is_err())]
 fn resolved_build_path(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return fs::canonicalize(path).context("resolving build path");
+    match fs::symlink_metadata(path) {
+        Ok(_) => return fs::canonicalize(path).context("resolving build path"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspecting build path"),
     }
     let parent = path.parent().context("build path has no parent")?;
-    let name = path.file_name().context("build path has no filename")?;
-    Ok(resolved_build_path(parent)?.join(name))
+    let mut resolved = resolved_build_path(parent)?;
+    match path.components().next_back() {
+        Some(std::path::Component::ParentDir) => {
+            resolved.pop();
+        }
+        Some(std::path::Component::Normal(name)) => resolved.push(name),
+        _ => bail!("build path has no filename"),
+    }
+    Ok(resolved)
 }
 
-#[requires(true)]
+#[requires(input.is_absolute())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn refuse_overlapping_reuse_path(source: &Path, destinations: &[PathBuf]) -> Result<()> {
-    let source = fs::canonicalize(source).context("resolving native reuse source path")?;
-    if destinations
+fn refuse_overlapping_build_path(input: &Path, destinations: &[PathBuf]) -> Result<()> {
+    let input = resolved_build_path(input)?;
+    if let Some(destination) = destinations
         .iter()
-        .any(|destination| source.starts_with(destination) || destination.starts_with(&source))
+        .find(|destination| input.starts_with(destination) || destination.starts_with(&input))
     {
-        bail!("reuse source must not overlap output or scratch index directories");
+        bail!(
+            "embedding input or cache `{}` must not overlap build output `{}`",
+            input.display(),
+            destination.display()
+        );
     }
     Ok(())
+}
+
+#[requires(!suffix.is_empty() && !suffix.chars().any(std::path::is_separator))]
+#[expensive_ensures(ret.as_ref().is_ok_and(|sibling| sibling.parent() == path.parent()) || ret.is_err())]
+fn directory_with_suffix(path: &Path, suffix: &str) -> Result<PathBuf> {
+    let mut name = path
+        .file_name()
+        .context("output directory has no filename")?
+        .to_owned();
+    name.push(suffix);
+    Ok(path.with_file_name(name))
+}
+
+#[invariant(output.is_absolute() && staging.is_absolute() && previous.is_absolute())]
+struct GgufExportPaths {
+    output: PathBuf,
+    staging: PathBuf,
+    previous: PathBuf,
+}
+
+impl GgufExportPaths {
+    #[requires(output.is_absolute())]
+    #[ensures(true)]
+    fn new(output: PathBuf) -> Result<Self> {
+        let staging = directory_with_suffix(&output, ".staging")?;
+        let previous = directory_with_suffix(&output, ".previous")?;
+        Ok(new!(Self {
+            output,
+            staging,
+            previous
+        }))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn resolved(&self) -> Result<[PathBuf; 3]> {
+        Ok([
+            resolved_build_path(&self.output)?,
+            resolved_build_path(&self.staging)?,
+            resolved_build_path(&self.previous)?,
+        ])
+    }
 }
 
 #[requires(true)]
@@ -2989,7 +3044,7 @@ fn seed_native_reuse_index(
     let target = jbotci_embeddings::pack_root(destination, model, &manifest.pack_id);
     jbotci_embeddings::validate_cached_pack_destination(
         destination,
-        model,
+        &spec,
         &manifest.pack_id,
         force,
     )?;
@@ -3029,10 +3084,25 @@ fn build_gguf_embeddings_with_setup(
     args: BuildGgufEmbeddingsArgs,
     mut setup: impl FnMut(&mut ProcessCommand) -> Result<()>,
 ) -> Result<()> {
-    let out_dir = absolute_path(&args.out_dir)?;
+    let export = GgufExportPaths::new(absolute_path(&args.out_dir)?)?;
+    let export_destinations = export.resolved()?;
     let index_dir = absolute_path(&args.index_dir)?;
-    let output_stage = PathBuf::from(format!("{}.staging", out_dir.display()));
+    refuse_overlapping_build_path(&index_dir, &export_destinations)?;
+    let model_dir = args.model_dir.as_deref().map(absolute_path).transpose()?;
+    let model_cache = match &model_dir {
+        Some(path) => path.clone(),
+        None => absolute_path(&jbotci_embeddings::default_model_root()?)?,
+    };
+    refuse_overlapping_build_path(&model_cache, &export_destinations)?;
     let models = selected_gguf_model_keys(&args.models)?;
+    for model in &models {
+        let index = index_dir.join(model);
+        refuse_overlapping_build_path(&index, &export_destinations)?;
+        refuse_overlapping_build_path(
+            &index.join(jbotci_embeddings::INDEX_BASE_VERSION),
+            &export_destinations,
+        )?;
+    }
     let reuse_root = args
         .reuse_index_dir
         .as_deref()
@@ -3041,12 +3111,12 @@ fn build_gguf_embeddings_with_setup(
         .context("resolving previous native index root")?;
     let mut validated_sources = std::collections::HashMap::new();
     if let Some(source) = &reuse_root {
-        let destinations = [
-            resolved_build_path(&out_dir)?,
-            resolved_build_path(&index_dir)?,
-            resolved_build_path(&output_stage)?,
-        ];
-        refuse_overlapping_reuse_path(source, &destinations)?;
+        let mut destinations = Vec::from(export_destinations);
+        destinations.push(resolved_build_path(&index_dir)?);
+        for model in &models {
+            destinations.push(resolved_build_path(&index_dir.join(model))?);
+        }
+        refuse_overlapping_build_path(source, &destinations)?;
         // Refuse every incompatible source before clearing any output.
         for model in &models {
             let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
@@ -3057,18 +3127,19 @@ fn build_gguf_embeddings_with_setup(
             )?;
             // A source root can contain symlinks into a destination. Check the
             // actual referenced files before any directory can be cleared.
-            refuse_overlapping_reuse_path(
+            refuse_overlapping_build_path(
                 &source.join(model).join("v1/catalog.json"),
                 &destinations,
             )?;
-            refuse_overlapping_reuse_path(&previous.pack_dir.join("manifest.json"), &destinations)?;
+            refuse_overlapping_build_path(&previous.pack_dir, &destinations)?;
+            refuse_overlapping_build_path(&previous.pack_dir.join("manifest.json"), &destinations)?;
             for corpus in &previous.manifest.corpora {
-                refuse_overlapping_reuse_path(
+                refuse_overlapping_build_path(
                     &previous.pack_dir.join(&corpus.items_url),
                     &destinations,
                 )?;
                 for shard in &corpus.shards {
-                    refuse_overlapping_reuse_path(
+                    refuse_overlapping_build_path(
                         &previous.pack_dir.join(&shard.url),
                         &destinations,
                     )?;
@@ -3077,10 +3148,10 @@ fn build_gguf_embeddings_with_setup(
             validated_sources.insert(model.clone(), previous);
         }
     }
-    ExistingOutput::from_overwrite_flag(args.overwrite).check(&out_dir)?;
-    let final_out_dir = out_dir;
-    let out_dir = output_stage;
-    remove_path_if_exists(&out_dir)?;
+    let existing_output = ExistingOutput::from_overwrite_flag(args.overwrite);
+    existing_output.check(&export.output)?;
+    let out_dir = &export.staging;
+    remove_path_if_exists(out_dir)?;
     fs::create_dir_all(out_dir.join("models"))
         .with_context(|| format!("creating `{}`", out_dir.join("models").display()))?;
     let mut catalog_models = Vec::new();
@@ -3128,8 +3199,8 @@ fn build_gguf_embeddings_with_setup(
         if args.force {
             command.arg("--force");
         }
-        if let Some(model_dir) = &args.model_dir {
-            command.arg("--model-dir").arg(absolute_path(model_dir)?);
+        if let Some(model_dir) = &model_dir {
+            command.arg("--model-dir").arg(model_dir);
         }
         if args.skip_validation {
             command.arg("--skip-validation");
@@ -3161,7 +3232,7 @@ fn build_gguf_embeddings_with_setup(
                 bail!("reuse requested for {model}, but setup reused no rows");
             }
         }
-        copy_latest_native_pack(&model_index_dir, &out_dir, model)?;
+        copy_latest_native_pack(&model_index_dir, out_dir, model)?;
         let catalog = read_json_file(&index_version_dir.join("catalog.json"))?;
         let catalog_model = catalog
             .get("models")
@@ -3187,12 +3258,8 @@ fn build_gguf_embeddings_with_setup(
             "models": catalog_models,
         }),
     )?;
-    validate_native_gguf_r2_tree(&out_dir)?;
-    promote_directory(
-        &out_dir,
-        &final_out_dir,
-        ExistingOutput::from_overwrite_flag(args.overwrite),
-    )
+    validate_native_gguf_r2_tree(out_dir)?;
+    promote_staged_directory(out_dir, &export.output, &export.previous, existing_output)
 }
 
 #[requires(!args.bucket.trim().is_empty())]
@@ -4561,7 +4628,7 @@ fn merge_f2llm_vector_pack_parts(
 #[requires(!description.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn copy_dir_recursive(source: &Path, target: &Path, description: &str) -> Result<()> {
-    fs::remove_dir_all(target).ok();
+    remove_path_if_exists(target)?;
     for entry in WalkDir::new(source) {
         let entry = entry.with_context(|| format!("walking `{}`", source.display()))?;
         let relative = entry.path().strip_prefix(source).with_context(|| {
@@ -4601,19 +4668,22 @@ fn copy_dir_recursive(source: &Path, target: &Path, description: &str) -> Result
 #[requires(stage.is_dir())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn promote_directory(stage: &Path, output: &Path, existing_output: ExistingOutput) -> Result<()> {
+    let backup = directory_with_suffix(output, ".previous")?;
+    promote_staged_directory(stage, output, &backup, existing_output)
+}
+
+#[requires(stage.is_dir())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn promote_staged_directory(
+    stage: &Path,
+    output: &Path,
+    backup: &Path,
+    existing_output: ExistingOutput,
+) -> Result<()> {
     existing_output.check(output)?;
-    // `<output>.previous` is promotion's own rollback copy, never a build
-    // output, so it is always removed.
-    let backup = output.with_file_name(format!(
-        "{}.previous",
-        output
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("output")
-    ));
-    fs::remove_dir_all(&backup).ok();
+    fs::remove_dir_all(backup).ok();
     if output.exists() {
-        fs::rename(output, &backup).with_context(|| {
+        fs::rename(output, backup).with_context(|| {
             format!(
                 "moving previous output `{}` to `{}`",
                 output.display(),
@@ -4623,7 +4693,7 @@ fn promote_directory(stage: &Path, output: &Path, existing_output: ExistingOutpu
     }
     fs::rename(stage, output)
         .with_context(|| format!("promoting `{}` to `{}`", stage.display(), output.display()))?;
-    fs::remove_dir_all(&backup).ok();
+    fs::remove_dir_all(backup).ok();
     Ok(())
 }
 
@@ -16027,6 +16097,7 @@ elif 'build-vector-pack.py' in args[0]:
         let manifest_url = format!("models/{model}/packs/{pack_id}/manifest.json");
         let (pack_dir, mut manifest) =
             jbotci_embeddings::read_latest_pack_manifest(&source, model).unwrap();
+        let current = serde_json::to_value(&manifest).unwrap();
         manifest.model_sha256 = None;
         manifest.build_provenance = None;
         write_json_file(
@@ -16040,7 +16111,8 @@ elif 'build-vector-pack.py' in args[0]:
             jbotci_embeddings::validate_native_reuse_source_with_adoption(&source, &spec, true)
                 .unwrap();
         let target = jbotci_embeddings::pack_root(&destination, model, pack_id);
-        fs::create_dir_all(&target).unwrap();
+        copy_dir_recursive(&pack_dir, &target, "test destination").unwrap();
+        jbotci_embeddings::write_catalog(&destination, &spec, pack_id).unwrap();
         let target_manifest = target.join("manifest.json");
         let sentinel = target.join("sentinel");
         fs::write(&sentinel, b"keep destination bytes").unwrap();
@@ -16050,12 +16122,52 @@ elif 'build-vector-pack.py' in args[0]:
             rejected[field] = serde_json::json!("different");
             let bytes = serde_json::to_vec(&rejected).unwrap();
             fs::write(&target_manifest, &bytes).unwrap();
+            let before = snapshot_embedding_files(&destination);
             let error =
                 seed_native_reuse_index(&validated, &destination, model, false).unwrap_err();
             assert!(error.to_string().contains("identity differ"), "{error}");
-            assert_eq!(fs::read(&target_manifest).unwrap(), bytes);
-            assert_eq!(fs::read(&sentinel).unwrap(), b"keep destination bytes");
+            assert_eq!(snapshot_embedding_files(&destination), before, "{field}");
         }
+        for (field, value, diagnostic) in [
+            ("vector_space", serde_json::json!("other"), "vector space"),
+            ("schema_version", serde_json::json!(2), "schema version"),
+            (
+                "model_sha256",
+                serde_json::json!("a".repeat(64)),
+                "GGUF SHA-256",
+            ),
+            ("pooling", serde_json::json!("mean"), "pooling differs"),
+            ("normalized", serde_json::json!(false), "normalized f32le"),
+            ("dimensions", serde_json::json!(0), "dimension mismatch"),
+            (
+                "corpora",
+                serde_json::json!([]),
+                "requires two distinct corpora",
+            ),
+        ] {
+            let mut rejected = current.clone();
+            if field == "pooling" {
+                rejected["vector_parameters"][field] = value;
+            } else {
+                rejected[field] = value;
+            }
+            write_json_file(&target_manifest, &rejected).unwrap();
+            let before = snapshot_embedding_files(&destination);
+            let error =
+                seed_native_reuse_index(&validated, &destination, model, false).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{field}: {error}");
+            assert_eq!(snapshot_embedding_files(&destination), before, "{field}");
+        }
+        write_json_file(&target_manifest, &current).unwrap();
+        let catalog = jbotci_embeddings::catalog_path(&destination).unwrap();
+        let mut bad_catalog = read_json_file(&catalog).unwrap();
+        bad_catalog["models"][0]["latest_pack_id"] = serde_json::json!("other");
+        write_json_file(&catalog, &bad_catalog).unwrap();
+        let before = snapshot_embedding_files(&destination);
+        let error = seed_native_reuse_index(&validated, &destination, model, false).unwrap_err();
+        assert!(error.to_string().contains("identity differ"), "{error}");
+        assert_eq!(snapshot_embedding_files(&destination), before);
+        jbotci_embeddings::write_catalog(&destination, &spec, pack_id).unwrap();
         fs::remove_file(&target_manifest).unwrap();
         seed_native_reuse_index(&validated, &destination, model, false).expect("seed");
         fs::remove_dir_all(&source).unwrap();
@@ -16112,10 +16224,134 @@ elif 'build-vector-pack.py' in args[0]:
             let alias = root.join("source-alias");
             std::os::unix::fs::symlink(output.join(&manifest_url), &alias).unwrap();
             let destinations = [resolved_build_path(&output).unwrap()];
-            let error = refuse_overlapping_reuse_path(&alias, &destinations)
+            let error = refuse_overlapping_build_path(&alias, &destinations)
                 .expect_err("source file aliases output");
             assert!(error.to_string().contains("must not overlap"));
             assert!(output.join(&manifest_url).is_file());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[requires(root.is_dir())]
+    #[ensures(true)]
+    fn snapshot_embedding_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        WalkDir::new(root)
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| {
+                let path = entry.path();
+                (
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_refuses_overlap_before_cleanup() {
+        let root =
+            std::env::temp_dir().join(format!("native-export-overlap-{}", std::process::id()));
+        let fixture = root.join("fixture");
+        let model = jbotci_embeddings::DEFAULT_MODEL_KEY;
+        let spec = jbotci_embeddings::model_spec(model).unwrap();
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        jbotci_embeddings::build_embedding_pack(
+            &mut SeedTestBackend {
+                dimensions: spec.dimensions,
+                calls: 0,
+                fail_after: None,
+            },
+            &dictionary,
+            chunks,
+            &fixture.join(model),
+            &spec,
+            false,
+        )
+        .unwrap();
+        let (pack, _) =
+            jbotci_embeddings::read_latest_pack_manifest(&fixture.join(model), model).unwrap();
+        let manifest = pack.join("manifest.json");
+        let mut incompatible = read_json_file(&manifest).unwrap();
+        incompatible["vector_space"] = serde_json::json!("other");
+        write_json_file(&manifest, &incompatible).unwrap();
+        for role in ["index", "model-cache", "reuse"] {
+            for suffix in ["", ".staging", ".previous"] {
+                for relation in ["equal", "ancestor", "descendant"] {
+                    let case = root.join(role).join(format!("export{suffix}-{relation}"));
+                    let output = case.join("export-root/export");
+                    let export_path = output.with_file_name(format!("export{suffix}"));
+                    let protected = match relation {
+                        "ancestor" => export_path.parent().unwrap().to_owned(),
+                        "descendant" => export_path.join("nested"),
+                        _ => export_path,
+                    };
+                    copy_dir_recursive(&fixture, &protected, "test protected cache").unwrap();
+                    let index = if role == "index" {
+                        protected.clone()
+                    } else {
+                        case.join("index")
+                    };
+                    let model_dir = (role == "model-cache").then(|| protected.clone());
+                    let reuse_index_dir = (role == "reuse").then_some(protected);
+                    let before = snapshot_embedding_files(&case);
+                    let error = build_gguf_embeddings_with_setup(
+                        BuildGgufEmbeddingsArgs {
+                            out_dir: output,
+                            index_dir: index,
+                            model_dir,
+                            reuse_index_dir,
+                            models: vec![model.to_owned()],
+                            skip_validation: false,
+                            adopt_legacy_pack: false,
+                            force: false,
+                            overwrite: true,
+                            llama_backend: LlamaBackend::Cpu,
+                        },
+                        |_| panic!("overlap must refuse before setup"),
+                    )
+                    .unwrap_err();
+                    assert!(error.to_string().contains("must not overlap"), "{error}");
+                    assert_eq!(
+                        snapshot_embedding_files(&case),
+                        before,
+                        "{role} {suffix} {relation}"
+                    );
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            let case = root.join("alias");
+            let actual = case.join("actual");
+            let output_parent = case.join("output-link");
+            let rollback = actual.join("export.previous");
+            copy_dir_recursive(&fixture, &rollback, "test protected cache").unwrap();
+            std::os::unix::fs::symlink(&actual, &output_parent).unwrap();
+            let before = snapshot_embedding_files(&case);
+            let error = build_gguf_embeddings_with_setup(
+                BuildGgufEmbeddingsArgs {
+                    out_dir: output_parent.join("export"),
+                    index_dir: rollback,
+                    model_dir: None,
+                    reuse_index_dir: Some(fixture),
+                    models: vec![model.to_owned()],
+                    skip_validation: false,
+                    adopt_legacy_pack: false,
+                    force: true,
+                    overwrite: true,
+                    llama_backend: LlamaBackend::Cpu,
+                },
+                |_| panic!("overlap must refuse before setup"),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("must not overlap"), "{error}");
+            assert_eq!(snapshot_embedding_files(&case), before);
         }
         fs::remove_dir_all(&root).unwrap();
     }

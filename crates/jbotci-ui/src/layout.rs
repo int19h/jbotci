@@ -3185,7 +3185,7 @@ pub(super) fn native_embedding_remove_json_result(model_key: String) -> Result<S
     let model_root = jbotci_embeddings::default_model_root().map_err(|error| error.to_string())?;
     let model_path = jbotci_embeddings::model_file_path(&model_root, &spec);
     let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
-    jbotci_embeddings::remove_cached_embedding_index(&index_root, &model_key)
+    jbotci_embeddings::remove_cached_embedding_index(&index_root, &spec)
         .map_err(|error| error.to_string())?;
     if let Some(model_dir) = model_path.parent() {
         remove_dir_if_exists(model_dir)?;
