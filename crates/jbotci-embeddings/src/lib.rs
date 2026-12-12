@@ -5901,27 +5901,38 @@ mod tests {
             false,
         )
         .unwrap();
-        let canonical = pack_root(index.path(), &spec.model_key, &report.pack_id);
-        let packs = model_packs_root(index.path(), &spec.model_key);
-        let version = index.path().join(INDEX_BASE_VERSION);
-        let catalog_path = catalog_path(index.path()).unwrap();
-        let mut catalog: EmbeddingCatalog = read_json_file(&catalog_path).unwrap();
-        let custom = packs.with_file_name("custom").join(&report.pack_id);
-        ensure_parent_dir(&custom).unwrap();
-        let nested = canonical.join("nested");
-        let mut previous = canonical.clone();
-        for selected in [
-            canonical,
-            custom,
-            nested.clone(),
-            version.join("external").join(&report.pack_id),
-            packs.join(format!("{}.tmp", report.pack_id)),
-            packs.join(format!("{}.tmp/pack", report.pack_id)),
-            packs.join(format!("{}.downloadInProgress", report.pack_id)),
+        let pack = pack_root(index.path(), &spec.model_key, &report.pack_id);
+        let files = snapshot_pack_files(&pack);
+        let mut catalog: EmbeddingCatalog =
+            read_json_file(&catalog_path(index.path()).unwrap()).unwrap();
+        for placement in [
+            "canonical",
+            "custom",
+            "nested",
+            "external",
+            "tmp",
+            "work-pack",
+            "download",
         ] {
-            if selected != previous {
-                ensure_parent_dir(&selected).unwrap();
-                fs::rename(&previous, &selected).unwrap();
+            let index = tempfile::tempdir().unwrap();
+            let canonical = pack_root(index.path(), &spec.model_key, &report.pack_id);
+            let packs = model_packs_root(index.path(), &spec.model_key);
+            let version = index.path().join(INDEX_BASE_VERSION);
+            let build_work = packs.join(format!("{}.tmp", report.pack_id));
+            let selected = match placement {
+                "canonical" => canonical.clone(),
+                "custom" => packs.with_file_name("custom").join(&report.pack_id),
+                "nested" => canonical.join("nested"),
+                "external" => version.join("external").join(&report.pack_id),
+                "tmp" => build_work.clone(),
+                "work-pack" => native_work_pack_root(&build_work),
+                "download" => packs.join(format!("{}.downloadInProgress", report.pack_id)),
+                _ => unreachable!(),
+            };
+            for (relative, bytes) in &files {
+                let file = selected.join(relative);
+                ensure_parent_dir(&file).unwrap();
+                fs::write(file, bytes).unwrap();
             }
             let manifest = selected.join("manifest.json");
             catalog.models[0].manifest_url = manifest
@@ -5931,10 +5942,9 @@ mod tests {
                 .map(|part| part.as_os_str().to_str().unwrap())
                 .collect::<Vec<_>>()
                 .join("/");
-            write_json_file(&catalog_path, &catalog).unwrap();
+            write_json_file(&catalog_path(index.path()).unwrap(), &catalog).unwrap();
             let manifest: EmbeddingPackManifest = read_json_file(&manifest).unwrap();
             let items = selected.join(&manifest.corpora[0].items_url);
-            let bytes = fs::read(&items).unwrap();
             fs::remove_file(&items).unwrap();
             let before = snapshot_pack_files(index.path());
             let error = remove_cached_embedding_index(index.path(), &spec).unwrap_err();
@@ -5945,7 +5955,7 @@ mod tests {
                 "{}",
                 selected.display()
             );
-            if selected == nested {
+            if placement == "nested" {
                 let error =
                     validate_cached_pack_destination(index.path(), &spec, &report.pack_id, false)
                         .unwrap_err();
@@ -5956,9 +5966,7 @@ mod tests {
                     "nested destination"
                 );
             }
-            if selected == nested
-                || selected.starts_with(packs.join(format!("{}.tmp", report.pack_id)))
-            {
+            if matches!(placement, "nested" | "tmp" | "work-pack") {
                 let error = build_embedding_pack_with_reuse(
                     &mut backend,
                     &dictionary,
@@ -5974,9 +5982,7 @@ mod tests {
                 assert!(error.to_string().contains("corpus items file"), "{error}");
                 assert_eq!(snapshot_pack_files(index.path()), before, "builder staging");
             }
-            if selected == nested
-                || selected.ends_with(format!("{}.downloadInProgress", report.pack_id))
-            {
+            if matches!(placement, "nested" | "download") {
                 let error = download_precomputed_embedding_pack_with_progress(
                     &dictionary,
                     chunks,
@@ -5993,8 +5999,6 @@ mod tests {
                     "download staging"
                 );
             }
-            fs::write(&items, bytes).unwrap();
-            previous = selected;
         }
     }
 
