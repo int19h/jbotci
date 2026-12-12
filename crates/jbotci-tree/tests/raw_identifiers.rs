@@ -23,6 +23,10 @@ impl RecoveryItemState for RecoveryTreeItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, PrettyDebug)]
 pub struct LeafValue(usize);
 
+mod foreign {
+    pub use std::fmt::Debug as Serialize;
+}
+
 tree_model! {
     #![tree_recovered]
     #![tree_view]
@@ -33,6 +37,10 @@ tree_model! {
     pub struct r#Leaf {
         pub r#value: LeafValue,
     }
+
+    #[invariant(true)]
+    #[derive(foreign::Serialize, Clone, PartialEq, Eq)]
+    pub struct ForeignDerive(pub LeafValue);
 
     pub type r#Alias = Box<Leaf>;
 
@@ -248,3 +256,14 @@ macro_rules! check_invariant_enum {
 check_invariant_enum!(lowercase_enum, thing, lowercase_enum_uses_data_companion);
 check_invariant_enum!(keyword_enum, r#gen, keyword_enum_uses_data_companion);
 check_invariant_enum!(control_enum, Control, uppercase_enum_uses_data_companion);
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn recovered_newtype_preserves_foreign_serde_names() {
+    let strict = ForeignDerive(LeafValue(3));
+    assert_eq!(format!("{strict:?}"), "ForeignDerive(LeafValue(3))");
+    let recovered = recovered::ForeignDerive::from_valid(strict.clone());
+    assert!(format!("{recovered:?}").starts_with("ForeignDerive("));
+    assert_eq!(recovered.try_into_valid().unwrap(), strict);
+}

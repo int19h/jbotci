@@ -1,3 +1,11 @@
+warning: type `thing` should have an upper camel case name
+ --> tests/ui/fail/construction_unknown_variant.rs:5:6
+  |
+5 | enum thing {
+  |      ^^^^^ help: convert the identifier to upper camel case: `Thing`
+  |
+  = note: `#[warn(non_camel_case_types)]` (part of `#[warn(nonstandard_style)]`) on by default
+
 error[E0599]: no variant, associated function, or constant named `Absent` found for enum `thingData` in the current scope
   --> tests/ui/fail/construction_unknown_variant.rs:10:29
    |

@@ -11,7 +11,8 @@ use std::fmt::Write as _;
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
 use bityzba_contract_syntax::{
-    bityzba_attribute_name, ident_from_name, path_is_ident, token_key, unraw,
+    StandardDerive, bityzba_attribute_name, ident_from_name, path_is_ident, standard_derive,
+    token_key, unraw,
 };
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
@@ -882,10 +883,10 @@ fn recovered_newtype_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
             let kept: Vec<_> = paths
                 .into_iter()
                 .filter(|path| {
-                    !path.segments.last().is_some_and(|segment| {
-                        let name = unraw(&segment.ident);
-                        name == "Serialize" || name == "Deserialize"
-                    })
+                    !matches!(
+                        standard_derive(path),
+                        Some(StandardDerive::Serialize | StandardDerive::Deserialize)
+                    )
                 })
                 .collect();
             if !kept.is_empty() {

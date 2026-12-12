@@ -93,7 +93,7 @@ impl History for LiveHistory {
     }
 }
 
-#[ensures(ret == <LiveHistory as History>::old(state))]
+#[ensures(ret == <LiveHistory as History>::old(state), ret == <LiveHistory>::old(state))]
 #[ensures(ret == old(state.get()) + 1)]
 #[bityzba::expensive_ensures(ret == old(old({ captures.set(captures.get() + 1); state.get() })) + 1)]
 fn update(state: &Cell<u8>, captures: &Cell<u8>) -> u8 {

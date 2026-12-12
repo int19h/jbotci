@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bityzba_contract_syntax::{path_is_ident, unraw};
+use bityzba_contract_syntax::{StandardDerive, path_is_ident, standard_derive, unraw};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
@@ -254,7 +254,7 @@ fn generate_struct(
 
         #wrapper
 
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)]
         #wrapper_vis struct #error_ident {
             message: ::std::string::String,
         }
@@ -458,7 +458,7 @@ fn generate_tuple_newtype_struct(
 
         #wrapper
 
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)]
         #wrapper_vis struct #error_ident {
             message: ::std::string::String,
         }
@@ -609,7 +609,7 @@ fn generate_enum(
 
         #wrapper
 
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)]
         #wrapper_vis struct #error_ident {
             message: ::std::string::String,
         }
@@ -1156,14 +1156,12 @@ impl TypeShape {
                 continue;
             }
             let _ = attr.parse_nested_meta(|meta| {
-                if let Some(segment) = meta.path.segments.last() {
-                    match unraw(&segment.ident).to_string().as_str() {
-                        "Debug" => derives_debug = true,
-                        "Serialize" => derives_serialize = true,
-                        "Deserialize" => derives_deserialize = true,
-                        "Default" => derives_default = true,
-                        _ => derive_traits.push(meta.path.clone()),
-                    }
+                match standard_derive(&meta.path) {
+                    Some(StandardDerive::Debug) => derives_debug = true,
+                    Some(StandardDerive::Serialize) => derives_serialize = true,
+                    Some(StandardDerive::Deserialize) => derives_deserialize = true,
+                    Some(StandardDerive::Default) => derives_default = true,
+                    None => derive_traits.push(meta.path),
                 }
                 Ok(())
             });

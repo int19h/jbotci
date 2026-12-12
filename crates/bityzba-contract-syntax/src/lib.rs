@@ -17,6 +17,64 @@ pub fn path_is_ident(path: &syn::Path, name: &str) -> bool {
     path.get_ident().is_some_and(|ident| unraw(ident) == name)
 }
 
+/// Derive paths for which bityzba supplies the wrapper implementation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StandardDerive {
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+}
+
+/// Recognize only bare names and the documented standard paths.
+pub fn standard_derive(path: &syn::Path) -> Option<StandardDerive> {
+    use StandardDerive::{Debug, Default, Deserialize, Serialize};
+    use syn::PathArguments::None as NoArguments;
+
+    let mut segments = path.segments.iter();
+    let first = segments.next()?;
+    let second = segments.next();
+    let third = segments.next();
+
+    if segments.next().is_some()
+        || path
+            .segments
+            .iter()
+            .any(|segment| !matches!(segment.arguments, NoArguments))
+    {
+        return None;
+    }
+
+    let first = unraw(&first.ident);
+    let second = second.map(|segment| unraw(&segment.ident));
+    let third = third.map(|segment| unraw(&segment.ident));
+
+    match (second, third) {
+        (None, None) if path.leading_colon.is_none() => match first.to_string().as_str() {
+            "Debug" => Some(Debug),
+            "Default" => Some(Default),
+            "Serialize" => Some(Serialize),
+            "Deserialize" => Some(Deserialize),
+            _ => None,
+        },
+        (Some(module), Some(name)) if first == "core" || first == "std" => {
+            match (module.to_string().as_str(), name.to_string().as_str()) {
+                ("fmt", "Debug") => Some(Debug),
+                ("default", "Default") => Some(Default),
+                _ => None,
+            }
+        }
+        (Some(name), None) if first == "serde" || first == "serde_derive" => {
+            match name.to_string().as_str() {
+                "Serialize" => Some(Serialize),
+                "Deserialize" => Some(Deserialize),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Get the name of a bare attribute or an attribute qualified by `bityzba`.
 pub fn bityzba_attribute_name(path: &syn::Path) -> Option<Ident> {
     let mut segments = path.segments.iter();
@@ -463,6 +521,30 @@ mod tests {
                 .expect("variant arm")
                 .expect_err("invalid variant invariant shape");
             assert!(!error.to_string().is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod derive_tests {
+    use super::{StandardDerive::*, standard_derive};
+    use syn::parse_quote;
+
+    #[test]
+    fn matches_the_full_path() {
+        for (path, expected) in [
+            (parse_quote!(Debug), Some(Debug)),
+            (parse_quote!(::core::fmt::Debug), Some(Debug)),
+            (parse_quote!(std::fmt::Debug), Some(Debug)),
+            (parse_quote!(::core::default::Default), Some(Default)),
+            (parse_quote!(std::default::Default), Some(Default)),
+            (parse_quote!(::serde::Serialize), Some(Serialize)),
+            (parse_quote!(serde_derive::Deserialize), Some(Deserialize)),
+            (parse_quote!(foreign::Debug), None),
+            (parse_quote!(serde_derive::foreign::Serialize), None),
+            (parse_quote!(::Debug), None),
+        ] {
+            assert_eq!(standard_derive(&path), expected);
         }
     }
 }
