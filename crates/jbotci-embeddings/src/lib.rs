@@ -3919,35 +3919,52 @@ fn read_destination_pack(
             manifest: None
         }));
     }
-    let path = pack_root(index_root, &spec.model_key, pack_id).join("manifest.json");
+    let root = pack_root(index_root, &spec.model_key, pack_id);
+    let path = root.join("manifest.json");
     for model in &catalog.models {
         let selected = catalog_manifest_path(index_root, model);
         let belongs_to_model = model.model_key == spec.model_key;
-        if !belongs_to_model && !selected.as_ref().is_ok_and(|selected| selected == &path) {
+        let inside_destination = selected
+            .as_ref()
+            .is_ok_and(|selected| manifest_is_under(selected, &root));
+        if !belongs_to_model && !inside_destination {
             continue;
         }
         let selected = selected?;
-        if selected == path {
-            if !belongs_to_model || model.latest_pack_id != pack_id {
-                return Err(EmbeddingError::InvalidIndex {
-                    message: format!(
-                        "embedding catalog and destination pack identity differ at `{}`",
-                        path.display()
-                    ),
-                });
-            }
-        } else {
+        if !belongs_to_model || (selected == path && model.latest_pack_id != pack_id) {
+            return Err(EmbeddingError::InvalidIndex {
+                message: format!(
+                    "embedding catalog and destination pack identity differ at `{}`",
+                    selected.display()
+                ),
+            });
+        }
+        if selected != path {
             require_index_file(&selected, "embedding pack manifest")?;
-            read_identified_pack_manifest(
-                &selected,
-                &spec.model_key,
-                &model.latest_pack_id,
-                read_cached_pack_manifest,
-            )?;
+            if inside_destination {
+                read_validated_cached_pack(&selected, spec, &model.latest_pack_id, None)?;
+            } else {
+                read_identified_pack_manifest(
+                    &selected,
+                    &spec.model_key,
+                    &model.latest_pack_id,
+                    read_cached_pack_manifest,
+                )?;
+            }
         }
     }
     let manifest = read_validated_cached_pack(&path, spec, pack_id, identity)?;
     Ok(new!(NativePackDestination { catalog, manifest }))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn manifest_is_under(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+        || fs::canonicalize(root)
+            .ok()
+            .zip(fs::canonicalize(path).ok())
+            .is_some_and(|(root, path)| path.starts_with(root))
 }
 
 #[requires(!path.as_os_str().is_empty())]
@@ -4013,7 +4030,7 @@ fn validate_native_work_path(
         let Ok(selected) = catalog_manifest_path(index_root, model) else {
             continue;
         };
-        if !selected.starts_with(work_root) {
+        if !manifest_is_under(&selected, work_root) {
             continue;
         }
         if model.model_key == spec.model_key
@@ -4058,7 +4075,7 @@ pub fn remove_cached_embedding_index(
         let path = catalog_manifest_path(index_root, model);
         if model.model_key == spec.model_key {
             read_validated_cached_pack(&path?, spec, &model.latest_pack_id, None)?;
-        } else if path.is_ok_and(|path| path.starts_with(model_dir)) {
+        } else if path.is_ok_and(|path| manifest_is_under(&path, model_dir)) {
             return Err(EmbeddingError::InvalidIndex {
                 message: format!(
                     "embedding model folder `{}` holds a pack selected for another model",
@@ -5867,10 +5884,12 @@ mod tests {
         let mut catalog: EmbeddingCatalog = read_json_file(&catalog_path).unwrap();
         let custom = packs.with_file_name("custom").join(&report.pack_id);
         ensure_parent_dir(&custom).unwrap();
+        let nested = canonical.join("nested");
         let mut previous = canonical.clone();
         for selected in [
             canonical,
             custom,
+            nested.clone(),
             version.join("external").join(&report.pack_id),
             packs.join(format!("{}.tmp", report.pack_id)),
             packs.join(format!("{}.tmp/pack", report.pack_id)),
@@ -5902,7 +5921,20 @@ mod tests {
                 "{}",
                 selected.display()
             );
-            if selected.starts_with(packs.join(format!("{}.tmp", report.pack_id))) {
+            if selected == nested {
+                let error =
+                    validate_cached_pack_destination(index.path(), &spec, &report.pack_id, false)
+                        .unwrap_err();
+                assert!(error.to_string().contains("corpus items file"), "{error}");
+                assert_eq!(
+                    snapshot_pack_files(index.path()),
+                    before,
+                    "nested destination"
+                );
+            }
+            if selected == nested
+                || selected.starts_with(packs.join(format!("{}.tmp", report.pack_id)))
+            {
                 let error = build_embedding_pack(
                     &mut backend,
                     &dictionary,
@@ -5915,7 +5947,9 @@ mod tests {
                 assert!(error.to_string().contains("corpus items file"), "{error}");
                 assert_eq!(snapshot_pack_files(index.path()), before, "builder staging");
             }
-            if selected.ends_with(format!("{}.downloadInProgress", report.pack_id)) {
+            if selected == nested
+                || selected.ends_with(format!("{}.downloadInProgress", report.pack_id))
+            {
                 let error = download_precomputed_embedding_pack_with_progress(
                     &dictionary,
                     chunks,
