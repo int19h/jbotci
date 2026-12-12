@@ -497,15 +497,6 @@ pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
     options: TreeRenderOptions,
     limit: crate::budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return pretty_generated_model_tree_with_limit(
-            &valid,
-            source,
-            options,
-            limit,
-            &jbotci_interrupt::CancellationToken::never(),
-        );
-    }
     render_recovered_generated_model_tree_with_limit(recovered, source, options, limit)
 }
 

@@ -914,18 +914,6 @@ pub fn pretty_recovered_syntax_text_with_limit(
     if cancellation.is_cancelled_entry() {
         return Err(OutputError::Interrupted);
     }
-    // The conversion takes the tree by value. Each token is a shared pointer.
-    // The quote text stays in that pointer. The leaf copy uses the byte limit.
-    if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return crate::pretty_generated_model_text_with_limit(
-            &valid,
-            source,
-            layout,
-            options,
-            limit,
-            cancellation,
-        );
-    }
     let leaves = crate::budget::OutputBudget::new(limit);
     let mut visitor = RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves);
     let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
@@ -988,11 +976,6 @@ pub fn pretty_recovered_syntax_source_fragment_pair_with_options(
     ),
     OutputError,
 > {
-    if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return crate::brackets::pretty_generated_model_source_fragment_pair_with_options(
-            &valid, source, options,
-        );
-    }
     let value = recovered_flat_bracket_sexpr(recovered, source, options)?;
     Ok((
         sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Groups, options),
