@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_dictionary::{Dictionary, WordType};
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
@@ -814,7 +814,8 @@ pub fn parse_weight(value: &str) -> Result<u16, GimfihiError> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub fn compose_gismu(
     dictionary: &Dictionary<'_>,
     request: &GimfihiRequest,
@@ -1062,7 +1063,8 @@ fn extract_bracketed_ipa(word: &str) -> Result<Option<String>, GimfihiError> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_unique_languages(sources: &[GimfihiSourceInput]) -> Result<(), GimfihiError> {
     let mut seen = BTreeSet::new();
     for source in sources {
@@ -1075,7 +1077,8 @@ fn validate_unique_languages(sources: &[GimfihiSourceInput]) -> Result<(), Gimfi
 }
 
 #[requires(!source.language.is_empty() || !source.word.is_empty())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_source_word(source: &GimfihiSourceInput) -> Result<(), GimfihiError> {
     let word = normalize_source_word(&source.word);
     if word.is_empty() || !word.chars().all(is_valid_source_word_char) {
@@ -2075,7 +2078,8 @@ mod tests {
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+    #[ensures(true)]
+    #[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn compose_gismu_eager_for_test(
         dictionary: &Dictionary<'_>,
         request: &GimfihiRequest,

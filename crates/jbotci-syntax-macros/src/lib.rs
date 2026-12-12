@@ -679,7 +679,6 @@ impl SyntaxGrammar {
         let mut enums = BTreeMap::<String, Vec<GeneratedVariantModel>>::new();
         let mut enum_declarations = BTreeMap::<String, (Vec<Attribute>, Ident)>::new();
         let mut chain_link_element_fields = BTreeSet::<(String, String)>::new();
-        let mut variant_struct_outputs = BTreeSet::<(String, String)>::new();
         let mut constructor_labels = BTreeMap::<String, String>::new();
         let mut elidable_terminator_fields = BTreeMap::<String, String>::new();
         for rule in self.rules.iter().flat_map(Rule::model_rules) {
@@ -728,11 +727,8 @@ impl SyntaxGrammar {
                             self.rule_context_label(&branch.name)
                                 .unwrap_or_else(|| rule.context.value()),
                         );
-                        let target_constructor = simple_type_ident(branch_output).map(|ident| {
-                            variant_struct_outputs
-                                .insert((variant_constructor.clone(), unraw(&ident).to_string()));
-                            generated_constructor_name(ident)
-                        });
+                        let target_constructor =
+                            simple_type_ident(branch_output).map(generated_constructor_name);
                         let field_name = branch.field_name(branch_output, type_env)?;
                         let field = new!(GeneratedFieldModel {
                             attrs: branch
@@ -867,40 +863,7 @@ impl SyntaxGrammar {
                 }))
             })
             .collect::<Result<Vec<_>>>()?;
-        let struct_field_order_items =
-            structs
-                .values()
-                .filter(|model| model.fields.len() > 1)
-                .map(|model| {
-                    let constructor = generated_constructor_name(&model.ident);
-                    let fields = model
-                        .fields
-                        .iter()
-                        .map(|field| unraw(&field.name).to_string());
-                    quote!(GeneratedModelFieldOrder {
-                        constructor: #constructor,
-                        fields: &[#(#fields,)*],
-                    })
-                });
-        let variant_field_order_items =
-            variant_struct_outputs
-                .iter()
-                .filter_map(|(constructor, output)| {
-                    let model = structs.get(output)?;
-                    if model.fields.len() <= 1 {
-                        return None;
-                    }
-                    let fields = model
-                        .fields
-                        .iter()
-                        .map(|field| unraw(&field.name).to_string());
-                    Some(quote!(GeneratedModelFieldOrder {
-                        constructor: #constructor,
-                        fields: &[#(#fields,)*],
-                    }))
-                });
-        let field_order_items = struct_field_order_items.chain(variant_field_order_items);
-        let struct_schema_items = structs.values().map(GeneratedStructModel::expand_schema);
+        let struct_schema_items = structs.values().map(|model| model.expand_schema(&structs));
         let variant_schema_items = enums
             .iter()
             .map(|(enum_name, variants)| {
@@ -908,7 +871,7 @@ impl SyntaxGrammar {
                 let enum_constructor = generated_constructor_name(&enum_ident);
                 Ok(variants
                     .iter()
-                    .map(|variant| variant.expand_schema(&enum_constructor))
+                    .map(|variant| variant.expand_schema(&enum_constructor, &structs))
                     .collect::<Vec<_>>())
             })
             .collect::<Result<Vec<_>>>()?
@@ -916,12 +879,6 @@ impl SyntaxGrammar {
             .flatten();
         let field_schema_items = struct_schema_items.chain(variant_schema_items);
         let support_items = quote! {
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-            pub struct GeneratedModelFieldOrder {
-                pub constructor: &'static str,
-                pub fields: &'static [&'static str],
-            }
-
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub enum GeneratedModelConstructorShape {
                 NamedStruct,
@@ -941,6 +898,8 @@ impl SyntaxGrammar {
                 pub is_optional: bool,
                 pub is_sequence: bool,
                 pub is_chain: bool,
+                pub value_struct_constructor: Option<&'static str>,
+                pub chain_link_struct_constructor: Option<&'static str>,
             }
 
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -975,11 +934,6 @@ impl SyntaxGrammar {
             #[doc(hidden)]
             pub const GENERATED_MODEL_ELIDABLE_TERMINATORS: &[GeneratedModelElidableTerminator] = &[
                 #(#elidable_terminator_items,)*
-            ];
-
-            #[doc(hidden)]
-            pub const GENERATED_MODEL_FIELD_ORDERS: &[GeneratedModelFieldOrder] = &[
-                #(#field_order_items,)*
             ];
 
             #[doc(hidden)]
@@ -1477,7 +1431,7 @@ impl GeneratedStructModel {
 
     #[requires(true)]
     #[ensures(true)]
-    fn expand_schema(&self) -> TokenStream2 {
+    fn expand_schema(&self, structs: &BTreeMap<String, GeneratedStructModel>) -> TokenStream2 {
         let constructor = generated_constructor_name(&self.ident);
         let rule_name = unraw(&self.rule_name).to_string();
         let positional = self.fields.len() == 1;
@@ -1489,7 +1443,7 @@ impl GeneratedStructModel {
         let parser_step_count = self.parser_step_count;
         let fields = self.fields.iter().zip(&self.field_indices).map(
             |(field, &(model_index, parser_index))| {
-                field.expand_schema(positional, model_index, parser_index)
+                field.expand_schema(positional, model_index, parser_index, structs)
             },
         );
         quote! {
@@ -1532,7 +1486,11 @@ impl GeneratedVariantModel {
 
     #[requires(!enum_constructor.is_empty())]
     #[ensures(true)]
-    fn expand_schema(&self, enum_constructor: &str) -> TokenStream2 {
+    fn expand_schema(
+        &self,
+        enum_constructor: &str,
+        structs: &BTreeMap<String, GeneratedStructModel>,
+    ) -> TokenStream2 {
         let constructor = unraw(&self.variant).to_string();
         let rule_name = unraw(&self.rule_name).to_string();
         let target_constructor = match &self.target_constructor {
@@ -1544,7 +1502,7 @@ impl GeneratedVariantModel {
             .fields
             .iter()
             .enumerate()
-            .map(|(index, field)| field.expand_schema(positional, index, None));
+            .map(|(index, field)| field.expand_schema(positional, index, None, structs));
         quote! {
             GeneratedModelConstructorSchema {
                 enum_constructor: Some(#enum_constructor),
@@ -1635,6 +1593,7 @@ impl GeneratedFieldModel {
         positional: bool,
         model_index: usize,
         parser_index: Option<usize>,
+        structs: &BTreeMap<String, GeneratedStructModel>,
     ) -> TokenStream2 {
         let name = unraw(&self.name).to_string();
         let parser_index = match parser_index {
@@ -1649,6 +1608,15 @@ impl GeneratedFieldModel {
             generated_type_outer_wrapper_is(&self.ty, &["Vec", "Vec1", "SmallVec", "SmallVec1"])
                 || matches!(&self.ty, Type::Array(_));
         let is_chain = generated_type_outer_wrapper_is(&self.ty, &["Chain"]);
+        let (value_struct, chain_link_struct) = generated_field_target_structs(&self.ty, structs);
+        let value_struct_constructor = match value_struct {
+            Some(target) => quote!(Some(#target)),
+            None => quote!(None),
+        };
+        let chain_link_struct_constructor = match chain_link_struct {
+            Some(target) => quote!(Some(#target)),
+            None => quote!(None),
+        };
         quote! {
             GeneratedModelFieldSchema {
                 name: #name,
@@ -1661,9 +1629,88 @@ impl GeneratedFieldModel {
                 is_optional: #is_optional,
                 is_sequence: #is_sequence,
                 is_chain: #is_chain,
+                value_struct_constructor: #value_struct_constructor,
+                chain_link_struct_constructor: #chain_link_struct_constructor,
             }
         }
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn peel_generated_field_wrappers(ty: &Type) -> &Type {
+    match ty {
+        Type::Paren(paren) => peel_generated_field_wrappers(&paren.elem),
+        Type::Group(group) => peel_generated_field_wrappers(&group.elem),
+        Type::Array(array) => peel_generated_field_wrappers(&array.elem),
+        Type::Path(path) if path.qself.is_none() => {
+            if let Some(segment) = path.path.segments.last() {
+                let wrapper = unraw(&segment.ident).to_string();
+                if matches!(
+                    wrapper.as_str(),
+                    "Option"
+                        | "Box"
+                        | "Arc"
+                        | "Vec"
+                        | "Vec1"
+                        | "SmallVec"
+                        | "SmallVec1"
+                        | "WithFreeModifiers"
+                ) && let PathArguments::AngleBracketed(arguments) = &segment.arguments
+                    && let Some(inner) = arguments.args.iter().find_map(|arg| match arg {
+                        GenericArgument::Type(inner) => Some(inner),
+                        _ => None,
+                    })
+                {
+                    return peel_generated_field_wrappers(inner);
+                }
+            }
+            ty
+        }
+        _ => ty,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn generated_struct_constructor_if_known(
+    ty: &Type,
+    structs: &BTreeMap<String, GeneratedStructModel>,
+) -> Option<String> {
+    let ident = simple_type_ident(ty)?;
+    let key = unraw(ident).to_string();
+    structs
+        .contains_key(&key)
+        .then(|| generated_constructor_name(ident))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn generated_field_target_structs(
+    ty: &Type,
+    structs: &BTreeMap<String, GeneratedStructModel>,
+) -> (Option<String>, Option<String>) {
+    let peeled = peel_generated_field_wrappers(ty);
+    if let Type::Path(path) = peeled
+        && path.qself.is_none()
+        && let Some(segment) = path.path.segments.last()
+        && unraw(&segment.ident) == "Chain"
+        && let PathArguments::AngleBracketed(arguments) = &segment.arguments
+    {
+        let mut type_args = arguments.args.iter().filter_map(|arg| match arg {
+            GenericArgument::Type(inner) => Some(inner),
+            _ => None,
+        });
+        if let (Some(first_ty), Some(link_ty)) = (type_args.next(), type_args.next()) {
+            let first_peeled = peel_generated_field_wrappers(first_ty);
+            let link_peeled = peel_generated_field_wrappers(link_ty);
+            return (
+                generated_struct_constructor_if_known(first_peeled, structs),
+                generated_struct_constructor_if_known(link_peeled, structs),
+            );
+        }
+    }
+    (generated_struct_constructor_if_known(peeled, structs), None)
 }
 
 #[requires(true)]

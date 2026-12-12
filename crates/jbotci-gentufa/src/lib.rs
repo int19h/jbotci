@@ -6,6 +6,8 @@ mod compounds;
 #[cfg(any(test, feature = "fixture-test-support"))]
 pub mod fixture_test_support;
 mod render;
+#[cfg(any(test, feature = "fixture-test-support"))]
+use compounds::AppliedCompoundTrace;
 pub use compounds::{
     AppliedGentufaCompound, GentufaCompoundExpectation, GentufaCompoundExpectationData,
     GentufaCompoundKind, GentufaCompoundLayout, GentufaCompoundMember,
@@ -17,7 +19,7 @@ use compounds::{
 };
 #[cfg(any(test, feature = "fixture-test-support"))]
 use fixture_test_support::{
-    BlocksProjectionTrace, BlocksWorkCounts, BlocksWorkCountsData, capture_bare_tree_trace,
+    BlocksProjectionTrace, BlocksProjectionTraceData, BlocksWorkCounts, capture_bare_tree_trace,
 };
 
 use std::cmp::Reverse;
@@ -26,7 +28,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    contract_trait, data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires,
+};
 #[cfg(test)]
 use jbotci_morphology::segment_words_with_modifiers;
 use jbotci_morphology::{
@@ -548,6 +552,211 @@ pub fn recovered_generated_model_blocks_layout_with_compounds<Tooltip: Clone>(
     finish_blocks_layout(collector, annotations, specs)
 }
 
+#[contract_trait]
+pub(crate) trait BlocksLayoutSink {
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_tracing(&self) -> bool;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn capture_bare_tree(&mut self, root: &BlockTreeNode);
+
+    #[requires(!compound_block_id.is_empty() && member_part_ids.len() >= 2)]
+    #[ensures(true)]
+    #[allow(clippy::too_many_arguments)]
+    fn record_applied_compound(
+        &mut self,
+        compound_block_id: String,
+        compound_part_id: RawSyntaxNodeId,
+        spec_index: usize,
+        anchor_raw_id: RawSyntaxNodeId,
+        inherited_field_label: Option<&'static str>,
+        inherited_field_index: Option<usize>,
+        member_part_ids: Vec<RawSyntaxNodeId>,
+    );
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_collect_work(&mut self, node_visits: usize, leaf_visits: usize);
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_compound_rewrite_work(
+        &mut self,
+        flatten_node_visits: usize,
+        flatten_leaf_visits: usize,
+        lca_lifting_steps: usize,
+        spec_member_lookups: usize,
+        surviving_edge_links: usize,
+        metadata_moves: usize,
+    );
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_pipeline_work(
+        &mut self,
+        collapse_node_visits: usize,
+        positioning_item_visits: usize,
+        span_assignment_leaf_visits: usize,
+        annotation_recipient_lookups: usize,
+        metadata_comparisons: usize,
+        metadata_moves: usize,
+    );
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn emitted_leaf_parts_mut(&mut self) -> Option<&mut Vec<(String, RawSyntaxNodeId)>>;
+}
+
+#[contract_trait]
+impl BlocksLayoutSink for () {
+    #[inline(always)]
+    fn is_tracing(&self) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn capture_bare_tree(&mut self, _root: &BlockTreeNode) {}
+
+    #[inline(always)]
+    fn record_applied_compound(
+        &mut self,
+        _compound_block_id: String,
+        _compound_part_id: RawSyntaxNodeId,
+        _spec_index: usize,
+        _anchor_raw_id: RawSyntaxNodeId,
+        _inherited_field_label: Option<&'static str>,
+        _inherited_field_index: Option<usize>,
+        _member_part_ids: Vec<RawSyntaxNodeId>,
+    ) {
+    }
+
+    #[inline(always)]
+    fn record_collect_work(&mut self, _node_visits: usize, _leaf_visits: usize) {}
+
+    #[inline(always)]
+    fn record_compound_rewrite_work(
+        &mut self,
+        _flatten_node_visits: usize,
+        _flatten_leaf_visits: usize,
+        _lca_lifting_steps: usize,
+        _spec_member_lookups: usize,
+        _surviving_edge_links: usize,
+        _metadata_moves: usize,
+    ) {
+    }
+
+    #[inline(always)]
+    fn record_pipeline_work(
+        &mut self,
+        _collapse_node_visits: usize,
+        _positioning_item_visits: usize,
+        _span_assignment_leaf_visits: usize,
+        _annotation_recipient_lookups: usize,
+        _metadata_comparisons: usize,
+        _metadata_moves: usize,
+    ) {
+    }
+
+    #[inline(always)]
+    fn emitted_leaf_parts_mut(&mut self) -> Option<&mut Vec<(String, RawSyntaxNodeId)>> {
+        None
+    }
+}
+
+#[cfg(any(test, feature = "fixture-test-support"))]
+#[contract_trait]
+impl BlocksLayoutSink for Option<&mut BlocksProjectionTraceData> {
+    fn is_tracing(&self) -> bool {
+        self.is_some()
+    }
+
+    fn capture_bare_tree(&mut self, root: &BlockTreeNode) {
+        if let Some(tr) = self.as_deref_mut() {
+            capture_bare_tree_trace(root, &mut tr.bare_nodes, &mut tr.bare_leaves);
+        }
+    }
+
+    fn record_applied_compound(
+        &mut self,
+        compound_block_id: String,
+        compound_part_id: RawSyntaxNodeId,
+        spec_index: usize,
+        anchor_raw_id: RawSyntaxNodeId,
+        inherited_field_label: Option<&'static str>,
+        inherited_field_index: Option<usize>,
+        member_part_ids: Vec<RawSyntaxNodeId>,
+    ) {
+        if let Some(tr) = self.as_deref_mut() {
+            tr.applied_compounds.push(new!(AppliedCompoundTrace {
+                compound_block_id,
+                compound_part_id,
+                spec_index,
+                anchor_raw_id,
+                inherited_field_label,
+                inherited_field_index,
+                member_part_ids,
+            }));
+        }
+    }
+
+    fn record_collect_work(&mut self, node_visits: usize, leaf_visits: usize) {
+        if let Some(tr) = self.as_deref_mut() {
+            let mut w = tr.work.into_data();
+            w.collect_node_visits += node_visits;
+            w.collect_leaf_visits += leaf_visits;
+            tr.work = BlocksWorkCounts::from_data(w);
+        }
+    }
+
+    fn record_compound_rewrite_work(
+        &mut self,
+        flatten_node_visits: usize,
+        flatten_leaf_visits: usize,
+        lca_lifting_steps: usize,
+        spec_member_lookups: usize,
+        surviving_edge_links: usize,
+        metadata_moves: usize,
+    ) {
+        if let Some(tr) = self.as_deref_mut() {
+            let mut w = tr.work.into_data();
+            w.flatten_node_visits += flatten_node_visits;
+            w.flatten_leaf_visits += flatten_leaf_visits;
+            w.lca_lifting_steps += lca_lifting_steps;
+            w.spec_member_lookups += spec_member_lookups;
+            w.surviving_edge_links += surviving_edge_links;
+            w.metadata_moves += metadata_moves;
+            tr.work = BlocksWorkCounts::from_data(w);
+        }
+    }
+
+    fn record_pipeline_work(
+        &mut self,
+        collapse_node_visits: usize,
+        positioning_item_visits: usize,
+        span_assignment_leaf_visits: usize,
+        annotation_recipient_lookups: usize,
+        metadata_comparisons: usize,
+        metadata_moves: usize,
+    ) {
+        if let Some(tr) = self.as_deref_mut() {
+            let mut w = tr.work.into_data();
+            w.collapse_node_visits += collapse_node_visits;
+            w.positioning_item_visits += positioning_item_visits;
+            w.span_assignment_leaf_visits += span_assignment_leaf_visits;
+            w.annotation_recipient_lookups += annotation_recipient_lookups;
+            w.metadata_comparisons += metadata_comparisons;
+            w.metadata_moves += metadata_moves;
+            tr.work = BlocksWorkCounts::from_data(w);
+        }
+    }
+
+    fn emitted_leaf_parts_mut(&mut self) -> Option<&mut Vec<(String, RawSyntaxNodeId)>> {
+        self.as_deref_mut().map(|tr| &mut tr.emitted_leaf_parts)
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.applied.len() + ret.unapplied.len() == specs.len())]
 fn finish_blocks_layout<Tooltip: Clone, const RECOVERED: bool>(
@@ -555,16 +764,24 @@ fn finish_blocks_layout<Tooltip: Clone, const RECOVERED: bool>(
     annotations: &[GentufaBlockAnnotation<Tooltip>],
     specs: &[GentufaCompoundSpec],
 ) -> GentufaCompoundLayout<Tooltip> {
-    #[cfg(any(test, feature = "fixture-test-support"))]
-    {
-        finish_blocks_layout_with_trace(collector, annotations, specs, None)
-    }
-    #[cfg(not(any(test, feature = "fixture-test-support")))]
-    {
-        let source = collector.source;
-        let root = collector.finish();
-        finish_optional_root_blocks_layout(root, source, annotations, specs)
-    }
+    finish_blocks_layout_with_sink(collector, annotations, specs, &mut ())
+}
+
+#[requires(true)]
+#[ensures(ret.applied.len() + ret.unapplied.len() == specs.len())]
+fn finish_blocks_layout_with_sink<Tooltip: Clone, const RECOVERED: bool, S: BlocksLayoutSink>(
+    collector: GeneratedBlockCollector<'_, '_, '_, '_, RECOVERED>,
+    annotations: &[GentufaBlockAnnotation<Tooltip>],
+    specs: &[GentufaCompoundSpec],
+    sink: &mut S,
+) -> GentufaCompoundLayout<Tooltip> {
+    let source = collector.source;
+    let collect_node_visits = collector.collect_node_visits;
+    let collect_leaf_visits = collector.collect_leaf_visits;
+    let root = collector.finish();
+    let result = finish_optional_root_blocks_layout(root, source, annotations, specs, sink);
+    sink.record_collect_work(collect_node_visits, collect_leaf_visits);
+    result
 }
 
 #[cfg(any(test, feature = "fixture-test-support"))]
@@ -574,36 +791,19 @@ pub(crate) fn finish_blocks_layout_with_trace<Tooltip: Clone, const RECOVERED: b
     collector: GeneratedBlockCollector<'_, '_, '_, '_, RECOVERED>,
     annotations: &[GentufaBlockAnnotation<Tooltip>],
     specs: &[GentufaCompoundSpec],
-    mut trace: Option<&mut BlocksProjectionTrace>,
+    trace: Option<&mut BlocksProjectionTrace>,
 ) -> GentufaCompoundLayout<Tooltip> {
-    let source = collector.source;
-    let collect_node_visits = collector.collect_node_visits;
-    let collect_leaf_visits = collector.collect_leaf_visits;
-    let root = collector.finish();
-    let result = finish_optional_root_blocks_layout_traced(
-        root,
-        source,
-        annotations,
-        specs,
-        trace.as_deref_mut(),
-    );
-    if let Some(tr) = trace {
-        let mut tr_data = std::mem::replace(
-            tr,
-            new!(BlocksProjectionTrace {
-                bare_nodes: Vec::new(),
-                bare_leaves: Vec::new(),
-                applied_compounds: Vec::new(),
-                emitted_leaf_parts: Vec::new(),
-                work: BlocksWorkCounts::zero(),
-            }),
-        )
-        .into_data();
-        let mut w = tr_data.work.into_data();
-        w.collect_node_visits += collect_node_visits;
-        w.collect_leaf_visits += collect_leaf_visits;
-        tr_data.work = BlocksWorkCounts::from_data(w);
-        *tr = BlocksProjectionTrace::from_data(tr_data);
+    let mut trace_data = trace.is_some().then(|| BlocksProjectionTraceData {
+        bare_nodes: Vec::new(),
+        bare_leaves: Vec::new(),
+        applied_compounds: Vec::new(),
+        emitted_leaf_parts: Vec::new(),
+        work: BlocksWorkCounts::zero(),
+    });
+    let mut sink = trace_data.as_mut();
+    let result = finish_blocks_layout_with_sink(collector, annotations, specs, &mut sink);
+    if let (Some(out_trace), Some(data)) = (trace, trace_data) {
+        *out_trace = BlocksProjectionTrace::from_data(data);
     }
     result
 }
@@ -617,39 +817,37 @@ pub(crate) fn finish_raw_root_blocks_layout_with_trace<Tooltip: Clone>(
     annotations: &[GentufaBlockAnnotation<Tooltip>],
     specs: &[GentufaCompoundSpec],
 ) -> (GentufaCompoundLayout<Tooltip>, BlocksProjectionTrace) {
-    let mut trace = new!(BlocksProjectionTrace {
+    let mut trace_data = BlocksProjectionTraceData {
         bare_nodes: Vec::new(),
         bare_leaves: Vec::new(),
         applied_compounds: Vec::new(),
         emitted_leaf_parts: Vec::new(),
         work: BlocksWorkCounts::zero(),
-    });
-    let res = finish_optional_root_blocks_layout_traced(
-        Some(root),
-        source,
-        annotations,
-        specs,
-        Some(&mut trace),
-    );
-    (res, trace)
+    };
+    let mut sink = Some(&mut trace_data);
+    let res = finish_optional_root_blocks_layout(Some(root), source, annotations, specs, &mut sink);
+    (res, BlocksProjectionTrace::from_data(trace_data))
 }
 
-#[cfg(not(any(test, feature = "fixture-test-support")))]
 #[requires(true)]
 #[ensures(ret.applied.len() + ret.unapplied.len() == specs.len())]
-fn finish_optional_root_blocks_layout<Tooltip: Clone>(
+fn finish_optional_root_blocks_layout<Tooltip: Clone, S: BlocksLayoutSink>(
     root: Option<BlockTreeNode>,
     source: &str,
     annotations: &[GentufaBlockAnnotation<Tooltip>],
     specs: &[GentufaCompoundSpec],
+    sink: &mut S,
 ) -> GentufaCompoundLayout<Tooltip> {
     let Some(root) = root else {
         return empty_compound_layout(specs);
     };
+    if sink.is_tracing() {
+        sink.capture_bare_tree(&root);
+    }
     let (root, applied, unapplied) = if specs.is_empty() {
         (root, Vec::new(), Vec::new())
     } else {
-        rewrite_compounds(root, source, specs)
+        rewrite_compounds(root, source, specs, sink)
     };
     let mut collapse_visits = 0usize;
     let mut meta_cmp = 0usize;
@@ -666,7 +864,7 @@ fn finish_optional_root_blocks_layout<Tooltip: Clone>(
         max_depth,
         None,
         &mut temp_blocks,
-        None,
+        sink.emitted_leaf_parts_mut(),
         &mut positioning_visits,
     );
     let mut span_visits = 0usize;
@@ -677,90 +875,14 @@ fn finish_optional_root_blocks_layout<Tooltip: Clone>(
         annotations,
         &mut lookup_visits,
     );
-    new!(GentufaCompoundLayout {
-        layout: new!(GentufaBlocksLayout {
-            blocks,
-            max_col,
-            max_row: max_depth + 1
-        }),
-        applied,
-        unapplied
-    })
-}
-
-#[cfg(any(test, feature = "fixture-test-support"))]
-#[requires(true)]
-#[ensures(ret.applied.len() + ret.unapplied.len() == specs.len())]
-fn finish_optional_root_blocks_layout_traced<Tooltip: Clone>(
-    root: Option<BlockTreeNode>,
-    source: &str,
-    annotations: &[GentufaBlockAnnotation<Tooltip>],
-    specs: &[GentufaCompoundSpec],
-    trace: Option<&mut BlocksProjectionTrace>,
-) -> GentufaCompoundLayout<Tooltip> {
-    let Some(root) = root else {
-        return empty_compound_layout(specs);
-    };
-    let mut bare_nodes = Vec::new();
-    let mut bare_leaves = Vec::new();
-    let mut applied_trace = Vec::new();
-    let mut emitted_leaf_parts = Vec::new();
-    let mut work_data = BlocksWorkCounts::zero().into_data();
-    let tracing = trace.is_some();
-    if tracing {
-        capture_bare_tree_trace(&root, &mut bare_nodes, &mut bare_leaves);
-    }
-    let (root, applied, unapplied) = if specs.is_empty() {
-        (root, Vec::new(), Vec::new())
-    } else if tracing {
-        rewrite_compounds(
-            root,
-            source,
-            specs,
-            Some(&mut applied_trace),
-            Some(&mut work_data),
-        )
-    } else {
-        rewrite_compounds(root, source, specs, None, None)
-    };
-    let root = collapse_single_child_chains(
-        root,
-        &mut work_data.collapse_node_visits,
-        &mut work_data.metadata_moves,
+    sink.record_pipeline_work(
+        collapse_visits,
+        positioning_visits,
+        span_visits,
+        lookup_visits,
+        meta_cmp,
+        meta_mv,
     );
-    let root = collapse_safe_multi_child_parents(root, &mut work_data.collapse_node_visits);
-    let root = assign_tree_depths_and_ancestors(
-        root,
-        &mut work_data.metadata_comparisons,
-        &mut work_data.metadata_moves,
-    );
-    let max_depth = block_tree_max_depth(&root);
-    let mut temp_blocks = Vec::new();
-    let max_col = push_positioned_blocks(
-        &root,
-        0,
-        max_depth,
-        None,
-        &mut temp_blocks,
-        tracing.then_some(&mut emitted_leaf_parts),
-        &mut work_data.positioning_item_visits,
-    );
-    let temp_blocks =
-        assign_emitted_predecessor_spans(temp_blocks, &mut work_data.span_assignment_leaf_visits);
-    let blocks = annotate_blocks_counted(
-        assign_block_colors(temp_blocks, max_depth),
-        annotations,
-        &mut work_data.annotation_recipient_lookups,
-    );
-    if let Some(out_trace) = trace {
-        *out_trace = new!(BlocksProjectionTrace {
-            bare_nodes,
-            bare_leaves,
-            applied_compounds: applied_trace,
-            emitted_leaf_parts,
-            work: BlocksWorkCounts::from_data(work_data),
-        });
-    }
     new!(GentufaCompoundLayout {
         layout: new!(GentufaBlocksLayout {
             blocks,
@@ -1103,9 +1225,7 @@ pub(crate) struct GeneratedBlockCollector<'source, 'options, 'index, 'tree, cons
     root: Option<BlockTreeNode>,
     next_id: usize,
     recovery_projection: RecoveryProjection,
-    #[cfg(any(test, feature = "fixture-test-support"))]
     collect_node_visits: usize,
-    #[cfg(any(test, feature = "fixture-test-support"))]
     collect_leaf_visits: usize,
 }
 
@@ -1131,9 +1251,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
                 .map(GeneratedSyntaxIndex::node_count)
                 .unwrap_or(0),
             recovery_projection: RecoveryProjection::default(),
-            #[cfg(any(test, feature = "fixture-test-support"))]
             collect_node_visits: 0,
-            #[cfg(any(test, feature = "fixture-test-support"))]
             collect_leaf_visits: 0,
         }
     }
@@ -1176,10 +1294,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         label: String,
         ref_markers: Vec<ReferenceMarker>,
     ) {
-        #[cfg(any(test, feature = "fixture-test-support"))]
-        {
-            self.collect_node_visits += 1;
-        }
+        self.collect_node_visits += 1;
         self.stack
             .push(GeneratedBlockFrame::Node(GeneratedNodeFrame {
                 id,
@@ -1362,10 +1477,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
     #[requires(true)]
     #[ensures(true)]
     fn push_leaf_part(&mut self, part: BlockLeafPart) {
-        #[cfg(any(test, feature = "fixture-test-support"))]
-        {
-            self.collect_leaf_visits += 1;
-        }
+        self.collect_leaf_visits += 1;
         if let Some(frame) = self.stack.last_mut() {
             frame.payload_mut().push_leaf_part(part);
         }
