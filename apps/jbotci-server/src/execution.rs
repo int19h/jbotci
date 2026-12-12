@@ -72,8 +72,20 @@ impl ServerExecution {
             tokio::time::sleep_until(deadline).await;
             sleeper_source.cancel();
         });
+        let limits = jbotci_output::budget::RenderLimits::new(
+            jbotci_output::budget::ByteLimit::new(self.policy.text_bytes)
+                .expect("validated text limit"),
+            jbotci_output::budget::ByteLimit::new(self.policy.response_bytes)
+                .expect("validated response limit"),
+        );
+        let output = jbotci_output::budget::RequestOutput::new(
+            limits,
+            jbotci_output::budget::ByteLimit::new(self.policy.response_bytes)
+                .expect("validated response limit"),
+        );
         Ok(new!(AdmittedWorkContext {
             execution: Arc::clone(self),
+            output,
             lease,
             deadline,
             clock,
@@ -105,6 +117,7 @@ impl Drop for AdmissionCancellation {
 #[derive(Debug, Clone)]
 pub(crate) struct AdmittedWorkContext {
     pub(crate) execution: Arc<ServerExecution>,
+    pub(crate) output: jbotci_output::budget::RequestOutput,
     pub(crate) lease: WorkLease,
     pub(crate) deadline: Instant,
     pub(crate) clock: TokioClock,
@@ -172,19 +185,37 @@ fn response_for_code(
         .expect("fixed error response")
 }
 
+#[invariant(::Bytes(_) => true)]
+#[invariant(::Output(_) => true)]
+enum ResponseStorage {
+    Bytes(Vec<u8>),
+    Output(jbotci_output::budget::OutputPiece),
+}
+
+impl ResponseStorage {
+    #[requires(true)]
+    #[ensures(true)]
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Output(output) => output.as_bytes(),
+        }
+    }
+}
+
 #[invariant(context.as_ref().is_none_or(|context| {
-    bytes.len() <= context.execution.policy.response_bytes
-        || ServerErrorCode::ALL.iter().any(|code| code.message().as_bytes() == bytes.as_slice())
+    storage.as_bytes().len() <= context.execution.policy.response_bytes
+        || ServerErrorCode::ALL.iter().any(|code| code.message().as_bytes() == storage.as_bytes())
 }))]
 struct ResponseBytes {
-    bytes: Vec<u8>,
+    storage: ResponseStorage,
     context: Option<AdmittedWorkContext>,
 }
 impl AsRef<[u8]> for ResponseBytes {
     #[requires(true)]
-    #[ensures(ret.len() == self.bytes.len())]
+    #[ensures(ret.len() == self.storage.as_bytes().len())]
     fn as_ref(&self) -> &[u8] {
-        &self.bytes
+        self.storage.as_bytes()
     }
 }
 
@@ -195,7 +226,19 @@ impl AsRef<[u8]> for ResponseBytes {
 #[ensures(true)]
 pub(crate) fn owned_body(bytes: Vec<u8>, context: Option<AdmittedWorkContext>) -> axum::body::Body {
     axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
-        bytes,
+        storage: ResponseStorage::Bytes(bytes),
+        context,
+    })))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn owned_output(
+    output: jbotci_output::budget::OutputPiece,
+    context: Option<AdmittedWorkContext>,
+) -> axum::body::Body {
+    axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
+        storage: ResponseStorage::Output(output),
         context,
     })))
 }
@@ -211,15 +254,24 @@ pub(crate) fn json_response<T: serde::Serialize>(
     use axum::http::Response;
     let limit =
         jbotci_output::budget::ByteLimit::new(policy.response_bytes).expect("validated policy");
-    match jbotci_output::budget::bounded_json_with_text_budget(
-        value,
-        jbotci_output::budget::ByteLimit::new(policy.text_bytes).expect("validated text limit"),
-        limit,
-    ) {
-        Ok(bytes) => Response::builder()
+    let request = context.as_ref().map_or_else(
+        || {
+            jbotci_output::budget::RequestOutput::new(
+                jbotci_output::budget::RenderLimits::new(
+                    jbotci_output::budget::ByteLimit::new(policy.text_bytes)
+                        .expect("validated text limit"),
+                    limit,
+                ),
+                limit,
+            )
+        },
+        |context| context.output.clone(),
+    );
+    match jbotci_output::budget::bounded_json_with_text_budget_in_request(value, &request) {
+        Ok(output) => Response::builder()
             .status(status)
             .header("content-type", "application/json")
-            .body(owned_body(bytes, context))
+            .body(owned_output(output, context))
             .expect("JSON response"),
         Err(error) => {
             let code = if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
@@ -442,14 +494,21 @@ mod tests {
         });
         let execution = ServerExecution::new(policy);
         let context = execution.admit(None).await.unwrap();
+        let accounts = context.output.clone();
         let response = admitted_json_response(StatusCode::OK, value.clone(), context).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(execution.governor.snapshot().compute_active, 1);
         let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
         assert_eq!(bytes.as_ref(), expected);
         assert_eq!(execution.governor.snapshot().compute_active, 1);
+        assert_eq!(accounts.text().used(), "é\n".len());
+        assert_eq!(accounts.response().used(), expected.len());
+        assert!(accounts.capacity().current > 0);
         drop(bytes);
         assert_eq!(execution.governor.snapshot().compute_active, 0);
+        assert_eq!(accounts.text().used(), 0);
+        assert_eq!(accounts.response().used(), 0);
+        assert_eq!(accounts.capacity().current, 0);
         for policy in [
             execution
                 .policy

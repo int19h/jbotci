@@ -138,6 +138,18 @@ impl TextScope {
             self.budget.charge(text.len()).map(|()| text)
         }
     }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= self.limit().get()) || ret.is_err())]
+    pub fn finish_intermediate(&self, text: String) -> Result<String, OutputLimitError> {
+        if self.failed.load(Ordering::Acquire) || text.len() > self.limit().get() {
+            Err(OutputLimitError {
+                limit: self.limit(),
+            })
+        } else {
+            Ok(text)
+        }
+    }
 }
 
 #[invariant(text.len() <= budget.used())]

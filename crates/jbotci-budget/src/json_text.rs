@@ -1,5 +1,5 @@
 //! Enforce raw text and wire byte limits during the same serialization pass.
-use crate::{ByteLimit, OutputBudget, OutputLimitError};
+use crate::{ByteLimit, OutputBudget, OutputLimitError, OutputPiece, RequestOutput};
 use bityzba::{invariant, requires};
 use serde::ser::*;
 use serde::{Serialize, Serializer};
@@ -128,6 +128,54 @@ pub fn bounded_json_with_text_budget<T: Serialize>(
     )?;
     Ok(writer.into_bytes())
 }
+
+#[requires(true)]
+#[ensures(true)]
+pub fn bounded_json_with_text_budget_in_request<T: Serialize>(
+    value: &T,
+    request: &RequestOutput,
+) -> Result<OutputPiece, serde_json::Error> {
+    let budget = TextBudget {
+        output: request.text(),
+        exhausted: AtomicBool::new(false),
+    };
+    let mut writer = request.response().writer();
+    let mut serializer = serde_json::Serializer::new(&mut writer);
+    finish_text_serialization(
+        TextValue {
+            value,
+            budget: &budget,
+        }
+        .serialize(&mut serializer),
+        &budget,
+    )?;
+    let text_bytes = budget.output.used();
+    Ok(writer
+        .into_output()
+        .with_text_budget(budget.output, text_bytes))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn check_json_text_budget_with_budget<T: Serialize>(
+    value: &T,
+    output: OutputBudget,
+) -> Result<(), serde_json::Error> {
+    let budget = TextBudget {
+        output,
+        exhausted: AtomicBool::new(false),
+    };
+    let mut serializer = serde_json::Serializer::new(std::io::sink());
+    finish_text_serialization(
+        TextValue {
+            value,
+            budget: &budget,
+        }
+        .serialize(&mut serializer),
+        &budget,
+    )
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn finish_text_serialization(

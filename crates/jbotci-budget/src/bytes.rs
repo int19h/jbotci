@@ -175,6 +175,8 @@ pub struct OutputLimitError {
 pub struct OutputPiece {
     bytes: Vec<u8>,
     budget: Option<OutputBudget>,
+    text_budget: Option<OutputBudget>,
+    text_bytes: usize,
     reservation: Option<CapacityReservation>,
 }
 
@@ -189,6 +191,14 @@ impl OutputPiece {
     #[ensures(true)]
     pub fn into_bytes(mut self) -> Vec<u8> {
         std::mem::take(&mut self.bytes)
+    }
+
+    #[requires(bytes <= budget.used())]
+    #[ensures(true)]
+    pub fn with_text_budget(mut self, budget: OutputBudget, bytes: usize) -> Self {
+        self.text_budget = Some(budget);
+        self.text_bytes = bytes;
+        self
     }
 
     #[requires(true)]
@@ -212,6 +222,9 @@ impl Drop for OutputPiece {
     fn drop(&mut self) {
         if let Some(budget) = self.budget.take() {
             budget.release(self.bytes.len());
+        }
+        if let Some(budget) = self.text_budget.take() {
+            budget.release(self.text_bytes);
         }
     }
 }
@@ -240,6 +253,8 @@ impl BudgetedWriter {
             || OutputPiece {
                 bytes: Vec::new(),
                 budget: None,
+                text_budget: None,
+                text_bytes: 0,
                 reservation: None,
             },
             |state| {
@@ -247,6 +262,8 @@ impl BudgetedWriter {
                 OutputPiece {
                     bytes: state.bytes,
                     budget: Some(state.budget),
+                    text_budget: None,
+                    text_bytes: 0,
                     reservation: state.reservation,
                 }
             },
