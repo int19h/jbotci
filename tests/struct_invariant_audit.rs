@@ -274,6 +274,38 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The compound serializer carries the same budget as its nested values.",
     ),
     (
+        "apps/jbotci-server/src/memory.rs:AllocationPrefix",
+        "The owner pointer is null for uncharged blocks or references a live BudgetAccount.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:BudgetAccount",
+        "The nonzero limit, atomic counters, stop state, and cancellation source are independently valid.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:BudgetScope",
+        "The scope owns an account and restores the previous thread-local owner on drop.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:CountingAllocator",
+        "The stateless allocator delegates storage to System and charges the current account.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:MeasurementRow",
+        "Each probe row records one request, dialect, format, and any observed response or peak.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:OverAligned",
+        "The over-aligned test block accepts every byte pattern.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:ProbeResponse",
+        "A probe may carry an account snapshot, any HTTP status, and an optional public error code.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:ResourceUsage",
+        "A process CPU duration and peak RSS sample can take any representable value.",
+    ),
+    (
         "apps/jbotci-server/src/mcp.rs:StructuredToolError",
         "The envelope borrows an error detail without another constraint.",
     ),
