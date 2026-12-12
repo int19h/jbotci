@@ -18,7 +18,7 @@ use std::time::Duration;
 use bityzba::{data, ensures, invariant, new, requires, try_new};
 use serde_json::{Value, json};
 
-use super::components::{FLAG_EPHEMERAL, MessagePayload};
+use super::components::{FLAG_EPHEMERAL, MessagePayload, payload_fingerprint};
 use super::request::Snowflake;
 
 // ureq measures these phase limits in real time. Deadline tests use a
@@ -248,6 +248,75 @@ pub(crate) struct MultipartBody {
     pub(crate) bytes: Vec<u8>,
 }
 
+#[invariant(!content_type.is_empty() && !bytes.is_empty())]
+#[cfg_attr(test, invariant(payload_json.is_some() == content_type.starts_with("multipart/")))]
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedDiscordBody {
+    content_type: String,
+    fingerprint: Vec<String>,
+    payload_json: Option<Vec<u8>>,
+    bytes: Vec<u8>,
+}
+
+impl PreparedDiscordBody {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|body| body.bytes.len() <= limit.get()) || ret.is_err())]
+    pub(crate) fn build_with_limit(
+        payload: &MessagePayload,
+        limit: ByteLimit,
+    ) -> std::io::Result<Self> {
+        let json = payload.encode_with_limit(limit)?;
+        let uploads = payload.uploads();
+        if uploads.is_empty() {
+            return Ok(new!(PreparedDiscordBody {
+                content_type: "application/json".to_owned(),
+                fingerprint: payload_fingerprint(payload),
+                payload_json: None,
+                bytes: json,
+            }));
+        }
+        let parts = uploads
+            .iter()
+            .map(|(index, name, content_type, bytes)| {
+                (*index, name.as_str(), *content_type, *bytes)
+            })
+            .collect::<Vec<_>>();
+        let body = MultipartBody::build_with_limit(&json, &parts, limit)?;
+        let content_type = body.content_type();
+        let bytes = body.into_data().bytes;
+        #[cfg(test)]
+        let payload_json = Some(json);
+        #[cfg(not(test))]
+        let payload_json = None;
+        Ok(new!(PreparedDiscordBody {
+            content_type,
+            fingerprint: payload_fingerprint(payload),
+            payload_json,
+            bytes,
+        }))
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn payload_json(&self) -> &[u8] {
+        self.payload_json.as_deref().unwrap_or(&self.bytes)
+    }
+
+    #[cfg(not(test))]
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn payload_json(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn fingerprint(&self) -> &[String] {
+        &self.fingerprint
+    }
+}
+
 impl MultipartBody {
     /// Build the body. The boundary is regenerated until it occurs in no part,
     /// so arbitrary upload bytes can never terminate the form early.
@@ -470,42 +539,35 @@ impl DiscordApi {
         payload: &MessagePayload,
         timeout: Duration,
     ) -> Result<Value, TransportError> {
-        let url = self.original_message_url(application_id, token);
-        let json = payload
-            .encode_with_limit(self.response_limit)
+        let body = PreparedDiscordBody::build_with_limit(payload, self.response_limit)
             .map_err(output_rejected)?;
-        let uploads = payload.uploads();
-        let response = if uploads.is_empty() {
-            self.sender
-                .execute(ureq::http::Method::PATCH, timeout, &json, |agent| {
-                    agent
-                        .patch(&url)
-                        .config()
-                        .timeout_global(Some(timeout))
-                        .build()
-                        .header("content-type", "application/json")
-                        .send(json.as_slice())
-                })
-        } else {
-            let parts = uploads
-                .iter()
-                .map(|(index, name, content_type, bytes)| {
-                    (*index, name.as_str(), *content_type, *bytes)
-                })
-                .collect::<Vec<_>>();
-            let body = MultipartBody::build_with_limit(&json, &parts, self.response_limit)
-                .map_err(output_rejected)?;
-            self.sender
-                .execute(ureq::http::Method::PATCH, timeout, &json, |agent| {
-                    agent
-                        .patch(&url)
-                        .config()
-                        .timeout_global(Some(timeout))
-                        .build()
-                        .header("content-type", &body.content_type())
-                        .send(body.bytes.as_slice())
-                })
-        }?;
+        self.edit_original_prepared(application_id, token, &body, timeout)
+    }
+
+    #[requires(!timeout.is_zero())]
+    #[ensures(true)]
+    pub(crate) fn edit_original_prepared(
+        &self,
+        application_id: &Snowflake,
+        token: &InteractionToken,
+        body: &PreparedDiscordBody,
+        timeout: Duration,
+    ) -> Result<Value, TransportError> {
+        let url = self.original_message_url(application_id, token);
+        let response = self.sender.execute(
+            ureq::http::Method::PATCH,
+            timeout,
+            body.payload_json(),
+            |agent| {
+                agent
+                    .patch(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .header("content-type", &body.content_type)
+                    .send(body.bytes.as_slice())
+            },
+        )?;
         read_json_response(response, CallKind::Mutating)
     }
 

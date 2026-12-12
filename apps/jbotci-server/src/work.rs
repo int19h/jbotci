@@ -66,6 +66,7 @@ pub(crate) enum WorkLane {
 #[invariant(::Overloaded { .. } => true)]
 #[invariant(::WaitTimedOut { .. } => true)]
 #[invariant(::TimedOut { .. } => true)]
+#[invariant(::MemoryLimit { .. } => true)]
 #[invariant(::Panicked { .. } => true)]
 #[invariant(::OutputLimit => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,10 @@ pub(crate) enum WorkError {
     /// job's cancellation flag. The worker stops at its next check, then
     /// exits, and only then releases its permit.
     TimedOut {
+        lane: WorkLane,
+    },
+    /// Live charged allocations crossed this admission's memory budget.
+    MemoryLimit {
         lane: WorkLane,
     },
     Panicked {
@@ -149,7 +154,7 @@ impl Lane {
                 // (aborted task, client gone) gives the slot back the same
                 // way a timed-out one does.
                 self.waiting
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
                         (waiting < self.max_waiting).then(|| waiting + 1)
                     })
                     .map_err(|_| WorkError::Overloaded { lane })?;
@@ -1084,11 +1089,137 @@ fn trace_permit_release(cancellation: &jbotci_interrupt::CancellationToken, dead
 }
 
 #[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|error| matches!(error, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. })))]
+fn admission_error(account: &crate::memory::BudgetAccount) -> Option<WorkError> {
+    match account.stop().reason() {
+        crate::stop::AdmissionStop::Memory | crate::stop::AdmissionStop::Deadline => {
+            Some(account.stop_error(WorkLane::Compute))
+        }
+        crate::stop::AdmissionStop::Running | crate::stop::AdmissionStop::Finished => None,
+    }
+}
+
+#[requires(true)]
+#[ensures(matches!(ret, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. }))]
+fn stop_at_deadline(
+    cancellation: &jbotci_interrupt::CancellationSource,
+    account: &crate::memory::BudgetAccount,
+) -> WorkError {
+    let stop = account.stop();
+    let _ = stop.try_stop(stop.admission_id(), crate::stop::AdmissionStop::Deadline);
+    cancellation.cancel();
+    match account.stop().reason() {
+        crate::stop::AdmissionStop::Memory | crate::stop::AdmissionStop::Deadline => {
+            account.stop_error(WorkLane::Compute)
+        }
+        crate::stop::AdmissionStop::Running | crate::stop::AdmissionStop::Finished => {
+            WorkError::TimedOut {
+                lane: WorkLane::Compute,
+            }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn seal_admitted(
+    account: &crate::memory::BudgetAccount,
+    deadline: Instant,
+    cancellation: &jbotci_interrupt::CancellationSource,
+) -> Result<(), WorkError> {
+    if let Some(error) = admission_error(account) {
+        return Err(error);
+    }
+    if Instant::now() >= deadline {
+        return Err(stop_at_deadline(cancellation, account));
+    }
+    let stop = account.stop();
+    stop.finish(stop.admission_id(), true, true).map_err(|_| {
+        admission_error(account).unwrap_or(WorkError::Panicked {
+            lane: WorkLane::Compute,
+        })
+    })
+}
+
+#[requires(true)]
 #[ensures(true)]
 pub(crate) async fn run_admitted<T, F>(
     lease: WorkLease,
     deadline: Instant,
     cancellation: &jbotci_interrupt::CancellationSource,
+    account: std::sync::Arc<crate::memory::BudgetAccount>,
+    seal: bool,
+    job: F,
+) -> Result<T, WorkError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if let Some(error) = admission_error(&account) {
+        return Err(error);
+    }
+    if account.stop().reason() == crate::stop::AdmissionStop::Finished {
+        return Err(WorkError::Panicked {
+            lane: WorkLane::Compute,
+        });
+    }
+    if Instant::now() >= deadline {
+        return Err(stop_at_deadline(cancellation, &account));
+    }
+    let token = cancellation.token();
+    let flag = cancellation.clone();
+    let worker_account = std::sync::Arc::clone(&account);
+    let handle = tokio::task::spawn_blocking(move || {
+        if admission_error(&worker_account).is_some() {
+            return None;
+        }
+        if Instant::now() >= deadline {
+            let _ = stop_at_deadline(&flag, &worker_account);
+            return None;
+        }
+        let scope = crate::memory::BudgetScope::enter(worker_account);
+        let value = job();
+        drop(scope);
+        trace_permit_release(&token, deadline);
+        Some(CompletedWork {
+            value,
+            _lease: lease,
+        })
+    });
+    match tokio::time::timeout_at(deadline, handle).await {
+        Ok(Ok(Some(completed))) if Instant::now() < deadline => {
+            if let Some(error) = admission_error(&account) {
+                return Err(error);
+            }
+            if seal {
+                return seal_admitted(&account, deadline, cancellation).map(|()| completed.value);
+            }
+            Ok(completed.value)
+        }
+        Ok(Ok(Some(_completed))) => Err(stop_at_deadline(cancellation, &account)),
+        Ok(Ok(None)) => Err(admission_error(&account).unwrap_or(WorkError::TimedOut {
+            lane: WorkLane::Compute,
+        })),
+        Ok(Err(error)) => {
+            if let Some(error) = admission_error(&account) {
+                return Err(error);
+            }
+            eprintln!("server compute worker failed: {error}");
+            Err(WorkError::Panicked {
+                lane: WorkLane::Compute,
+            })
+        }
+        Err(_) => Err(stop_at_deadline(cancellation, &account)),
+    }
+}
+
+/// Encode an already-canonical refusal outside the spent admission account.
+/// The closure cannot run a tool or inspect provisional output.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) async fn run_canonical_refusal<T, F>(
+    lease: WorkLease,
+    deadline: Instant,
     job: F,
 ) -> Result<T, WorkError>
 where
@@ -1096,53 +1227,22 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     if Instant::now() >= deadline {
-        // The sleeper may not have been polled yet. Set the flag before
-        // returning so a worker that already started still stops.
-        cancellation.cancel();
         return Err(WorkError::TimedOut {
             lane: WorkLane::Compute,
         });
     }
-    let token = cancellation.token();
-    let flag = cancellation.clone();
-    let handle = tokio::task::spawn_blocking(move || {
-        if Instant::now() >= deadline {
-            flag.cancel();
-            None
-        } else {
-            let value = job();
-            trace_permit_release(&token, deadline);
-            Some(CompletedWork {
-                value,
-                _lease: lease,
-            })
-        }
+    let handle = tokio::task::spawn_blocking(move || CompletedWork {
+        value: job(),
+        _lease: lease,
     });
     match tokio::time::timeout_at(deadline, handle).await {
-        // A job that returns while the caller's deadline still has time is a
-        // result, even when the flag is already set. Error delivery extends
-        // the deadline of a later encode, and that encode must still finish.
-        Ok(Ok(Some(completed))) if Instant::now() < deadline => Ok(completed.value),
-        Ok(Ok(Some(_completed))) => {
-            cancellation.cancel();
-            Err(WorkError::TimedOut {
-                lane: WorkLane::Compute,
-            })
-        }
-        Ok(Ok(None)) => Err(WorkError::TimedOut {
+        Ok(Ok(completed)) if Instant::now() < deadline => Ok(completed.value),
+        Ok(Ok(_)) | Err(_) => Err(WorkError::TimedOut {
             lane: WorkLane::Compute,
         }),
-        // A panic is a worker failure. A cancellation returns a normal value
-        // and does not reach this arm.
         Ok(Err(error)) => {
-            eprintln!("server compute worker failed: {error}");
+            eprintln!("server canonical refusal worker failed: {error}");
             Err(WorkError::Panicked {
-                lane: WorkLane::Compute,
-            })
-        }
-        Err(_) => {
-            cancellation.cancel();
-            Err(WorkError::TimedOut {
                 lane: WorkLane::Compute,
             })
         }

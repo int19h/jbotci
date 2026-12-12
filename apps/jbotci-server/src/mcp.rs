@@ -421,6 +421,29 @@ impl ToolResult {
         }
         Self::error_bounded(format_args!("{error}"), policy)
     }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn failed_admitted(error: anyhow::Error, context: AdmittedWorkContext) -> Self {
+        if let Some(error) = context.cancellation_error() {
+            let mut result = Self::work_error(error);
+            result.context = Some(context);
+            return result;
+        }
+        let policy = context.execution.policy.clone();
+        let owner = context.clone();
+        match context.run(move || Self::failed(error, &policy)).await {
+            Ok(mut result) => {
+                result.context = Some(owner);
+                result
+            }
+            Err(error) => {
+                let mut result = Self::work_error(error);
+                result.context = Some(owner);
+                result
+            }
+        }
+    }
 }
 
 #[invariant(true)]
@@ -801,11 +824,7 @@ where
     };
     let payload = match runner(request, context.clone()).await {
         Ok(output) => ToolPayload::Output(output),
-        Err(error) => {
-            let mut result = ToolResult::failed(error, &execution.policy);
-            result.context = Some(context);
-            return result;
-        }
+        Err(error) => return ToolResult::failed_admitted(error, context).await,
     };
     ToolResult {
         payload,
@@ -846,11 +865,7 @@ where
     let cancellation = context.token();
     let payload = match context.run(move || runner(request, &cancellation)).await {
         Ok(Ok(output)) => ToolPayload::Output(output),
-        Ok(Err(error)) => {
-            let mut result = ToolResult::failed(error, &execution.policy);
-            result.context = Some(context);
-            return result;
-        }
+        Ok(Err(error)) => return ToolResult::failed_admitted(error, context).await,
         Err(error) => {
             let mut result = ToolResult::work_error(error);
             result.context = Some(context);
@@ -1112,10 +1127,7 @@ async fn admitted_tool_json_response(
     };
     let refusal = matches!(
         &result.payload,
-        ToolPayload::Error {
-            code: Some(ServerErrorCode::Busy | ServerErrorCode::Deadline),
-            ..
-        }
+        ToolPayload::Error { code: Some(code), .. } if code.uses_refusal_grace()
     );
     if refusal {
         return coded_error_json_response(id, result, context).await;
@@ -1123,10 +1135,16 @@ async fn admitted_tool_json_response(
     let policy = context.execution.policy.clone();
     let error_id = id.clone();
     match context
-        .run(move || tool_json_response(id, result, &policy))
+        .run_final(move || tool_json_response(id, result, &policy))
         .await
     {
-        Ok(response) => response,
+        Ok(response) => {
+            let mut response = response;
+            response
+                .extensions_mut()
+                .insert(context.memory_usage_for_probe());
+            response
+        }
         Err(error) => {
             let mut refusal = ToolResult::work_error(error);
             refusal.context = Some(context.clone());
@@ -1146,10 +1164,7 @@ async fn coded_error_json_response(
     let policy = context.execution.policy.clone();
     let deadline = if matches!(
         &result.payload,
-        ToolPayload::Error {
-            code: Some(ServerErrorCode::Busy | ServerErrorCode::Deadline),
-            ..
-        }
+        ToolPayload::Error { code: Some(code), .. } if code.uses_refusal_grace()
     ) {
         context
             .deadline
@@ -1158,12 +1173,9 @@ async fn coded_error_json_response(
     } else {
         context.deadline
     };
-    match crate::work::run_admitted(
-        context.lease.clone(),
-        deadline,
-        context.cancellation_source(),
-        move || tool_json_response(id, result, &policy),
-    )
+    match crate::work::run_canonical_refusal(context.lease.clone(), deadline, move || {
+        tool_json_response(id, result, &policy)
+    })
     .await
     {
         Ok(response) => response,
@@ -1266,6 +1278,53 @@ mod budget_integration_tests {
             !String::from_utf8(bytes.to_vec())
                 .unwrap()
                 .contains("LATE NORMAL RESULT")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn memory_refusal_preserves_the_mcp_id_and_structured_error_after_the_deadline() {
+        let execution = ServerExecution::new(crate::ServerPolicy::default());
+        let context = execution
+            .admit(None)
+            .await
+            .unwrap()
+            .with_data(data! { deadline: tokio::time::Instant::now() });
+        let response = admitted_tool_json_response(
+            json!("largest-accepted-test-id"),
+            ToolResult {
+                payload: ToolPayload::Error {
+                    message: ServerErrorCode::MemoryLimit.message().to_owned(),
+                    code: Some(ServerErrorCode::MemoryLimit),
+                },
+                context: Some(context),
+            },
+            &execution.policy,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.extensions().get::<ServerErrorCode>(),
+            Some(&ServerErrorCode::MemoryLimit)
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["id"], "largest-accepted-test-id");
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(
+            value["result"]["content"][0]["text"],
+            ServerErrorCode::MemoryLimit.message()
+        );
+        assert_eq!(
+            value["result"]["structuredContent"]["error"]["code"],
+            "memory_limit_exceeded"
+        );
+        assert_eq!(
+            value["result"]["structuredContent"]["error"]["message"],
+            ServerErrorCode::MemoryLimit.message()
         );
     }
 

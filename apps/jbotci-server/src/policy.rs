@@ -1,6 +1,7 @@
 //! Validated limits shared by every server adapter.
 
 use std::ffi::OsString;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use crate::work::WorkLimits;
@@ -8,6 +9,33 @@ use bityzba::{data, invariant, new, requires};
 use jbotci_jvozba::JvozbaBuildLimits;
 
 pub(crate) use jbotci_gentufa::GentufaRenderLimits as DiagramLimits;
+
+pub(crate) const REQUEST_MEMORY_ENV: &str = "JBOTCI_REQUEST_MEMORY_BYTES";
+pub(crate) const DEFAULT_REQUEST_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_MEMORY_BYTES: usize =
+    (isize::MAX as usize).saturating_sub(2 * std::mem::size_of::<usize>());
+
+#[invariant(live.get() <= MAX_REQUEST_MEMORY_BYTES)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MemoryLimits {
+    live: NonZeroUsize,
+}
+
+impl MemoryLimits {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|limits| limits.live.get() == bytes) || ret.is_err())]
+    pub(crate) fn try_from_bytes(bytes: usize) -> Result<Self, PolicyError> {
+        let live = NonZeroUsize::new(bytes).filter(|bytes| bytes.get() <= MAX_REQUEST_MEMORY_BYTES);
+        match live {
+            Some(live) => Ok(new!(MemoryLimits { live })),
+            None => Err(new!(PolicyError::Range {
+                name: REQUEST_MEMORY_ENV,
+                min: 1,
+                max: MAX_REQUEST_MEMORY_BYTES as u64,
+            })),
+        }
+    }
+}
 
 #[requires(true)]
 #[ensures(ret.max_blocks > 0)]
@@ -25,6 +53,7 @@ pub(crate) fn default_diagram_limits() -> DiagramLimits {
 
 #[invariant(*source_field_units > 0 && *source_total_units > 0)]
 #[invariant(*result_entries > 0 && *text_bytes > 0 && *response_bytes > 0)]
+#[invariant(request_memory_bytes.get() <= MAX_REQUEST_MEMORY_BYTES)]
 #[invariant(!deadline.is_zero() && *deadline <= Duration::from_millis(u64::MAX))]
 #[invariant(!error_delivery.is_zero() && *error_delivery <= Duration::from_millis(u64::MAX))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +64,7 @@ pub struct ServerPolicy {
     pub(crate) result_entries: usize,
     pub(crate) text_bytes: usize,
     pub(crate) response_bytes: usize,
+    pub(crate) request_memory_bytes: NonZeroUsize,
     pub(crate) deadline: Duration,
     pub(crate) error_delivery: Duration,
     pub(crate) jvozba: JvozbaBuildLimits,
@@ -52,6 +82,9 @@ impl Default for ServerPolicy {
             result_entries: 512,
             text_bytes: 1024 * 1024,
             response_bytes: 12 * 1024 * 1024,
+            request_memory_bytes: MemoryLimits::try_from_bytes(DEFAULT_REQUEST_MEMORY_BYTES)
+                .expect("default memory limit")
+                .live,
             deadline: Duration::from_secs(20),
             error_delivery: Duration::from_secs(1),
             jvozba: default_jvozba_limits(),
@@ -61,6 +94,27 @@ impl Default for ServerPolicy {
 }
 
 impl ServerPolicy {
+    #[doc(hidden)]
+    #[requires(request_memory_bytes.get() <= MAX_REQUEST_MEMORY_BYTES)]
+    #[ensures(ret.request_memory_bytes == request_memory_bytes)]
+    pub fn with_request_memory_bytes_for_probe(self, request_memory_bytes: NonZeroUsize) -> Self {
+        self.with_data(data! { request_memory_bytes: request_memory_bytes })
+    }
+
+    #[doc(hidden)]
+    #[requires(source_total_units > 0)]
+    #[ensures(ret.source_total_units == source_total_units)]
+    pub fn with_source_total_units_for_probe(self, source_total_units: usize) -> Self {
+        self.with_data(data! { source_total_units: source_total_units })
+    }
+
+    #[doc(hidden)]
+    #[requires(!deadline.is_zero() && deadline <= Duration::from_millis(u64::MAX))]
+    #[ensures(ret.deadline == deadline)]
+    pub fn with_deadline_for_probe(self, deadline: Duration) -> Self {
+        self.with_data(data! { deadline: deadline })
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn tool_limits(&self) -> jbotci_cli::ToolExecutionLimits {
@@ -221,6 +275,14 @@ impl ServerPolicy {
             1,
             usize::MAX,
         )?;
+        let request_memory_bytes = MemoryLimits::try_from_bytes(read(
+            &mut lookup,
+            REQUEST_MEMORY_ENV,
+            d.request_memory_bytes.get(),
+            1,
+            MAX_REQUEST_MEMORY_BYTES,
+        )?)?
+        .live;
         let deadline = Duration::from_millis(read_u64_limit(
             lookup("JBOTCI_DEADLINE_MS"),
             "JBOTCI_DEADLINE_MS",
@@ -244,6 +306,7 @@ impl ServerPolicy {
             result_entries,
             text_bytes,
             response_bytes,
+            request_memory_bytes,
             deadline,
             error_delivery,
         });
@@ -581,6 +644,7 @@ mod tests {
         "JBOTCI_RESULT_ENTRIES",
         "JBOTCI_TEXT_BYTES",
         "JBOTCI_RESPONSE_BYTES",
+        REQUEST_MEMORY_ENV,
         "JBOTCI_DEADLINE_MS",
         "JBOTCI_ERROR_DELIVERY_MS",
         "JBOTCI_JVOZBA_PIECES",
@@ -608,6 +672,10 @@ mod tests {
         assert_eq!(policy.result_entries, 512);
         assert_eq!(policy.text_bytes, 1_048_576);
         assert_eq!(policy.response_bytes, 12_582_912);
+        assert_eq!(
+            policy.request_memory_bytes.get(),
+            DEFAULT_REQUEST_MEMORY_BYTES
+        );
         assert_eq!(policy.deadline, Duration::from_secs(20));
         assert_eq!(policy.error_delivery, Duration::from_secs(1));
     }
@@ -630,6 +698,7 @@ mod tests {
                 "JBOTCI_RESULT_ENTRIES" => policy.result_entries,
                 "JBOTCI_TEXT_BYTES" => policy.text_bytes,
                 "JBOTCI_RESPONSE_BYTES" => policy.response_bytes,
+                REQUEST_MEMORY_ENV => policy.request_memory_bytes.get(),
                 "JBOTCI_DEADLINE_MS" => policy.deadline.as_millis() as usize,
                 "JBOTCI_ERROR_DELIVERY_MS" => policy.error_delivery.as_millis() as usize,
                 "JBOTCI_JVOZBA_PIECES" => policy.jvozba.max_pieces,
@@ -657,6 +726,27 @@ mod tests {
                 is_queue,
                 "{variable}"
             );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn memory_limit_uses_checked_decimal_bytes_and_named_errors() {
+        for bytes in [1, 64, MAX_REQUEST_MEMORY_BYTES] {
+            assert_eq!(
+                MemoryLimits::try_from_bytes(bytes).unwrap().live.get(),
+                bytes
+            );
+            let policy = ServerPolicy::from_lookup(|name| {
+                (name == REQUEST_MEMORY_ENV).then(|| bytes.to_string().into())
+            })
+            .unwrap();
+            assert_eq!(policy.request_memory_bytes.get(), bytes);
+        }
+        for bytes in [0, MAX_REQUEST_MEMORY_BYTES + 1, usize::MAX] {
+            let error = MemoryLimits::try_from_bytes(bytes).unwrap_err();
+            assert_eq!(error.name(), REQUEST_MEMORY_ENV);
         }
     }
 

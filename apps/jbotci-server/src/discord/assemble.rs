@@ -33,7 +33,7 @@ pub(crate) const RESULT_ATTACHMENT_FILENAME: &str = "jbotci-result.txt";
 pub(crate) const DIAGRAM_ATTACHMENT_FILENAME: &str = "gentufa.png";
 /// Units of the primary source shown inline when the source is attached.
 const INPUT_PREVIEW_UNITS: usize = 200;
-use super::transport::TEXT_CONTENT_TYPE;
+use super::transport::{MAX_REQUEST_BYTES, PreparedDiscordBody, TEXT_CONTENT_TYPE};
 const PNG_CONTENT_TYPE: &str = "image/png";
 const FENCE_CLOSE: &str = "\n```";
 /// Most units a presenter's notice keeps in the message under overflow, so an
@@ -46,9 +46,11 @@ const ATTACHMENT_CUT_NOTE: &str =
 
 /// A message ready to publish, with the transport decisions it embodies.
 #[invariant(header.store == *store)]
+#[invariant(admission.is_some() == wire.is_some())]
 #[derive(Debug, Clone)]
 pub(crate) struct AssembledMessage {
     pub(crate) admission: Option<crate::execution::AdmittedWorkContext>,
+    pub(crate) wire: Option<std::sync::Arc<PreparedDiscordBody>>,
     pub(crate) payload: MessagePayload,
     /// Where the source fields live (inline block or attachment).
     pub(crate) store: SourceStore,
@@ -350,6 +352,7 @@ fn assemble_in_scope(
     )?;
     Ok(new!(AssembledMessage {
         admission: None,
+        wire: None,
         payload,
         store,
         header,
@@ -1153,8 +1156,8 @@ mod tests {
 
 #[invariant(true)]
 struct DeliveryKeepalive {
-    admission: Option<crate::execution::AdmittedWorkContext>,
-    interaction: Option<crate::work::WorkKeepalive>,
+    _admission: Option<crate::execution::AdmittedWorkContext>,
+    _interaction: Option<crate::work::WorkKeepalive>,
 }
 impl AssembledMessage {
     #[requires(true)]
@@ -1181,8 +1184,8 @@ pub(crate) fn retain_delivery(
     interaction: Option<crate::work::WorkKeepalive>,
 ) -> crate::work::WorkKeepalive {
     std::sync::Arc::new(DeliveryKeepalive {
-        admission,
-        interaction,
+        _admission: admission,
+        _interaction: interaction,
     })
 }
 
@@ -1198,8 +1201,21 @@ pub(crate) fn assemble_admitted(
 ) -> Result<AssembledMessage, AssembleError> {
     let limit = jbotci_output::budget::ByteLimit::new(admission.execution.policy.text_bytes)
         .expect("validated text limit");
-    assemble_with_limit(rendered, published, attachment_size_limit, limit)
-        .map(|message| message.with_data(data! { admission: Some(admission) }))
+    let message = assemble_with_limit(rendered, published, attachment_size_limit, limit)?;
+    let response_limit = jbotci_output::budget::ByteLimit::new(
+        admission
+            .execution
+            .policy
+            .response_bytes
+            .min(MAX_REQUEST_BYTES),
+    )
+    .expect("validated response limit");
+    let wire = PreparedDiscordBody::build_with_limit(&message.payload, response_limit)
+        .map_err(|_| new!(AssembleError::OutputLimit))?;
+    Ok(message.with_data(data! {
+        admission: Some(admission),
+        wire: Some(std::sync::Arc::new(wire)),
+    }))
 }
 
 #[cfg(test)]

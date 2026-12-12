@@ -1,10 +1,14 @@
 //! Admission and operation context shared by server adapters.
 use crate::error::ServerErrorCode;
+use crate::memory::BudgetAccount;
 use crate::policy::ServerPolicy;
-use crate::work::{WorkError, WorkGovernor, WorkLease, run_admitted};
+use crate::stop::{AdmissionStop, AdmissionStopState};
+use crate::work::{WorkError, WorkGovernor, WorkLease, run_admitted, seal_admitted};
 use bityzba::{contract_trait, invariant, new, requires};
 use jbotci_interrupt::Clock;
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::time::Instant;
 
 /// A clock that samples the runtime that set the deadline.
@@ -26,6 +30,17 @@ impl Clock for TokioClock {
         let _runtime = self.0.enter();
         Instant::now().into_std()
     }
+}
+
+static NEXT_ADMISSION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|id| id.get() > 0))]
+fn next_admission_id() -> Option<NonZeroU64> {
+    NEXT_ADMISSION_ID
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+        .ok()
+        .and_then(NonZeroU64::new)
 }
 
 #[invariant(governor.limits() == policy.work)]
@@ -63,13 +78,21 @@ impl ServerExecution {
         let clock = TokioClock::capture();
         let deadline = self.deadline(earlier)?;
         let lease = self.governor.acquire_compute(deadline).await?;
-        // One flag for every job under this admission. The sleeper sets it
-        // when `deadline` passes. The last clone of the context aborts the
-        // sleeper; dropping it does not clear or set the flag.
+        let admission_id = next_admission_id().ok_or(WorkError::Panicked {
+            lane: crate::work::WorkLane::Compute,
+        })?;
         let source = jbotci_interrupt::CancellationSource::new();
+        let stop = Arc::new(AdmissionStopState::new(admission_id));
+        let account = Arc::new(BudgetAccount::for_admission(
+            self.policy.request_memory_bytes,
+            Arc::clone(&stop),
+            source.clone(),
+        ));
         let sleeper_source = source.clone();
+        let sleeper_stop = Arc::clone(&stop);
         let sleeper = tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
+            let _ = sleeper_stop.try_stop(admission_id, AdmissionStop::Deadline);
             sleeper_source.cancel();
         });
         Ok(new!(AdmittedWorkContext {
@@ -77,7 +100,12 @@ impl ServerExecution {
             lease,
             deadline,
             clock,
-            cancellation: Arc::new(AdmissionCancellation { source, sleeper }),
+            cancellation: Arc::new(AdmissionCancellation {
+                source,
+                sleeper,
+                stop,
+                account,
+            }),
         }))
     }
 }
@@ -88,15 +116,14 @@ impl ServerExecution {
 struct AdmissionCancellation {
     source: jbotci_interrupt::CancellationSource,
     sleeper: tokio::task::JoinHandle<()>,
+    stop: Arc<AdmissionStopState>,
+    account: Arc<BudgetAccount>,
 }
 
 impl Drop for AdmissionCancellation {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        // Abort only the wait. A flag that was already set stays set, and a
-        // flag that is still clear stays clear: a finished admission must not
-        // cancel a token a caller copied out.
         self.sleeper.abort();
     }
 }
@@ -126,6 +153,51 @@ impl AdmittedWorkContext {
 
     #[requires(true)]
     #[ensures(true)]
+    pub(crate) fn memory_account(&self) -> Arc<BudgetAccount> {
+        Arc::clone(&self.cancellation.account)
+    }
+
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn memory_usage_for_probe(&self) -> crate::memory::MemoryUsage {
+        self.cancellation.account.snapshot()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|stop| matches!(stop, AdmissionStop::Memory | AdmissionStop::Deadline)))]
+    pub(crate) fn stop_reason(&self) -> Option<AdmissionStop> {
+        match self.cancellation.stop.reason() {
+            stop @ (AdmissionStop::Memory | AdmissionStop::Deadline) => Some(stop),
+            AdmissionStop::Running | AdmissionStop::Finished => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|error| matches!(error, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. })))]
+    pub(crate) fn cancellation_error(&self) -> Option<WorkError> {
+        self.cancellation_error_for(crate::work::WorkLane::Compute)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|error| matches!(error, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. })))]
+    pub(crate) fn cancellation_error_for(&self, lane: crate::work::WorkLane) -> Option<WorkError> {
+        self.stop_reason()
+            .map(|stop| stop.cancellation_work_error(lane))
+    }
+
+    #[requires(true)]
+    #[ensures(matches!(ret, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. }))]
+    pub(crate) fn stop_at_deadline(&self, lane: crate::work::WorkLane) -> WorkError {
+        let stop = &self.cancellation.stop;
+        let _ = stop.try_stop(stop.admission_id(), AdmissionStop::Deadline);
+        self.cancellation.source.cancel();
+        self.cancellation_error_for(lane)
+            .unwrap_or(WorkError::TimedOut { lane })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     pub(crate) async fn run<T, F>(&self, job: F) -> Result<T, WorkError>
     where
         T: Send + 'static,
@@ -135,9 +207,48 @@ impl AdmittedWorkContext {
             self.lease.clone(),
             self.deadline,
             self.cancellation_source(),
+            self.memory_account(),
+            false,
             job,
         )
         .await
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) async fn run_final<T, F>(&self, job: F) -> Result<T, WorkError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        run_admitted(
+            self.lease.clone(),
+            self.deadline,
+            self.cancellation_source(),
+            self.memory_account(),
+            true,
+            job,
+        )
+        .await
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) async fn run_final_result<T, E, F>(&self, job: F) -> Result<Result<T, E>, WorkError>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce() -> Result<T, E> + Send + 'static,
+    {
+        let result = self.run(job).await?;
+        if result.is_ok() {
+            seal_admitted(
+                &self.memory_account(),
+                self.deadline,
+                self.cancellation_source(),
+            )?;
+        }
+        Ok(result)
     }
 }
 
@@ -339,6 +450,9 @@ pub(crate) async fn operation_error_response(
     error: anyhow::Error,
     context: AdmittedWorkContext,
 ) -> axum::response::Response {
+    if let Some(error) = context.cancellation_error() {
+        return work_error_response(error);
+    }
     if let Some(code) = operation_error_code(&error) {
         return response_for_code(code, Some(context));
     }
@@ -351,7 +465,7 @@ pub(crate) async fn operation_error_response(
     )
     .expect("positive text and response limits");
     match context
-        .run(move || jbotci_output::budget::bounded_format(format_args!("{error}"), limit))
+        .run_final(move || jbotci_output::budget::bounded_format(format_args!("{error}"), limit))
         .await
     {
         Ok(Ok(message)) => axum::http::Response::builder()
@@ -373,10 +487,18 @@ pub(crate) async fn admitted_json_response<T: serde::Serialize + Send + 'static>
 ) -> axum::response::Response {
     let owner = context.clone();
     match context
-        .run(move || json_response(status, &value, &owner.execution.policy, Some(owner.clone())))
+        .run_final(move || {
+            json_response(status, &value, &owner.execution.policy, Some(owner.clone()))
+        })
         .await
     {
-        Ok(response) => response,
+        Ok(response) => {
+            let mut response = response;
+            response
+                .extensions_mut()
+                .insert(context.memory_usage_for_probe());
+            response
+        }
         Err(error) => work_error_response(error),
     }
 }
@@ -546,5 +668,114 @@ mod tests {
             }
             assert_eq!(execution.governor.snapshot().compute_active, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod memory_admission_tests {
+    use super::*;
+    use bityzba::data;
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn rest_memory_refusal_uses_the_canonical_status_header_and_text() {
+        let response = work_error_response(WorkError::MemoryLimit {
+            lane: crate::work::WorkLane::Compute,
+        });
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            response.headers()["x-jbotci-error"],
+            "memory_limit_exceeded"
+        );
+        assert_eq!(
+            response.extensions().get::<ServerErrorCode>(),
+            Some(&ServerErrorCode::MemoryLimit)
+        );
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            b"The operation exceeded the server memory limit. Try a shorter input."
+        );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn memory_crossing_discards_success_even_without_a_cancellation_poll() {
+        let policy = ServerPolicy::default().with_data(data! {
+            request_memory_bytes: std::num::NonZeroUsize::MIN,
+        });
+        let execution = ServerExecution::new(policy);
+        let context = execution.admit(None).await.unwrap();
+        let account = context.memory_account();
+        assert_eq!(
+            context
+                .run(move || {
+                    account.charge_for_test(2);
+                    "provisional success"
+                })
+                .await,
+            Err(WorkError::MemoryLimit {
+                lane: crate::work::WorkLane::Compute
+            })
+        );
+        assert_eq!(execution.governor.snapshot().compute_active, 1);
+        let second = context.run(|| unreachable!("a stopped admission cannot run again"));
+        assert_eq!(
+            second.await,
+            Err(WorkError::MemoryLimit {
+                lane: crate::work::WorkLane::Compute
+            })
+        );
+        drop(context);
+        assert_eq!(execution.governor.snapshot().compute_active, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn memory_wins_when_the_deadline_expires_during_cleanup() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+        use std::{future::Future, task::Poll};
+
+        block_on_hang_guard(paused_runtime(), async {
+            let policy = ServerPolicy::default().with_data(data! {
+                request_memory_bytes: std::num::NonZeroUsize::MIN,
+            });
+            let execution = ServerExecution::new(policy);
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let mut result = Box::pin(context.run(move || {
+                account.charge_for_test(2);
+                started_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                "late memory result"
+            }));
+            std::future::poll_fn(|cx| {
+                assert!(result.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            wait_for_worker(started_rx).await.unwrap();
+            tokio::time::advance(execution.policy.deadline).await;
+            release.send(()).unwrap();
+            drain_blocking_thread().await;
+            assert_eq!(
+                result.await,
+                Err(WorkError::MemoryLimit {
+                    lane: crate::work::WorkLane::Compute
+                })
+            );
+        });
     }
 }

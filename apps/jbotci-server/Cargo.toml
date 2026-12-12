@@ -9,6 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+default = ["request_memory"]
+request_memory = []
 expensive_contracts = []
 
 [[bin]]
@@ -60,11 +62,12 @@ bityzba = { workspace = true, features = ["contract_scanner"] }
 [dev-dependencies]
 base16ct.workspace = true
 futures-channel.workspace = true
+libc.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 roxmltree.workspace = true
 tower-http = { workspace = true, features = ["catch-panic"] }
-xtask-common = { workspace = true, features = ["stub_io"] }
+xtask-common = { workspace = true, features = ["stub_io", "fixtures"] }
 
 [lints]
 workspace = true

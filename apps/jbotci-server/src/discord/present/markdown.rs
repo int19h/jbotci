@@ -176,6 +176,7 @@ pub(crate) fn escape(text: &str) -> String {
     result
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn subtext(line: &str) -> String {
