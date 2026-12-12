@@ -95,6 +95,12 @@ std = [
     "memchr?/std",
 ]
 testing-colors = []
+jbotci-indexed = ["std", "dep:bityzba"]
+indexed-work = []
+
+[dependencies.bityzba]
+path = "../../bityzba"
+optional = true
 
 [lib]
 name = "annotate_snippets"

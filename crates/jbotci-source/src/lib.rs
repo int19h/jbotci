@@ -4,6 +4,20 @@ use bityzba::{data, invariant, requires};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
+mod indexed;
+#[cfg(feature = "source_work_test_hook")]
+mod indexed_work;
+mod window;
+
+pub use indexed::{
+    ByteOffset, IndexedSource, LineConvention, LineView, ScalarOffset, SourceOffsetError,
+    SourceOffsets, Utf16Offset, validate_byte_offset,
+};
+
+#[cfg(feature = "source_work_test_hook")]
+pub use indexed_work::{SourceIndexWork, measure_source_index_work};
+pub use window::{NormalizedScalarOffset, TerminalCellOffset};
+
 /// Stable identifier for an input source.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
