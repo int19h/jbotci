@@ -5959,13 +5959,16 @@ mod tests {
             if selected == nested
                 || selected.starts_with(packs.join(format!("{}.tmp", report.pack_id)))
             {
-                let error = build_embedding_pack(
+                let error = build_embedding_pack_with_reuse(
                     &mut backend,
                     &dictionary,
                     chunks,
                     index.path(),
                     &spec,
                     false,
+                    None,
+                    Some(spec.native_sha256.clone()),
+                    &mut |_| {},
                 )
                 .unwrap_err();
                 assert!(error.to_string().contains("corpus items file"), "{error}");
