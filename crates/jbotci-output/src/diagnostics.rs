@@ -87,6 +87,40 @@ fn diagnostic_line_count(source: &str) -> usize {
     }
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn prepare_terminal_field<'a>(
+    text: &'a str,
+    preparation: &OutputBudget,
+) -> Result<Cow<'a, str>, OutputError> {
+    let Some(bytes) = crate::styled::escaped_field_len_within(text, preparation.remaining()) else {
+        return Err(OutputError::Limit {
+            limit: preparation.limit(),
+        });
+    };
+    preparation
+        .charge(bytes)
+        .map_err(|error| OutputError::Limit { limit: error.limit })?;
+    Ok(crate::styled::escape_terminal_field(text))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn prepare_terminal_note<'a>(
+    text: &'a str,
+    preparation: &OutputBudget,
+) -> Result<Cow<'a, str>, OutputError> {
+    let Some(bytes) = crate::styled::escaped_note_len_within(text, preparation.remaining()) else {
+        return Err(OutputError::Limit {
+            limit: preparation.limit(),
+        });
+    };
+    preparation
+        .charge(bytes)
+        .map_err(|error| OutputError::Limit { limit: error.limit })?;
+    Ok(crate::styled::escape_terminal_note(text))
+}
+
 #[requires(!source_label.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn render_diagnostics_with_limit(
@@ -138,7 +172,8 @@ fn render_diagnostics_with_projection(
     }
     let renderer = diagnostic_renderer(options);
     let mut output = OutputBudget::new(limit).writer();
-    let source_label = crate::styled::escape_terminal_field(source_label);
+    let preparation = OutputBudget::new(limit);
+    let source_label = prepare_terminal_field(source_label, &preparation)?;
     let unlimited = limit.get() == usize::MAX;
     let mut line_record_bytes = None;
     let source_text = projection.text();
@@ -156,18 +191,18 @@ fn render_diagnostics_with_projection(
                 return Err(OutputError::Limit { limit });
             }
         }
-        let message = crate::styled::escape_terminal_field(&diagnostic.message);
-        let code = crate::styled::escape_terminal_field(&diagnostic.code);
+        let message = prepare_terminal_field(&diagnostic.message, &preparation)?;
+        let code = prepare_terminal_field(&diagnostic.code, &preparation)?;
         let notes = diagnostic
             .notes
             .iter()
-            .map(|note| crate::styled::escape_terminal_note(note))
-            .collect::<Vec<_>>();
+            .map(|note| prepare_terminal_note(note, &preparation))
+            .collect::<Result<Vec<_>, _>>()?;
         let label_messages = diagnostic
             .labels
             .iter()
-            .map(|label| crate::styled::escape_terminal_field(&label.message))
-            .collect::<Vec<_>>();
+            .map(|label| prepare_terminal_field(&label.message, &preparation))
+            .collect::<Result<Vec<_>, _>>()?;
         let group = diagnostic_group(
             source_label.as_ref(),
             source_text,
@@ -408,6 +443,10 @@ fn push_soft_run(
 ) -> std::io::Result<()> {
     let visible_text = visible_segment_text(role, text, color, rendered.remaining())?;
     let blank = visible_text.chars().all(char::is_whitespace);
+    if crate::styled::escaped_byte_len_within(visible_text.as_ref(), rendered.remaining()).is_none()
+    {
+        return Err(note_byte_limit());
+    }
     let escaped = crate::styled::escape_terminal_controls(visible_text.as_ref());
     let run_width = UnicodeWidthStr::width(escaped.as_ref());
     if text.chars().all(char::is_whitespace) {
@@ -1661,5 +1700,50 @@ mod tests {
             Vec::new(),
             None,
         )
+    }
+}
+
+#[cfg(test)]
+mod escaped_budget_tests {
+    use super::*;
+    use jbotci_diagnostics::{DiagnosticPhase, source_span_from_byte_offsets};
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn escaped_title_uses_its_exact_output_boundary() {
+        for n in [4, 16, 64] {
+            let span = source_span_from_byte_offsets(None, "x", 0, 1).unwrap();
+            let diagnostic = Diagnostic::new(
+                DiagnosticSeverity::Error,
+                DiagnosticPhase::Syntax,
+                "sample".into(),
+                "\x1b".repeat(n),
+                vec![DiagnosticLabel::new(span, "L".into(), true)],
+                vec![],
+                None,
+            );
+            let expected = 63 + 6 * n;
+            let fit_limit = expected.max(104);
+            let fits = render_diagnostics_with_limit(
+                "input",
+                "x",
+                std::slice::from_ref(&diagnostic),
+                DiagnosticRenderOptions::default(),
+                ByteLimit::new(fit_limit).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(fits.len(), expected);
+            assert!(matches!(
+                render_diagnostics_with_limit(
+                    "input",
+                    "x",
+                    std::slice::from_ref(&diagnostic),
+                    DiagnosticRenderOptions::default(),
+                    ByteLimit::new(fit_limit - 1).unwrap(),
+                ),
+                Err(OutputError::Limit { .. })
+            ));
+        }
     }
 }

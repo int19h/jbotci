@@ -1840,6 +1840,14 @@ pub fn ipa_morphology_text_with_limit(
     source: &str,
     limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
+    if words.is_empty()
+        && source
+            .len()
+            .checked_add(50)
+            .is_none_or(|bytes| bytes > limit.get())
+    {
+        return Err(OutputError::Limit { limit });
+    }
     jbotci_phonetic::ipa_morphology_text_with_limit(words, source, limit).map_err(|error| {
         match error {
             jbotci_phonetic::PhoneticError::OutputLimit { .. } => OutputError::Limit { limit },
@@ -2138,5 +2146,23 @@ mod bounded_output_tests {
             ),
             Err(OutputError::Limit { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod issue_1145_boundary_tests {
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ipa_adapter_gates_its_complete_displayed_error() {
+        let fits = ipa_morphology_text_with_limit(&[], "    ", budget::ByteLimit::new(54).unwrap());
+        assert!(matches!(fits, Err(OutputError::Ipa(_))));
+        for limit in [8, 53] {
+            let result =
+                ipa_morphology_text_with_limit(&[], "    ", budget::ByteLimit::new(limit).unwrap());
+            assert!(matches!(result, Err(OutputError::Limit { .. })));
+        }
     }
 }

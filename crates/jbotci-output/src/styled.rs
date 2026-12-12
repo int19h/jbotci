@@ -904,6 +904,22 @@ pub(crate) fn escaped_byte_len_within(text: &str, room: usize) -> Option<usize> 
 }
 
 #[requires(true)]
+#[ensures(ret.is_none_or(|bytes| bytes <= room))]
+pub(crate) fn escaped_field_len_within(text: &str, room: usize) -> Option<usize> {
+    let mut sink = CountingSink::limited(room);
+    write_escaped_with(&mut sink, text, is_single_line_control, None).ok()?;
+    Some(sink.count())
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|bytes| bytes <= room))]
+pub(crate) fn escaped_note_len_within(text: &str, room: usize) -> Option<usize> {
+    let mut sink = CountingSink::limited(room);
+    write_escaped_note(&mut sink, text).ok()?;
+    Some(sink.count())
+}
+
+#[requires(true)]
 #[ensures(ret.is_none_or(|(before, kind, after)| {
     !before.contains('\n')
         && !before.contains('\r')
