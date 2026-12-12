@@ -140,7 +140,7 @@ pub(crate) fn configured_service(tools: crate::ToolServices) -> Option<Arc<Disco
         .ok()
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty())?;
-    let config = new!(interaction::DiscordConfig {
+    let config = new!(struct interaction::DiscordConfig {
         public_key,
         api_base: discord_api_base(),
         public_base_url: public_base_url(),

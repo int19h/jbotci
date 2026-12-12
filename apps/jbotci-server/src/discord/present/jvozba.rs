@@ -165,7 +165,7 @@ mod tests {
                     new!(JvozbaConstituent {
                         text: "kla".to_owned(),
                         is_hyphen: false,
-                        sources: vec![new!(jbotci_search::vlacku::VlackuCompositionSource {
+                        sources: vec![new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                             entry_index: jbotci_dictionary::EntryIndex(0),
                             word: "klama".to_owned(),
                         })],

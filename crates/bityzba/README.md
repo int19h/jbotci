@@ -76,8 +76,17 @@ trait TokenSource {
 }
 ```
 
-Apply `#[contract_trait]` to both the trait and each trait implementation. Trait
-methods can mix cheap and expensive contracts.
+Apply `#[contract_trait]` to the trait and each implementation. Trait methods
+can mix cheap and expensive contracts.
+
+Use `#[contract_trait(dispatch = my_trait_routes)]` on a trait to assign its
+implementation slots from its declaration. A slot is the hidden method that a
+contract wrapper calls. The dispatcher is a macro next to the trait, with the
+trait's visibility. Its name must be unique in the crate. Give each impl the
+path to the dispatcher, as in `#[contract_trait(dispatch = crate::api::my_trait_routes)]`.
+An impl in another crate uses that crate's path, as in
+`#[contract_trait(dispatch = upstream::api::my_trait_routes)]`.
+Declare each trait member directly when you use a dispatcher.
 
 ## Function And Impl Invariants
 
@@ -224,12 +233,15 @@ let value = new!(SyntaxValue::Null);
 let value = new!(SyntaxValue::Pair(left, right));
 ```
 
-For named-field variants, `::Variant => expr` auto-binds all fields by
-reference. Use normal Rust pattern tails when the binding shape matters:
-`::Variant { field, .. } => expr` for named variants and
-`::Variant(label, count) => expr` for tuple variants. Unit-variant arms are
-allowed but not required. Whole-enum expression invariants can still be written
-and are conjoined with any variant arms.
+For a named variant, `::Variant => expr` binds each field by reference.
+A boolean literal creates no field bindings. If a constant uses a field name,
+use an explicit binding such as `::Variant { value: v, .. } => *v > 0`.
+Use `::Variant { .. } => expr` to apply the predicate without field bindings.
+Use `::Variant(label, count) => expr` for a tuple variant.
+
+An explicit Rust pattern can limit the check to matching values.
+A unit variant can omit its invariant arm. The macro also checks any
+whole-enum invariant expression.
 
 For structs with private fields, `new!` expands through generated hidden
 builder methods, so construction can be part of the public API without exposing
@@ -256,9 +268,30 @@ match value.as_data() {
 }
 ```
 
-For path-qualified enum variants, `data!` follows normal Rust naming
-conventions: the enum type segment immediately before the variant is rewritten
-to `TypeData`, as in `data!(crate::model::Value::Node { node })`.
+### Qualified paths in 0.4
+
+All three macros use the same path rules. An unmarked path with two or
+more names after `crate`, `self`, or `super` names an enum variant.
+The last name is the variant. For example, use
+`data!(crate::model::Value::Node { node })` for that variant.
+
+When you upgrade, add `struct` before a qualified path to a struct or
+a single-field tuple struct. For example, use
+`new!(struct crate::model::SourceSpan { byte_start, byte_end })`.
+A path with one type name after the root, such as `self::SourceSpan`,
+can omit the tag. The macros preserve an initial `::`.
+
+The data companion uses the wrapper name with `Data` appended.
+If you import a wrapper as `Alias`, also import its data type as `AliasData`.
+
+### Derive paths
+
+The wrapper supports the bare derives `Debug`, `Default`, `Serialize`,
+and `Deserialize`. It also accepts `core::fmt::Debug`, `std::fmt::Debug`,
+`core::default::Default`, `std::default::Default`, and the serde derives
+from `serde` and `serde_derive`. These paths can start with `::`.
+Other paths keep their original derive behavior. Use a listed path to
+request the built-in wrapper behavior.
 
 ## Data Escape Hatches
 

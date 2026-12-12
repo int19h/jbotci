@@ -57,7 +57,7 @@ fn a_late_trip_stops_inside_web_svg_export() {
     else {
         panic!("expected a layout");
     };
-    let limits = bityzba::new!(jbotci_gentufa::GentufaRenderLimits {
+    let limits = bityzba::new!(struct jbotci_gentufa::GentufaRenderLimits {
         max_blocks: 64,
         max_columns: 64,
         max_pixels: 4_000_000,
@@ -210,7 +210,7 @@ fn a_stage_trigger_stops_inside_web_svg_and_png_export() {
     else {
         panic!("expected a layout");
     };
-    let limits = bityzba::new!(jbotci_gentufa::GentufaRenderLimits {
+    let limits = bityzba::new!(struct jbotci_gentufa::GentufaRenderLimits {
         max_blocks: 4096,
         max_columns: 4096,
         max_pixels: 4_000_000,

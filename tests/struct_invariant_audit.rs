@@ -2502,6 +2502,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The fixture exercises raw identifiers on an ordinary struct. Any field value is valid.",
     ),
     (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:AtomCount",
+        "The walker counts any number of atoms that the tree visits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignDerive",
+        "The newtype can hold any instance of the test atom.",
+    ),
+    (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Leaf",
         "The leaf can hold any instance of the test atom.",
     ),
@@ -2512,6 +2520,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Names",
         "The visitor records any sequence of names that the tree emits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Nodes",
+        "The visitor records any sequence of constructor names that the tree emits.",
     ),
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:type",

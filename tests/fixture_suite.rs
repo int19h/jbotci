@@ -247,7 +247,7 @@ fn render_fixture_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Strin
         "<fixture>",
         source,
         diagnostics,
-        new!(jbotci_output::DiagnosticRenderOptions {
+        new!(struct jbotci_output::DiagnosticRenderOptions {
             color: false,
             detail: jbotci_output::DiagnosticDetailMode::Summary,
             glyphs: jbotci_output::GlyphStyle::Unicode,
@@ -666,12 +666,12 @@ fn assert_recovery_reachability_equivalent(
     });
     // Compare typed contents rather than pretty-printing deeply nested trees.
     // Exhaustive patterns force this check to cover any future result fields.
-    let data!(jbotci_syntax::RecoveredSyntaxParse {
+    let data!(struct jbotci_syntax::RecoveredSyntaxParse {
         parse_tree: filtered_tree,
         errors: filtered_errors,
         warnings: filtered_warnings,
     }) = filtered.as_data();
-    let data!(jbotci_syntax::RecoveredSyntaxParse {
+    let data!(struct jbotci_syntax::RecoveredSyntaxParse {
         parse_tree: unfiltered_tree,
         errors: unfiltered_errors,
         warnings: unfiltered_warnings,

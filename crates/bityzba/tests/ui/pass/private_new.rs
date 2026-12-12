@@ -20,9 +20,9 @@ mod model {
 }
 
 fn main() {
-    let span = new!(model::Span { start: 0, end: 4 });
+    let span = new!(struct model::Span { start: 0, end: 4 });
     assert_eq!(span.bounds(), (0, 4));
 
-    let name = new!(model::Name(String::from("cmavo")));
+    let name = new!(struct model::Name(String::from("cmavo")));
     assert_eq!(name.len(), 5);
 }

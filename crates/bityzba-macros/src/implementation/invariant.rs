@@ -71,8 +71,9 @@ fn invariant_impl(
                 continue;
             }
 
+            // The caller may not import the attribute by its bare name.
             let method_toks = quote::quote! {
-                #[#invariant_ident(#invariant)]
+                #[::bityzba::#invariant_ident(#invariant)]
                 #method
             };
 

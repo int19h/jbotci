@@ -1,0 +1,11 @@
+error[E0428]: the name `FooData` is defined multiple times
+ --> tests/ui/fail/public_data_companion_collision.rs:7:1
+  |
+3 | struct FooData {
+  | -------------- previous definition of the type `FooData` here
+...
+7 | #[invariant(*n > 0)]
+  | ^^^^^^^^^^^^^^^^^^^^ `FooData` redefined here
+  |
+  = note: `FooData` must be defined only once in the type namespace of this module
+  = note: this error originates in the attribute macro `invariant` (in Nightly builds, run with -Z macro-backtrace for more info)

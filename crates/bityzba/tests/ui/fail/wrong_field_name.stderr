@@ -1,4 +1,4 @@
-error[E0599]: no method named `finish` found for struct `SpanDataBuilder<BityzbaStartState, BityzbaEndState>` in the current scope
+error[E0599]: no method named `finish` found for struct `__BityzbaBuilder0<__BityzbaState8, __BityzbaState9>` in the current scope
   --> tests/ui/fail/wrong_field_name.rs:12:9
    |
  3 | #[invariant(self.start <= self.end)]
@@ -7,7 +7,7 @@ error[E0599]: no method named `finish` found for struct `SpanDataBuilder<Bityzba
 10 |     let _ = new!(Span {
 11 |         start: 0,
 12 |         finish: 2,
-   |         ^^^^^^ method not found in `SpanDataBuilder<SpanDataBuilderSet, SpanDataBuilderUnset>`
+   |         ^^^^^^ method not found in `__BityzbaBuilder0<__BityzbaSet3, __BityzbaUnset2>`
    |
    = help: items from traits can only be used if the trait is implemented and in scope
    = note: the following trait defines an item `finish`, perhaps you need to implement it:

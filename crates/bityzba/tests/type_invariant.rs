@@ -186,14 +186,14 @@ fn invariant_wrapper_debug_normalizes_raw_identifiers() {
         }
     }
 
-    let checked = new!(checked::r#struct { r#type: 15 });
-    let data!(checked::r#struct { r#type }) = checked.as_data();
+    let checked = new!(struct checked::r#struct { r#type: 15 });
+    let data!(struct checked::r#struct { r#type }) = checked.as_data();
     assert_eq!(*r#type, 15);
     assert_eq!(
         format!("{checked:#?}"),
         format!("{:#?}", native::r#struct { r#type: 15 })
     );
-    let error = try_new!(checked::r#struct { r#type: 0 }).unwrap_err();
+    let error = try_new!(struct checked::r#struct { r#type: 0 }).unwrap_err();
     assert!(
         error
             .to_string()
@@ -455,4 +455,108 @@ fn defaulted_generic_struct_builds_with_typestate_builder() {
     });
 
     assert_eq!(value.label, "cmavo");
+}
+
+extern crate self as outer;
+
+#[allow(non_snake_case, non_camel_case_types)]
+mod Axis {
+    use super::*;
+
+    pub(crate) struct AxisData;
+
+    #[invariant(*x > 0)]
+    pub(crate) struct S {
+        pub(crate) x: u8,
+    }
+
+    pub(crate) fn rooted_structs() {
+        assert_eq!(new!(self::S { x: 1 }).x, 1);
+        assert_eq!(new!(struct crate::Axis::S { x: 2 }).x, 2);
+    }
+
+    #[invariant(::Loop => *value > 0)]
+    #[invariant(::Pair(n) => *n > 0)]
+    #[derive(Debug, PartialEq)]
+    pub(crate) enum thing {
+        Loop { value: u8 },
+        Pair(u8),
+        Move,
+    }
+}
+
+#[allow(non_camel_case_types)]
+mod axis {
+    use super::*;
+
+    #[invariant(::Loop => *value > 0)]
+    #[invariant(::Pair(n) => *n > 0)]
+    #[derive(Debug, PartialEq)]
+    pub(crate) enum r#gen {
+        Loop { value: u8 },
+        Pair(u8),
+        Move,
+    }
+
+    #[invariant(::Pair(_) => false)]
+    pub(crate) enum thing<T> {
+        Pair(T),
+        Move,
+    }
+
+    pub(crate) fn rooted_struct() {
+        #[invariant(*x > 0)]
+        struct Local {
+            x: u8,
+        }
+
+        assert_eq!(new!(struct super::Axis::S { x: 3 }).x, 3);
+        assert_eq!(new!(Local { x: 4 }).x, 4);
+    }
+}
+
+#[test]
+fn construction_roles_are_independent_of_case_and_raw_spelling() {
+    let checks_enabled = !cfg!(feature = "disable_contracts");
+    Axis::rooted_structs();
+    axis::rooted_struct();
+    let _lookalike = Axis::AxisData;
+
+    macro_rules! exercise {
+        ($module:ident, $name:ident) => {{
+            let named = new!($module::$name::Loop { value: 1 });
+            let tuple = new!($module::$name::Pair(2));
+            let unit = new!($module::$name::Move);
+            assert_eq!(try_new!($module::$name::Loop { value: 1 }).unwrap(), named);
+            assert_eq!(try_new!($module::$name::Pair(2)).unwrap(), tuple);
+            assert_eq!(try_new!($module::$name::Move).unwrap(), unit);
+            assert_eq!(named, $module::$name::from_data(data!($module::$name::Loop { value: 1 })));
+            assert_eq!(tuple, $module::$name::from_data(data!($module::$name::Pair(2))));
+            assert_eq!(unit, $module::$name::from_data(data!($module::$name::Move)));
+            let values = [named, tuple, unit].map(|value| match *value.as_data() {
+                data!($module::$name::Loop { value: ref n }) => *n,
+                data!($module::$name::Pair(n, ..)) => n,
+                data!($module::$name::Move) => 0,
+            });
+            assert_eq!(values, [1, 2, 0]);
+            assert_eq!(try_new!($module::$name::Loop { value: 0 }).is_err(), checks_enabled);
+            assert_eq!(try_new!($module::$name::Pair(0)).is_err(), checks_enabled);
+        }};
+    }
+    exercise!(Axis, thing);
+    exercise!(axis, r#gen);
+
+    let rooted = new!(::outer::Axis::thing::Move);
+    assert!(matches!(
+        rooted.as_data(),
+        data!(::outer::Axis::thing::Move)
+    ));
+    let raw = data!(axis::thing::<u8>::Pair(3));
+    assert!(matches!(raw, data!(axis::thing::<u8>::Pair(3))));
+    assert_eq!(
+        try_new!(axis::thing::<u8>::Pair(3)).is_err(),
+        checks_enabled
+    );
+    let unit = try_new!(axis::thing::<u8>::Move).ok().unwrap();
+    assert!(matches!(unit.as_data(), data!(axis::thing::<u8>::Move)));
 }

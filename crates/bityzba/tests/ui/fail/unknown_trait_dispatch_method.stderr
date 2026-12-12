@@ -1,0 +1,8 @@
+error[E0407]: method `unknown` is not a member of trait `Example`
+  --> tests/ui/fail/unknown_trait_dispatch_method.rs:10:5
+   |
+10 |     fn unknown(&self) {}
+   |     ^^^-------^^^^^^^^^^
+   |     |  |
+   |     |  help: there is an associated function with a similar name: `known`
+   |     not a member of trait `Example`

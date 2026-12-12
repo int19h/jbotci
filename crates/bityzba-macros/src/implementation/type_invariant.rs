@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bityzba_contract_syntax::{path_is_ident, unraw};
+use bityzba_contract_syntax::{StandardDerive, path_is_ident, standard_derive, unraw};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
@@ -13,7 +13,7 @@ use syn::{
     visit::Visit,
 };
 
-use crate::implementation::{Contract, ContractMode, ContractType, parse};
+use crate::implementation::{Contract, ContractMode, ContractType, names::FreshNames, parse};
 
 pub(crate) fn invariant_struct(
     mode: ContractMode,
@@ -52,7 +52,13 @@ pub(crate) fn invariant_enum(
     let contracts = collect_enum_type_invariants(mode, attr, &mut item.attrs);
     let option_errors = collect_type_option_errors(&mut item.attrs);
     if enum_contracts_are_true_marker(&contracts) {
-        let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
+        let shape = TypeShape::new(
+            &item.ident,
+            &item.vis,
+            &item.generics,
+            &item.attrs,
+            item.to_token_stream(),
+        );
         let contract_errors = &contracts.errors;
         let (_, variant_errors) = enum_variant_invariant_expression(
             &shape.data_ident,
@@ -83,17 +89,28 @@ fn generate_struct(
     item: ItemStruct,
     fields: FieldsNamed,
 ) -> TokenStream {
-    let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
+    let shape = TypeShape::new(
+        &item.ident,
+        &item.vis,
+        &item.generics,
+        &item.attrs,
+        item.to_token_stream(),
+    );
     let generics = &item.generics;
     let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
     let wrapper_name = unraw(&wrapper_ident).to_string();
     let error_ident = shape.error_ident.clone();
-    let builder_ident = shape.builder_ident.clone();
-    let update_builder_ident = format_ident!("{}DataUpdate", unraw(&wrapper_ident));
-    let builder_unset_ident = format_ident!("{builder_ident}Unset");
-    let builder_set_ident = format_ident!("{builder_ident}Set");
+    let mut names = shape.names.clone();
+    let builder_ident = names.take("__BityzbaBuilder");
+    let update_builder_ident = names.take("__BityzbaUpdate");
+    let builder_unset_ident = names.take("__BityzbaUnset");
+    let builder_set_ident = names.take("__BityzbaSet");
+    let marker = names.take("__bityzba_state");
+    let from_data = names.take("__bityzba_update");
+    let build = names.take("__bityzba_build");
+    let closure = names.take("__BityzbaClosure");
     let data_vis = shape.data_vis.clone();
     let wrapper_vis = shape.wrapper_vis.clone();
     let field_idents = fields
@@ -101,13 +118,6 @@ fn generate_struct(
         .iter()
         .map(|field| field.ident.clone().expect("named field"))
         .collect::<Vec<_>>();
-    let field_name_errors = generated_builder_field_name_errors(&field_idents);
-    if !field_name_errors.is_empty() {
-        return quote! {
-            #(#option_errors)*
-            #(#field_name_errors)*
-        };
-    }
     let field_types = fields
         .named
         .iter()
@@ -116,12 +126,7 @@ fn generate_struct(
     let data_fields = fields.named.iter().collect::<Vec<_>>();
     let state_idents = field_idents
         .iter()
-        .map(|ident| {
-            format_ident!(
-                "Bityzba{}State",
-                snake_to_upper_camel(&unraw(ident).to_string())
-            )
-        })
+        .map(|_| names.take("__BityzbaState"))
         .collect::<Vec<_>>();
     let type_args = generic_arguments(generics);
     let all_unset_states = field_idents
@@ -153,9 +158,8 @@ fn generate_struct(
     let setter_impls = field_idents
         .iter()
         .zip(field_types.iter())
-        .zip(state_idents.iter())
         .enumerate()
-        .map(|(index, ((field_ident, field_type), _fixed_state_ident))| {
+        .map(|(index, (field_ident, field_type))| {
             let other_state_idents = state_idents
                 .iter()
                 .enumerate()
@@ -212,13 +216,13 @@ fn generate_struct(
             );
             quote! {
                 impl #setter_impl_generics #input_ty #setter_where_clause {
-                    pub fn #field_ident(self, value: #field_type) -> #output_ty {
+                    pub fn #field_ident(self, __bityzba_value: #field_type) -> #output_ty {
                         #builder_ident {
-                            #field_ident: ::std::option::Option::Some(value),
+                            #field_ident: ::std::option::Option::Some(__bityzba_value),
                             #(
                                 #other_field_idents: self.#other_field_idents,
                             )*
-                            __state: ::std::marker::PhantomData,
+                            #marker: ::std::marker::PhantomData,
                         }
                     }
                 }
@@ -250,13 +254,13 @@ fn generate_struct(
 
         #wrapper
 
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)]
         #wrapper_vis struct #error_ident {
             message: ::std::string::String,
         }
 
         impl #error_ident {
-            fn invariant_violation() -> Self {
+            fn __bityzba_invariant_violation() -> Self {
                 Self {
                     message: ::std::format!("type invariant violated for `{}`: {}", #wrapper_name, #invariant_docs),
                 }
@@ -264,13 +268,14 @@ fn generate_struct(
         }
 
         impl ::std::fmt::Display for #error_ident {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(&self.message)
+            fn fmt(&self, __bityzba_f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                __bityzba_f.write_str(&self.message)
             }
         }
 
         impl ::std::error::Error for #error_ident {}
 
+        const _: () = {
         #[doc(hidden)]
         #wrapper_vis struct #builder_unset_ident;
 
@@ -280,25 +285,27 @@ fn generate_struct(
         #[doc(hidden)]
         #wrapper_vis struct #builder_ident #full_builder_generics #full_builder_where_clause {
             #(#field_idents: ::std::option::Option<#field_types>,)*
-            __state: ::std::marker::PhantomData<(#(#state_idents,)*)>,
-        }
-
-        impl #impl_generics #all_unset_builder_ty #where_clause {
-            fn new() -> Self {
-                Self {
-                    #(#field_idents: ::std::option::Option::None,)*
-                    __state: ::std::marker::PhantomData,
-                }
-            }
+            #marker: ::std::marker::PhantomData<(#(#state_idents,)*)>,
         }
 
         #(#setter_impls)*
 
-        impl #impl_generics #all_set_builder_ty #where_clause {
-            fn build(self) -> #data_ident #ty_generics {
+        impl #impl_generics ::bityzba::__private::NamedConstructor for #wrapper_ident #ty_generics #where_clause {
+            type Data = #data_ident #ty_generics;
+            type Empty = #all_unset_builder_ty;
+            type Full = #all_set_builder_ty;
+
+            fn __bityzba_start() -> Self::Empty {
+                #builder_ident {
+                    #(#field_idents: ::std::option::Option::None,)*
+                    #marker: ::std::marker::PhantomData,
+                }
+            }
+
+            fn __bityzba_finish(__bityzba_builder: Self::Full) -> Self::Data {
                 #data_ident {
                     #(
-                        #field_idents: self.#field_idents.expect("typestate builder guarantees every field is set"),
+                        #field_idents: __bityzba_builder.#field_idents.expect("typestate builder guarantees every field is set"),
                     )*
                 }
             }
@@ -310,20 +317,20 @@ fn generate_struct(
         }
 
         impl #impl_generics #update_builder_ident #ty_generics #where_clause {
-            fn from_data(data: #data_ident #ty_generics) -> Self {
+            fn #from_data(__bityzba_data: #data_ident #ty_generics) -> Self {
                 Self {
-                    #(#field_idents: ::std::option::Option::Some(data.#field_idents),)*
+                    #(#field_idents: ::std::option::Option::Some(__bityzba_data.#field_idents),)*
                 }
             }
 
             #(
-                pub fn #field_idents(mut self, value: #field_types) -> Self {
-                    self.#field_idents = ::std::option::Option::Some(value);
+                pub fn #field_idents(mut self, __bityzba_value: #field_types) -> Self {
+                    self.#field_idents = ::std::option::Option::Some(__bityzba_value);
                     self
                 }
             )*
 
-            fn build(self) -> #data_ident #ty_generics {
+            fn #build(self) -> #data_ident #ty_generics {
                 #data_ident {
                     #(
                         #field_idents: self.#field_idents.expect("update builder starts with every field set"),
@@ -333,41 +340,28 @@ fn generate_struct(
         }
 
         impl #impl_generics #wrapper_ident #ty_generics #where_clause {
-            #[doc(hidden)]
-            pub fn __bityzba_from_data_builder<F>(data: F) -> Self
+            pub fn with_data<#closure>(self, __bityzba_data: #closure) -> Self
             where
-                F: ::std::ops::FnOnce(#all_unset_builder_ty) -> #all_set_builder_ty,
+                #closure: ::std::ops::FnOnce(#update_builder_ident #ty_generics) -> #update_builder_ident #ty_generics,
             {
-                Self::from_data(data(#builder_ident::new()).build())
+                Self::from_data(#update_builder_ident::#build(__bityzba_data(#update_builder_ident::#from_data(self.0))))
             }
+        }
+        };
 
-            #[doc(hidden)]
-            pub fn __bityzba_try_from_data_builder<F>(data: F) -> ::std::result::Result<Self, #error_ident>
-            where
-                F: ::std::ops::FnOnce(#all_unset_builder_ty) -> #all_set_builder_ty,
-            {
-                Self::try_from_data(data(#builder_ident::new()).build())
-            }
-
-            pub fn try_from_data(data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
-                let value = Self(data);
-                if value.__bityzba_invariant() {
-                    ::std::result::Result::Ok(value)
+        impl #impl_generics #wrapper_ident #ty_generics #where_clause {
+            pub fn try_from_data(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
+                let __bityzba_value = Self(__bityzba_data);
+                if ::bityzba::__private::Invariant::__bityzba_holds(&__bityzba_value) {
+                    ::std::result::Result::Ok(__bityzba_value)
                 } else {
-                    ::std::result::Result::Err(#error_ident::invariant_violation())
+                    ::std::result::Result::Err(#error_ident::__bityzba_invariant_violation())
                 }
             }
 
-            pub fn from_data(data: #data_ident #ty_generics) -> Self {
-                Self::try_from_data(data)
+            pub fn from_data(__bityzba_data: #data_ident #ty_generics) -> Self {
+                Self::try_from_data(__bityzba_data)
                     .expect("data value must satisfy type invariant")
-            }
-
-            pub fn with_data<F>(self, data: F) -> Self
-            where
-                F: ::std::ops::FnOnce(#update_builder_ident #ty_generics) -> #update_builder_ident #ty_generics,
-            {
-                Self::from_data(data(#update_builder_ident::from_data(self.0)).build())
             }
 
             pub fn as_data(&self) -> &#data_ident #ty_generics {
@@ -378,9 +372,12 @@ fn generate_struct(
                 self.0
             }
 
-            fn __bityzba_invariant(&self) -> bool {
+        }
+
+        impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
+            fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 {
-                    let #data_ident { #(#field_idents,)* } = self.as_data();
+                    let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
                     let _ = (#(&#field_idents,)*);
                     #invariant_expr
                 }
@@ -390,8 +387,8 @@ fn generate_struct(
         impl #impl_generics ::std::convert::TryFrom<#data_ident #ty_generics> for #wrapper_ident #ty_generics #where_clause {
             type Error = #error_ident;
 
-            fn try_from(data: #data_ident #ty_generics) -> ::std::result::Result<Self, Self::Error> {
-                Self::try_from_data(data)
+            fn try_from(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, Self::Error> {
+                Self::try_from_data(__bityzba_data)
             }
         }
 
@@ -416,7 +413,13 @@ fn generate_tuple_newtype_struct(
     item: ItemStruct,
     fields: FieldsUnnamed,
 ) -> TokenStream {
-    let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
+    let shape = TypeShape::new(
+        &item.ident,
+        &item.vis,
+        &item.generics,
+        &item.attrs,
+        item.to_token_stream(),
+    );
     let generics = &item.generics;
     let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
@@ -431,6 +434,7 @@ fn generate_tuple_newtype_struct(
         .expect("caller checked single tuple field")
         .clone();
     let field_type = data_field.ty.clone();
+    let closure = shape.names.clone().take("__BityzbaClosure");
     let wrapper_attrs = shape.wrapper_attrs();
     let debug_impl = shape.tuple_struct_debug_impl(&field_type);
     let serialize_impl = shape.serialize_impl();
@@ -454,13 +458,13 @@ fn generate_tuple_newtype_struct(
 
         #wrapper
 
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)]
         #wrapper_vis struct #error_ident {
             message: ::std::string::String,
         }
 
         impl #error_ident {
-            fn invariant_violation() -> Self {
+            fn __bityzba_invariant_violation() -> Self {
                 Self {
                     message: ::std::format!("type invariant violated for `{}`: {}", #wrapper_name, #invariant_docs),
                 }
@@ -468,43 +472,42 @@ fn generate_tuple_newtype_struct(
         }
 
         impl ::std::fmt::Display for #error_ident {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(&self.message)
+            fn fmt(&self, __bityzba_f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                __bityzba_f.write_str(&self.message)
             }
         }
 
         impl ::std::error::Error for #error_ident {}
 
+        impl #impl_generics ::bityzba::__private::TupleConstructor for #wrapper_ident #ty_generics #where_clause {
+            type Data = #data_ident #ty_generics;
+            type Field = #field_type;
+
+            fn __bityzba_field_data(__bityzba_value: Self::Field) -> Self::Data {
+                #data_ident(__bityzba_value)
+            }
+        }
+
         impl #impl_generics #wrapper_ident #ty_generics #where_clause {
-            #[doc(hidden)]
-            pub fn __bityzba_from_tuple_field(value: #field_type) -> Self {
-                Self::from_data(#data_ident(value))
-            }
-
-            #[doc(hidden)]
-            pub fn __bityzba_try_from_tuple_field(value: #field_type) -> ::std::result::Result<Self, #error_ident> {
-                Self::try_from_data(#data_ident(value))
-            }
-
-            pub fn try_from_data(data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
-                let value = Self(data);
-                if value.__bityzba_invariant() {
-                    ::std::result::Result::Ok(value)
+            pub fn try_from_data(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
+                let __bityzba_value = Self(__bityzba_data);
+                if ::bityzba::__private::Invariant::__bityzba_holds(&__bityzba_value) {
+                    ::std::result::Result::Ok(__bityzba_value)
                 } else {
-                    ::std::result::Result::Err(#error_ident::invariant_violation())
+                    ::std::result::Result::Err(#error_ident::__bityzba_invariant_violation())
                 }
             }
 
-            pub fn from_data(data: #data_ident #ty_generics) -> Self {
-                Self::try_from_data(data)
+            pub fn from_data(__bityzba_data: #data_ident #ty_generics) -> Self {
+                Self::try_from_data(__bityzba_data)
                     .expect("data value must satisfy type invariant")
             }
 
-            pub fn with_data<F>(self, data: F) -> Self
+            pub fn with_data<#closure>(self, __bityzba_data: #closure) -> Self
             where
-                F: ::std::ops::FnOnce(#data_ident #ty_generics) -> #data_ident #ty_generics,
+                #closure: ::std::ops::FnOnce(#data_ident #ty_generics) -> #data_ident #ty_generics,
             {
-                Self::from_data(data(self.0))
+                Self::from_data(__bityzba_data(self.0))
             }
 
             pub fn as_data(&self) -> &#data_ident #ty_generics {
@@ -515,7 +518,10 @@ fn generate_tuple_newtype_struct(
                 self.0
             }
 
-            fn __bityzba_invariant(&self) -> bool {
+        }
+
+        impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
+            fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 #invariant_expr
             }
         }
@@ -523,8 +529,8 @@ fn generate_tuple_newtype_struct(
         impl #impl_generics ::std::convert::TryFrom<#data_ident #ty_generics> for #wrapper_ident #ty_generics #where_clause {
             type Error = #error_ident;
 
-            fn try_from(data: #data_ident #ty_generics) -> ::std::result::Result<Self, Self::Error> {
-                Self::try_from_data(data)
+            fn try_from(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, Self::Error> {
+                Self::try_from_data(__bityzba_data)
             }
         }
 
@@ -556,7 +562,13 @@ fn generate_enum(
     option_errors: Vec<TokenStream>,
     item: ItemEnum,
 ) -> TokenStream {
-    let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
+    let shape = TypeShape::new(
+        &item.ident,
+        &item.vis,
+        &item.generics,
+        &item.attrs,
+        item.to_token_stream(),
+    );
     let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
@@ -597,13 +609,13 @@ fn generate_enum(
 
         #wrapper
 
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)]
         #wrapper_vis struct #error_ident {
             message: ::std::string::String,
         }
 
         impl #error_ident {
-            fn invariant_violation() -> Self {
+            fn __bityzba_invariant_violation() -> Self {
                 Self {
                     message: ::std::format!("type invariant violated for `{}`: {}", #wrapper_name, #invariant_docs),
                 }
@@ -611,25 +623,25 @@ fn generate_enum(
         }
 
         impl ::std::fmt::Display for #error_ident {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(&self.message)
+            fn fmt(&self, __bityzba_f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                __bityzba_f.write_str(&self.message)
             }
         }
 
         impl ::std::error::Error for #error_ident {}
 
         impl #impl_generics #wrapper_ident #ty_generics #where_clause {
-            pub fn try_from_data(data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
-                let value = Self(data);
-                if value.__bityzba_invariant() {
-                    ::std::result::Result::Ok(value)
+            pub fn try_from_data(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, #error_ident> {
+                let __bityzba_value = Self(__bityzba_data);
+                if ::bityzba::__private::Invariant::__bityzba_holds(&__bityzba_value) {
+                    ::std::result::Result::Ok(__bityzba_value)
                 } else {
-                    ::std::result::Result::Err(#error_ident::invariant_violation())
+                    ::std::result::Result::Err(#error_ident::__bityzba_invariant_violation())
                 }
             }
 
-            pub fn from_data(data: #data_ident #ty_generics) -> Self {
-                Self::try_from_data(data)
+            pub fn from_data(__bityzba_data: #data_ident #ty_generics) -> Self {
+                Self::try_from_data(__bityzba_data)
                     .expect("data value must satisfy type invariant")
             }
 
@@ -641,7 +653,10 @@ fn generate_enum(
                 self.0
             }
 
-            fn __bityzba_invariant(&self) -> bool {
+        }
+
+        impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
+            fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 #invariant_expr
             }
         }
@@ -649,8 +664,8 @@ fn generate_enum(
         impl #impl_generics ::std::convert::TryFrom<#data_ident #ty_generics> for #wrapper_ident #ty_generics #where_clause {
             type Error = #error_ident;
 
-            fn try_from(data: #data_ident #ty_generics) -> ::std::result::Result<Self, Self::Error> {
-                Self::try_from_data(data)
+            fn try_from(__bityzba_data: #data_ident #ty_generics) -> ::std::result::Result<Self, Self::Error> {
+                Self::try_from_data(__bityzba_data)
             }
         }
 
@@ -693,28 +708,6 @@ fn collect_type_option_errors(attrs: &mut Vec<Attribute>) -> Vec<TokenStream> {
 
     *attrs = retained;
     errors
-}
-
-fn generated_builder_field_name_errors(field_idents: &[Ident]) -> Vec<TokenStream> {
-    field_idents
-        .iter()
-        .filter(|ident| {
-            matches!(
-                unraw(ident).to_string().as_str(),
-                "build" | "from_data" | "new"
-            )
-        })
-        .map(|ident| {
-            syn::Error::new_spanned(
-                ident,
-                format!(
-                    "field `{}` conflicts with a generated bityzba builder method name",
-                    unraw(ident)
-                ),
-            )
-            .to_compile_error()
-        })
-        .collect()
 }
 
 fn collect_type_invariants(
@@ -815,7 +808,7 @@ fn invariant_expression(contracts: &[Contract], extra_check: TokenStream) -> Tok
             let mode = contract.mode.final_mode();
             contract.assertions.iter().map(move |expr| {
                 if mode == ContractMode::Expensive {
-                    quote! { (!cfg!(feature = "expensive_contracts") || (#expr)) }
+                    quote! { (!::core::cfg!(feature = "expensive_contracts") || (#expr)) }
                 } else if mode == ContractMode::Disabled {
                     quote! { true }
                 } else {
@@ -925,15 +918,15 @@ fn enum_variant_invariant_expression<'a>(
             continue;
         };
 
+        let expr = &variant_arm.expr;
         let (pattern, use_bound_fields) =
-            match enum_variant_invariant_pattern(data_ident, variant, &variant_arm.tail) {
+            match enum_variant_invariant_pattern(data_ident, variant, &variant_arm.tail, expr) {
                 Ok(pattern) => pattern,
                 Err(error) => {
                     errors.push(error.to_compile_error());
                     continue;
                 }
             };
-        let expr = &variant_arm.expr;
         let check = quote! {
             {
                 match self.as_data() {
@@ -947,7 +940,7 @@ fn enum_variant_invariant_expression<'a>(
         };
 
         if variant_arm.mode.final_mode() == ContractMode::Expensive {
-            checks.push(quote! { (!cfg!(feature = "expensive_contracts") || (#check)) });
+            checks.push(quote! { (!::core::cfg!(feature = "expensive_contracts") || (#check)) });
         } else if variant_arm.mode.final_mode() == ContractMode::Disabled {
             checks.push(quote! { true });
         } else {
@@ -976,10 +969,15 @@ fn enum_variant_invariant_pattern(
     data_ident: &Ident,
     variant: &Variant,
     tail: &TokenStream,
+    expr: &Expr,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let variant_ident = &variant.ident;
     if tail.is_empty() {
         return match &variant.fields {
+            Fields::Named(_) if matches!(expr, Expr::Lit(_)) => Ok((
+                quote!(#data_ident::#variant_ident { .. }),
+                TokenStream::new(),
+            )),
             Fields::Named(fields) => {
                 let field_idents = fields
                     .named
@@ -987,7 +985,9 @@ fn enum_variant_invariant_pattern(
                     .map(|field| field.ident.clone().expect("named field"))
                     .collect::<Vec<_>>();
                 Ok((
-                    quote! { #data_ident::#variant_ident { #(#field_idents,)* } },
+                    // Force a binding even if an unqualified field name refers to
+                    // an enclosing constant. Rust diagnoses illegal shadowing.
+                    quote! { #data_ident::#variant_ident { #(#field_idents: #field_idents @ _,)* } },
                     quote! { let _ = (#(&#field_idents,)*); },
                 ))
             }
@@ -1088,19 +1088,6 @@ fn type_with_args(ident: &Ident, args: Vec<TokenStream>) -> TokenStream {
     }
 }
 
-fn snake_to_upper_camel(name: &str) -> String {
-    name.split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 fn type_mentions_type_param(field_type: &Type, type_params: &BTreeSet<String>) -> bool {
     struct TypeParamVisitor<'params> {
         type_params: &'params BTreeSet<String>,
@@ -1134,7 +1121,7 @@ struct TypeShape {
     wrapper_ident: Ident,
     data_ident: Ident,
     error_ident: Ident,
-    builder_ident: Ident,
+    names: FreshNames,
     wrapper_vis: Visibility,
     data_vis: Visibility,
     generics: Generics,
@@ -1143,34 +1130,40 @@ struct TypeShape {
     derives_serialize: bool,
     derives_deserialize: bool,
     derives_default: bool,
-    docs: Vec<Attribute>,
+    wrapper_item_attrs: Vec<Attribute>,
 }
 
 impl TypeShape {
-    fn new(ident: &Ident, vis: &Visibility, generics: &Generics, attrs: &[Attribute]) -> Self {
+    fn new(
+        ident: &Ident,
+        vis: &Visibility,
+        generics: &Generics,
+        attrs: &[Attribute],
+        source: TokenStream,
+    ) -> Self {
         let mut derive_traits = Vec::new();
         let mut derives_debug = false;
         let mut derives_serialize = false;
         let mut derives_deserialize = false;
         let mut derives_default = false;
-        let mut docs = Vec::new();
+        let mut wrapper_item_attrs = Vec::new();
 
         for attr in attrs {
-            if path_is_ident(attr.path(), "doc") {
-                docs.push(attr.clone());
+            // The wrapper keeps the caller's spelling of the type name, so it
+            // also needs the caller's `allow`, for example for a lowercase enum.
+            if path_is_ident(attr.path(), "doc") || path_is_ident(attr.path(), "allow") {
+                wrapper_item_attrs.push(attr.clone());
             }
             if !path_is_ident(attr.path(), "derive") {
                 continue;
             }
             let _ = attr.parse_nested_meta(|meta| {
-                if let Some(segment) = meta.path.segments.last() {
-                    match unraw(&segment.ident).to_string().as_str() {
-                        "Debug" => derives_debug = true,
-                        "Serialize" => derives_serialize = true,
-                        "Deserialize" => derives_deserialize = true,
-                        "Default" => derives_default = true,
-                        _ => derive_traits.push(meta.path.clone()),
-                    }
+                match standard_derive(&meta.path) {
+                    Some(StandardDerive::Debug) => derives_debug = true,
+                    Some(StandardDerive::Serialize) => derives_serialize = true,
+                    Some(StandardDerive::Deserialize) => derives_deserialize = true,
+                    Some(StandardDerive::Default) => derives_default = true,
+                    None => derive_traits.push(meta.path),
                 }
                 Ok(())
             });
@@ -1181,7 +1174,7 @@ impl TypeShape {
             wrapper_ident: ident.clone(),
             data_ident: format_ident!("{name}Data"),
             error_ident: format_ident!("{name}InvariantError"),
-            builder_ident: format_ident!("{name}DataBuilder"),
+            names: FreshNames::new(source),
             wrapper_vis: vis.clone(),
             data_vis: vis.clone(),
             generics: generics.clone(),
@@ -1190,12 +1183,12 @@ impl TypeShape {
             derives_serialize,
             derives_deserialize,
             derives_default,
-            docs,
+            wrapper_item_attrs,
         }
     }
 
     fn wrapper_attrs(&self) -> Vec<Attribute> {
-        let mut attrs = self.docs.clone();
+        let mut attrs = self.wrapper_item_attrs.clone();
         if !self.derive_traits.is_empty() {
             let traits = &self.derive_traits;
             attrs.push(syn::parse_quote!(#[derive(::bityzba::__TypeInvariant)]));
@@ -1236,13 +1229,13 @@ impl TypeShape {
         let (impl_generics, _, where_clause) = generics.split_for_impl();
         quote! {
             impl #impl_generics ::std::fmt::Debug for #wrapper_ident #ty_generics #where_clause {
-                fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                    let data = self.as_data();
-                    let mut debug = formatter.debug_struct(#name);
+                fn fmt(&self, __bityzba_formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                    let __bityzba_data = self.as_data();
+                    let mut __bityzba_debug = __bityzba_formatter.debug_struct(#name);
                     #(
-                        debug.field(#field_names, &data.#field_idents);
+                        __bityzba_debug.field(#field_names, &__bityzba_data.#field_idents);
                     )*
-                    debug.finish()
+                    __bityzba_debug.finish()
                 }
             }
         }
@@ -1265,8 +1258,8 @@ impl TypeShape {
         let (impl_generics, _, where_clause) = generics.split_for_impl();
         quote! {
             impl #impl_generics ::std::fmt::Debug for #wrapper_ident #ty_generics #where_clause {
-                fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                    formatter
+                fn fmt(&self, __bityzba_formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                    __bityzba_formatter
                         .debug_tuple(#name)
                         .field(&self.as_data().0)
                         .finish()
@@ -1286,8 +1279,8 @@ impl TypeShape {
         let data_ident = &self.data_ident;
         let mut generics = self.generics.clone();
         let (_, ty_generics, _) = self.generics.split_for_impl();
-        let formatter = Ident::new("formatter", proc_macro2::Span::mixed_site());
-        let debug = Ident::new("debug", proc_macro2::Span::mixed_site());
+        let formatter = Ident::new("__bityzba_formatter", proc_macro2::Span::mixed_site());
+        let debug = Ident::new("__bityzba_debug", proc_macro2::Span::mixed_site());
         let mut arms = Vec::new();
         let mut field_types = Vec::new();
         for variant in variants {
@@ -1301,7 +1294,7 @@ impl TypeShape {
                 }
                 Fields::Unnamed(fields) => {
                     let binding_idents = (0..fields.unnamed.len())
-                        .map(|index| format_ident!("field_{index}"))
+                        .map(|index| format_ident!("__bityzba_debug_field_{index}"))
                         .collect::<Vec<_>>();
                     field_types.extend(fields.unnamed.iter().map(|field| field.ty.clone()));
                     arms.push(quote! {
@@ -1320,13 +1313,16 @@ impl TypeShape {
                         .iter()
                         .map(|field| field.ident.clone().expect("named field"))
                         .collect::<Vec<_>>();
+                    let bindings = (0..field_idents.len())
+                        .map(|index| format_ident!("__bityzba_debug_field_{index}"))
+                        .collect::<Vec<_>>();
                     let field_names = field_idents.iter().map(|ident| unraw(ident).to_string());
                     field_types.extend(fields.named.iter().map(|field| field.ty.clone()));
                     arms.push(quote! {
-                        #data_ident::#variant_ident { #(#field_idents,)* } => {
+                        #data_ident::#variant_ident { #(#field_idents: #bindings,)* } => {
                             let mut #debug = #formatter.debug_struct(#variant_name);
                             #(
-                                #debug.field(#field_names, #field_idents);
+                                #debug.field(#field_names, #bindings);
                             )*
                             #debug.finish()
                         }
@@ -1381,14 +1377,15 @@ impl TypeShape {
             .predicates
             .push(syn::parse_quote!(#data_ident #ty_generics: ::serde::Serialize));
         let (impl_generics, _, where_clause) = generics.split_for_impl();
+        let serializer = self.names.clone().take("__BityzbaSerializer");
         quote! {
             impl #impl_generics ::serde::Serialize for #wrapper_ident #ty_generics #where_clause
             {
-                fn serialize<S>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error>
+                fn serialize<#serializer>(&self, __bityzba_serializer: #serializer) -> ::std::result::Result<#serializer::Ok, #serializer::Error>
                 where
-                    S: ::serde::Serializer,
+                    #serializer: ::serde::Serializer,
                 {
-                    self.as_data().serialize(serializer)
+                    ::serde::Serialize::serialize(self.as_data(), __bityzba_serializer)
                 }
             }
         }
@@ -1401,24 +1398,28 @@ impl TypeShape {
         let wrapper_ident = &self.wrapper_ident;
         let data_ident = &self.data_ident;
         let mut impl_generics_source = self.generics.clone();
+        let mut names = self.names.clone();
+        let lifetime_name = names.take("__bityzba_de");
+        let lifetime = syn::Lifetime::new(&format!("'{lifetime_name}"), lifetime_name.span());
+        let deserializer = names.take("__BityzbaDeserializer");
         impl_generics_source
             .params
-            .insert(0, syn::parse_quote!('de));
+            .insert(0, syn::parse_quote!(#lifetime));
         let (_, ty_generics, _) = self.generics.split_for_impl();
         impl_generics_source
             .make_where_clause()
             .predicates
-            .push(syn::parse_quote!(#data_ident #ty_generics: ::serde::Deserialize<'de>));
+            .push(syn::parse_quote!(#data_ident #ty_generics: ::serde::Deserialize<#lifetime>));
         let (impl_generics, _, where_clause) = impl_generics_source.split_for_impl();
         quote! {
-            impl #impl_generics ::serde::Deserialize<'de> for #wrapper_ident #ty_generics #where_clause
+            impl #impl_generics ::serde::Deserialize<#lifetime> for #wrapper_ident #ty_generics #where_clause
             {
-                fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+                fn deserialize<#deserializer>(__bityzba_deserializer: #deserializer) -> ::std::result::Result<Self, #deserializer::Error>
                 where
-                    D: ::serde::Deserializer<'de>,
+                    #deserializer: ::serde::Deserializer<#lifetime>,
                 {
-                    let data = #data_ident::deserialize(deserializer)?;
-                    Self::try_from_data(data).map_err(::serde::de::Error::custom)
+                    let __bityzba_data = <#data_ident #ty_generics as ::serde::Deserialize<#lifetime>>::deserialize(__bityzba_deserializer)?;
+                    Self::try_from_data(__bityzba_data).map_err(::serde::de::Error::custom)
                 }
             }
         }
@@ -1441,7 +1442,7 @@ impl TypeShape {
             impl #impl_generics ::std::default::Default for #wrapper_ident #ty_generics #where_clause
             {
                 fn default() -> Self {
-                    Self::try_from_data(#data_ident::default())
+                    Self::try_from_data(<#data_ident #ty_generics as ::std::default::Default>::default())
                         .expect("default data value must satisfy type invariant")
                 }
             }

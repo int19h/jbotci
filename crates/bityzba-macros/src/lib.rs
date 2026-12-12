@@ -200,6 +200,12 @@ pub fn expensive_invariant(attr: TokenStream, item: TokenStream) -> TokenStream 
 /// **When the `#[contract_trait]` is not applied to either the trait or an
 /// `impl` it will cause compile errors**.
 ///
+/// The optional `dispatch = name` argument on a trait declares a macro named
+/// `name` next to the trait, with the trait's visibility. The macro selects the
+/// implementation slots. Give each impl the path to that macro, for example
+/// `dispatch = crate::api::name` or `dispatch = upstream::api::name`.
+/// The dispatcher name must be unique in its crate.
+///
 /// ## Example
 ///
 /// ```rust,ignore

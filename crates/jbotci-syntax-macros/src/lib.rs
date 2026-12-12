@@ -4215,7 +4215,7 @@ impl NodeRule {
                 quote!({
                     #(#let_bindings)*
                     #containment_bindings
-                    bityzba::new!(#output_tokens { #(#assignments)* })
+                    bityzba::new!(struct #output_tokens { #(#assignments)* })
                 })
             }
         } else {
