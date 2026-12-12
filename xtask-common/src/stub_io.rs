@@ -790,13 +790,14 @@ impl PausedClockHold {
             let _ = started_tx.send(());
             let _ = release_rx.recv();
         });
+        let hold = new!(Self {
+            release: Some(release_tx),
+            task: Some(task),
+        });
         wait_for_worker(started_rx)
             .await
             .expect("clock hold blocking task started");
-        new!(Self {
-            release: Some(release_tx),
-            task: Some(task),
-        })
+        hold
     }
 
     /// Release the blocking task and wait for it to exit.

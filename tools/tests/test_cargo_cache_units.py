@@ -3497,6 +3497,35 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(marker.read_text(encoding="utf-8"), "0")
         compiler.assert_called_once_with(workspace)
 
+    def test_trace_joins_the_reader_after_a_spawn_failure(self) -> None:
+        from threading import Thread
+
+        workspace = Path(__file__).resolve().parents[2]
+        target = self.layout.target.resolve()
+        journal = self.root / "failed-spawn.jsonl"
+        joined = []
+
+        class Reader(Thread):
+            def join(self, timeout=None):
+                super().join(timeout)
+                joined.append(not self.is_alive())
+
+        with patch.dict(os.environ, {
+            "GITHUB_ACTIONS": "true",
+            "RUSTUP_HOME": shared_rustup_home(),
+            "CARGO_TARGET_DIR": str(target),
+        }):
+            os.environ.pop("RUSTUP_TOOLCHAIN", None)
+            with (
+                patch("tools.cargo_inputs_trace.supported_compiler", return_value=Path("/usr/bin/rustc")),
+                patch("tools.cargo_inputs_trace.pinned_dx", return_value=None),
+                patch("tools.cargo_inputs_trace.threading.Thread", Reader),
+                patch("tools.cargo_inputs_trace.subprocess.Popen", side_effect=OSError("planned spawn failure")),
+            ):
+                with self.assertRaisesRegex(OSError, "planned spawn failure"):
+                    trace(workspace, target, journal, ["/bin/true"])
+        self.assertEqual(joined, [True])
+
     def test_trace_rejects_each_unpinned_environment(self) -> None:
         workspace = Path(__file__).resolve().parents[2]
         channel = toolchain_channel((workspace / "rust-toolchain.toml").read_text(encoding="utf-8"))

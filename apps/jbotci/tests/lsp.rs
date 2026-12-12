@@ -88,8 +88,8 @@ impl LspClient {
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
         let stderr = child.stderr.take().expect("child stderr");
-        let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         let mut process = test_process::TestProcess::new(child);
+        let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         process.add_reader(stdout_reader);
         let process = Arc::new(Mutex::new(process));
         let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
@@ -2180,8 +2180,12 @@ fn server_survives_socketpair_stdio() {
         deadline,
     );
 
-    let (messages, reader) = lsp_frame::spawn_lsp_reader(reader_stream);
-    process.lock().expect("LSP process lock").add_reader(reader);
+    let messages = {
+        let mut process = process.lock().expect("LSP process lock");
+        let (messages, reader) = lsp_frame::spawn_lsp_reader(reader_stream);
+        process.add_reader(reader);
+        messages
+    };
     let response = next_message_until(&messages, deadline, "the socketpair initialize response")
         .expect("LSP timed out waiting for the socketpair initialize response");
     assert_eq!(response["id"], 1);

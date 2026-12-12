@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+
+const CHROME_STOP_GRACE_MS = 1_000;
 
 function parseArgs() {
   const values = new Map();
@@ -21,8 +25,17 @@ function parseArgs() {
   return values;
 }
 
-function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+async function stopChrome(chrome, exited) {
+  const running = () =>
+    chrome.pid !== undefined && chrome.exitCode === null && chrome.signalCode === null;
+  if (running()) {
+    chrome.kill("SIGTERM");
+    await Promise.race([exited, delay(CHROME_STOP_GRACE_MS, undefined, { ref: false })]);
+    if (running()) {
+      chrome.kill("SIGKILL");
+    }
+  }
+  await exited;
 }
 
 async function waitForDebugger(port, deadline) {
@@ -118,15 +131,23 @@ async function main() {
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
-  let chromeLog = "";
-  chrome.stderr.setEncoding("utf8");
-  chrome.stderr.on("data", (chunk) => {
-    chromeLog += chunk;
+  const exited = new Promise((resolve) => {
+    chrome.once("exit", resolve);
+    chrome.on("error", () => {
+      // A failed spawn has no child and emits no exit event.
+      if (chrome.pid === undefined) resolve();
+    });
   });
 
-  const deadline = Date.now() + timeoutSeconds * 1000;
+  let chromeLog = "";
   let cdp;
   try {
+    chrome.stderr.setEncoding("utf8");
+    chrome.stderr.on("data", (chunk) => {
+      chromeLog += chunk;
+    });
+    if (chrome.pid === undefined) await once(chrome, "spawn");
+    const deadline = Date.now() + timeoutSeconds * 1000;
     const webSocketUrl = await waitForDebugger(port, deadline);
     cdp = connectCdp(webSocketUrl);
     await cdp.send("Runtime.enable");
@@ -148,9 +169,12 @@ async function main() {
     }
     throw new Error("timed out waiting for browser evidence");
   } finally {
-    cdp?.close();
-    chrome.kill("SIGTERM");
-    await writeFile(args.get("chrome-log"), chromeLog);
+    try {
+      cdp?.close();
+    } finally {
+      await stopChrome(chrome, exited);
+      await writeFile(args.get("chrome-log"), chromeLog);
+    }
   }
 }
 

@@ -51,6 +51,12 @@ impl TestProcess {
     }
 
     #[requires(true)]
+    #[ensures(ret == self.readers.len())]
+    pub(crate) fn reader_count(&self) -> usize {
+        self.readers.len()
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
