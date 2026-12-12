@@ -788,6 +788,9 @@ mod memory_measurement_tests {
             let loaded = xtask_common::fixtures::load_fixture_path(path).unwrap();
             let text = cut_to_server_units(&loaded.test_case.lojban);
             for dialect_mode in ["default", "fixture"] {
+                if dialect_mode == "fixture" && loaded.test_case.dialect.is_none() {
+                    continue;
+                }
                 let dialect = (dialect_mode == "fixture")
                     .then(|| loaded.test_case.dialect.clone())
                     .flatten();
