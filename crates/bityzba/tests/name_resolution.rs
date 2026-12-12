@@ -166,3 +166,32 @@ mod ordinary_constants {
         assert_eq!(serde_json::from_str::<S>(&json).unwrap().n, 2);
     }
 }
+
+#[allow(non_camel_case_types)]
+#[invariant(::Loop => *value > 0)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum lowercase {
+    Loop { value: u8 },
+    Move,
+}
+
+#[allow(non_camel_case_types)]
+#[invariant(*n > 0)]
+#[derive(Debug, PartialEq)]
+struct lowercase_struct {
+    n: u8,
+}
+
+#[test]
+fn item_allow_reaches_the_wrapper_of_a_lowercase_type() {
+    let value = new!(lowercase::Loop { value: 1 });
+    assert_eq!(format!("{value:?}"), "Loop { value: 1 }");
+    let json = serde_json::to_string(&value).unwrap();
+    assert_eq!(serde_json::from_str::<lowercase>(&json).unwrap(), value);
+    assert_eq!(new!(lowercase::Move).as_data(), &lowercaseData::Move);
+    assert_eq!(
+        try_new!(lowercase::Loop { value: 0 }).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+    assert_eq!(new!(lowercase_struct { n: 2 }).n, 2);
+}

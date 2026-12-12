@@ -1130,7 +1130,7 @@ struct TypeShape {
     derives_serialize: bool,
     derives_deserialize: bool,
     derives_default: bool,
-    docs: Vec<Attribute>,
+    wrapper_item_attrs: Vec<Attribute>,
 }
 
 impl TypeShape {
@@ -1146,11 +1146,13 @@ impl TypeShape {
         let mut derives_serialize = false;
         let mut derives_deserialize = false;
         let mut derives_default = false;
-        let mut docs = Vec::new();
+        let mut wrapper_item_attrs = Vec::new();
 
         for attr in attrs {
-            if path_is_ident(attr.path(), "doc") {
-                docs.push(attr.clone());
+            // The wrapper keeps the caller's spelling of the type name, so it
+            // also needs the caller's `allow`, for example for a lowercase enum.
+            if path_is_ident(attr.path(), "doc") || path_is_ident(attr.path(), "allow") {
+                wrapper_item_attrs.push(attr.clone());
             }
             if !path_is_ident(attr.path(), "derive") {
                 continue;
@@ -1181,12 +1183,12 @@ impl TypeShape {
             derives_serialize,
             derives_deserialize,
             derives_default,
-            docs,
+            wrapper_item_attrs,
         }
     }
 
     fn wrapper_attrs(&self) -> Vec<Attribute> {
-        let mut attrs = self.docs.clone();
+        let mut attrs = self.wrapper_item_attrs.clone();
         if !self.derive_traits.is_empty() {
             let traits = &self.derive_traits;
             attrs.push(syn::parse_quote!(#[derive(::bityzba::__TypeInvariant)]));

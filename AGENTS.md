@@ -271,7 +271,6 @@ Use an explicit enum field pattern when a field name conflicts with a constant.
 For example, write `#[invariant(::Pair { gihi: g, .. } => opt_gihi(g))]`.
 Use `::Variant { .. } => expr` to test a named variant without field bindings.
 
-
 For type invariants, `#[invariant]` on a named-field struct or enum creates a validated wrapper plus an unchecked `TypeData`. Values of the wrapper are valid by construction. Do not add public `is_valid()` to invariant-bearing model types. Keep private helper predicates only for smaller sub-concepts that are not themselves represented by validated types.
 
 Use `new!(Type { ... })` for normal full construction and `try_new!(Type { ... })` at fallible unchecked boundaries. Every field must be present exactly once; missing fields fail at compile time through builder typestate and duplicate fields are a macro error. Use `value.with_data(data! { ... })` for whole-value updates; it consumes the old value, applies the partial field set, and revalidates. Clone first if the old value must be retained. `bityzba` does not generate `Type::new`; if a type needs a hand-written constructor that does real work beyond invariant validation, implement it in terms of `from_data` or `try_from_data`.
@@ -303,7 +302,8 @@ assert_eq!(span.byte_end, 16); // read-only field access through Deref
 
 For qualified structs, include the `struct` tag in `new!`, `try_new!`, and `data!`.
 For example, write `new!(struct crate::model::CheckedSpan { start, end })`.
-An unmarked path with two or more names after the module root names an enum variant.
+An unmarked path with two or more names after any leading `crate`, `self`, or `super` names an enum variant: the last name is the variant.
+A single type name, such as `CheckedSpan` or `super::CheckedSpan`, needs no tag.
 
 Enums use `new!` with the normal variant shape: named variants use braces, tuple variants use parentheses, and unit variants use a path.
 

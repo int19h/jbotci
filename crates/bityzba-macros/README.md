@@ -216,9 +216,30 @@ match value.as_data() {
 }
 ```
 
-For path-qualified enum variants, `data!` follows normal Rust naming
-conventions: the enum type segment immediately before the variant is rewritten
-to `TypeData`, as in `data!(crate::model::Value::Node { node })`.
+### Qualified paths in 0.4
+
+All three macros use the same path rules. An unmarked path with two or
+more names after `crate`, `self`, or `super` names an enum variant.
+The last name is the variant. For example, use
+`data!(crate::model::Value::Node { node })` for that variant.
+
+When you upgrade, add `struct` before a qualified path to a struct or
+a single-field tuple struct. For example, use
+`new!(struct crate::model::SourceSpan { byte_start, byte_end })`.
+A path with one type name after the root, such as `self::SourceSpan`,
+can omit the tag. The macros preserve an initial `::`.
+
+The data companion uses the wrapper name with `Data` appended.
+If you import a wrapper as `Alias`, also import its data type as `AliasData`.
+
+### Derive paths
+
+The wrapper supports the bare derives `Debug`, `Default`, `Serialize`,
+and `Deserialize`. It also accepts `core::fmt::Debug`, `std::fmt::Debug`,
+`core::default::Default`, `std::default::Default`, and the serde derives
+from `serde` and `serde_derive`. These paths can start with `::`.
+Other paths keep their original derive behavior. Use a listed path to
+request the built-in wrapper behavior.
 
 ## Data Escape Hatches
 
