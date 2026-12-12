@@ -75,7 +75,9 @@ use wasm_bindgen::closure::Closure;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-use std::cell::{Cell, RefCell};
+#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -88,6 +90,17 @@ use std::str::FromStr;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(target_arch = "wasm32")]
+mod browser_dom;
+#[cfg(target_arch = "wasm32")]
+use browser_dom::eval_in_app_shell;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod browser_history;
+#[cfg(all(target_arch = "wasm32", feature = "web-lifecycle-tests"))]
+pub mod browser_lifecycle_harness;
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop-lifecycle-tests"))]
+#[doc(hidden)]
+pub mod desktop_lifecycle_harness;
 pub mod platform;
 mod storage;
 use storage::*;
@@ -109,6 +122,10 @@ mod shell;
 use shell::*;
 mod reference_tooltip;
 use reference_tooltip::*;
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+mod desktop_dom;
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+use desktop_dom::*;
 mod layout;
 use layout::*;
 
@@ -415,19 +432,8 @@ fn browser_embedding_model_spec_json(
     value
 }
 
-thread_local! {
-    static VLACKU_URL_TIMER: Cell<Option<platform::TimeoutHandle>> = const { Cell::new(None) };
-    static VLACKU_SEARCH_TIMER: Cell<Option<platform::TimeoutHandle>> = const { Cell::new(None) };
-    static CUKTA_SEARCH_TIMER: Cell<Option<platform::TimeoutHandle>> = const { Cell::new(None) };
-}
-
 #[cfg(target_arch = "wasm32")]
-thread_local! {
-    static BROWSER_STATE_HANDLERS_INSTALLED: Cell<bool> = const { Cell::new(false) };
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static DESKTOP_DOM_HANDLERS_INSTALLED: OnceLock<()> = OnceLock::new();
+thread_local! {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
@@ -1157,6 +1163,12 @@ extern "C" {
 #[ensures(true)]
 pub fn launch_app() {
     if is_window_document_context() {
+        #[cfg(feature = "web")]
+        {
+            let (dom, config) = browser_history::web_app();
+            dioxus::web::launch::launch_virtual_dom(dom, config);
+        }
+        #[cfg(not(feature = "web"))]
         dioxus::launch(App);
     } else {
         jbotci_worker_started();

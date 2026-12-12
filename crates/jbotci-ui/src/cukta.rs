@@ -70,11 +70,26 @@ pub(super) fn CuktaPage(
     // The verdict is only ever as fresh as the last render plus the last
     // measurement, and a box can change with neither. Watching the row itself
     // is what closes that gap, inside the frame the change lands in.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount = use_desktop_mount_id();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mount_attr = Some(desktop_mount.to_string());
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mount_attr: Option<String> = None;
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let desktop_mounted = Some(use_cukta_edition_row_observer(
+        desktop_mount,
+        edition_release_fits,
+    ));
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "desktop")))]
+    let desktop_mounted: Option<Callback<()>> = None;
+    #[cfg(target_arch = "wasm32")]
     let ensure_edition_row_observer = use_cukta_edition_row_observer(edition_release_fits);
     use_effect(move || {
         let key = cukta_edition_layout_key(&snapshot.read());
         // Re-checked here rather than only at mount, so that a row the renderer
         // has replaced cannot be left unwatched.
+        #[cfg(target_arch = "wasm32")]
         ensure_edition_row_observer();
         let mut verdict = edition_release_fits.verdict;
         let next = cukta_edition_release_fit_for_layout(*verdict.peek(), key);
@@ -103,6 +118,8 @@ pub(super) fn CuktaPage(
         .read()
         .shows_release_tag(edition_layout_key);
     render_cukta_page(
+        desktop_mount_attr,
+        desktop_mounted,
         cukta_draft_state,
         cukta_committed_state,
         &snapshot,
@@ -155,16 +172,15 @@ pub(super) fn cukta_edition_layout_key(snapshot: &CuktaPageSnapshot) -> CuktaEdi
 #[ensures(true)]
 pub(super) fn use_cukta_edition_row_observer(fit: CuktaEditionReleaseFitState) -> impl Fn() + Copy {
     let mut observer = use_signal(|| None::<ElementResizeObserver>);
-    use_drop(move || {
-        if let Some(attached) = observer.write().take() {
-            attached.disconnect();
-        }
-    });
+    use_drop(move || drop(observer.write().take()));
+    let on_resize =
+        use_callback(move |()| update_cukta_edition_release_fit_now(fit, &fit.claim_measurement()));
     move || {
         // `Signal` is `Copy`, so taking a local copy keeps this callable more
         // than once rather than borrowing the captured handle mutably.
         let mut observer = observer;
         let Some(row) = cukta_edition_row() else {
+            drop(observer.write().take());
             return;
         };
         if observer
@@ -174,26 +190,36 @@ pub(super) fn use_cukta_edition_row_observer(fit: CuktaEditionReleaseFitState) -
         {
             return;
         }
-        if let Some(previous) = observer.write().take() {
-            previous.disconnect();
-        }
-        if let Some(attached) = observe_cukta_edition_row(fit) {
+        drop(observer.write().take());
+        if let Some(attached) = observe_cukta_edition_row(row, on_resize) {
             observer.set(Some(attached));
         }
     }
 }
 
-/// Off the browser build there is no `web_sys` to observe with, so there is
-/// nothing to hold and nothing to re-attach. The desktop webview gets the same
-/// pre-paint observer, installed in the page by
-/// `measure_cukta_edition_release_fit_desktop` and re-checked by each
-/// measurement it makes. The headless build has no document at all.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn use_cukta_edition_row_observer(fit: CuktaEditionReleaseFitState) -> impl Fn() + Copy {
-    let _ = fit;
-    || {}
+fn use_cukta_edition_row_observer(
+    mount: DesktopMountId,
+    fit: CuktaEditionReleaseFitState,
+) -> Callback<()> {
+    use_desktop_page_observer(
+        "cukta-edition",
+        mount,
+        concat!(
+            include_str!("desktop/edition-boxes.js"),
+            r#"
+            observePageBoxes(bridge, editionBoxes, (row, probe) => {
+                const metrics = measureEdition(row, probe);
+                const fits = metrics && metrics.required_width <= metrics.available_width;
+                if (fits) row.removeAttribute("data-cukta-edition-fit");
+                else row.setAttribute("data-cukta-edition-fit", "unfit");
+            });
+            "#,
+        ),
+        move || schedule_cukta_edition_release_fit_measure(fit),
+    )
 }
 
 /// Where the vendored book's pinned commit can be read upstream.
@@ -233,6 +259,8 @@ pub(super) fn cll_edition_commit_title(edition: &CllEdition) -> String {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_cukta_page(
+    desktop_mount_attr: Option<String>,
+    desktop_mounted: Option<Callback<()>>,
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
     snapshot: &CuktaPageSnapshot,
@@ -293,6 +321,12 @@ pub(super) fn render_cukta_page(
     );
     rsx! {
         section { class: "spa-page cll-page spa-cukta-page",
+            "data-jbotci-mount": desktop_mount_attr,
+            onmounted: move |_| {
+                if let Some(mounted) = desktop_mounted {
+                    mounted.call(());
+                }
+            },
             h1 { class: "sr-only", "jbotci cukta" }
             div {
                 class: "{shell_class}",
@@ -1301,7 +1335,11 @@ pub(super) fn render_cukta_search_controls(
                             view: CuktaWebView::Search(next),
                         };
                         cukta_draft_state.set(next_state.clone());
-                        schedule_cukta_search_commit(cukta_committed_state, next_state);
+                        schedule_cukta_search_commit(
+                            cukta_committed_state,
+                            next_state,
+                            CUKTA_SEARCH_DEBOUNCE_MS,
+                        );
                     },
                 }
             }
@@ -3098,21 +3136,13 @@ pub(super) fn scroll_to_cukta_href(href: &str) {
     let Some(anchor) = cukta_anchor_from_href(href) else {
         return;
     };
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let closure = Closure::once(move || {
+    super::browser_dom::spawn_after_timeout(30, move || {
         if let Some(document) = web_sys::window().and_then(|window| window.document()) {
             if let Some(element) = document.get_element_by_id(&anchor) {
                 scroll_to_cukta_anchor_element(&element);
             }
         }
     });
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        30,
-    );
-    closure.forget();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3155,10 +3185,7 @@ pub(super) fn restore_cukta_toc_scroll() {
     let Ok(scroll_top) = raw.parse::<i32>() else {
         return;
     };
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let closure = Closure::once(move || {
+    super::browser_dom::spawn_after_timeout(30, move || {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;
         };
@@ -3169,11 +3196,6 @@ pub(super) fn restore_cukta_toc_scroll() {
             element.set_scroll_top(scroll_top);
         }
     });
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        30,
-    );
-    closure.forget();
 }
 
 #[cfg(not(target_arch = "wasm32"))]

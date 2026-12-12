@@ -2,20 +2,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-#[cfg(target_arch = "wasm32")]
-use std::rc::Rc;
 
+#[cfg(target_arch = "wasm32")]
+use super::browser_dom::{BrowserWait, wait_for_fonts};
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, invariant, requires};
-#[cfg(not(target_arch = "wasm32"))]
 use dioxus::prelude::spawn;
 use serde::{Deserialize, Serialize};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::closure::Closure;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::prelude::JsValue;
 
 pub type PlatformFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -137,18 +130,6 @@ pub struct TooltipPlacement {
     pub left: f64,
     pub top: f64,
 }
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
-pub struct TimeoutHandle {
-    handle: i32,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
-pub struct TimeoutHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[invariant(true)]
@@ -398,306 +379,116 @@ pub fn place_tooltip(
 }
 
 #[cfg(target_arch = "wasm32")]
-#[requires(delay_ms >= 0)]
-#[ensures(true)]
-pub fn schedule_timeout_once<F>(delay_ms: i32, callback: F) -> Option<TimeoutHandle>
-where
-    F: FnOnce() + 'static,
-{
-    let callback = Rc::new(RefCell::new(Some(callback)));
-    let Some(window) = web_sys::window() else {
-        if let Some(callback) = callback.borrow_mut().take() {
-            callback();
-        }
-        return None;
-    };
-    let scheduled_callback = Rc::clone(&callback);
-    let closure = Closure::once(move || {
-        if let Some(callback) = scheduled_callback.borrow_mut().take() {
-            callback();
-        }
-    });
-    match window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        closure.as_ref().unchecked_ref(),
-        delay_ms,
-    ) {
-        Ok(handle) => {
-            closure.forget();
-            Some(TimeoutHandle { handle })
-        }
-        Err(_) => {
-            if let Some(callback) = callback.borrow_mut().take() {
-                callback();
-            }
-            None
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(delay_ms >= 0)]
-#[ensures(ret.is_none())]
-pub fn schedule_timeout_once<F>(delay_ms: i32, callback: F) -> Option<TimeoutHandle>
-where
-    F: FnOnce() + 'static,
-{
-    let _ = delay_ms;
-    callback();
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
-pub fn clear_timeout(handle: TimeoutHandle) {
-    if let Some(window) = web_sys::window() {
-        window.clear_timeout_with_handle(handle.handle);
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-pub fn clear_timeout(_handle: TimeoutHandle) {}
-
-#[cfg(target_arch = "wasm32")]
 #[requires(milliseconds >= 0)]
 #[ensures(true)]
-pub async fn sleep_ms(milliseconds: i32) {
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        let Some(window) = web_sys::window() else {
-            let _ = resolve.call0(&JsValue::NULL);
-            return;
-        };
-        let resolve_now = resolve.clone();
-        let closure = Closure::once(move || {
-            let _ = resolve_now.call0(&JsValue::NULL);
-        });
-        if window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                closure.as_ref().unchecked_ref(),
-                milliseconds,
-            )
-            .is_ok()
-        {
-            closure.forget();
-        } else {
-            let _ = resolve.call0(&JsValue::NULL);
-        }
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+pub(super) async fn sleep_ms(milliseconds: i32) {
+    if let Some(window) = web_sys::window()
+        && let Ok(wait) = BrowserWait::timeout(window, milliseconds)
+    {
+        wait.wait().await;
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(milliseconds >= 0)]
 #[ensures(true)]
-pub async fn sleep_ms(milliseconds: i32) {
-    let delay = u64::try_from(milliseconds).unwrap_or(0);
-    let _ = run_native_task(move || {
-        std::thread::sleep(std::time::Duration::from_millis(delay));
-        Ok(())
-    })
-    .await;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub async fn run_native_task<T>(
-    task: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String>
-where
-    T: Send + 'static,
-{
-    let (sender, receiver) = futures_channel::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(task());
-    });
-    receiver
-        .await
-        .map_err(|_| "native task was cancelled before it completed".to_owned())?
+pub(super) async fn sleep_ms(milliseconds: i32) {
+    let delay = std::time::Duration::from_millis(milliseconds as u64);
+    futures_timer::Delay::new(delay).await;
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub async fn wait_animation_frame() {
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        let Some(window) = web_sys::window() else {
-            let _ = resolve.call0(&JsValue::NULL);
-            return;
-        };
-        let resolve_now = resolve.clone();
-        let callback = Closure::once_into_js(move |_timestamp: f64| {
-            let _ = resolve_now.call0(&JsValue::NULL);
-        });
-        if window
-            .request_animation_frame(callback.unchecked_ref())
-            .is_err()
-        {
-            let _ = resolve.call0(&JsValue::NULL);
-        }
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+pub(super) async fn wait_animation_frame() {
+    if let Some(window) = web_sys::window()
+        && let Ok(wait) = BrowserWait::frame(window)
+    {
+        wait.wait().await;
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub async fn wait_animation_frame() {
+async fn wait_animation_frame() {
     sleep_ms(16).await;
 }
 
-#[cfg(target_arch = "wasm32")]
 #[requires(delay_ms >= 0)]
 #[ensures(true)]
-pub fn schedule_layout_task_after_delay<F, Fut>(delay_ms: i32, task: F)
+pub(super) fn schedule_layout_task_after_delay<F, Fut>(delay_ms: i32, task: F)
 where
     F: FnOnce() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    wasm_bindgen_futures::spawn_local(async move {
+    #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+    spawn(async move {
         sleep_ms(delay_ms).await;
         task().await;
     });
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop")))]
+    let _ = (delay_ms, task);
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(delay_ms >= 0)]
+#[requires(true)]
 #[ensures(true)]
-pub fn schedule_layout_task_after_delay<F, Fut>(delay_ms: i32, task: F)
+pub(super) fn schedule_visual_measure_task<F, Fut>(task: F)
 where
     F: FnOnce() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
     spawn(async move {
-        sleep_ms(delay_ms).await;
-        task().await;
-    });
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(delay_ms >= 0)]
-#[ensures(true)]
-pub fn schedule_layout_task_after_delay<F, Fut>(delay_ms: i32, task: F)
-where
-    F: FnOnce() -> Fut + 'static,
-    Fut: Future<Output = ()> + 'static,
-{
-    let _ = delay_ms;
-    let _ = task;
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
-pub fn schedule_visual_measure_task<F, Fut>(task: F)
-where
-    F: FnOnce() -> Fut + 'static,
-    Fut: Future<Output = ()> + 'static,
-{
-    wasm_bindgen_futures::spawn_local(async move {
+        #[cfg(target_arch = "wasm32")]
         wait_animation_frame().await;
-        task().await;
-    });
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(true)]
-#[ensures(true)]
-pub fn schedule_visual_measure_task<F, Fut>(task: F)
-where
-    F: FnOnce() -> Fut + 'static,
-    Fut: Future<Output = ()> + 'static,
-{
-    spawn(async move {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
         sleep_ms(0).await;
         task().await;
     });
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(true)]
-#[ensures(true)]
-pub fn schedule_visual_measure_task<F, Fut>(task: F)
-where
-    F: FnOnce() -> Fut + 'static,
-    Fut: Future<Output = ()> + 'static,
-{
-    spawn(async move {
-        task().await;
-    });
-}
-
-#[cfg(target_arch = "wasm32")]
 #[requires(initial_delay_ms >= 0)]
 #[ensures(true)]
-pub fn schedule_layout_passes<F, Fut>(initial_delay_ms: i32, frame_passes: u8, mut task: F)
+pub(super) fn schedule_layout_passes<F, Fut>(initial_delay_ms: i32, frame_passes: u8, task: F)
 where
     F: FnMut() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    wasm_bindgen_futures::spawn_local(async move {
-        sleep_ms(initial_delay_ms).await;
-        task().await;
-        for _ in 0..frame_passes {
-            wait_animation_frame().await;
-            task().await;
-        }
-    });
+    #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+    spawn(run_layout_passes(initial_delay_ms, frame_passes, task));
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop")))]
+    let _ = (initial_delay_ms, frame_passes, task);
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(initial_delay_ms >= 0)]
 #[ensures(true)]
-pub fn schedule_layout_passes<F, Fut>(initial_delay_ms: i32, frame_passes: u8, mut task: F)
+async fn run_layout_passes<F, Fut>(initial_delay_ms: i32, frame_passes: u8, mut task: F)
 where
-    F: FnMut() -> Fut + 'static,
-    Fut: Future<Output = ()> + 'static,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
 {
-    spawn(async move {
-        sleep_ms(initial_delay_ms).await;
+    sleep_ms(initial_delay_ms).await;
+    task().await;
+    for _ in 0..frame_passes {
+        wait_animation_frame().await;
         task().await;
-        for _ in 0..frame_passes {
-            wait_animation_frame().await;
-            task().await;
-        }
-    });
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(initial_delay_ms >= 0)]
-#[ensures(true)]
-pub fn schedule_layout_passes<F, Fut>(initial_delay_ms: i32, frame_passes: u8, task: F)
-where
-    F: FnMut() -> Fut + 'static,
-    Fut: Future<Output = ()> + 'static,
-{
-    let _ = initial_delay_ms;
-    let _ = frame_passes;
-    let _ = task;
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub fn schedule_after_fonts_ready<F, Fut>(document: &web_sys::Document, task: F)
+pub(super) fn schedule_after_fonts_ready<F, Fut>(document: &web_sys::Document, task: F)
 where
     F: FnOnce() -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    let Ok(fonts) = js_sys::Reflect::get(document.as_ref(), &JsValue::from_str("fonts")) else {
-        return;
-    };
-    let Ok(ready) = js_sys::Reflect::get(&fonts, &JsValue::from_str("ready")) else {
-        return;
-    };
-    let Ok(promise) = ready.dyn_into::<js_sys::Promise>() else {
-        return;
-    };
-    wasm_bindgen_futures::spawn_local(async move {
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-        task().await;
+    let document = document.clone();
+    spawn(async move {
+        if wait_for_fonts(document).await.is_ok() {
+            task().await;
+        }
     });
 }
 
@@ -847,19 +638,6 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn timeout_runs_immediately_without_browser_timer() {
-        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
-        let callback_ran = std::rc::Rc::clone(&ran);
-
-        let handle = schedule_timeout_once(1, move || callback_ran.set(true));
-
-        assert_eq!(handle, None);
-        assert!(ran.get());
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]

@@ -1602,7 +1602,6 @@ mod tests {
     const DIOXUS_INDEX_TEMPLATE: &str = include_str!("../../apps/jbotci-app/index.html");
     const JBOTCI_UI_LIB: &str = include_str!("../../crates/jbotci-ui/src/lib.rs");
     const JBOTCI_UI_LAYOUT: &str = include_str!("../../crates/jbotci-ui/src/layout.rs");
-    const JBOTCI_UI_PLATFORM: &str = include_str!("../../crates/jbotci-ui/src/platform.rs");
     const JBOTCI_SERVER_LIB: &str = include_str!("../../apps/jbotci-server/src/lib.rs");
     const APP_MODULE_READY_JS: &str =
         include_str!("../../crates/jbotci-ui/assets/app-module-ready.js");
@@ -1942,28 +1941,5 @@ mod tests {
         assert!(EMBEDDING_WORKER_JS.contains("importAppModule("));
         assert!(!EMBEDDING_WORKER_JS.contains("captureAppModuleInit"));
         assert!(!EMBEDDING_WORKER_JS.contains("import(moduleUrl)"));
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn web_delayed_layout_schedulers_do_not_require_current_dioxus_scope() {
-        let scheduler = source_item_after(
-            JBOTCI_UI_PLATFORM,
-            "pub fn schedule_visual_measure_task",
-            "\n#[cfg",
-        );
-        assert!(scheduler.contains("wasm_bindgen_futures::spawn_local(async move"));
-        assert!(scheduler.contains("wait_animation_frame().await;"));
-    }
-
-    #[requires(!needle.is_empty())]
-    #[requires(!next_item_marker.is_empty())]
-    #[ensures(ret.contains(needle))]
-    fn source_item_after<'a>(source: &'a str, needle: &str, next_item_marker: &str) -> &'a str {
-        let start = source.find(needle).expect("source item should exist");
-        let suffix = &source[start..];
-        let end = suffix.find(next_item_marker).unwrap_or(suffix.len());
-        &suffix[..end]
     }
 }

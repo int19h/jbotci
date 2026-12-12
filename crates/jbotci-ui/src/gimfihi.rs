@@ -580,11 +580,11 @@ pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'stati
 #[ensures(true)]
 pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'static str) {
     let script = if element_id == GIMFIHI_IPA_HELP_TRIGGER_ID {
-        r#"document.getElementById("gimfihi-ipa-help-trigger")?.focus(); return null;"#
+        r##"jbotciShell.querySelector("#gimfihi-ipa-help-trigger")?.focus(); return null;"##
     } else {
-        r#"document.getElementById("gimfihi-ipa-help-close")?.focus(); return null;"#
+        r##"jbotciShell.querySelector("#gimfihi-ipa-help-close")?.focus(); return null;"##
     };
-    let _ = document::eval(script).await;
+    let _ = eval_in_app_shell(script).await;
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]

@@ -12,6 +12,7 @@ publish = false
 [features]
 expensive_contracts = []
 web = ["dioxus/web"]
+web-lifecycle-tests = ["web"]
 desktop = [
     "dioxus/desktop",
     "dep:arboard",
@@ -19,7 +20,16 @@ desktop = [
     "dep:rfd",
     "jbotci-embeddings/native-llama",
 ]
+desktop-lifecycle-tests = ["desktop"]
 mobile = ["dioxus/mobile"]
+
+[[example]]
+name = "browser_lifecycle"
+required-features = ["web-lifecycle-tests"]
+
+[[example]]
+name = "desktop_lifecycle"
+required-features = ["desktop-lifecycle-tests"]
 
 [dependencies]
 arboard = { workspace = true, optional = true }
@@ -38,6 +48,9 @@ jbotci-web-core.workspace = true
 rfd = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-timer = "3.0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 jbotci-embedding-inputs.workspace = true
@@ -79,6 +92,8 @@ bityzba = { workspace = true, features = ["contract_scanner"] }
 png.workspace = true
 dioxus = { workspace = true, default-features = false, features = ["ssr"] }
 dioxus-html = { version = "=0.7.10", features = ["serialize"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 jbotci-embeddings.workspace = true
 
 [lints]

@@ -5868,6 +5868,7 @@ fn vlacku_empty_vote_filter_probe_reaches_the_typed_notice() {
     assert!(result.hidden_by_vote_filter);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[requires(true)]
 #[ensures(true)]

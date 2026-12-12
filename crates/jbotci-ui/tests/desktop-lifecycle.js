@@ -1,0 +1,243 @@
+(async () => {
+    const assert = (condition, message) => {
+        if (!condition) throw new Error(message);
+    };
+    const equal = (actual, expected, message) => {
+        assert(actual === expected, `${message}: got ${actual}, expected ${expected}`);
+    };
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const viewRegistry = () => window[Symbol.for("jbotci.domBridges")];
+    const frames = new Map();
+    const observers = new Set();
+    const registrations = new Set();
+    const published = [];
+    const exceptions = [];
+    const transportErrors = [];
+    console.error = (message) => transportErrors.push(message);
+    let nextFrame = 1;
+    const add = EventTarget.prototype.addEventListener;
+    add.call(window, "error", (error) => exceptions.push(error.message));
+    add.call(window, "unhandledrejection", (error) => exceptions.push(String(error.reason)));
+    EventTarget.prototype.addEventListener = function (event, callback, options) {
+        const result = add.call(this, event, callback, options);
+        if (options?.signal) {
+            const registration = { target: this, event };
+            registrations.add(registration);
+            add.call(options.signal, "abort", () => registrations.delete(registration), { once: true });
+        }
+        return result;
+    };
+    for (const name of ["ResizeObserver", "MutationObserver"]) {
+        window[name] = class extends window[name] {
+            constructor(callback) {
+                super(callback);
+                this.observations = new Set();
+                observers.add(this);
+            }
+            observe(target, ...options) {
+                super.observe(target, ...options);
+                this.observations.add(target);
+                observers.add(this);
+            }
+            unobserve(target) {
+                super.unobserve(target);
+                this.observations.delete(target);
+            }
+            disconnect() {
+                super.disconnect();
+                this.observations.clear();
+                observers.delete(this);
+            }
+        };
+    }
+    window.requestAnimationFrame = (callback) => {
+        const id = nextFrame++;
+        frames.set(id, callback);
+        return id;
+    };
+    window.cancelAnimationFrame = (id) => frames.delete(id);
+    const advanceFrame = () => {
+        const jobs = [...frames.values()];
+        frames.clear();
+        for (const job of jobs) job(performance.now());
+    };
+    let settleFonts;
+    Object.defineProperty(document.fonts, "ready", {
+        value: new Promise((resolve) => { settleFonts = resolve; }),
+    });
+
+    function start(name, id, source, failSend = false) {
+        const index = published.length;
+        const messages = [];
+        const commands = [];
+        let receive;
+        let readCount = 0;
+        published.push(messages);
+        const script = new AsyncFunction(
+            "dioxus", `${sources.bridge}\nawait runBridge("${name}", "${id}", ${source});`,
+        );
+        const closed = script({
+            send: (event) => {
+                if (failSend) throw new Error("lost desktop transport");
+                messages.push(event);
+            },
+            recv: () => {
+                readCount++;
+                return new Promise((resolve) => {
+                    if (commands.length) resolve(commands.shift());
+                    else receive = resolve;
+                });
+            },
+        });
+        function send(command) {
+            if (receive) {
+                const resolve = receive;
+                receive = undefined;
+                resolve(command);
+            } else {
+                commands.push(command);
+            }
+        }
+        return { index, messages, closed, send, reads: () => readCount };
+    }
+
+    function mount(id) {
+        const root = document.createElement("section");
+        root.setAttribute("data-jbotci-mount", String(id));
+        root.style.setProperty("--topbar-bg", "#333");
+        root.innerHTML = `<input id="app-page-find-input">
+            <main class="spa-main">
+              <div class="dictionary-form">
+                <div class="dictionary-controls"><button class="filters-button">Filters</button></div>
+              </div>
+              <div id="vlacku-filter-panel"></div>
+              <div class="dictionary-tooltip-host" tabindex="0">
+                <div class="rich-dictionary-tooltip">Tooltip</div>
+              </div>
+              <div class="watched"></div>
+            </main>`;
+        document.getElementById("host").append(root);
+        return root;
+    }
+
+    function emitEvents(target) {
+        for (const name of ["resize", "load"]) window.dispatchEvent(new Event(name));
+        target.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+        target.dispatchEvent(new Event("scroll", { bubbles: true }));
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+
+    const tooltipSource = `({ root, listen, frame, send }) => {
+        const tooltipViewportMargin = 8;
+        const tooltipHostGap = 4;
+        ${sources.tooltip}
+    }`;
+    const pageSource = `(bridge) => {
+        ${sources.observe}
+        observePageBoxes(bridge, (root) => [root.querySelector(".watched")]);
+    }`;
+
+    const growth = [];
+    for (const n of [1, 16, 64, 256]) {
+        const root = mount(1);
+        const layout = start("shell-layout", 1, sources.shell);
+        advanceFrame();
+        layout.messages.length = 0;
+        for (let i = 0; i < n; i++) window.dispatchEvent(new Event("resize"));
+        equal(frames.size, n, "layout frame growth");
+        advanceFrame();
+        equal(layout.messages.filter((m) => m.value === "layout").length, n, "layout message growth");
+        for (let i = 0; i < n; i++) window.dispatchEvent(new Event("resize"));
+        layout.send({ type: "stop" });
+        await layout.closed;
+        equal(layout.messages.length, n, "layout messages after disposal");
+        equal(frames.size, 0, "layout frames after disposal");
+        equal(observers.size, 0, "layout observers after disposal");
+        equal(registrations.size, 0, "layout listeners after disposal");
+        root.remove();
+        growth.push(n);
+    }
+
+    const original = mount(2);
+    const layout = start("shell-layout", 2, sources.shell);
+    const tooltip = start("shell-tooltip", 2, tooltipSource);
+    const page = start("probe-page", 2, pageSource);
+    const filters = start("vlacku-filters", 2, sources.filters);
+    const tooltipHost = original.querySelector(".dictionary-tooltip-host");
+    const anchor = original.querySelector(".watched");
+    const replacement = anchor.cloneNode();
+    anchor.replaceWith(replacement);
+    await Promise.resolve();
+    assert([...observers].some((observer) => observer.observations.has(replacement)), "replacement is observed");
+    assert([...observers].every((observer) => !observer.observations.has(anchor)), "old box was released");
+
+    const key = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    original.dispatchEvent(key);
+    assert(key.defaultPrevented, "Ctrl-F consumed");
+    equal(document.activeElement.id, "app-page-find-input", "Ctrl-F focused input");
+    advanceFrame();
+    advanceFrame();
+    const priorTooltip = tooltip.messages.length;
+    tooltipHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    assert(frames.size > 0, "second tooltip frame is queued");
+    const originalMessages = [layout, tooltip, page, filters].map((bridge) => bridge.messages.length);
+
+    original.remove();
+    const successor = mount(3);
+    const newTooltip = start("shell-tooltip", 3, tooltipSource);
+    const liveHost = successor.querySelector(".dictionary-tooltip-host");
+    liveHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    advanceFrame();
+    equal(newTooltip.messages.length, 1, "current mount measured the tooltip");
+    const placement = {
+        type: "placement",
+        value: { id: newTooltip.messages[0].value.id, left: 17, top: 23 },
+    };
+    tooltip.send(placement);
+    tooltip.send({ type: "stop" });
+    await tooltip.closed;
+    equal(tooltip.messages.length, priorTooltip, "old second frame canceled");
+    equal(liveHost.firstElementChild.style.left, "", "old placement ignored");
+    const placed = new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+            observer.disconnect();
+            resolve();
+        });
+        observer.observe(liveHost.firstElementChild, { attributes: true });
+    });
+    newTooltip.send(placement);
+    await placed;
+    equal(liveHost.firstElementChild.style.left, "17px", "current placement applied");
+
+    for (const bridge of [layout, page, filters, newTooltip]) bridge.send({ type: "stop" });
+    await Promise.all([layout, page, filters, newTooltip].map((bridge) => bridge.closed));
+    const rapid = start("shell-tooltip", 3, tooltipSource);
+    rapid.send({ type: "stop" });
+    await rapid.closed;
+    equal(rapid.messages.length, 0, "stop before first reply");
+
+    const failed = start("shell-layout", 3, sources.shell, true);
+    advanceFrame();
+    await failed.closed;
+    equal(transportErrors.length, 1, "transport failure surfaced");
+    assert(transportErrors[0].includes("lost desktop transport"), "reported transport error");
+    equal(viewRegistry().size, 0, "failed transport retired its bridge");
+
+    settleFonts();
+    await Promise.resolve();
+    emitEvents(liveHost);
+    advanceFrame();
+    for (const [index, bridge] of [layout, tooltip, page, filters].entries()) {
+        equal(bridge.messages.length, originalMessages[index], "old bridge delivery after disposal");
+    }
+    equal(viewRegistry().size, 0, "bridge count after disposal");
+    equal(frames.size, 0, "frame count after disposal");
+    equal(observers.size, 0, "observer count after disposal");
+    equal(registrations.size, 0, "listener count after disposal");
+    equal(exceptions.length, 0, "unexpected exceptions");
+    window.webkit.messageHandlers.result.postMessage(JSON.stringify({ passed: true, growth }));
+})().catch((error) => {
+    window.webkit.messageHandlers.result.postMessage(JSON.stringify({ passed: false, error: String(error), stack: error.stack }));
+});
