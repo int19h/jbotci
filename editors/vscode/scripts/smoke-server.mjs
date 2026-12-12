@@ -5,6 +5,7 @@ const child = spawn(server, ['lsp'], {
   stdio: ['pipe', 'pipe', 'pipe'],
   windowsHide: true,
 });
+const closed = new Promise((resolve) => child.once('close', resolve));
 
 let stdout = Buffer.alloc(0);
 let stderr = '';
@@ -23,6 +24,10 @@ child.stderr.on('data', (chunk) => {
 
 child.on('error', (error) => {
   fail(`could not spawn ${server}: ${error.message}`);
+});
+
+child.stdin.on('error', (error) => {
+  fail(`could not write to the server: ${error.message}`);
 });
 
 child.stdout.on('data', (chunk) => {
@@ -57,6 +62,8 @@ send({
   },
 });
 
+await closed;
+
 function send(message) {
   const body = Buffer.from(JSON.stringify(message));
   child.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
@@ -82,7 +89,12 @@ function readMessages() {
     }
     const body = stdout.subarray(headerEnd + 4, messageEnd);
     stdout = stdout.subarray(messageEnd);
-    handleMessage(JSON.parse(body.toString('utf8')));
+    try {
+      handleMessage(JSON.parse(body.toString('utf8')));
+    } catch (error) {
+      fail(`could not handle the server response: ${error.message}`);
+      return;
+    }
   }
 }
 
@@ -114,7 +126,9 @@ function fail(message) {
   }
   finished = true;
   clearTimeout(timeout);
-  child.kill();
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL');
+  }
   process.stderr.write(`jbotci lsp smoke failed: ${message}\n`);
   process.exitCode = 1;
 }

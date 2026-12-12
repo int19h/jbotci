@@ -879,6 +879,24 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for InterruptedChild {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            // Keep this wait outside the owner under test. It closes stdin and
+            // collects the held child without changing the observed test status.
+            if self.status.is_none()
+                && let Err(error) = self.child.wait()
+            {
+                super::report_child_cleanup_failure(
+                    "reap fixture cleanup failed",
+                    &error.to_string(),
+                );
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[requires(true)]
     #[ensures(true)]

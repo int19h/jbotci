@@ -5651,12 +5651,22 @@ mod tests {
     #[ensures(true)]
     fn recovery_quote_timeout_reaps_the_child() {
         let mut child = recovery_quote_child("hold");
-        let error =
-            super::test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::ZERO)
-                .expect_err("the child with an open input pipe reaches its deadline");
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        let status = child.try_wait().expect("read the reaped status");
-        assert!(status.is_some_and(|status| !status.success()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let error = super::test_child_deadline::wait_for_test_child(
+                &mut child,
+                std::time::Duration::ZERO,
+            )
+            .expect_err("the child with an open input pipe reaches its deadline");
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            let status = child.try_wait().expect("read the reaped status");
+            assert!(status.is_some_and(|status| !status.success()));
+        }));
+        // The fixture can exit on stdin EOF even if the timeout helper fails.
+        let cleanup = child.wait();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        cleanup.expect("collect the recovered syntax fixture");
     }
 
     #[test]

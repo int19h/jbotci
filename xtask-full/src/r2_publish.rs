@@ -1239,14 +1239,13 @@ mod tests {
         #[ensures(true)]
         fn drop(&mut self) {
             // A backstop for the fixture if ObservedChild skips its final wait.
-            if self.collected.is_none() {
-                let result = xtask_common::stub_io::finish_child_reap(&mut self.child, None);
-                if let Some(error) = result.failure_text() {
-                    xtask_common::stub_io::report_child_cleanup_failure(
-                        "R2 fixture cleanup failed",
-                        &error,
-                    );
-                }
+            if self.collected.is_none()
+                && let Err(error) = self.child.wait()
+            {
+                xtask_common::stub_io::report_child_cleanup_failure(
+                    "R2 fixture cleanup failed",
+                    &error.to_string(),
+                );
             }
         }
     }
@@ -2633,23 +2632,157 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     }
 
     #[cfg(unix)]
-    #[requires(pid > 0)]
-    #[ensures(true)]
-    fn process_has_exited(pid: u32) -> bool {
-        let output = Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .unwrap();
-        if output.stdout.is_empty() {
-            assert!(output.stderr.is_empty(), "{:?}", output);
-            return true;
+    #[invariant(true)]
+    enum LeaderAfterFork {
+        Wait,
+        Exit,
+    }
+
+    /// Release the descendant on drop and wait for its event pipe to close.
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct PipeHeldGrandchild {
+        release: Option<std::io::PipeWriter>,
+        events: std::io::PipeReader,
+    }
+
+    #[cfg(unix)]
+    impl PipeHeldGrandchild {
+        const WAIT_LIMIT: Duration = Duration::from_secs(15);
+
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|(fixture, _)| fixture.release.is_some()))]
+        fn spawn<T>(
+            after_fork: LeaderAfterFork,
+            spawn: impl FnOnce(&mut Command) -> Result<T>,
+        ) -> Result<(Self, T)> {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::process::CommandExt;
+
+            let (hold, release) = std::io::pipe()?;
+            let (events, event_writer) = std::io::pipe()?;
+            let fixture = Self {
+                release: Some(release),
+                events,
+            };
+            let mut command = Command::new("sh");
+            command
+                .args([
+                    "-c",
+                    // A background shell can replace stdin with /dev/null.
+                    // Save the control pipe before the fork and read it through fd 4.
+                    r#"exec 4<&0
+(
+    printf R >&3
+    IFS= read -r release <&4
+    exit 0
+) &
+exec 3>&-
+if [ "$1" = wait ]; then wait; fi"#,
+                    "r2-pipe-held-grandchild",
+                    match after_fork {
+                        LeaderAfterFork::Wait => "wait",
+                        LeaderAfterFork::Exit => "exit",
+                    },
+                ])
+                .stdin(Stdio::from(hold));
+
+            // SAFETY: This runs after fork. The closure only reads the owned fd,
+            // calls async-signal-safe syscalls, and captures errno on failure.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::dup2(event_writer.as_raw_fd(), 3) < 0
+                        || libc::fcntl(3, libc::F_SETFD, 0) < 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = spawn(&mut command)?;
+            // The parent Command still owns a writer through its pre_exec closure.
+            drop(command);
+            Ok((fixture, child))
         }
-        assert!(output.status.success(), "{:?}", output);
-        // A zombie already exited, but its new parent has not reaped it yet.
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .trim_start()
-            .starts_with('Z')
+
+        #[requires(self.release.is_some())]
+        #[ensures(true)]
+        fn wait_until_ready(&mut self) -> std::io::Result<()> {
+            if self.event_before(Instant::now() + Self::WAIT_LIMIT)? != Some(b'R') {
+                return Err(std::io::Error::other(
+                    "the R2 descendant did not signal readiness",
+                ));
+            }
+            Ok(())
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn wait_for_exit(&mut self) -> std::io::Result<()> {
+            let deadline = Instant::now() + Self::WAIT_LIMIT;
+            // Drop can run before wait_until_ready consumes the marker.
+            while self.event_before(deadline)?.is_some() {}
+            Ok(())
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn event_before(&mut self, deadline: Instant) -> std::io::Result<Option<u8>> {
+            use std::io::{Error, ErrorKind};
+            use std::os::fd::AsRawFd;
+
+            let mut descriptor = libc::pollfd {
+                fd: self.events.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            loop {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err(Error::new(
+                        ErrorKind::TimedOut,
+                        "the R2 descendant event pipe timed out",
+                    ));
+                };
+                let millis =
+                    i32::try_from(remaining.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+                let result = unsafe { libc::poll(&mut descriptor, 1, millis) };
+                let mut byte = [0];
+                let read = match result {
+                    0 => continue,
+                    result if result < 0 => Err(Error::last_os_error()),
+                    // The fixture owns the only reader. Data, EOF, or an error is ready.
+                    _ => self.events.read(&mut byte),
+                };
+                match read {
+                    Ok(count) => return Ok((count == 1).then_some(byte[0])),
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for PipeHeldGrandchild {
+        #[requires(true)]
+        #[ensures(self.release.is_none())]
+        fn drop(&mut self) {
+            drop(self.release.take());
+            match self.wait_for_exit() {
+                // The descendant retains the event writer until it exits.
+                Ok(()) if std::thread::panicking() => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "R2 fixture cleanup observed descendant exit"
+                    );
+                }
+                Ok(()) => {}
+                Err(error) => xtask_common::stub_io::report_child_cleanup_failure(
+                    "R2 descendant cleanup failed",
+                    &error.to_string(),
+                ),
+            }
+        }
     }
 
     #[test]
@@ -2688,47 +2821,26 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn timeout_stops_the_child_and_its_grandchild() {
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target"));
-        fs::create_dir_all(&root).unwrap();
-        let temporary = Readback::new(&root).unwrap();
-        // ObservedChild owns group cleanup. The file identifies the grandchild for the exit probe.
-        let grandchild_pid_file = temporary.path.join("grandchild");
         let timeout = Duration::from_secs(5);
         let clock = TestClock::new();
         let cutoff = clock.now() + timeout;
-        let child = spawn_bounded(
-            Command::new("sh")
-                .args([
-                    "-c",
-                    r#"sleep 300 & printf '%s' "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait"#,
-                    "r2-tree-stub",
-                ])
-                .arg(&grandchild_pid_file),
-        )
-        .unwrap();
-        let leader = child.id();
+        let (mut fixture, child) =
+            PipeHeldGrandchild::spawn(LeaderAfterFork::Wait, spawn_bounded).unwrap();
         let mut child = ObservedChild::new(child, |event| {
-            if matches!(event, ChildEvent::Poll) && grandchild_pid_file.is_file() {
+            if matches!(event, ChildEvent::Poll) {
                 clock.advance_to(cutoff);
             }
         });
+        fixture.wait_until_ready().unwrap();
         let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
         assert_timeout_stage(&error, PublisherTimeoutStage::Command);
-        assert!(child.signalled && child.reaped);
-        let grandchild_pid = fs::read_to_string(&grandchild_pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(process_has_exited(leader), "The child survived the timeout");
-        let watchdog = Instant::now() + Duration::from_secs(15);
-        while !process_has_exited(grandchild_pid) {
-            let pause = jbotci_interrupt::poll_pause(Instant::now(), watchdog)
-                .expect("The grandchild survived the group signal");
-            std::thread::sleep(pause);
-        }
+        assert!(
+            child.signalled && child.reaped,
+            "the leader must be collected"
+        );
+        fixture
+            .wait_for_exit()
+            .expect("the grandchild must exit after the group signal");
     }
 
     #[cfg(unix)]
@@ -2736,22 +2848,28 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn readback_stops_a_grandchild_that_inherits_stderr() {
-        let clock = TestClock::new();
         let timeout = Duration::from_secs(10);
-        let data!(ReadbackChild { child, stderr }) =
-            spawn_readback(Command::new("sh").args(["-c", "sleep 300 & exit 0"]))
-                .unwrap()
-                .into_data();
+        let (mut fixture, readback) =
+            PipeHeldGrandchild::spawn(LeaderAfterFork::Exit, spawn_readback).unwrap();
+        let data!(ReadbackChild { child, stderr }) = readback.into_data();
         let mut child = ObservedChild::new(child, |_| {});
+        fixture.wait_until_ready().unwrap();
+        let outcome =
+            ReadbackReaderOwner::new()
+                .unwrap()
+                .wait(&mut child, stderr, timeout, &SystemClock);
+        assert!(
+            child.signalled && child.reaped,
+            "the leader must be collected"
+        );
         let ReadbackResult {
             child: status,
             worker,
-        } = ReadbackReaderOwner::new()
-            .unwrap()
-            .wait(&mut child, stderr, timeout, &clock)
-            .unwrap();
-        assert!(child.signalled && child.reaped);
+        } = outcome.expect("the inherited stderr pipe must close after the group signal");
         combine_readback(status, worker).expect("an on-time exit and stderr EOF succeed");
+        fixture
+            .wait_for_exit()
+            .expect("the grandchild must exit after the group signal");
     }
 
     #[cfg(unix)]
