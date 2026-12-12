@@ -643,6 +643,20 @@ mod memory_measurement_tests {
     }
 
     #[requires(true)]
+    #[ensures(ret.1 > 0 && ret.0 < ret.1)]
+    fn measurement_shard() -> (usize, usize) {
+        let Some(text) = std::env::var_os("JBOTCI_MEMORY_MEASUREMENT_SHARD") else {
+            return (0, 1);
+        };
+        let text = text.to_str().expect("ASCII measurement shard");
+        let (index, count) = text.split_once('/').expect("measurement shard index/count");
+        let index = index.parse::<usize>().expect("measurement shard index");
+        let count = count.parse::<usize>().expect("measurement shard count");
+        assert!(index < count, "measurement shard index must be below count");
+        (index, count)
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     fn measurement_config() -> jbotci_server::ServerConfig {
         jbotci_server::ServerConfig::new(
@@ -762,7 +776,15 @@ mod memory_measurement_tests {
             .with_deadline_for_probe(std::time::Duration::from_secs(3600));
         let app = jbotci_server::router_with_policy(measurement_config(), policy);
         let formats = ["tree", "brackets", "plain", "raw", "json", "svg", "png"];
-        for path in xtask_common::fixtures::fixture_paths(&root).unwrap() {
+        let shard = measurement_shard();
+        for (path_index, path) in xtask_common::fixtures::fixture_paths(&root)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
+            if path_index % shard.1 != shard.0 {
+                continue;
+            }
             let loaded = xtask_common::fixtures::load_fixture_path(path).unwrap();
             let text = cut_to_server_units(&loaded.test_case.lojban);
             for dialect_mode in ["default", "fixture"] {
