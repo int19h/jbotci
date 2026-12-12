@@ -123,3 +123,128 @@ fn raw_identifiers_keep_the_same_names_in_json_and_tree_output() {
     RawDebug(&tree).write(&mut debug).unwrap();
     assert_eq!(debug, format!("{tree:#?}"));
 }
+
+macro_rules! check_invariant_enum {
+    ($module:ident, $name:ident, $test:ident) => {
+        mod $module {
+            use super::RecoveryTreeItem;
+            use bityzba::{data, invariant, new, requires, try_new};
+            use jbotci_tree::pretty_debug::RawDebug;
+            use jbotci_tree::{
+                NodeTrailing, PrettyDebug, RecoveredField, TreePathStep, tree_model,
+            };
+            use serde::{Deserialize, Serialize};
+
+            use self::view::AsView;
+
+            #[invariant(true)]
+            #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, PrettyDebug)]
+            pub struct LeafValue(usize);
+
+            tree_model! {
+                #![tree_recovered]
+                #![tree_view]
+                #![tree_pretty_debug]
+
+                #[invariant(::Named => leaf.0 > 0)]
+                #[invariant(::One(v) => v.0 > 0)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                pub enum $name {
+                    Named { leaf: LeafValue },
+                    One(LeafValue),
+                    Unit,
+                }
+            }
+
+            #[invariant(true)]
+            #[derive(Default)]
+            struct AtomCount(usize);
+
+            impl<'tree> TreeWalker<'tree> for AtomCount {
+                #[requires(true)]
+                #[bityzba::ensures(true)]
+                fn walk_atom(&mut self, _atom: AtomRef<'tree>) {
+                    self.0 += 1;
+                }
+            }
+
+            #[test]
+            #[requires(true)]
+            #[bityzba::ensures(true)]
+            fn $test() {
+                let named = new!($name::Named { leaf: LeafValue(1) });
+                let one = new!($name::One(LeafValue(2)));
+                let unit = new!($name::Unit);
+
+                assert_eq!(
+                    try_new!($name::Named { leaf: LeafValue(1) }).unwrap(),
+                    named
+                );
+                assert_eq!(try_new!($name::One(LeafValue(2))).unwrap(), one);
+                assert_eq!(try_new!($name::Unit).unwrap(), unit);
+                assert!(try_new!($name::Named { leaf: LeafValue(0) }).is_err());
+                assert!(try_new!($name::One(LeafValue(0))).is_err());
+                assert!(matches!(
+                    data!($name::Named { leaf: LeafValue(1) }),
+                    data!($name::Named { .. })
+                ));
+                assert!(matches!(
+                    data!($name::One(LeafValue(2))),
+                    data!($name::One(LeafValue(2)))
+                ));
+                assert!(matches!(data!($name::Unit), data!($name::Unit)));
+
+                for (value, variant, atom_count) in
+                    [(named, "Named", 1), (one, "One", 1), (unit, "Unit", 0)]
+                {
+                    let mut output = String::new();
+                    RawDebug(&value).write(&mut output).unwrap();
+                    assert_eq!(output, format!("{value:#?}"));
+
+                    let recovered = recovered::$name::from_valid(value.clone());
+                    assert!(matches!(value.as_view(), jbotci_tree::view::Slot::Valid(_)));
+                    assert!(matches!(
+                        recovered.as_view(),
+                        jbotci_tree::view::Slot::Valid(_)
+                    ));
+                    assert_eq!(recovered.try_into_valid().unwrap(), value);
+
+                    #[invariant(true)]
+                    #[derive(Default)]
+                    struct Nodes(Vec<&'static str>);
+
+                    impl<'tree> jbotci_tree::TreeVisitor<'tree> for Nodes {
+                        type Node = NodeRef<'tree>;
+                        type Atom = AtomRef<'tree>;
+
+                        #[requires(true)]
+                        #[bityzba::ensures(true)]
+                        fn enter_node(&mut self, node: Self::Node) {
+                            self.0.push(node.constructor_name());
+                        }
+                    }
+                    let mut nodes = Nodes::default();
+                    value.visit_in_order(&mut nodes);
+                    assert_eq!(nodes.0, [variant]);
+                    let mut walker = AtomCount::default();
+                    value.walk_with(&mut walker);
+                    assert_eq!(walker.0, atom_count);
+                }
+
+                let missing = recovered::$name::Named {
+                    leaf: RecoveredField::clean(recovered::Recovered::error(
+                        RecoveryTreeItem::Missing,
+                    )),
+                    trailing: NodeTrailing::empty(),
+                };
+                let error = missing.try_into_valid().unwrap_err();
+                assert_eq!(error.path.steps(), &[TreePathStep::field(Some("leaf"), 0)]);
+                assert_eq!(error.item, RecoveryTreeItem::Missing);
+            }
+        }
+    };
+}
+
+check_invariant_enum!(lowercase_enum, thing, lowercase_enum_uses_data_companion);
+check_invariant_enum!(keyword_enum, r#gen, keyword_enum_uses_data_companion);
+check_invariant_enum!(control_enum, Control, uppercase_enum_uses_data_companion);

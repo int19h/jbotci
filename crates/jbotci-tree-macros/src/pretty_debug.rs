@@ -7,7 +7,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, Generics, Ident, Index, Item, Variant, parse_quote};
 
-use super::{enum_variant_payload_bindings, enum_variant_payload_pattern, uses_data_wrapper};
+use super::{data_pattern_ident, enum_variant_payload_pattern, uses_data_wrapper};
 
 #[requires(true)]
 #[ensures(true)]
@@ -21,12 +21,13 @@ pub(super) fn implementations(items: &[Item]) -> syn::Result<TokenStream> {
                 &item.fields,
                 uses_data_wrapper(&item.attrs),
             ))),
-            Item::Enum(item) => Some(enum_impl(
+            Item::Enum(item) => Some(Ok(enum_impl(
                 &item.ident,
                 &item.generics,
                 item.variants.iter(),
+                &data_pattern_ident(&item.ident, uses_data_wrapper(&item.attrs)),
                 uses_data_wrapper(&item.attrs),
-            )),
+            ))),
             _ => None,
         })
         .collect()
@@ -54,7 +55,20 @@ pub(super) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let uses_data = original.is_some() || uses_data_wrapper(&input.attrs);
     match input.data {
         Data::Struct(item) => Ok(struct_impl(ident, &input.generics, &item.fields, uses_data)),
-        Data::Enum(item) => enum_impl(ident, &input.generics, item.variants.iter(), uses_data),
+        Data::Enum(item) => {
+            let pattern_ident = if original.is_some() {
+                input.ident.clone()
+            } else {
+                data_pattern_ident(ident, uses_data)
+            };
+            Ok(enum_impl(
+                ident,
+                &input.generics,
+                item.variants.iter(),
+                &pattern_ident,
+                uses_data,
+            ))
+        }
         Data::Union(item) => Err(syn::Error::new_spanned(
             item.union_token,
             "PrettyDebug supports structs and enums",
@@ -97,8 +111,9 @@ fn enum_impl<'a>(
     ident: &Ident,
     generics: &Generics,
     variants: impl Iterator<Item = &'a Variant>,
+    pattern_ident: &Ident,
     uses_data: bool,
-) -> syn::Result<TokenStream> {
+) -> TokenStream {
     let matched = if uses_data {
         quote!(self.as_data())
     } else {
@@ -106,27 +121,24 @@ fn enum_impl<'a>(
     };
     let arms = variants
         .map(|variant| {
-            let bindings = enum_variant_payload_bindings(&variant.fields);
+            let bindings = (0..variant.fields.len())
+                .map(|index| quote::format_ident!("__bityzba_pretty_field_{index}"))
+                .collect::<Vec<_>>();
             let pattern = enum_variant_payload_pattern(
-                ident,
+                pattern_ident,
                 &variant.ident,
                 &variant.fields,
-                uses_data,
                 &bindings,
-            )?;
+            );
             let values = bindings
                 .iter()
                 .map(|binding| quote!(#binding))
                 .collect::<Vec<_>>();
             let format = format_fields(&variant.ident, &variant.fields, &values);
-            Ok(quote!(#pattern => #format,))
+            quote!(#pattern => #format,)
         })
-        .collect::<syn::Result<Vec<_>>>()?;
-    Ok(implementation(
-        ident,
-        generics,
-        quote!(match #matched { #(#arms)* }),
-    ))
+        .collect::<Vec<_>>();
+    implementation(ident, generics, quote!(match #matched { #(#arms)* }))
 }
 
 #[requires(values.len() == fields.len())]

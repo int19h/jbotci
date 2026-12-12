@@ -1663,24 +1663,25 @@ fn recovered_struct_conversion_impl(
         }
     }
     let needs_data = uses_data_wrapper(&item.attrs);
+    let data_ident = data_companion_ident(ident);
     let construct = match &item.fields {
         Fields::Named(_) => {
             if needs_data {
-                quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty { #(#field_values,)* })))
+                quote!(#valid_ty::from_data(super::#data_ident { #(#field_values,)* }))
             } else {
                 quote!(#valid_ty { #(#field_values,)* })
             }
         }
         Fields::Unnamed(_) => {
             if needs_data {
-                quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty(#(#field_values,)*))))
+                quote!(#valid_ty::from_data(super::#data_ident(#(#field_values,)*)))
             } else {
                 quote!(#valid_ty(#(#field_values,)*))
             }
         }
         Fields::Unit => {
             if needs_data {
-                quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty)))
+                quote!(#valid_ty::from_data(super::#data_ident))
             } else {
                 quote!(#valid_ty)
             }
@@ -1748,6 +1749,7 @@ fn recovered_enum_conversion_impl(
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
     let needs_new = uses_data_wrapper(&item.attrs);
+    let data_ident = data_companion_ident(enum_ident);
     let arms = item
         .variants
         .iter()
@@ -1780,7 +1782,7 @@ fn recovered_enum_conversion_impl(
                         field_values.push(quote!(#field_ident: #binding));
                     }
                     let construct = if needs_new {
-                        quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty::#variant_ident { #(#field_values,)* })))
+                        quote!(#valid_ty::from_data(super::#data_ident::#variant_ident { #(#field_values,)* }))
                     } else {
                         quote!(#valid_ty::#variant_ident { #(#field_values,)* })
                     };
@@ -1812,7 +1814,7 @@ fn recovered_enum_conversion_impl(
                         field_values.push(quote!(#binding));
                     }
                     let construct = if needs_new {
-                        quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty::#variant_ident(#(#field_values,)*))))
+                        quote!(#valid_ty::from_data(super::#data_ident::#variant_ident(#(#field_values,)*)))
                     } else {
                         quote!(#valid_ty::#variant_ident(#(#field_values,)*))
                     };
@@ -1825,7 +1827,7 @@ fn recovered_enum_conversion_impl(
                 }
                 Fields::Unit => {
                     let construct = if needs_new {
-                        quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty::#variant_ident)))
+                        quote!(#valid_ty::from_data(super::#data_ident::#variant_ident))
                     } else {
                         quote!(#valid_ty::#variant_ident)
                     };
@@ -1948,6 +1950,7 @@ fn struct_from_valid_destructure(
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
     let needs_data = uses_data_wrapper(&item.attrs);
+    let data_ident = data_companion_ident(ident);
     match &item.fields {
         Fields::Named(fields) => {
             let names = fields
@@ -1956,7 +1959,7 @@ fn struct_from_valid_destructure(
                 .map(|field| field.ident.as_ref().unwrap());
             if needs_data {
                 quote! {
-                    let ::bityzba::data!(#valid_ty { #(#names: #bindings,)* }) = value.into_data();
+                    let super::#data_ident { #(#names: #bindings,)* } = value.into_data();
                 }
             } else {
                 quote! {
@@ -1967,7 +1970,7 @@ fn struct_from_valid_destructure(
         Fields::Unnamed(_) => {
             if needs_data {
                 quote! {
-                    let ::bityzba::data!(#valid_ty(#(#bindings,)*)) = value.into_data();
+                    let super::#data_ident(#(#bindings,)*) = value.into_data();
                 }
             } else {
                 quote! {
@@ -1990,6 +1993,7 @@ fn struct_from_valid_boxed_destructure(
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
     let needs_data = uses_data_wrapper(&item.attrs);
+    let data_ident = data_companion_ident(ident);
     match &item.fields {
         Fields::Named(fields) => {
             let names = fields
@@ -1998,7 +2002,7 @@ fn struct_from_valid_boxed_destructure(
                 .map(|field| field.ident.as_ref().unwrap());
             if needs_data {
                 quote! {
-                    let ::bityzba::data!(#valid_ty { #(#names: #bindings,)* }) = (*value).into_data();
+                    let super::#data_ident { #(#names: #bindings,)* } = (*value).into_data();
                 }
             } else {
                 quote! {
@@ -2009,7 +2013,7 @@ fn struct_from_valid_boxed_destructure(
         Fields::Unnamed(_) => {
             if needs_data {
                 quote! {
-                    let ::bityzba::data!(#valid_ty(#(#bindings,)*)) = (*value).into_data();
+                    let super::#data_ident(#(#bindings,)*) = (*value).into_data();
                 }
             } else {
                 quote! {
@@ -2033,6 +2037,7 @@ fn recovered_enum_from_valid_impl(
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
     let uses_data_patterns = uses_data_wrapper(&item.attrs);
+    let pattern_ident = data_pattern_ident(enum_ident, uses_data_patterns);
     let arms = item
         .variants
         .iter()
@@ -2062,13 +2067,7 @@ fn recovered_enum_from_valid_impl(
                         })
                         .collect::<syn::Result<Vec<_>>>()?;
                     let field_values = bindings.iter().map(|binding| quote!(#binding: #binding));
-                    let pattern = if uses_data_patterns {
-                        quote!(
-                            ::bityzba::data!(#valid_ty::#variant_ident { #(#pattern_bindings,)* })
-                        )
-                    } else {
-                        quote!(#valid_ty::#variant_ident { #(#pattern_bindings,)* })
-                    };
+                    let pattern = quote!(super::#pattern_ident::#variant_ident { #(#pattern_bindings,)* });
                     Ok(quote! {
                         #pattern => {
                             #(#conversions)*
@@ -2096,11 +2095,7 @@ fn recovered_enum_from_valid_impl(
                             Ok(quote!(let #binding = #converted;))
                         })
                         .collect::<syn::Result<Vec<_>>>()?;
-                    let pattern = if uses_data_patterns {
-                        quote!(::bityzba::data!(#valid_ty::#variant_ident(#(#pattern_bindings,)*)))
-                    } else {
-                        quote!(#valid_ty::#variant_ident(#(#pattern_bindings,)*))
-                    };
+                    let pattern = quote!(super::#pattern_ident::#variant_ident(#(#pattern_bindings,)*));
                     Ok(quote! {
                         #pattern => {
                             #(#conversions)*
@@ -2109,11 +2104,7 @@ fn recovered_enum_from_valid_impl(
                     })
                 }
                 Fields::Unit => {
-                    let pattern = if uses_data_patterns {
-                        quote!(::bityzba::data!(#valid_ty::#variant_ident))
-                    } else {
-                        quote!(#valid_ty::#variant_ident)
-                    };
+                    let pattern = quote!(super::#pattern_ident::#variant_ident);
                     Ok(quote!(#pattern => Self::#variant_ident))
                 }
             }
@@ -2962,18 +2953,15 @@ fn node_ref_struct_from_impl(item: &ItemStruct) -> proc_macro2::TokenStream {
 fn node_ref_enum_from_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let uses_data_patterns = uses_data_wrapper(&item.attrs);
+    let pattern_ident = data_pattern_ident(enum_ident, uses_data_patterns);
     let arms = item
         .variants
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
             let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident)?;
-            let pattern = enum_variant_wildcard_pattern(
-                enum_ident,
-                variant_ident,
-                &variant.fields,
-                uses_data_patterns,
-            )?;
+            let pattern =
+                enum_variant_wildcard_pattern(&pattern_ident, variant_ident, &variant.fields);
             Ok(quote! {
                 #pattern => NodeRef::#node_ref_variant(node),
             })
@@ -3001,32 +2989,11 @@ fn enum_variant_wildcard_pattern(
     enum_ident: &Ident,
     variant_ident: &Ident,
     fields: &Fields,
-    uses_data_patterns: bool,
-) -> syn::Result<proc_macro2::TokenStream> {
-    let pattern = match fields {
-        Fields::Named(fields) => {
-            let fields = fields
-                .named
-                .iter()
-                .map(|field| {
-                    let ident = field.ident.as_ref().ok_or_else(|| {
-                        syn::Error::new_spanned(field, "named field is missing an identifier")
-                    })?;
-                    Ok(quote!(#ident: _))
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
-            quote!(#enum_ident::#variant_ident { #(#fields,)* })
-        }
-        Fields::Unnamed(fields) => {
-            let fields = fields.unnamed.iter().map(|_| quote!(_));
-            quote!(#enum_ident::#variant_ident(#(#fields,)*))
-        }
+) -> proc_macro2::TokenStream {
+    match fields {
+        Fields::Named(_) => quote!(#enum_ident::#variant_ident { .. }),
+        Fields::Unnamed(_) => quote!(#enum_ident::#variant_ident(..)),
         Fields::Unit => quote!(#enum_ident::#variant_ident),
-    };
-    if uses_data_patterns {
-        Ok(quote!(::bityzba::data!(#pattern)))
-    } else {
-        Ok(pattern)
     }
 }
 
@@ -4028,24 +3995,24 @@ fn walk_enum_functions(item: &ItemEnum) -> syn::Result<Vec<proc_macro2::TokenStr
     let enum_ident = &item.ident;
     let enum_function = walk_function_ident_for_type(enum_ident)?;
     let uses_data_patterns = uses_data_wrapper(&item.attrs);
+    let pattern_ident = data_pattern_ident(enum_ident, uses_data_patterns);
     let enum_arms = item
         .variants
         .iter()
         .map(|variant| {
             let variant_method = walk_method_ident_for_variant(enum_ident, &variant.ident);
-            let bindings = enum_variant_payload_bindings(&variant.fields);
+            let bindings = (0..variant.fields.len())
+                .map(|index| format_ident!("__bityzba_walk_payload_{index}"))
+                .collect::<Vec<_>>();
             let pattern = enum_variant_payload_pattern(
-                enum_ident,
+                &pattern_ident,
                 &variant.ident,
                 &variant.fields,
-                uses_data_patterns,
                 &bindings,
-            )?;
-            Ok(quote! {
-                #pattern => walker.#variant_method(#(#bindings),*),
-            })
+            );
+            quote!(#pattern => walker.#variant_method(#(#bindings),*),)
         })
-        .collect::<syn::Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
     let match_value = if uses_data_patterns {
         quote!(node.as_data())
     } else {
@@ -4158,32 +4125,19 @@ fn enum_variant_payload_pattern(
     enum_ident: &Ident,
     variant_ident: &Ident,
     fields: &Fields,
-    uses_data_patterns: bool,
     bindings: &[Ident],
-) -> syn::Result<proc_macro2::TokenStream> {
-    Ok(match fields {
-        Fields::Named(_) => {
-            if uses_data_patterns {
-                quote!(::bityzba::data!(#enum_ident::#variant_ident { #(#bindings,)* }))
-            } else {
-                quote!(#enum_ident::#variant_ident { #(#bindings,)* })
-            }
+) -> proc_macro2::TokenStream {
+    match fields {
+        Fields::Named(fields) => {
+            let names = fields
+                .named
+                .iter()
+                .map(|field| field.ident.as_ref().unwrap());
+            quote!(#enum_ident::#variant_ident { #(#names: #bindings,)* })
         }
-        Fields::Unnamed(_) => {
-            if uses_data_patterns {
-                quote!(::bityzba::data!(#enum_ident::#variant_ident(#(#bindings,)*)))
-            } else {
-                quote!(#enum_ident::#variant_ident(#(#bindings,)*))
-            }
-        }
-        Fields::Unit => {
-            if uses_data_patterns {
-                quote!(::bityzba::data!(#enum_ident::#variant_ident))
-            } else {
-                quote!(#enum_ident::#variant_ident)
-            }
-        }
-    })
+        Fields::Unnamed(_) => quote!(#enum_ident::#variant_ident(#(#bindings,)*)),
+        Fields::Unit => quote!(#enum_ident::#variant_ident),
+    }
 }
 
 #[requires(true)]
@@ -4624,6 +4578,7 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
 fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let uses_data_patterns = uses_data_wrapper(&item.attrs);
+    let pattern_ident = data_pattern_ident(enum_ident, uses_data_patterns);
     let arms = item
         .variants
         .iter()
@@ -4649,13 +4604,7 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         let ident = field.ident.as_ref().unwrap();
                         quote!(#ident)
                     })?;
-                    let pattern = if uses_data_patterns {
-                        quote!(
-                            ::bityzba::data!(#enum_ident::#variant_ident { #(#pattern_bindings,)* })
-                        )
-                    } else {
-                        quote!(#enum_ident::#variant_ident { #(#pattern_bindings,)* })
-                    };
+                    let pattern = quote!(#pattern_ident::#variant_ident { #(#pattern_bindings,)* });
                     let visit_arm = quote! {
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
@@ -4704,13 +4653,7 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         let ident = &bindings[index];
                         quote!(#ident)
                     })?;
-                    let pattern = if uses_data_patterns {
-                        quote!(
-                            ::bityzba::data!(#enum_ident::#variant_ident(#(#pattern_bindings,)*))
-                        )
-                    } else {
-                        quote!(#enum_ident::#variant_ident(#(#pattern_bindings,)*))
-                    };
+                    let pattern = quote!(#pattern_ident::#variant_ident (#(#pattern_bindings,)*));
                     let visit_arm = quote! {
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
@@ -4743,11 +4686,7 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                     Ok((visit_arm, path_arm, child_lookup_arm))
                 }
                 Fields::Unit => {
-                    let pattern = if uses_data_patterns {
-                        quote!(::bityzba::data!(#enum_ident::#variant_ident))
-                    } else {
-                        quote!(#enum_ident::#variant_ident)
-                    };
+                    let pattern = quote!(#pattern_ident::#variant_ident);
                     let visit_arm = quote! {
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
@@ -4815,6 +4754,22 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
             }
         }
     })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn data_companion_ident(wrapper: &Ident) -> Ident {
+    format_ident!("{}Data", unraw(wrapper), span = wrapper.span())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn data_pattern_ident(wrapper: &Ident, uses_data: bool) -> Ident {
+    if uses_data {
+        data_companion_ident(wrapper)
+    } else {
+        wrapper.clone()
+    }
 }
 
 #[requires(true)]

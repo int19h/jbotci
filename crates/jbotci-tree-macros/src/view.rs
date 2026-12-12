@@ -315,6 +315,7 @@ pub(super) fn expand(
             Item::Type(_) => continue,
             _ => unreachable!(),
         };
+        let strict_pattern_ident = data_pattern_ident(ident, strict_uses_data);
         let reference = format_ident!("{}Ref", unraw(ident));
         let view = format_ident!("{}View", unraw(ident));
         let method = walk_method_ident_for_type(ident);
@@ -417,7 +418,7 @@ pub(super) fn expand(
                     let strict_accessor_arm = if strict_uses_data {
                         quote! {
                             Self::Strict(value) => {
-                                let ::bityzba::data!(super::#ident #strict_pattern) = value.as_data();
+                                let super::#strict_pattern_ident #strict_pattern = value.as_data();
                                 #strict
                             }
                         }
@@ -516,11 +517,8 @@ pub(super) fn expand(
                 };
                 view_invariants.push(invariant);
                 view_cases.push(quote!(#variant #definition));
-                let strict_case_pat = if strict_uses_data {
-                    quote!(::bityzba::data!(super::#ident::#variant #strict_pattern))
-                } else {
-                    quote!(super::#ident::#variant #strict_pattern)
-                };
+                let strict_case_pat =
+                    quote!(super::#strict_pattern_ident::#variant #strict_pattern);
                 strict_cases.push(quote!(#strict_case_pat => #view::#variant #s_value));
                 recovered_cases.push(
                     quote!(super::recovered::#ident::#variant #recovered_pattern => #view::#variant #r_value),
@@ -550,11 +548,7 @@ pub(super) fn expand(
                 let semicolon =
                     matches!(fields, Fields::Unnamed(_) | Fields::Unit).then(|| quote!(;));
                 view_cases.push(quote!(pub struct #view<'tree> #definition #semicolon));
-                let strict_case_pat = if strict_uses_data {
-                    quote!(::bityzba::data!(super::#ident #strict_pattern))
-                } else {
-                    quote!(super::#ident #strict_pattern)
-                };
+                let strict_case_pat = quote!(super::#strict_pattern_ident #strict_pattern);
                 strict_cases.push(quote!(#strict_case_pat => #view #s_value));
                 recovered_cases
                     .push(quote!(super::recovered::#ident #recovered_pattern => #view #r_value));
