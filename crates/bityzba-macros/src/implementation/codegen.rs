@@ -43,7 +43,7 @@ pub(crate) fn extract_old_calls(contracts: &mut [Contract]) {
         }
 
         if let Expr::Path(path) = &*call.func {
-            if path_is_ident(&path.path, "old") {
+            if path.qself.is_none() && path_is_ident(&path.path, "old") {
                 Some(call.args[0].clone())
             } else {
                 None
@@ -218,13 +218,13 @@ pub(crate) fn generate(mut func: FuncWithContracts, docs: Vec<Attribute>) -> Tok
         let mut result = TokenStream::new();
 
         let format_args = quote::quote_spanned! { span=>
-            concat!(concat!(#desc, ": "), stringify!(#display))
+            ::core::concat!(#desc, ": ", ::core::stringify!(#display))
         };
 
         let assert_macro = get_assert_macro(ctype, mode, span);
         result.extend(quote::quote_spanned! { span=>
             #[allow(clippy::assertions_on_constants, clippy::nonminimal_bool)] {
-                #assert_macro!(#exec_expr, "{}", #format_args);
+                ::core::#assert_macro!(#exec_expr, "{}", #format_args);
             }
         });
 

@@ -2,22 +2,147 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use bityzba_contract_syntax::{path_is_ident, unraw};
-use proc_macro2::{Ident, Span, TokenStream};
-use quote::{ToTokens, format_ident};
-use syn::{FnArg, ImplItem, ItemImpl, ItemTrait, Pat, TraitItem, TraitItemFn, spanned::Spanned};
+use std::collections::BTreeMap;
 
-use crate::implementation::ContractType;
+use bityzba_contract_syntax::{path_is_ident, unraw};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use quote::{ToTokens, format_ident, quote};
+use syn::{
+    FnArg, GenericParam, ImplItem, ImplItemFn, ItemImpl, ItemTrait, Pat, Path, Token, TraitItem,
+    TraitItemFn,
+    parse::{Parse, ParseStream},
+    spanned::Spanned,
+};
+
+use crate::implementation::{ContractType, names::FreshNames};
 
 /// Name used for the "re-routed" method.
 fn contract_method_impl_ident(name: &Ident) -> Ident {
     format_ident!("__contracts_impl_{}", unraw(name))
 }
 
+#[derive(Default)]
+struct ContractTraitArgs {
+    dispatch: Option<Path>,
+}
+
+impl Parse for ContractTraitArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.is_empty() {
+            return Ok(Self::default());
+        }
+
+        let name = input.parse::<Ident>()?;
+        if name != "dispatch" {
+            return Err(syn::Error::new(name.span(), "expected `dispatch = path`"));
+        }
+        input.parse::<Token![=]>()?;
+        Ok(Self {
+            dispatch: Some(input.parse()?),
+        })
+    }
+}
+
+/// The declaration owns the mapping used by both the wrappers and impls.
+struct TraitRoutes {
+    slots: BTreeMap<String, Ident>,
+}
+
+impl TraitRoutes {
+    fn new(item: &ItemTrait) -> syn::Result<Self> {
+        let mut names = FreshNames::new(item.to_token_stream());
+        let mut slots = BTreeMap::new();
+        for member in &item.items {
+            match member {
+                TraitItem::Fn(method) => {
+                    slots
+                        .entry(unraw(&method.sig.ident).to_string())
+                        .or_insert_with(|| names.take("__bityzba_contract_slot_"));
+                }
+                TraitItem::Const(_) | TraitItem::Type(_) => {}
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        member,
+                        "contract trait dispatch requires explicit trait members",
+                    ));
+                }
+            }
+        }
+        Ok(Self { slots })
+    }
+
+    fn slot(&self, method: &Ident) -> Ident {
+        self.slots[&unraw(method).to_string()].clone()
+    }
+
+    fn dispatcher(&self, export: &Ident) -> TokenStream {
+        let arms = self.slots.iter().map(|(method, slot)| {
+            let key = Ident::new(method, slot.span());
+            quote! {
+                (#key, ($($head:tt)*), ($($tail:tt)*)) => {
+                    $($head)* #slot $($tail)*
+                };
+            }
+        });
+        quote! {
+            #[doc(hidden)]
+            #[macro_export]
+            macro_rules! #export {
+                #(#arms)*
+                ($method:ident, $head:tt, $tail:tt) => {
+                    ::core::compile_error!(::core::concat!(
+                        "unknown contract trait method `", ::core::stringify!($method), "`"
+                    ));
+                };
+            }
+        }
+    }
+}
+
+fn dispatch_override(dispatch: &Path, method: &ImplItemFn) -> ImplItem {
+    // The printed signature starts with the method keyword after the
+    // attributes and modifiers. These cannot contain a bare `fn` token.
+    let mut tokens = method.to_token_stream().into_iter();
+    let mut head = TokenStream::new();
+    for token in tokens.by_ref() {
+        let keyword = matches!(&token, TokenTree::Ident(ident) if ident == "fn");
+        head.extend([token]);
+        if keyword {
+            break;
+        }
+    }
+    let name = tokens.next().expect("printed method name");
+    let key = unraw(&method.sig.ident);
+    debug_assert!(matches!(name, TokenTree::Ident(ident) if unraw(&ident) == key));
+    let tail = tokens.collect::<TokenStream>();
+    ImplItem::Verbatim(quote!(#dispatch!(#key, (#head), (#tail));))
+}
+
 /// Modifies a trait item in a way that it includes contracts.
-pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTrait) -> TokenStream {
+pub(crate) fn contract_trait_item_trait(attrs: TokenStream, trait_: ItemTrait) -> TokenStream {
+    expand_trait(attrs, trait_).unwrap_or_else(|error| error.to_compile_error())
+}
+
+fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
+    let ContractTraitArgs { dispatch } = syn::parse2(attrs)?;
+    let routes = dispatch
+        .as_ref()
+        .map(|_| TraitRoutes::new(&trait_))
+        .transpose()?;
+    let dispatcher = if let (Some(export), Some(routes)) = (&dispatch, &routes) {
+        let Some(ident) = export.get_ident() else {
+            return Err(syn::Error::new_spanned(
+                export,
+                "the trait must declare an unqualified dispatcher name",
+            ));
+        };
+        routes.dispatcher(ident)
+    } else {
+        TokenStream::new()
+    };
+
     /// Just rename the method to have an internal, generated name.
-    fn create_method_rename(method: &TraitItemFn) -> TraitItemFn {
+    fn create_method_rename(method: &TraitItemFn, slot: &Ident) -> TraitItemFn {
         let mut m = method.clone();
 
         // rename method and modify attributes
@@ -38,7 +163,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
 
             m.attrs = new_attrs;
 
-            m.sig.ident = contract_method_impl_ident(&m.sig.ident);
+            m.sig.ident = slot.clone();
         }
 
         m
@@ -48,7 +173,13 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
     /// includes contracts.
     ///
     /// This new function forwards the call to the actual implementation.
-    fn create_method_wrapper(method: &TraitItemFn) -> syn::Result<TraitItemFn> {
+    fn create_method_wrapper(
+        method: &TraitItemFn,
+        slot: &Ident,
+        trait_path: &TokenStream,
+        trait_ident: &Ident,
+        trait_generics: &syn::Generics,
+    ) -> syn::Result<TraitItemFn> {
         struct ArgInfo {
             call_toks: proc_macro2::TokenStream,
         }
@@ -78,7 +209,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
                         &format!("__bityzba_contract_arg_{index}"),
                         Span::mixed_site().located_at(wild.underscore_token.span),
                     );
-                    *pat = syn::parse_quote!(#ident);
+                    *pat = syn::parse_quote!(#ident @ _);
                     Ok(ArgInfo {
                         call_toks: quote::quote!(#ident),
                     })
@@ -139,12 +270,36 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
         };
 
         let body: TokenStream = {
-            let name = contract_method_impl_ident(&m.sig.ident);
-
-            let mut block = proc_macro2::Group::new(
-                proc_macro2::Delimiter::Brace,
-                quote::quote! { Self::#name(#arguments) },
-            );
+            let generics = m
+                .sig
+                .generics
+                .params
+                .iter()
+                .filter_map(|param| match param {
+                    GenericParam::Type(p) => Some(&p.ident),
+                    GenericParam::Const(p) => Some(&p.ident),
+                    GenericParam::Lifetime(_) => None,
+                })
+                .collect::<Vec<_>>();
+            let turbofish = (!generics.is_empty()).then(|| quote!(::<#(#generics),*>));
+            let shadows_trait = trait_generics
+                .type_params()
+                .chain(m.sig.generics.type_params())
+                .any(|param| unraw(&param.ident) == unraw(trait_ident));
+            // A type parameter with the trait's name hides the trait path.
+            let owner = if shadows_trait {
+                quote!(Self)
+            } else {
+                quote!(<Self as #trait_path>)
+            };
+            let mut call = quote!(#owner::#slot #turbofish (#arguments));
+            if matches!(m.sig.safety, syn::Safety::Unsafe(_)) {
+                call = quote!(unsafe { #call });
+            }
+            if m.sig.asyncness.is_some() {
+                call = quote!(#call.await);
+            }
+            let mut block = proc_macro2::Group::new(proc_macro2::Delimiter::Brace, call);
             // Required methods use the source semicolon as their body span.
             let span = method.default.as_ref().map_or_else(
                 || method.semi_token.expect("required trait method").span(),
@@ -161,7 +316,9 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
             m.attrs
                 .iter()
                 .filter(|attr| {
-                    path_is_ident(attr.path(), "doc")
+                    ["doc", "cfg", "cfg_attr"]
+                        .iter()
+                        .any(|name| path_is_ident(attr.path(), name))
                         || ContractType::from_attribute(attr).is_some()
                 })
                 .cloned(),
@@ -180,55 +337,54 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
         Ok(m)
     }
 
-    // create method wrappers and renamed items
-    let funcs = match trait_
-        .items
-        .iter()
-        .filter_map(|item| {
-            if let TraitItem::Fn(m) = item {
-                Some(create_method_wrapper(m).map(|wrapper| {
-                    vec![
-                        TraitItem::Fn(create_method_rename(m)),
-                        TraitItem::Fn(wrapper),
-                    ]
-                }))
-            } else {
-                None
-            }
-        })
-        .collect::<syn::Result<Vec<_>>>()
-    {
-        Ok(funcs) => funcs.into_iter().flatten().collect::<Vec<_>>(),
-        Err(error) => return error.to_compile_error(),
-    };
+    let trait_ident = &trait_.ident;
+    let (_, generics, _) = trait_.generics.split_for_impl();
+    let trait_path = quote!(#trait_ident #generics);
+    let methods = trait_.items.iter().filter_map(|item| match item {
+        TraitItem::Fn(method) => Some(method),
+        _ => None,
+    });
+    let mut wrappers = Vec::new();
+    for method in methods {
+        let slot = routes.as_ref().map_or_else(
+            || contract_method_impl_ident(&method.sig.ident),
+            |routes| routes.slot(&method.sig.ident),
+        );
+        wrappers.push(TraitItem::Fn(create_method_rename(method, &slot)));
+        wrappers.push(TraitItem::Fn(create_method_wrapper(
+            method,
+            &slot,
+            &trait_path,
+            trait_ident,
+            &trait_.generics,
+        )?));
+    }
 
-    // remove all previous methods
     trait_
         .items
         .retain(|item| !matches!(item, TraitItem::Fn(_)));
+    trait_.items.extend(wrappers);
 
-    // add back new methods
-    trait_.items.extend(funcs);
-
-    trait_.into_token_stream()
+    Ok(quote!(#trait_ #dispatcher))
 }
 
-/// Rename all methods inside an `impl` to use the "internal implementation"
-/// name.
-pub(crate) fn contract_trait_item_impl(_attrs: TokenStream, impl_: ItemImpl) -> TokenStream {
-    let new_impl = {
-        let mut impl_: ItemImpl = impl_;
-
-        impl_.items.iter_mut().for_each(|it| {
-            if let ImplItem::Fn(method) = it {
-                method.sig.ident = contract_method_impl_ident(&method.sig.ident);
-            }
-        });
-
-        impl_
+/// Route each override to the hidden declaration for that method.
+pub(crate) fn contract_trait_item_impl(attrs: TokenStream, mut impl_: ItemImpl) -> TokenStream {
+    let ContractTraitArgs { dispatch } = match syn::parse2(attrs) {
+        Ok(args) => args,
+        Err(error) => return error.to_compile_error(),
     };
 
-    new_impl.to_token_stream()
+    for item in &mut impl_.items {
+        if let ImplItem::Fn(method) = item {
+            if let Some(dispatch) = &dispatch {
+                *item = dispatch_override(dispatch, method);
+            } else {
+                method.sig.ident = contract_method_impl_ident(&method.sig.ident);
+            }
+        }
+    }
+    impl_.into_token_stream()
 }
 
 #[cfg(test)]
@@ -261,7 +417,7 @@ mod tests {
                 #[ensures((min..max).contains(ret))]
                 #[inline(always)]
                 fn random_number(min: u8, max: u8) -> u8 {
-                    Self::__contracts_impl_random_number(min, max,)
+                    <Self as Random>::__contracts_impl_random_number(min, max,)
                 }
             }
         };

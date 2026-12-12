@@ -1,0 +1,11 @@
+error[E0428]: the name `route` is defined multiple times
+ --> tests/ui/fail/duplicate_trait_dispatch_export.rs:8:1
+  |
+3 | #[contract_trait(dispatch = route)]
+  | ----------------------------------- previous definition of the macro `route` here
+...
+8 | #[contract_trait(dispatch = route)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `route` redefined here
+  |
+  = note: `route` must be defined only once in the macro namespace of this module
+  = note: this error originates in the attribute macro `contract_trait` (in Nightly builds, run with -Z macro-backtrace for more info)

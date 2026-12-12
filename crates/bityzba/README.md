@@ -76,8 +76,15 @@ trait TokenSource {
 }
 ```
 
-Apply `#[contract_trait]` to both the trait and each trait implementation. Trait
-methods can mix cheap and expensive contracts.
+Apply `#[contract_trait]` to the trait and each implementation. Trait methods
+can mix cheap and expensive contracts.
+
+Use `#[contract_trait(dispatch = my_trait_routes)]` on a trait to assign its
+implementation slots from its declaration. A slot is the hidden method that a
+contract wrapper calls. Give the dispatcher a unique macro name in the crate.
+Use the same dispatcher on each impl. Use the defining crate's macro path in
+downstream impls, as in `#[contract_trait(dispatch = api::my_trait_routes)]`.
+Declare each trait member directly when you use a dispatcher.
 
 ## Function And Impl Invariants
 
@@ -224,12 +231,15 @@ let value = new!(SyntaxValue::Null);
 let value = new!(SyntaxValue::Pair(left, right));
 ```
 
-For named-field variants, `::Variant => expr` auto-binds all fields by
-reference. Use normal Rust pattern tails when the binding shape matters:
-`::Variant { field, .. } => expr` for named variants and
-`::Variant(label, count) => expr` for tuple variants. Unit-variant arms are
-allowed but not required. Whole-enum expression invariants can still be written
-and are conjoined with any variant arms.
+For a named variant, `::Variant => expr` binds each field by reference.
+A boolean literal creates no field bindings. If a constant uses a field name,
+use an explicit binding such as `::Variant { value: v, .. } => *v > 0`.
+Use `::Variant { .. } => expr` to apply the predicate without field bindings.
+Use `::Variant(label, count) => expr` for a tuple variant.
+
+An explicit Rust pattern can limit the check to matching values.
+A unit variant can omit its invariant arm. The macro also checks any
+whole-enum invariant expression.
 
 For structs with private fields, `new!` expands through generated hidden
 builder methods, so construction can be part of the public API without exposing

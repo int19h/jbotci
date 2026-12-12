@@ -377,7 +377,7 @@ fn generate_struct(
         impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
             fn holds(&self) -> ::core::primitive::bool {
                 {
-                    let #data_ident { #(#field_idents,)* } = self.as_data();
+                    let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
                     let _ = (#(&#field_idents,)*);
                     #invariant_expr
                 }
@@ -918,15 +918,15 @@ fn enum_variant_invariant_expression<'a>(
             continue;
         };
 
+        let expr = &variant_arm.expr;
         let (pattern, use_bound_fields) =
-            match enum_variant_invariant_pattern(data_ident, variant, &variant_arm.tail) {
+            match enum_variant_invariant_pattern(data_ident, variant, &variant_arm.tail, expr) {
                 Ok(pattern) => pattern,
                 Err(error) => {
                     errors.push(error.to_compile_error());
                     continue;
                 }
             };
-        let expr = &variant_arm.expr;
         let check = quote! {
             {
                 match self.as_data() {
@@ -969,10 +969,15 @@ fn enum_variant_invariant_pattern(
     data_ident: &Ident,
     variant: &Variant,
     tail: &TokenStream,
+    expr: &Expr,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let variant_ident = &variant.ident;
     if tail.is_empty() {
         return match &variant.fields {
+            Fields::Named(_) if matches!(expr, Expr::Lit(_)) => Ok((
+                quote!(#data_ident::#variant_ident { .. }),
+                TokenStream::new(),
+            )),
             Fields::Named(fields) => {
                 let field_idents = fields
                     .named
@@ -980,7 +985,9 @@ fn enum_variant_invariant_pattern(
                     .map(|field| field.ident.clone().expect("named field"))
                     .collect::<Vec<_>>();
                 Ok((
-                    quote! { #data_ident::#variant_ident { #(#field_idents,)* } },
+                    // Force a binding even if an unqualified field name refers to
+                    // an enclosing constant. Rust diagnoses illegal shadowing.
+                    quote! { #data_ident::#variant_ident { #(#field_idents: #field_idents @ _,)* } },
                     quote! { let _ = (#(&#field_idents,)*); },
                 ))
             }
