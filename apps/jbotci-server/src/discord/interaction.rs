@@ -363,11 +363,11 @@ impl DiscordService {
         }
         let admission = context.clone();
         let published_request = published.clone();
-        let error_text = error.to_string();
+        let admitted_error = error.clone();
         let is_link = matches!(error, ResultError::Link(_));
         let attachment_limit = self.attachment_limit(attachment_limit);
         let prepared = context.run_final(move || {
-            let Ok(rendered) = render_failure(format_args!("{error_text}"), &published_request.request, limit) else {
+            let Ok(rendered) = render_failure(format_args!("{admitted_error}"), &published_request.request, limit) else {
                 return PreparedFailure::OutputLimit;
             };
             if !is_link {
@@ -385,7 +385,7 @@ impl DiscordService {
                 }
             }
             let scope = jbotci_output::budget::TextScope::new(limit);
-            let reason = scope.format(format_args!("{error_text}"));
+            let reason = scope.format(format_args!("{admitted_error}"));
             let text = scope.format(format_args!("**Not run:** {}\n{}",
                 markdown::escape_in_scope(&reason, &scope),
                 markdown::subtext_in_scope("jbotci publishes only a result its ⚙️ form can reopen, so nothing was published here. Run the command again with a smaller request.", &scope)));
@@ -1569,11 +1569,12 @@ impl DiscordService {
         keepalive: Option<WorkKeepalive>,
     ) {
         let summary = summary.to_owned();
-        let reason = error.to_string();
+        let admitted_error = error.clone();
         let limit = context.execution.policy.tool_limits().render.text;
         let note = context.run(move || {
-            let reason = jbotci_output::budget::bounded_format(format_args!("{reason}"), limit)
-                .map_err(|_| jbotci_output::budget::OutputLimitError { limit })?;
+            let reason =
+                jbotci_output::budget::bounded_format(format_args!("{admitted_error}"), limit)
+                    .map_err(|_| jbotci_output::budget::OutputLimitError { limit })?;
             private_note(&summary, Some(&reason), limit)
         });
         let (content, detail) = match note.await {
@@ -1756,7 +1757,7 @@ const DEFAULT_ATTACHMENT_LIMIT: usize = 10 * 1024 * 1024;
 #[invariant(::Preflight(_) => true)]
 #[invariant(::Operation { .. } => true)]
 #[invariant(::Assemble { .. } => true)]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum ResultError {
     Link(AppLinkTooLarge),
     Preflight(PreflightError),

@@ -3622,7 +3622,9 @@ pub enum CorpusAvailability {
     Stale,
 }
 
-/// Load and validate every immutable native search corpus before request accounting starts.
+/// Warm each valid native search corpus before request accounting starts.
+/// Each query still proves its own corpus, so an absent or stale peer does not
+/// disable a valid corpus or the model.
 #[requires(!model_key.is_empty())]
 #[ensures(true)]
 pub fn preload_native_search_corpora(
@@ -3634,8 +3636,8 @@ pub fn preload_native_search_corpora(
     })?;
     let identity = current_native_corpus_identity()?;
     let _dictionary =
-        client_corpus::dictionary(index_root, &spec, identity).require_current(model_key)?;
-    let _cll = client_corpus::cll(index_root, &spec, identity).require_current(model_key)?;
+        client_corpus::dictionary(index_root, &spec, identity).require_current(model_key);
+    let _cll = client_corpus::cll(index_root, &spec, identity).require_current(model_key);
     Ok(())
 }
 

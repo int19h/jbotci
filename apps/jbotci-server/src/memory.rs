@@ -117,7 +117,8 @@ impl BudgetAccount {
             }
             let live = self.live.load(Ordering::Acquire);
             let peak = self.peak.load(Ordering::Acquire);
-            let after = self.version.load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            let after = self.version.load(Ordering::Relaxed);
             if before == after {
                 return new!(MemoryUsage {
                     live,

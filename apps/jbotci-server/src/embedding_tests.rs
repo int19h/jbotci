@@ -258,6 +258,7 @@ fn server_search_wrappers_keep_each_current_corpus_available() {
                     fs::remove_file(path).unwrap();
                 }
             }
+            preload_native_search_corpora(index.path(), &spec.model_key).unwrap();
             let mut cache = EmbeddingSearchCache::<FixtureService>::Unloaded {
                 model_key: new!(ServerEmbeddingModelKey {
                     value: spec.model_key.clone()
