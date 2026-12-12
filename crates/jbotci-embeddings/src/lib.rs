@@ -766,6 +766,30 @@ pub fn model_file_path(root: &Path, spec: &EmbeddingModelSpec) -> PathBuf {
     root.join(&spec.model_key).join(&spec.native_hf_file)
 }
 
+/// Remove the installed model and its partial download.
+#[requires(!spec.model_key.is_empty() && !spec.native_hf_file.is_empty())]
+#[ensures(true)]
+pub fn remove_cached_embedding_model(
+    root: &Path,
+    spec: &EmbeddingModelSpec,
+) -> Result<(), EmbeddingError> {
+    let model = model_file_path(root, spec);
+    let partial = sibling_path_with_suffix(&model, "downloadInProgress")?;
+    for path in [model, partial] {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(EmbeddingError::Io {
+                    context: format!("failed to remove `{}`", path.display()),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 #[requires(!model_key.is_empty())]
 #[ensures(!ret.as_os_str().is_empty())]
 pub fn pack_root(index_root: &Path, model_key: &str, pack_id: &str) -> PathBuf {
@@ -5969,6 +5993,29 @@ mod tests {
             fs::write(&items, bytes).unwrap();
             previous = selected;
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn model_file_removal_preserves_an_index_inside_the_model_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let spec = test_embedding_spec();
+        let model = model_file_path(root.path(), &spec);
+        let partial = sibling_path_with_suffix(&model, "downloadInProgress").unwrap();
+        let index = model.with_file_name("index");
+        let pack = pack_root(&index, &spec.model_key, "cached-pack");
+        ensure_parent_dir(&pack.join("manifest.json")).unwrap();
+        fs::write(pack.join("manifest.json"), b"unreadable manifest").unwrap();
+        write_catalog(&index, &spec, "cached-pack").unwrap();
+        fs::write(&model, b"model").unwrap();
+        fs::write(&partial, b"partial model").unwrap();
+        let before = snapshot_pack_files(&index);
+
+        remove_cached_embedding_model(root.path(), &spec).unwrap();
+        assert!(!model.exists());
+        assert!(!partial.exists());
+        assert_eq!(snapshot_pack_files(&index), before);
     }
 
     #[test]

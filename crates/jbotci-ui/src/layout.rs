@@ -3183,13 +3183,11 @@ pub(super) fn native_embedding_remove_json_result(model_key: String) -> Result<S
         return Err(format!("unsupported native embedding model `{model_key}`"));
     };
     let model_root = jbotci_embeddings::default_model_root().map_err(|error| error.to_string())?;
-    let model_path = jbotci_embeddings::model_file_path(&model_root, &spec);
     let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
     jbotci_embeddings::remove_cached_embedding_index(&index_root, &spec)
         .map_err(|error| error.to_string())?;
-    if let Some(model_dir) = model_path.parent() {
-        remove_dir_if_exists(model_dir)?;
-    }
+    jbotci_embeddings::remove_cached_embedding_model(&model_root, &spec)
+        .map_err(|error| error.to_string())?;
     native_embedding_status_json_result()
 }
 
@@ -3484,17 +3482,6 @@ pub(super) fn native_embedding_search_setup_error(
         }
         other => other.to_string(),
     }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-    std::fs::remove_dir_all(path)
-        .map_err(|error| format!("failed to remove `{}`: {error}", path.display()))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
