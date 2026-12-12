@@ -157,7 +157,7 @@ pub fn bounded_json_with_text_budget_in_request<T: Serialize>(
 
 #[requires(true)]
 #[ensures(true)]
-pub fn check_json_text_budget_with_budget<T: Serialize>(
+pub fn check_json_text_budget_with_budget<T: Serialize + ?Sized>(
     value: &T,
     output: OutputBudget,
 ) -> Result<(), serde_json::Error> {
