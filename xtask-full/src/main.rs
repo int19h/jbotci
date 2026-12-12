@@ -16259,7 +16259,7 @@ elif 'build-vector-pack.py' in args[0]:
         let model = jbotci_embeddings::DEFAULT_MODEL_KEY;
         let spec = jbotci_embeddings::model_spec(model).unwrap();
         let dictionary =
-            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], 0);
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
         let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
         jbotci_embeddings::build_embedding_pack(
             &mut SeedTestBackend {
