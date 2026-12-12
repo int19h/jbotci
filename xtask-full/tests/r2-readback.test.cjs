@@ -60,17 +60,8 @@ test.before(async () => {
             } else response.end(bytes);
         }
     });
-    for (let port = 18858; port <= 18899; port++) {
-        try {
-            server.listen(port, '127.0.0.1');
-            await once(server, 'listening');
-            apiBase = `http://127.0.0.1:${port}`;
-            return;
-        } catch (error) {
-            if (error.code !== 'EADDRINUSE') throw error;
-        }
-    }
-    throw new Error('No free jbotci test port');
+    await listenStub(server);
+    apiBase = `http://127.0.0.1:${server.address().port}`;
 });
 
 test.after(async () => {
@@ -265,20 +256,13 @@ console.log('credential stub completed');
     }
 });
 
-// Give each stub a distinct origin so HTTP keep-alive cannot reuse a closed server's connection.
-let nextStubPort = 18800;
 async function listenStub(server) {
-    while (nextStubPort <= 18899) {
-        const port = nextStubPort++;
-        try {
-            server.listen(port, '127.0.0.1');
-            await once(server, 'listening');
-            return;
-        } catch (error) {
-            if (error.code !== 'EADDRINUSE') throw error;
-        }
-    }
-    throw new Error('No free jbotci test port');
+    // Close each connection so a later stub can reuse the assigned port.
+    server.prependListener('request', (_, response) => {
+        response.setHeader('Connection', 'close');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
 }
 
 // These listeners are local stubs. No Cloudflare endpoint is contacted.

@@ -268,6 +268,13 @@ pub fn bounded_json<T: serde::Serialize>(
     Ok(writer.into_bytes())
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/test_child_limits.rs"]
+mod test_child_limits;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,7 +359,10 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn giant_repetition_is_refused_in_a_constrained_child() {
-        if std::env::var_os("JBOTCI_BUDGET_CHILD").is_some() {
+        const CHILD_FLAG: &str = "JBOTCI_BUDGET_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_some() {
+            super::test_child_limits::limit_test_child(512 * 1024 * 1024, 5)
+                .expect("limit the test child's address space and CPU time");
             let mut writer = OutputBudget::new(ByteLimit::new(8).unwrap()).writer();
             assert!(writer.repeat(b' ', usize::MAX / 2).is_err());
             assert_eq!(writer.state.as_ref().unwrap().bytes.capacity(), 0);
@@ -365,15 +375,20 @@ mod tests {
             assert!(empty.finish(String::new()).is_ok());
             return;
         }
-        let status = std::process::Command::new("timeout")
-            .arg("10s")
-            .arg("bash")
-            .arg("-c")
-            .arg("ulimit -v 524288; ulimit -t 5; exec \"$1\" --exact bytes::tests::giant_repetition_is_refused_in_a_constrained_child --nocapture")
-            .arg("budget-test")
-            .arg(std::env::current_exe().unwrap())
-            .env("JBOTCI_BUDGET_CHILD", "1")
-            .status().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bytes::tests::giant_repetition_is_refused_in_a_constrained_child",
+                "--nocapture",
+            ])
+            .env(CHILD_FLAG, "1")
+            .spawn()
+            .expect("start the constrained child");
+        let status = super::test_child_deadline::wait_for_test_child(
+            &mut child,
+            std::time::Duration::from_secs(10),
+        )
+        .expect("the constrained child exits before its deadline");
         assert!(
             status.success(),
             "bounded repetition failed under the child memory limit"

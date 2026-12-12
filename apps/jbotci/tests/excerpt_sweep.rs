@@ -10,9 +10,14 @@
 use bityzba::{ensures, expensive_invariant, invariant, new, requires};
 use jbotci_cli::test_harness::*;
 use std::collections::HashSet;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
+
+#[path = "support/test_process.rs"]
+mod test_process;
 
 #[invariant(!name.is_empty())]
 struct SweepCase {
@@ -898,21 +903,30 @@ fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> Strin
     if ascii {
         command.arg("--ascii");
     }
-    command.stdin(Stdio::piped());
+    let mut input = tempfile::tempfile().expect("create baseline input");
+    input
+        .write_all(text.as_bytes())
+        .expect("write baseline input");
+    input.rewind().expect("rewind baseline input");
+    let mut stderr = tempfile::tempfile().expect("create baseline stderr");
+    command.stdin(input);
     command.stdout(Stdio::null());
-    command.stderr(Stdio::piped());
+    command.stderr(stderr.try_clone().expect("open baseline stderr"));
     command.env_remove("FORCE_COLOR");
     command.env_remove("NO_COLOR");
     command.env_remove("CLICOLOR");
     command.env_remove("CLICOLOR_FORCE");
-    let mut child = command.spawn().expect("baseline render");
-    {
-        let mut stdin = child.stdin.take().expect("baseline stdin");
-        use std::io::Write;
-        stdin.write_all(text.as_bytes()).expect("baseline write");
-    }
-    let output = child.wait_with_output().expect("baseline wait");
-    String::from_utf8(output.stderr).expect("baseline stderr is utf-8")
+    let mut child = test_process::TestProcess::new(command.spawn().expect("baseline render"));
+    child
+        .wait_until(Instant::now() + Duration::from_secs(60))
+        .expect("baseline wait")
+        .expect("baseline exits before its deadline");
+    stderr.rewind().expect("rewind baseline stderr");
+    let mut output = String::new();
+    stderr
+        .read_to_string(&mut output)
+        .expect("baseline stderr is utf-8");
+    output
 }
 
 #[requires(true)]

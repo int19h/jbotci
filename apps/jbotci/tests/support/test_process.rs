@@ -46,6 +46,7 @@ impl TestProcess {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn add_reader(&mut self, reader: JoinHandle<()>) {
+        self.joined.store(false, Ordering::SeqCst);
         self.readers.push(reader);
     }
 
@@ -97,31 +98,24 @@ impl TestProcess {
         }
     }
 
-    /// Stop the child once and report a stop error.
-    ///
-    /// The caller uses this when the test is finished with a live server.
-    /// The reap stops at the drain bound.
-    /// An unreaped child stays unreaped.
-    /// A second call does not kill.
+    /// Stop the child once and collect it before returning.
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn kill_and_wait(&mut self) {
-        if let Some(error) = self.stop_once() {
+        if let Some(error) = self.stop_and_wait() {
             panic!("kill server: {error}");
         }
     }
 
-    /// One bounded stop.
-    /// The text is a group-kill error, a process-kill error, or one poll error.
-    /// The caller leaves an unreaped child unreaped.
+    /// Return any stop or final wait error.
     #[requires(true)]
-    #[ensures(self.child.is_settled())]
-    pub(crate) fn stop_once(&mut self) -> Option<String> {
-        let reap = self.child.stop_once()?;
-        if reap.is_reaped() {
+    #[ensures(!self.child.is_collected() || self.reaped.load(Ordering::SeqCst))]
+    pub(crate) fn stop_and_wait(&mut self) -> Option<String> {
+        let error = self.child.stop_and_wait();
+        if self.child.is_collected() {
             self.reaped.store(true, Ordering::SeqCst);
         }
-        reap.failure_text()
+        error
     }
 
     /// Join every reader.
@@ -131,10 +125,18 @@ impl TestProcess {
     #[ensures(self.readers.is_empty())]
     pub(crate) fn join_readers_strict(&mut self) {
         let readers = std::mem::take(&mut self.readers);
+        let mut failure = None;
         for reader in readers {
-            reader.join().expect("LSP stdout reader finishes");
+            if let Err(payload) = reader.join()
+                && failure.is_none()
+            {
+                failure = Some(payload);
+            }
         }
         self.joined.store(true, Ordering::SeqCst);
+        if let Some(payload) = failure {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     #[requires(true)]
@@ -147,17 +149,18 @@ impl TestProcess {
         self.joined.store(true, Ordering::SeqCst);
     }
 
-    /// Reap the child when this owner has not reaped it, then join the readers.
-    ///
-    /// Uses the same bounded stop as `kill_and_wait`.
-    /// Join after the stop.
-    /// A join before the stop can wait forever on a blocked read.
-    /// Errors are ignored so cleanup during unwind does not panic again.
+    /// Collect the child before joining readers that can wait for its pipes.
     #[requires(true)]
     #[ensures(self.readers.is_empty())]
     pub(crate) fn finish_quiet(&mut self) {
-        let _ = self.stop_once();
+        let error = self.stop_and_wait();
         self.join_readers_quiet();
+        if let Some(error) = error {
+            xtask_common::stub_io::report_child_cleanup_failure(
+                "LSP process cleanup failed",
+                &error,
+            );
+        }
     }
 }
 

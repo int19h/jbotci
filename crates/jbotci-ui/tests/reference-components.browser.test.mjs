@@ -19,8 +19,8 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
     ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
   });
   const screenshots = process.env.JBOTCI_TEST_SCREENSHOTS;
-  if (screenshots) await mkdir(screenshots, { recursive: true });
   try {
+    if (screenshots) await mkdir(screenshots, { recursive: true });
     for (const fixture of [
       // Both parts of klaklama point to the same dictionary entry.
       { word: "klaklama", height: 400, cards: ["klaklama", "klama"] },
@@ -31,10 +31,10 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
       const name = `${engine}-${fixture.word}-${role}-${touch ? "touch" : "mouse"}`;
       await t.test(name, async () => {
         const context = await browser.newContext({ viewport: { width: 390, height: fixture.height }, hasTouch: touch });
-        const page = await context.newPage();
-        const errors = [];
-        page.on("pageerror", (error) => errors.push(error.message));
         try {
+          const page = await context.newPage();
+          const errors = [];
+          page.on("pageerror", (error) => errors.push(error.message));
           const url = new URL("/gentufa", baseUrl);
           url.search = new URLSearchParams({ text: `mi ${fixture.word}`, dialect: "()", glosses: "true" });
           await page.goto(url.href);
@@ -121,6 +121,7 @@ async function openProbePage(t, options, extraStyle) {
     headless: true,
     ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
   });
+  t.after(() => browser.close());
   const context = await browser.newContext(options);
   const page = await context.newPage();
   const url = new URL("/gentufa", baseUrl);
@@ -129,7 +130,7 @@ async function openProbePage(t, options, extraStyle) {
   if (extraStyle) await page.addStyleTag({ content: extraStyle });
   await page.waitForSelector(".parse-page .ref-var[data-ref-role]", { timeout: 120000 });
   await page.evaluate(() => document.fonts.ready);
-  return { browser, page };
+  return page;
 }
 
 // Click (or tap) the lowest reference label and return the
@@ -197,55 +198,47 @@ async function assertArrowStartsOnLabelEdges(page, tolerancePx) {
   );
 }
 
-test("arrows follow labels through shell scroll and resize", { skip: !baseUrl }, async () => {
-  const { browser, page } = await openProbePage(null, { viewport: { width: 1200, height: 420 } });
-  try {
-    await activateLowestReferenceLabel(page, false);
-    await assertArrowStartsOnLabelEdges(page, 0.5);
-    // Move the mouse off every label before the scroll, so no
-    // pointerleave re-measurement can make this step pass: only
-    // the arrow-following mechanism can keep the arrows placed.
-    await page.mouse.move(5, 5);
-    await page.waitForTimeout(300);
-    assert.equal(
-      await page.locator(".reference-tooltip-host:hover").count(),
-      0,
-      "a label is still hovered before the scroll",
-    );
-    // The page scrolls in main.spa-main, whose scroll no
-    // element-level handler used to see.
-    await page.evaluate(() => {
-      const main = document.querySelector("main.spa-main");
-      if (main) main.scrollBy(0, -30);
-    });
-    await page.evaluate(
-      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-    );
-    await page.waitForTimeout(300);
-    await assertArrowStartsOnLabelEdges(page, 0.5);
-    await page.setViewportSize({ width: 1000, height: 500 });
-    await page.waitForTimeout(500);
-    await assertArrowStartsOnLabelEdges(page, 0.5);
-  } finally {
-    await browser.close();
-  }
+test("arrows follow labels through shell scroll and resize", { skip: !baseUrl }, async (t) => {
+  const page = await openProbePage(t, { viewport: { width: 1200, height: 420 } });
+  await activateLowestReferenceLabel(page, false);
+  await assertArrowStartsOnLabelEdges(page, 0.5);
+  // Move the mouse off every label before the scroll, so no
+  // pointerleave re-measurement can make this step pass: only
+  // the arrow-following mechanism can keep the arrows placed.
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(300);
+  assert.equal(
+    await page.locator(".reference-tooltip-host:hover").count(),
+    0,
+    "a label is still hovered before the scroll",
+  );
+  // The page scrolls in main.spa-main, whose scroll no
+  // element-level handler used to see.
+  await page.evaluate(() => {
+    const main = document.querySelector("main.spa-main");
+    if (main) main.scrollBy(0, -30);
+  });
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await page.waitForTimeout(300);
+  await assertArrowStartsOnLabelEdges(page, 0.5);
+  await page.setViewportSize({ width: 1000, height: 500 });
+  await page.waitForTimeout(500);
+  await assertArrowStartsOnLabelEdges(page, 0.5);
 });
 
-test("arrows stay on labels under iOS-style viewport chrome", { skip: !baseUrl }, async () => {
+test("arrows stay on labels under iOS-style viewport chrome", { skip: !baseUrl }, async (t) => {
   const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
-  const { browser, page } = await openProbePage(
-    null,
+  const page = await openProbePage(
+    t,
     { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engine === "chromium" },
     // Force the mismatch the iPad shows: an overlay box taller
     // than the visible viewport while the toolbar is up.
     ".parse-page .arrow-overlay { height: calc(100vh + 80px) !important; }",
   );
-  try {
-    await activateLowestReferenceLabel(page, true);
-    await assertArrowStartsOnLabelEdges(page, 0.5);
-  } finally {
-    await browser.close();
-  }
+  await activateLowestReferenceLabel(page, true);
+  await assertArrowStartsOnLabelEdges(page, 0.5);
 });
 
 const penEngine = process.env.JBOTCI_TEST_BROWSER || "chromium";

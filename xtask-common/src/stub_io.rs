@@ -445,124 +445,215 @@ impl io::Write for ScriptedWrite {
     }
 }
 
-/// A child process owner that stops and reaps at most once.
-///
-/// Observing an exit or a non-interrupt poll/wait error marks the child settled,
-/// so neither an explicit stop nor `Drop` can kill a possibly reused pid.
+/// A child that also supports a blocking wait.
+#[cfg(not(target_arch = "wasm32"))]
+#[bityzba::contract_trait]
+pub trait BlockingChild: jbotci_interrupt::PollableChild {
+    #[requires(true)]
+    #[ensures(true)]
+    fn wait(&mut self) -> io::Result<Self::Status>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[bityzba::contract_trait]
+impl BlockingChild for std::process::Child {
+    fn wait(&mut self) -> io::Result<Self::Status> {
+        std::process::Child::wait(self)
+    }
+}
+
+/// The exit status or wait error, with errors from the bounded stop.
+#[cfg(not(target_arch = "wasm32"))]
+#[invariant(stop_error.as_ref().is_none_or(|error| !error.is_empty()))]
+#[derive(Debug)]
+pub struct ChildCleanup<S> {
+    pub status: io::Result<S>,
+    pub stop_error: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<S> ChildCleanup<S> {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|error| !error.is_empty()))]
+    pub fn failure_text(&self) -> Option<String> {
+        match (&self.stop_error, &self.status) {
+            (None, Ok(_)) => None,
+            (Some(error), Ok(_)) => Some(error.clone()),
+            (None, Err(error)) => Some(format!("the final child wait failed: {error}")),
+            (Some(stop), Err(wait)) => Some(format!("{stop}. The final child wait failed: {wait}")),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../tests/support/wait_after_interrupt.rs"]
+mod wait_after_interrupt;
+
+/// Keep a collected status, or wait without sending another signal.
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(ret.status.as_ref().err().is_none_or(|error| error.kind() != io::ErrorKind::Interrupted))]
+pub fn finish_child_reap<C: BlockingChild>(
+    child: &mut C,
+    reap: Option<jbotci_interrupt::ReapAfterKill<C::Status>>,
+) -> ChildCleanup<C::Status> {
+    let stop_error = reap.as_ref().and_then(|result| result.failure_text());
+    let status = match reap.map(|result| result.into_data()) {
+        Some(jbotci_interrupt::ReapAfterKillData::Reaped { status, .. }) => Ok(status),
+        _ => wait_after_interrupt::wait_after_interrupt(|| child.wait()),
+    };
+    new!(ChildCleanup { status, stop_error })
+}
+
+/// Report cleanup errors without causing a second panic during unwind.
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(!label.is_empty() && !error.is_empty())]
+#[ensures(true)]
+pub fn report_child_cleanup_failure(label: &str, error: &str) {
+    if std::thread::panicking() {
+        use io::Write;
+        let _ = writeln!(io::stderr(), "{label}: {error}");
+    } else {
+        panic!("{label}: {error}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildWaitState {
+    Pending,
+    PollFailed,
+    Collected,
+    WaitFailed,
+}
+
+/// Own a child through its final wait. The owner sends at most one stop signal.
 #[cfg(not(target_arch = "wasm32"))]
 #[invariant(true)]
 #[derive(Debug)]
-pub struct StopOnceChild {
-    child: std::process::Child,
-    settled: bool,
+pub struct StopOnceChild<C: BlockingChild = std::process::Child> {
+    child: C,
+    stop_attempted: bool,
+    wait_state: ChildWaitState,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl StopOnceChild {
-    /// Wrap a newly spawned child process.
     #[requires(true)]
-    #[ensures(!ret.settled)]
-    pub fn new(child: std::process::Child) -> Self {
-        Self {
-            child,
-            settled: false,
-        }
-    }
-
-    /// Return the OS process identifier.
-    #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == self.child.id())]
     pub fn id(&self) -> u32 {
         self.child.id()
-    }
-
-    /// True once the child has been observed to exit, hit a non-interrupt wait
-    /// error, or been stopped.
-    #[requires(true)]
-    #[ensures(ret == self.settled)]
-    pub fn is_settled(&self) -> bool {
-        self.settled
-    }
-
-    /// Poll the child once without blocking.
-    /// An exit or a non-interrupt poll error marks the child settled.
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn poll(&mut self) -> jbotci_interrupt::ChildPoll<std::process::ExitStatus> {
-        let poll = jbotci_interrupt::poll_child(&mut self.child);
-        if matches!(
-            poll.as_data(),
-            jbotci_interrupt::ChildPollData::Exited(_) | jbotci_interrupt::ChildPollData::Failed(_)
-        ) {
-            self.settled = true;
-        }
-        poll
-    }
-
-    /// Nonblocking `try_wait` that marks the child settled on exit or non-interrupt error.
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
-        match self.child.try_wait() {
-            Ok(status) => {
-                if status.is_some() {
-                    self.settled = true;
-                }
-                Ok(status)
-            }
-            Err(error) => {
-                if error.kind() != io::ErrorKind::Interrupted {
-                    self.settled = true;
-                }
-                Err(error)
-            }
-        }
-    }
-
-    /// Blocking `wait` that marks the child settled on exit or non-interrupt error.
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
-        match self.child.wait() {
-            Ok(status) => {
-                self.settled = true;
-                Ok(status)
-            }
-            Err(error) => {
-                if error.kind() != io::ErrorKind::Interrupted {
-                    self.settled = true;
-                }
-                Err(error)
-            }
-        }
-    }
-
-    /// Kill and reap the child once within [`jbotci_interrupt::DRAIN_AFTER_DEADLINE`].
-    /// Returns `None` if the child is already settled.
-    #[requires(true)]
-    #[ensures(self.settled)]
-    pub fn stop_once(
-        &mut self,
-    ) -> Option<jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>> {
-        if self.settled {
-            return None;
-        }
-        self.settled = true;
-        Some(jbotci_interrupt::reap_after_kill(
-            &mut self.child,
-            std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-            false,
-            &jbotci_interrupt::SystemClock,
-        ))
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Drop for StopOnceChild {
+impl<C: BlockingChild> StopOnceChild<C> {
+    #[requires(true)]
+    #[ensures(!ret.stop_attempted && !ret.is_collected())]
+    pub fn new(child: C) -> Self {
+        Self {
+            child,
+            stop_attempted: false,
+            wait_state: ChildWaitState::Pending,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (self.wait_state == ChildWaitState::Collected))]
+    pub fn is_collected(&self) -> bool {
+        self.wait_state == ChildWaitState::Collected
+    }
+
+    /// A terminal poll error prevents a later signal to a possibly reused PID.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn poll(&mut self) -> jbotci_interrupt::ChildPoll<C::Status> {
+        let poll = jbotci_interrupt::poll_child(&mut self.child);
+        self.record_poll(
+            matches!(poll.as_data(), jbotci_interrupt::ChildPollData::Exited(_)),
+            matches!(poll.as_data(), jbotci_interrupt::ChildPollData::Failed(_)),
+        );
+        poll
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn try_wait(&mut self) -> io::Result<Option<C::Status>> {
+        let status = self.child.try_wait();
+        self.record_poll(
+            matches!(status, Ok(Some(_))),
+            status
+                .as_ref()
+                .is_err_and(|error| error.kind() != io::ErrorKind::Interrupted),
+        );
+        status
+    }
+
+    #[requires(!(collected && failed))]
+    #[ensures(!collected || self.is_collected())]
+    fn record_poll(&mut self, collected: bool, failed: bool) {
+        if collected {
+            self.wait_state = ChildWaitState::Collected;
+        } else if failed && self.wait_state == ChildWaitState::Pending {
+            self.wait_state = ChildWaitState::PollFailed;
+        }
+    }
+
+    /// Try the bounded stop once, then collect the child before returning.
+    /// Return any stop or final wait error.
+    #[requires(true)]
+    #[ensures(matches!(self.wait_state, ChildWaitState::Collected | ChildWaitState::WaitFailed))]
+    pub fn stop_and_wait(&mut self) -> Option<String> {
+        let now = std::time::Instant::now();
+        self.stop_and_wait_until(
+            now + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+            &jbotci_interrupt::SystemClock,
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(matches!(self.wait_state, ChildWaitState::Collected | ChildWaitState::WaitFailed))]
+    fn stop_and_wait_until(
+        &mut self,
+        deadline: std::time::Instant,
+        clock: &dyn jbotci_interrupt::Clock,
+    ) -> Option<String> {
+        if matches!(
+            self.wait_state,
+            ChildWaitState::Collected | ChildWaitState::WaitFailed
+        ) {
+            return None;
+        }
+        let reap = if self.wait_state == ChildWaitState::Pending && !self.stop_attempted {
+            self.stop_attempted = true;
+            Some(jbotci_interrupt::reap_after_kill(
+                &mut self.child,
+                deadline,
+                false,
+                clock,
+            ))
+        } else {
+            None
+        };
+        let cleanup = finish_child_reap(&mut self.child, reap);
+        self.wait_state = if cleanup.status.is_ok() {
+            ChildWaitState::Collected
+        } else {
+            ChildWaitState::WaitFailed
+        };
+        cleanup.failure_text()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<C: BlockingChild> Drop for StopOnceChild<C> {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        let _ = self.stop_once();
+        if let Some(error) = self.stop_and_wait() {
+            report_child_cleanup_failure("the test child cleanup failed", &error);
+        }
     }
 }
 
@@ -741,6 +832,128 @@ mod tests {
         prefixed_panic_message, read_bytes_loop, scan_local_port, step_read_bytes,
         step_write_offset, write_bytes_loop,
     };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[invariant(true)]
+    struct InterruptedChild {
+        child: std::process::Child,
+        poll_error: io::ErrorKind,
+        polls: usize,
+        kills: usize,
+        waits: usize,
+        status: Option<std::process::ExitStatus>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[bityzba::contract_trait]
+    impl jbotci_interrupt::PollableChild for InterruptedChild {
+        type Status = std::process::ExitStatus;
+
+        fn kill_group(&mut self) -> io::Result<()> {
+            panic!("the test child does not have a process group")
+        }
+
+        fn kill(&mut self) -> io::Result<()> {
+            self.kills += 1;
+            self.child.kill()
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<Self::Status>> {
+            self.polls += 1;
+            Err(self.poll_error.into())
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[bityzba::contract_trait]
+    impl super::BlockingChild for InterruptedChild {
+        fn wait(&mut self) -> io::Result<Self::Status> {
+            self.waits += 1;
+            if self.waits == 1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let status = self.child.wait()?;
+            self.status = Some(status);
+            Ok(status)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for InterruptedChild {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            // Keep this wait outside the owner under test. It closes stdin and
+            // collects the held child without changing the observed test status.
+            if self.status.is_none()
+                && let Err(error) = self.child.wait()
+            {
+                super::report_child_cleanup_failure(
+                    "reap fixture cleanup failed",
+                    &error.to_string(),
+                );
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cleanup_collects_a_child_after_the_bounded_reap_misses() {
+        use io::Read;
+
+        const CHILD: &str = "JBOTCI_REAP_MISS_TEST_CHILD";
+        const CHILD_EXIT: i32 = 42;
+        if std::env::var_os(CHILD).is_some() {
+            let _ = io::stdin().read(&mut [0]).unwrap();
+            std::process::exit(CHILD_EXIT);
+        }
+
+        for poll_error in [io::ErrorKind::Interrupted, io::ErrorKind::Other] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "stub_io::tests::cleanup_collects_a_child_after_the_bounded_reap_misses",
+                ])
+                .env(CHILD, "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut owner = super::StopOnceChild::new(InterruptedChild {
+                child,
+                poll_error,
+                polls: 0,
+                kills: 0,
+                waits: 0,
+                status: None,
+            });
+            let terminal_poll_error = poll_error != io::ErrorKind::Interrupted;
+            if terminal_poll_error {
+                assert!(matches!(
+                    owner.poll().as_data(),
+                    jbotci_interrupt::ChildPollData::Failed(_)
+                ));
+            }
+            assert!(!owner.is_collected());
+            let error = owner
+                .stop_and_wait_until(std::time::Instant::now(), &jbotci_interrupt::SystemClock);
+            assert!(error.is_none(), "{error:?}");
+            assert!(owner.is_collected());
+            assert_eq!(owner.child.polls, if terminal_poll_error { 1 } else { 2 });
+            assert_eq!(owner.child.kills, usize::from(!terminal_poll_error));
+            assert_eq!(
+                owner.child.waits, 2,
+                "cleanup retries an interrupted final wait"
+            );
+            let status = owner.child.status.unwrap();
+            assert_eq!(status.code() == Some(CHILD_EXIT), terminal_poll_error);
+            assert!(!status.success());
+            assert!(owner.stop_and_wait().is_none());
+            assert_eq!(owner.child.waits, 2);
+        }
+    }
 
     #[invariant(*cursor <= steps.len())]
     struct ScriptedRead {
