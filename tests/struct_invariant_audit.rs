@@ -2506,8 +2506,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The walker counts any number of atoms that the tree visits.",
     ),
     (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:DebugOnlyValue",
+        "Every usize is valid for the atom that must not acquire a Serialize impl.",
+    ),
+    (
         "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignDerive",
         "The newtype can hold any instance of the test atom.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignRead",
+        "The recovery fixture can hold any instance of the test atom.",
     ),
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Leaf",
