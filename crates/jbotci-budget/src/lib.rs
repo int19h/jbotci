@@ -14,7 +14,7 @@ pub use json_text::{
     check_json_text_budget, check_json_text_budget_with_budget,
 };
 pub use request::RequestOutput;
-pub use text::{TextBuffer, TextScope};
+pub use text::{TextBuffer, TextPiece, TextScope};
 #[cfg(any(test, feature = "test_work_counter"))]
 pub use work_counter::{WorkCounter, WorkCounterGuard};
 

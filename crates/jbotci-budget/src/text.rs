@@ -1,6 +1,6 @@
 //! Bounded text preparation for renderers with infallible formatting callbacks.
-use crate::{ByteLimit, CapacityReservation, OutputBudget, OutputLimitError};
-use bityzba::{invariant, new, requires};
+use crate::{ByteLimit, CapacityReservation, ChargeGuard, OutputBudget, OutputLimitError};
+use bityzba::{data, invariant, requires};
 use std::alloc::Layout;
 use std::{
     fmt,
@@ -51,13 +51,12 @@ impl TextScope {
     #[ensures(true)]
     pub fn buffer(&self) -> TextBuffer {
         TextBuffer {
-            state: Some(new!(TextState {
+            scope: self.clone(),
+            piece: Some(TextPiece::from_data(data!(TextPiece {
                 text: String::new(),
-                budget: self.budget.clone(),
                 charge: self.budget.guard(),
                 reservation: None,
-            })),
-            failed: Arc::clone(&self.failed),
+            }))),
         }
     }
     #[requires(true)]
@@ -154,69 +153,50 @@ impl TextScope {
 }
 
 #[invariant(charge.bytes() == text.len())]
-#[invariant(text.capacity() <= budget.limit().get())]
 #[derive(Debug)]
-struct TextState {
+pub struct TextPiece {
     text: String,
-    budget: OutputBudget,
-    charge: crate::ChargeGuard,
+    charge: ChargeGuard,
     reservation: Option<CapacityReservation>,
 }
 
-/// The optional state closes a buffer after a panic without copying its text.
+/// The optional piece closes a buffer after a panic without copying its text.
 #[invariant(true)]
 #[derive(Debug)]
 pub struct TextBuffer {
-    state: Option<TextState>,
-    failed: Arc<AtomicBool>,
+    scope: TextScope,
+    piece: Option<TextPiece>,
 }
 impl TextBuffer {
     #[requires(true)]
     #[ensures(true)]
     pub fn push_str(&mut self, text: &str) {
-        if self.failed.load(Ordering::Acquire) {
+        if self.scope.failed.load(Ordering::Acquire) {
             return;
         }
-        let Some(state) = self.state.take() else {
-            self.failed.store(true, Ordering::Release);
+        let Some(piece) = self.piece.take() else {
+            self.scope.failed.store(true, Ordering::Release);
             return;
         };
-        let mut state = state.into_data();
+        let mut piece = piece.into_data();
         let result = (|| {
-            state.charge.grow(text.len())?;
-            let needed = state.text.len() + text.len();
-            if needed > state.text.capacity() {
-                let capacity = needed
-                    .max(state.text.capacity().saturating_mul(2))
-                    .min(state.budget.limit().get());
-                let reservation = Layout::array::<u8>(capacity)
-                    .ok()
-                    .and_then(|layout| state.budget.reserve_capacity(layout).ok());
-                let Some(reservation) = reservation else {
-                    state.charge.shrink(text.len());
-                    return Err(OutputLimitError {
-                        limit: state.budget.limit(),
-                    });
-                };
-                if state
-                    .text
-                    .try_reserve_exact(capacity - state.text.len())
-                    .is_err()
-                {
-                    state.charge.shrink(text.len());
-                    return Err(OutputLimitError {
-                        limit: state.budget.limit(),
-                    });
-                }
-                state.reservation = Some(reservation);
+            piece.charge.grow(text.len())?;
+            if let Err(error) = reserve_text(
+                &mut piece.text,
+                &self.scope.budget,
+                &mut piece.reservation,
+                text.len(),
+            ) {
+                piece.charge.shrink(text.len());
+                return Err(error);
             }
-            state.text.push_str(text);
+            piece.text.push_str(text);
             Ok(())
         })();
         if result.is_err() {
-            self.failed.store(true, Ordering::Release);
+            self.scope.failed.store(true, Ordering::Release);
         }
-        self.state = Some(TextState::from_data(state));
+        self.piece = Some(TextPiece::from_data(piece));
     }
     #[requires(true)]
     #[ensures(true)]
@@ -225,43 +205,42 @@ impl TextBuffer {
         self.push_str(character.encode_utf8(&mut bytes));
     }
     #[requires(true)]
-    #[ensures(ret.len() <= old(self.state.as_ref().map_or(0, |state| state.budget.limit().get())))]
-    pub fn into_piece(mut self) -> String {
-        self.state.take().map_or_else(String::new, |state| {
-            let state = state.into_data();
-            drop(state.charge);
-            state.text
+    #[ensures(ret.text.len() <= old(self.scope.limit().get()))]
+    pub fn into_text_piece(mut self) -> TextPiece {
+        self.piece.take().unwrap_or_else(|| {
+            TextPiece::from_data(data!(TextPiece {
+                text: String::new(),
+                charge: self.scope.budget.guard(),
+                reservation: None,
+            }))
         })
     }
-    #[requires(self.state.is_some())]
+    #[requires(true)]
+    #[ensures(ret.len() <= old(self.scope.limit().get()))]
+    pub fn into_piece(self) -> String {
+        self.into_text_piece().into_data().text
+    }
+    #[requires(self.piece.is_some())]
     #[ensures(true)]
     pub fn scope(&self) -> TextScope {
-        TextScope {
-            budget: self
-                .state
-                .as_ref()
-                .expect("open text buffer")
-                .budget
-                .clone(),
-            failed: Arc::clone(&self.failed),
-        }
+        self.scope.clone()
     }
-    #[requires(self.state.is_some())]
+    #[requires(self.piece.is_some())]
     #[ensures(true)]
     pub fn take_piece(&mut self) -> String {
-        let replacement = self.scope().buffer();
+        let replacement = self.scope.buffer();
         std::mem::replace(self, replacement).into_piece()
     }
     #[requires(true)]
     #[ensures(true)]
     pub fn pop(&mut self) -> Option<char> {
-        let state = self.state.take()?;
-        let mut state = state.into_data();
-        let character = state.text.pop();
+        let piece = self.piece.take()?;
+        let mut piece = piece.into_data();
+        let character = piece.text.pop();
         if let Some(character) = character {
-            state.charge.shrink(character.len_utf8());
+            piece.charge.shrink(character.len_utf8());
         }
-        self.state = Some(TextState::from_data(state));
+        self.piece = Some(TextPiece::from_data(piece));
         character
     }
 }
@@ -270,7 +249,7 @@ impl std::ops::Deref for TextBuffer {
     #[requires(true)]
     #[ensures(true)]
     fn deref(&self) -> &str {
-        self.state.as_ref().map_or("", |state| state.text.as_str())
+        self.piece.as_ref().map_or("", |piece| piece.text.as_str())
     }
 }
 impl fmt::Write for TextBuffer {
@@ -278,7 +257,7 @@ impl fmt::Write for TextBuffer {
     #[ensures(true)]
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.push_str(text);
-        if self.failed.load(Ordering::Acquire) {
+        if self.scope.failed.load(Ordering::Acquire) {
             Err(fmt::Error)
         } else {
             Ok(())
@@ -298,6 +277,34 @@ impl AsRef<str> for TextBuffer {
     fn as_ref(&self) -> &str {
         self
     }
+}
+
+#[requires(text.capacity() <= budget.limit().get() && additional <= budget.limit().get() - text.len())]
+#[ensures(ret.is_ok() -> text.capacity() <= budget.limit().get())]
+fn reserve_text(
+    text: &mut String,
+    budget: &OutputBudget,
+    reservation: &mut Option<CapacityReservation>,
+    additional: usize,
+) -> Result<(), OutputLimitError> {
+    let needed = text.len() + additional;
+    if needed > text.capacity() {
+        let capacity = needed
+            .max(text.capacity().saturating_mul(2))
+            .min(budget.limit().get());
+        let next = Layout::array::<u8>(capacity)
+            .ok()
+            .and_then(|layout| budget.reserve_capacity(layout).ok())
+            .ok_or(OutputLimitError {
+                limit: budget.limit(),
+            })?;
+        text.try_reserve_exact(capacity - text.len())
+            .map_err(|_| OutputLimitError {
+                limit: budget.limit(),
+            })?;
+        *reservation = Some(next);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
