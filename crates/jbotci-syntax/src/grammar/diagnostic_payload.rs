@@ -7,7 +7,7 @@ use std::{
 };
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_ensures, expensive_requires, invariant, new, requires};
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -68,6 +68,7 @@ impl ExpectedTokenGroup {
 #[derive(Debug)]
 struct ContextPathNode {
     previous: Option<ContextPathId>,
+    innermost: ContextPathId,
     context: SyntaxConstructContext,
 }
 
@@ -131,8 +132,18 @@ impl PayloadInterner {
             return *id;
         }
         let id = ContextPathId(self.context_paths.len());
+        let innermost = match key.0 {
+            Some(previous) if previous != ContextPathId(0) => {
+                self.context_paths[previous.0]
+                    .as_ref()
+                    .expect("an interned path has an innermost segment")
+                    .innermost
+            }
+            _ => id,
+        };
         self.context_paths.push(Some(ContextPathNode {
             previous: key.0,
+            innermost,
             context: key.1.clone(),
         }));
         self.context_path_ids.insert(key, id);
@@ -439,9 +450,9 @@ impl ContextPaths {
     }
 
     #[requires(true)]
-    #[ensures(ret == self.to_vec().is_empty())]
+    #[ensures(ret == PAYLOADS.with_borrow(|interner| interner.context_path_set(self.id).is_empty()))]
     pub(super) fn is_empty(&self) -> bool {
-        self.id == ContextPathSetId(0)
+        PAYLOADS.with_borrow(|interner| interner.context_path_set(self.id).is_empty())
     }
 
     #[requires(true)]
@@ -460,13 +471,20 @@ impl ContextPaths {
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
+    #[ensures(ret.iter().all(|context| !context.construct.is_empty()))]
     pub(super) fn select_current_context(&self) -> Option<SyntaxConstructContext> {
         PAYLOADS.with_borrow(|interner| {
             let paths = interner.context_path_set(self.id);
-            let selected = paths
+            #[cfg(test)]
+            if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
+                eprintln!("select current from path set {:?}", paths);
+            }
+            let Some(selected) = paths
                 .first()
-                .and_then(|path| innermost_context(interner, *path))?;
+                .and_then(|path| innermost_context(interner, *path))
+            else {
+                return select_outer_common_context(interner, self.id, false);
+            };
             if crate::syntax_construct_is_root(&selected.construct) {
                 drop(paths);
                 return select_outer_common_context(interner, self.id, false);
@@ -482,11 +500,80 @@ impl ContextPaths {
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
+    #[ensures(ret.iter().all(|context| !context.construct.is_empty()))]
     pub(super) fn select_outer_common_context_including_roots(
         &self,
     ) -> Option<SyntaxConstructContext> {
         PAYLOADS.with_borrow(|interner| select_outer_common_context(interner, self.id, true))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn merged_context_names(&self) -> Vec<String> {
+        PAYLOADS.with_borrow(|interner| {
+            let paths = interner.context_path_set(self.id);
+            let mut names = Vec::new();
+            for path in paths.iter() {
+                for id in context_path_ids(interner, *path).into_iter().rev() {
+                    let Some(node) = &interner.context_paths[id.0] else {
+                        continue;
+                    };
+                    if !names.contains(&node.context.construct) {
+                        names.push(node.context.construct.clone());
+                    }
+                }
+            }
+            names
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|construct| !construct.is_empty()))]
+    pub(super) fn immediate_child_under_current(
+        &self,
+        current: &str,
+        descendant: &str,
+    ) -> Option<String> {
+        if current == descendant {
+            return None;
+        }
+        PAYLOADS
+            .with_borrow(|interner| {
+                immediate_child_from_context_paths(interner, self.id, current, descendant)
+            })
+            .or_else(|| crate::syntax_immediate_child_under(current, descendant))
+            .or_else(|| {
+                current
+                    .starts_with("forethought ")
+                    .then(|| crate::syntax_construct_parent(current))
+                    .flatten()
+                    .and_then(|parent| crate::syntax_immediate_child_under(parent, descendant))
+            })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() <= limit)]
+    pub(super) fn select_report_contexts(&self, limit: usize) -> Vec<SyntaxConstructContext> {
+        if limit == 0 || self.is_empty() {
+            return Vec::new();
+        }
+        PAYLOADS.with_borrow(|interner| {
+            if let Some(current) = self.select_current_context()
+                && let Some(path) = report_path_from_current_context(interner, self.id, &current)
+            {
+                return normalize_report_contexts(path, limit);
+            }
+            let prefix_len = common_innermost_prefix_len(interner, self.id);
+            let selected = if prefix_len > 0 {
+                let paths = interner.context_path_set(self.id);
+                materialize_context_prefix(interner, paths[0], prefix_len)
+            } else {
+                let (path, suffix_len) =
+                    common_outer_suffix(interner, self.id).unwrap_or((ContextPathId(0), 0));
+                materialize_context_suffix(interner, path, suffix_len)
+            };
+            normalize_report_contexts(selected, limit)
+        })
     }
 
     #[requires(!context.construct.is_empty())]
@@ -538,51 +625,326 @@ impl Default for ContextPaths {
 }
 
 #[requires(path.0 < interner.context_paths.len())]
+#[ensures(true)]
+fn innermost_path_id(interner: &PayloadInterner, path: ContextPathId) -> ContextPathId {
+    interner.context_paths[path.0]
+        .as_ref()
+        .map_or(ContextPathId(0), |node| node.innermost)
+}
+
+#[requires(path.0 < interner.context_paths.len())]
 #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
 fn innermost_context(
     interner: &PayloadInterner,
     path: ContextPathId,
 ) -> Option<&SyntaxConstructContext> {
+    interner.context_paths[innermost_path_id(interner, path).0]
+        .as_ref()
+        .map(|node| &node.context)
+}
+
+#[requires(path.0 < interner.context_paths.len())]
+#[ensures(ret.len() == context_path_len(interner, path))]
+fn context_path_ids(interner: &PayloadInterner, path: ContextPathId) -> Vec<ContextPathId> {
+    let mut ids = Vec::new();
     let mut current = Some(path);
-    let mut selected = None;
+    while let Some(id) = current {
+        if id == ContextPathId(0) {
+            break;
+        }
+        ids.push(id);
+        current = interner.context_paths[id.0]
+            .as_ref()
+            .and_then(|node| node.previous);
+    }
+    ids
+}
+
+#[requires(true)]
+#[expensive_ensures(ret <= interner.context_path_set(id).iter().map(|path| context_path_len(interner, *path)).min().unwrap_or(0))]
+fn common_innermost_prefix_len(interner: &PayloadInterner, id: ContextPathSetId) -> usize {
+    let paths = interner.context_path_set(id);
+    if paths.is_empty() {
+        return 0;
+    }
+    let paths = paths
+        .iter()
+        .map(|path| context_path_ids(interner, *path))
+        .collect::<Vec<_>>();
+    let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
+    let mut len = 0;
+    for index in 0..shortest_path_len {
+        let candidate = &paths[0][paths[0].len() - 1 - index];
+        if paths
+            .iter()
+            .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
+        {
+            len += 1;
+        } else {
+            break;
+        }
+    }
+    len
+}
+
+#[requires(path.0 < interner.context_paths.len())]
+#[ensures(path != ContextPathId(0) -> ret > 0)]
+fn context_path_len(interner: &PayloadInterner, path: ContextPathId) -> usize {
+    let mut len = 0;
+    let mut current = Some(path);
     while let Some(id) = current {
         let Some(node) = &interner.context_paths[id.0] else {
             break;
         };
-        selected = Some(&node.context);
+        len += 1;
         current = node.previous;
     }
-    selected
+    len
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn common_outer_suffix(
+    interner: &PayloadInterner,
+    id: ContextPathSetId,
+) -> Option<(ContextPathId, usize)> {
+    let paths = interner.context_path_set(id);
+    if paths.is_empty() {
+        return None;
+    }
+    let mut current = paths.to_vec();
+    let mut common = None;
+    let mut common_len = 0;
+    let mut depth = 0;
+    loop {
+        let first = current[0];
+        let first_context = interner.context_paths[first.0]
+            .as_ref()
+            .map(|node| &node.context);
+        if first != ContextPathId(0)
+            && current.iter().all(|path| {
+                interner.context_paths[path.0]
+                    .as_ref()
+                    .is_some_and(|node| Some(&node.context) == first_context)
+            })
+        {
+            common = Some(paths[0]);
+            common_len = depth + 1;
+        }
+        #[cfg(test)]
+        if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
+            let constructs = current
+                .iter()
+                .map(|path| {
+                    interner.context_paths[path.0]
+                        .as_ref()
+                        .map(|node| node.context.construct.as_str())
+                })
+                .collect::<Vec<_>>();
+            eprintln!("suffix depth {depth}: {constructs:?}, common {common:?}/{common_len}");
+        }
+        if current.contains(&ContextPathId(0)) {
+            break;
+        }
+        for path in &mut current {
+            *path = interner.context_paths[path.0]
+                .as_ref()
+                .and_then(|node| node.previous)
+                .expect("a nonempty context path has a previous segment");
+        }
+        depth += 1;
+    }
+    #[cfg(test)]
+    if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
+        eprintln!("common suffix result {common:?}, length {common_len}");
+    }
+    common.map(|path| (path, common_len))
+}
+
+#[requires(true)]
+#[ensures(ret.len() == suffix_len)]
+fn materialize_context_suffix(
+    interner: &PayloadInterner,
+    path: ContextPathId,
+    suffix_len: usize,
+) -> Vec<SyntaxConstructContext> {
+    let path_len = context_path_len(interner, path);
+    interner
+        .materialize_context_path(path)
+        .into_iter()
+        .skip(path_len - suffix_len)
+        .collect()
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
+fn context_at_inner_offset(
+    interner: &PayloadInterner,
+    path: ContextPathId,
+    offset: usize,
+) -> Option<&SyntaxConstructContext> {
+    let path_len = context_path_len(interner, path);
+    if offset >= path_len {
+        return None;
+    }
+    let mut current = Some(path);
+    for _ in 0..(path_len - 1 - offset) {
+        current = current
+            .and_then(|id| interner.context_paths[id.0].as_ref())
+            .and_then(|node| node.previous);
+    }
+    current
+        .and_then(|id| interner.context_paths[id.0].as_ref())
+        .map(|node| &node.context)
+}
+
+#[requires(true)]
+#[ensures(ret.len() <= limit)]
+pub(super) fn normalize_report_contexts(
+    contexts: Vec<SyntaxConstructContext>,
+    limit: usize,
+) -> Vec<SyntaxConstructContext> {
+    contexts
+        .into_iter()
+        .filter(|context| !crate::syntax_construct_is_root(&context.construct))
+        .fold(Vec::new(), |mut contexts, context| {
+            if !contexts.contains(&context) && contexts.len() < limit {
+                contexts.push(context);
+            }
+            contexts
+        })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn report_path_from_current_context(
+    interner: &PayloadInterner,
+    id: ContextPathSetId,
+    current_context: &SyntaxConstructContext,
+) -> Option<Vec<SyntaxConstructContext>> {
+    let paths = interner.context_path_set(id);
+    let mut selected = None::<(usize, ContextPathId)>;
+    for path in paths.iter() {
+        let found = find_context_in_path(interner, *path, current_context, false)
+            .or_else(|| find_context_in_path(interner, *path, current_context, true));
+        let Some((index, suffix)) = found else {
+            continue;
+        };
+        let suffix_len = context_path_len(interner, *path) - index;
+        if selected
+            .as_ref()
+            .is_none_or(|(previous_len, _)| suffix_len > *previous_len)
+        {
+            selected = Some((suffix_len, suffix));
+        }
+    }
+    selected.map(|(_, path)| interner.materialize_context_path(path))
+}
+
+#[requires(true)]
+#[expensive_ensures(ret.is_some_and(|(_, path)| context_path_len(interner, path) > 0))]
+fn find_context_in_path(
+    interner: &PayloadInterner,
+    path: ContextPathId,
+    current_context: &SyntaxConstructContext,
+    construct_only: bool,
+) -> Option<(usize, ContextPathId)> {
+    for (index, id) in context_path_ids(interner, path)
+        .into_iter()
+        .rev()
+        .enumerate()
+    {
+        let Some(node) = &interner.context_paths[id.0] else {
+            continue;
+        };
+        let matches = if construct_only {
+            node.context.construct == current_context.construct
+        } else {
+            node.context == *current_context
+        };
+        if matches {
+            return Some((index, id));
+        }
+    }
+    None
+}
+
+#[expensive_requires(prefix_len <= context_path_len(interner, path))]
+#[ensures(ret.len() == prefix_len)]
+fn materialize_context_prefix(
+    interner: &PayloadInterner,
+    path: ContextPathId,
+    prefix_len: usize,
+) -> Vec<SyntaxConstructContext> {
+    let mut contexts = Vec::with_capacity(prefix_len);
+    let mut current = Some(path);
+    while let Some(id) = current {
+        if contexts.len() == prefix_len {
+            break;
+        }
+        let Some(node) = &interner.context_paths[id.0] else {
+            break;
+        };
+        contexts.push(node.context.clone());
+        current = node.previous;
+    }
+    contexts
+}
+
+#[requires(true)]
+#[ensures(ret.iter().all(|context| !context.construct.is_empty()))]
 fn select_outer_common_context(
     interner: &PayloadInterner,
     id: ContextPathSetId,
     include_roots: bool,
 ) -> Option<SyntaxConstructContext> {
-    let paths = interner.context_path_set(id);
-    let paths = paths
-        .iter()
-        .map(|path| interner.materialize_context_path(*path))
-        .collect::<Vec<_>>();
-    let shortest_path_len = paths.iter().map(Vec::len).min()?;
-    let mut selected = None;
-    for outer_index in 0..shortest_path_len {
-        let candidate = &paths[0][paths[0].len() - 1 - outer_index];
-        if paths
-            .iter()
-            .all(|path| path.get(path.len() - 1 - outer_index) == Some(candidate))
-        {
-            selected = Some(candidate);
-        } else {
-            break;
-        }
+    let (path, suffix_len) = common_outer_suffix(interner, id)?;
+    let path_len = context_path_len(interner, path);
+    #[cfg(test)]
+    if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
+        eprintln!("outer suffix {path:?}, length {suffix_len}, full length {path_len}");
     }
-    selected
+    context_at_inner_offset(interner, path, path_len - suffix_len)
         .cloned()
         .filter(|context| include_roots || !crate::syntax_construct_is_root(&context.construct))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|construct| !construct.is_empty()))]
+fn immediate_child_from_context_paths(
+    interner: &PayloadInterner,
+    id: ContextPathSetId,
+    current: &str,
+    descendant: &str,
+) -> Option<String> {
+    let paths = interner.context_path_set(id);
+    for path in paths.iter() {
+        let mut current_index = None;
+        let mut descendant_index = None;
+        let mut outer_construct = None;
+        let mut previous_construct = None;
+        for (index, path_id) in context_path_ids(interner, *path)
+            .into_iter()
+            .rev()
+            .enumerate()
+        {
+            let Some(node) = &interner.context_paths[path_id.0] else {
+                continue;
+            };
+            if current_index.is_none() && node.context.construct == current {
+                current_index = Some(index);
+                outer_construct = previous_construct.clone();
+            }
+            if descendant_index.is_none() && node.context.construct == descendant {
+                descendant_index = Some(index);
+            }
+            previous_construct = Some(node.context.construct.clone());
+        }
+        if descendant_index < current_index && current_index > Some(0) {
+            return outer_construct;
+        }
+    }
+    None
 }
 
 #[requires(!construct.is_empty())]

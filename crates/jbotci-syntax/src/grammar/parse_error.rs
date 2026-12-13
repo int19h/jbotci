@@ -12,7 +12,9 @@ use std::{
 
 use rustc_hash::FxHasher;
 
-use super::diagnostic_payload::{ContextPaths, ExpectationGroups, ExpectedTokenGroup};
+use super::diagnostic_payload::{
+    ContextPaths, ExpectationGroups, ExpectedTokenGroup, normalize_report_contexts,
+};
 use super::location::{FailureSite, TokenLocation};
 use super::parser_core::{Error, LabelError, MaybeRef, RichPattern, RichReason};
 use super::{Span, SyntaxContextFrame, SyntaxRuleFrame, Token};
@@ -20,8 +22,7 @@ use crate::{
     SyntaxConstructContext, SyntaxExpectation, SyntaxExpectationReason,
     SyntaxExpectationReasonData, SyntaxExpectedToken, SyntaxExpectedTokenData,
     syntax_construct_depth, syntax_construct_is_descendant_of,
-    syntax_construct_is_diagnostic_context, syntax_construct_is_known, syntax_construct_is_root,
-    syntax_construct_parent, syntax_immediate_child_under,
+    syntax_construct_is_diagnostic_context, syntax_construct_is_known,
 };
 
 type SyntaxRichReason<'tokens> = RichReason<'tokens, Token, Cow<'static, str>>;
@@ -788,15 +789,14 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[ensures(ret.iter().all(|expectation| !expectation.tokens.is_empty()))]
     pub(super) fn expectations(&self) -> Vec<SyntaxExpectation> {
         let mut expectations = Vec::new();
-        let paths = self.context_paths.to_vec();
-        let contexts = merged_context_names(&paths);
+        let contexts = self.context_paths.merged_context_names();
         for group in self.expected_groups.to_vec() {
             if !group.tokens.is_empty() {
                 let reason = group
                     .reason
                     .clone()
                     .unwrap_or_else(|| expectation_reason(&group.tokens, &contexts));
-                let reason = normalize_expectation_reason(reason, &paths);
+                let reason = normalize_expectation_reason(reason, &self.context_paths);
                 expectations.push(SyntaxExpectation::new(group.tokens.to_vec(), reason));
             }
         }
@@ -814,7 +814,7 @@ impl<'tokens> SyntaxParseError<'tokens> {
                         &[new!(SyntaxExpectedToken::Named("input".to_owned()))],
                         &contexts,
                     ),
-                    &paths,
+                    &self.context_paths,
                 );
                 expectations.push(SyntaxExpectation::new(vec![token], reason));
             }
@@ -834,7 +834,7 @@ impl<'tokens> SyntaxParseError<'tokens> {
         if limit == 0 {
             return Vec::new();
         }
-        let mut contexts = select_report_contexts(&self.context_paths.to_vec(), usize::MAX);
+        let mut contexts = self.context_paths.select_report_contexts(usize::MAX);
         if contexts.is_empty() {
             self.current_context()
                 .or_else(|| self.preferred_context_hint.clone())
@@ -1279,9 +1279,9 @@ fn expectation_reason(
 #[ensures(!ret.construct().is_empty())]
 fn normalize_expectation_reason(
     reason: SyntaxExpectationReason,
-    paths: &[Vec<SyntaxConstructContext>],
+    paths: &ContextPaths,
 ) -> SyntaxExpectationReason {
-    let Some(current_context) = select_current_context(paths) else {
+    let Some(current_context) = paths.select_current_context() else {
         return reason;
     };
     match reason.into_data() {
@@ -1336,51 +1336,9 @@ fn external_start_construct(current: &str, construct: &str) -> Option<String> {
 fn immediate_child_under_current(
     current: &str,
     descendant: &str,
-    paths: &[Vec<SyntaxConstructContext>],
+    paths: &ContextPaths,
 ) -> Option<String> {
-    if current == descendant {
-        return None;
-    }
-    immediate_child_from_context_paths(current, descendant, paths)
-        .or_else(|| syntax_immediate_child_under(current, descendant))
-        .or_else(|| immediate_child_under_forethought_parent(current, descendant))
-}
-
-#[requires(!current.is_empty())]
-#[requires(!descendant.is_empty())]
-#[ensures(ret.as_ref().is_none_or(|child| !child.is_empty()))]
-fn immediate_child_under_forethought_parent(current: &str, descendant: &str) -> Option<String> {
-    if !current.starts_with("forethought ") {
-        return None;
-    }
-    let parent = syntax_construct_parent(current)?;
-    syntax_immediate_child_under(parent, descendant)
-}
-
-#[requires(!current.is_empty())]
-#[requires(!descendant.is_empty())]
-#[ensures(ret.as_ref().is_none_or(|child| !child.is_empty()))]
-fn immediate_child_from_context_paths(
-    current: &str,
-    descendant: &str,
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<String> {
-    for path in paths {
-        let Some(current_index) = path.iter().position(|context| context.construct == current)
-        else {
-            continue;
-        };
-        let Some(descendant_index) = path
-            .iter()
-            .position(|context| context.construct == descendant)
-        else {
-            continue;
-        };
-        if descendant_index < current_index && current_index > 0 {
-            return Some(path[current_index - 1].construct.clone());
-        }
-    }
-    None
+    paths.immediate_child_under_current(current, descendant)
 }
 
 #[requires(true)]
@@ -1582,181 +1540,6 @@ fn deeper_active_context_stack(
 #[ensures(true)]
 fn arc_into_inner_or_clone<T: Clone>(value: Arc<T>) -> T {
     Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn merged_context_names(paths: &[Vec<SyntaxConstructContext>]) -> Vec<String> {
-    let mut names = Vec::new();
-    for path in paths {
-        for context in path {
-            if !names.contains(&context.construct) {
-                names.push(context.construct.clone());
-            }
-        }
-    }
-    names
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_current_context(paths: &[Vec<SyntaxConstructContext>]) -> Option<SyntaxConstructContext> {
-    select_shared_innermost_context(paths).or_else(|| select_outer_common_context(paths))
-}
-
-#[requires(true)]
-#[ensures(ret.len() <= limit)]
-fn select_report_contexts(
-    paths: &[Vec<SyntaxConstructContext>],
-    limit: usize,
-) -> Vec<SyntaxConstructContext> {
-    if limit == 0 || paths.is_empty() {
-        return Vec::new();
-    }
-    if let Some(current_context) = select_current_context(paths)
-        && let Some(path) = report_path_from_current_context(paths, &current_context)
-    {
-        return normalize_report_contexts(path, limit);
-    }
-    let prefix_len = common_innermost_prefix_len(paths);
-    let selected = if prefix_len > 0 {
-        paths[0][..prefix_len].to_vec()
-    } else {
-        common_outer_suffix(paths)
-    };
-    normalize_report_contexts(selected, limit)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn report_path_from_current_context(
-    paths: &[Vec<SyntaxConstructContext>],
-    current_context: &SyntaxConstructContext,
-) -> Option<Vec<SyntaxConstructContext>> {
-    let mut selected = None::<Vec<SyntaxConstructContext>>;
-    for path in paths {
-        let Some(index) = path
-            .iter()
-            .position(|context| context == current_context)
-            .or_else(|| {
-                path.iter()
-                    .position(|context| context.construct == current_context.construct)
-            })
-        else {
-            continue;
-        };
-        let suffix = path[index..].to_vec();
-        if selected
-            .as_ref()
-            .is_none_or(|previous| suffix.len() > previous.len())
-        {
-            selected = Some(suffix);
-        }
-    }
-    selected
-}
-
-#[requires(true)]
-#[ensures(ret.len() <= limit)]
-fn normalize_report_contexts(
-    contexts: Vec<SyntaxConstructContext>,
-    limit: usize,
-) -> Vec<SyntaxConstructContext> {
-    contexts
-        .into_iter()
-        .filter(|context| !syntax_construct_is_root(&context.construct))
-        .fold(Vec::new(), |mut contexts, context| {
-            if !contexts.contains(&context) && contexts.len() < limit {
-                contexts.push(context);
-            }
-            contexts
-        })
-}
-
-#[requires(!paths.is_empty())]
-#[ensures(ret <= paths.iter().map(Vec::len).min().unwrap_or(0))]
-fn common_innermost_prefix_len(paths: &[Vec<SyntaxConstructContext>]) -> usize {
-    let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
-    let mut len = 0;
-    for index in 0..shortest_path_len {
-        let candidate = &paths[0][index];
-        if paths.iter().all(|path| path.get(index) == Some(candidate)) {
-            len += 1;
-        } else {
-            break;
-        }
-    }
-    len
-}
-
-#[requires(!paths.is_empty())]
-#[ensures(true)]
-fn common_outer_suffix(paths: &[Vec<SyntaxConstructContext>]) -> Vec<SyntaxConstructContext> {
-    let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
-    let mut contexts = Vec::new();
-    for outer_index in 0..shortest_path_len {
-        let candidate = &paths[0][paths[0].len() - 1 - outer_index];
-        if paths
-            .iter()
-            .all(|path| path.get(path.len() - 1 - outer_index) == Some(candidate))
-        {
-            contexts.push(candidate.clone());
-        } else {
-            break;
-        }
-    }
-    contexts.reverse();
-    contexts
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_shared_innermost_context(
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<SyntaxConstructContext> {
-    let selected = paths.first()?.first()?;
-    if syntax_construct_is_root(&selected.construct) {
-        return None;
-    }
-    if paths.iter().all(|path| path.first() == Some(selected)) {
-        Some(selected.clone())
-    } else {
-        None
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_outer_common_context(
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<SyntaxConstructContext> {
-    let selected = select_outer_common_context_including_roots(paths)?;
-    if syntax_construct_is_root(&selected.construct) {
-        None
-    } else {
-        Some(selected)
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_outer_common_context_including_roots(
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<SyntaxConstructContext> {
-    let shortest_path_len = paths.iter().map(Vec::len).min()?;
-    let mut selected = None;
-    for outer_index in 0..shortest_path_len {
-        let candidate = &paths[0][paths[0].len() - 1 - outer_index];
-        if paths
-            .iter()
-            .all(|path| path.get(path.len() - 1 - outer_index) == Some(candidate))
-        {
-            selected = Some(candidate);
-        } else {
-            break;
-        }
-    }
-    selected.cloned()
 }
 
 #[requires(true)]

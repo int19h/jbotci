@@ -2187,7 +2187,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ContextPathNode",
-        "an optional preceding path ID and a validated context form one interned path segment; interning checks the preceding ID",
+        "an optional preceding path ID, a constant-time innermost path ID, and a validated context form one interned path segment; interning checks both IDs",
     ),
     (
         "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ContextPathSetId",
