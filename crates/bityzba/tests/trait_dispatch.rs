@@ -141,31 +141,28 @@ impl InvariantStep for InvariantFirst {
     }
 }
 
-fn check_impl_invariants<T: InvariantStep>(value: &mut T) {
+fn check_impl_invariants<T: InvariantStep>(make: impl Fn() -> T) {
     let cheap = !cfg!(feature = "disable_contracts");
-    let expensive = cfg!(all(
-        feature = "expensive_contracts",
-        not(feature = "disable_contracts")
-    ));
+    let expensive = cfg!(feature = "expensive_contracts");
     assert_eq!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.step(0))).is_err(),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make().step(0))).is_err(),
         cheap
     );
-    value.step(3);
+    make().step(3);
     assert_eq!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.step(4))).is_err(),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make().step(4))).is_err(),
         expensive
     );
     assert_eq!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.step(5))).is_err(),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make().step(5))).is_err(),
         cheap
     );
 }
 
 #[test]
 fn impl_invariants_survive_both_attribute_orders() {
-    check_impl_invariants(&mut DispatchFirst(0));
-    check_impl_invariants(&mut InvariantFirst(0));
+    check_impl_invariants(|| DispatchFirst(0));
+    check_impl_invariants(|| InvariantFirst(0));
 }
 
 #[contract_trait(dispatch = prior_routes)]
@@ -225,4 +222,243 @@ fn a_renamed_trait_uses_a_separately_imported_dispatcher() {
         std::panic::catch_unwind(|| 3u32.scale(0)).is_err(),
         !cfg!(feature = "disable_contracts")
     );
+}
+
+mod aliases {
+    use bityzba::{contract_trait, ensures as post, requires as pre};
+
+    #[contract_trait(dispatch = aliased_routes)]
+    trait AliasedDispatch {
+        #[pre(x > 0)]
+        fn required(&self, x: i32);
+
+        #[post(ret > 0)]
+        fn overridden(&self, x: i32) -> i32 {
+            x
+        }
+
+        #[bityzba::requires(x > 0)]
+        fn defaulted(&self, x: i32) -> i32 {
+            x
+        }
+
+        #[cfg_attr(all(), pre(x > 0))]
+        fn active(&self, x: i32) -> i32 {
+            x
+        }
+
+        #[cfg_attr(any(), pre(x > 0))]
+        fn inactive(&self, x: i32) -> i32 {
+            x
+        }
+    }
+
+    #[contract_trait(dispatch = aliased_routes)]
+    impl AliasedDispatch for () {
+        fn required(&self, x: i32) {
+            let _ = x;
+        }
+
+        fn overridden(&self, _x: i32) -> i32 {
+            0
+        }
+    }
+
+    #[contract_trait]
+    trait AliasedLegacy {
+        #[pre(x > 0)]
+        fn required(&self, x: i32);
+
+        #[post(ret > 0)]
+        fn overridden(&self, x: i32) -> i32 {
+            x
+        }
+
+        #[bityzba::requires(x > 0)]
+        fn defaulted(&self, x: i32) -> i32 {
+            x
+        }
+
+        #[cfg_attr(all(), pre(x > 0))]
+        fn active(&self, x: i32) -> i32 {
+            x
+        }
+
+        #[cfg_attr(any(), pre(x > 0))]
+        fn inactive(&self, x: i32) -> i32 {
+            x
+        }
+    }
+
+    #[contract_trait]
+    impl AliasedLegacy for () {
+        fn required(&self, x: i32) {
+            let _ = x;
+        }
+
+        fn overridden(&self, _x: i32) -> i32 {
+            0
+        }
+    }
+
+    macro_rules! check {
+        ($trait:ty) => {{
+            let cheap = !cfg!(feature = "disable_contracts");
+            assert_eq!(
+                std::panic::catch_unwind(|| <() as $trait>::required(&(), 0)).is_err(),
+                cheap
+            );
+            assert_eq!(
+                std::panic::catch_unwind(|| <() as $trait>::overridden(&(), 1)).is_err(),
+                cheap
+            );
+            assert_eq!(
+                std::panic::catch_unwind(|| <() as $trait>::defaulted(&(), 0)).is_err(),
+                cheap
+            );
+            assert_eq!(
+                std::panic::catch_unwind(|| <() as $trait>::active(&(), 0)).is_err(),
+                cheap
+            );
+            assert!(<() as $trait>::inactive(&(), 0) == 0);
+        }};
+    }
+
+    #[test]
+    fn imported_contracts_stay_on_public_wrappers() {
+        check!(AliasedDispatch);
+        check!(AliasedLegacy);
+    }
+
+    #[pre(x > 0)]
+    #[post(ret > 0)]
+    fn aliased_function(x: i32) -> i32 {
+        x - 1
+    }
+
+    #[test]
+    fn imported_contracts_on_a_function_keep_their_order() {
+        let cheap = !cfg!(feature = "disable_contracts");
+        assert_eq!(
+            std::panic::catch_unwind(|| aliased_function(0)).is_err(),
+            cheap
+        );
+        assert_eq!(
+            std::panic::catch_unwind(|| aliased_function(1)).is_err(),
+            cheap
+        );
+    }
+}
+
+mod alias_scopes {
+    use bityzba::contract_trait;
+
+    #[test]
+    #[allow(non_local_definitions)]
+    fn function_local_traits_use_the_private_alias() {
+        #[contract_trait]
+        trait Mapper {
+            fn map<Mapper>(&self, item: Mapper) -> Mapper {
+                item
+            }
+        }
+        #[contract_trait]
+        impl Mapper for () {}
+
+        assert_eq!(<() as Mapper>::map(&(), 6), 6);
+
+        {
+            #[contract_trait(dispatch = nested_routes)]
+            trait Nested {
+                #[bityzba::requires(x > 0)]
+                fn map<Nested: core::cmp::PartialOrd<i32>>(&self, x: Nested) -> Nested {
+                    x
+                }
+            }
+            #[contract_trait(dispatch = nested_routes)]
+            impl Nested for () {}
+
+            assert_eq!(<() as Nested>::map(&(), 7), 7);
+            assert_eq!(
+                std::panic::catch_unwind(|| <() as Nested>::map(&(), 0)).is_err(),
+                !cfg!(feature = "disable_contracts")
+            );
+        }
+    }
+
+    struct Host;
+
+    impl Host {
+        fn check() {
+            #[contract_trait]
+            trait Mapper {
+                fn map<Mapper>(&self, item: Mapper) -> Mapper {
+                    item
+                }
+            }
+            #[contract_trait]
+            impl Mapper for () {}
+
+            assert_eq!(<() as Mapper>::map(&(), 8), 8);
+        }
+    }
+
+    #[test]
+    fn an_inherent_method_can_declare_a_contract_trait() {
+        Host::check();
+    }
+
+    #[contract_trait]
+    trait Generic<Generic> {
+        fn map(&self, item: Generic) -> Generic {
+            item
+        }
+    }
+    #[contract_trait]
+    impl Generic<u8> for () {}
+
+    #[test]
+    fn a_trait_parameter_can_share_the_trait_name() {
+        assert_eq!(<() as Generic<u8>>::map(&(), 9), 9);
+    }
+
+    #[contract_trait]
+    trait Prior {
+        fn map(&self, item: u8) -> u8 {
+            item
+        }
+    }
+    #[contract_trait]
+    trait Sub: Prior {
+        fn map(&self, item: u8) -> u8 {
+            item + 1
+        }
+    }
+    #[contract_trait]
+    impl Prior for () {}
+    #[contract_trait]
+    impl Sub for () {}
+
+    #[test]
+    fn qualified_calls_select_the_declared_trait() {
+        assert_eq!(<() as Prior>::map(&(), 4), 4);
+        assert_eq!(<() as Sub>::map(&(), 4), 5);
+    }
+
+    #[allow(dead_code)]
+    #[contract_trait]
+    #[cfg(any())]
+    trait Gone {
+        fn f(&self);
+    }
+
+    #[allow(dead_code)]
+    #[contract_trait(dispatch = gone_routes)]
+    #[cfg(any())]
+    trait AlsoGone {
+        fn f(&self);
+    }
+
+    #[test]
+    fn a_cfg_disabled_trait_leaves_no_live_alias() {}
 }
