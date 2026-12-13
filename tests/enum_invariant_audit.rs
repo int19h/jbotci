@@ -222,6 +222,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the unit variant selects a private failure report",
     ),
     (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::TextDeliveryFailed",
+        "a text delivery error keeps its displayable reason",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::PrivateDeliveryFailed",
+        "the unit variant ends a private follow-up whose body could not be encoded",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PrivateNoteError::Text",
+        "the unit variant identifies a refusal of the note text",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PrivateNoteError::Delivery",
+        "the unit variant identifies a failed delivery-body encoding",
+    ),
+    (
         "apps/jbotci-server/src/discord/assemble.rs:AssembleError::OutputLimit",
         "The unit variant identifies a refused output allocation.",
     ),
