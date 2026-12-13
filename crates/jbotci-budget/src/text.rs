@@ -1,6 +1,7 @@
 //! Bounded text preparation for renderers with infallible formatting callbacks.
-use crate::{ByteLimit, OutputBudget, OutputLimitError};
+use crate::{ByteLimit, CapacityReservation, OutputBudget, OutputLimitError};
 use bityzba::{invariant, new, requires};
+use std::alloc::Layout;
 use std::{
     fmt,
     sync::{
@@ -9,19 +10,25 @@ use std::{
     },
 };
 
-/// Every temporary buffer has the same byte bound. One failure rejects the render.
+/// All buffers and finished pieces share one logical allowance. One failure rejects the render.
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub struct TextScope {
-    limit: ByteLimit,
+    budget: OutputBudget,
     failed: Arc<AtomicBool>,
 }
 impl TextScope {
     #[requires(true)]
-    #[ensures(ret.limit == limit)]
+    #[ensures(ret.limit() == limit)]
     pub fn new(limit: ByteLimit) -> Self {
+        Self::from_budget(OutputBudget::new(limit))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.limit() == old(budget.limit()))]
+    pub(crate) fn from_budget(budget: OutputBudget) -> Self {
         Self {
-            limit,
+            budget,
             failed: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -31,9 +38,9 @@ impl TextScope {
         self.failed.load(Ordering::Acquire)
     }
     #[requires(true)]
-    #[ensures(ret == self.limit)]
+    #[ensures(ret == self.budget.limit())]
     pub fn limit(&self) -> ByteLimit {
-        self.limit
+        self.budget.limit()
     }
     #[requires(true)]
     #[ensures(self.is_exceeded())]
@@ -46,7 +53,8 @@ impl TextScope {
         TextBuffer {
             state: Some(new!(TextState {
                 text: String::new(),
-                budget: OutputBudget::new(self.limit)
+                budget: self.budget.clone(),
+                reservation: None,
             })),
             failed: Arc::clone(&self.failed),
         }
@@ -59,7 +67,7 @@ impl TextScope {
         output
     }
     #[requires(true)]
-    #[ensures(ret.len() <= self.limit.get())]
+    #[ensures(ret.len() <= self.limit().get())]
     pub fn format(&self, arguments: fmt::Arguments<'_>) -> String {
         if self.failed.load(Ordering::Acquire) {
             return String::new();
@@ -71,14 +79,14 @@ impl TextScope {
         output.into_piece()
     }
     #[requires(true)]
-    #[ensures(ret.len() <= self.limit.get())]
+    #[ensures(ret.len() <= self.limit().get())]
     pub fn copy(&self, text: &str) -> String {
         let mut output = self.buffer();
         output.push_str(text);
         output.into_piece()
     }
     #[requires(true)]
-    #[ensures(ret.len() <= self.limit.get())]
+    #[ensures(ret.len() <= self.limit().get())]
     pub fn repeat(&self, text: &str, count: usize) -> String {
         if self.is_exceeded() || text.is_empty() || count == 0 {
             return String::new();
@@ -87,7 +95,7 @@ impl TextScope {
         if text
             .len()
             .checked_mul(count)
-            .is_none_or(|bytes| bytes > self.limit.get())
+            .is_none_or(|bytes| bytes > self.limit().get())
         {
             self.failed.store(true, Ordering::Release);
         } else {
@@ -98,7 +106,7 @@ impl TextScope {
         output.into_piece()
     }
     #[requires(true)]
-    #[ensures(ret.len() <= self.limit.get())]
+    #[ensures(ret.len() <= self.limit().get())]
     pub fn join<T: AsRef<str>>(
         &self,
         pieces: impl IntoIterator<Item = T>,
@@ -120,12 +128,14 @@ impl TextScope {
         output.into_piece()
     }
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= self.limit.get()) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= self.limit().get()) || ret.is_err())]
     pub fn finish(&self, text: String) -> Result<String, OutputLimitError> {
-        if self.failed.load(Ordering::Acquire) || text.len() > self.limit.get() {
-            Err(OutputLimitError { limit: self.limit })
+        if self.failed.load(Ordering::Acquire) {
+            Err(OutputLimitError {
+                limit: self.limit(),
+            })
         } else {
-            Ok(text)
+            self.budget.charge(text.len()).map(|()| text)
         }
     }
 }
@@ -136,6 +146,7 @@ impl TextScope {
 struct TextState {
     text: String,
     budget: OutputBudget,
+    reservation: Option<CapacityReservation>,
 }
 
 /// The optional state closes a buffer after a panic without copying its text.
@@ -164,15 +175,26 @@ impl TextBuffer {
                 let capacity = needed
                     .max(state.text.capacity().saturating_mul(2))
                     .min(state.budget.limit().get());
+                let reservation = Layout::array::<u8>(capacity)
+                    .ok()
+                    .and_then(|layout| state.budget.reserve_capacity(layout).ok());
+                let Some(reservation) = reservation else {
+                    state.budget.release(text.len());
+                    return Err(OutputLimitError {
+                        limit: state.budget.limit(),
+                    });
+                };
                 if state
                     .text
                     .try_reserve_exact(capacity - state.text.len())
                     .is_err()
                 {
+                    state.budget.release(text.len());
                     return Err(OutputLimitError {
                         limit: state.budget.limit(),
                     });
                 }
+                state.reservation = Some(reservation);
             }
             state.text.push_str(text);
             Ok(())
@@ -190,20 +212,23 @@ impl TextBuffer {
     }
     #[requires(true)]
     #[ensures(ret.len() <= old(self.state.as_ref().map_or(0, |state| state.budget.limit().get())))]
-    pub fn into_piece(self) -> String {
-        self.state
-            .map_or_else(String::new, |state| state.into_data().text)
+    pub fn into_piece(mut self) -> String {
+        self.state.take().map_or_else(String::new, |state| {
+            let state = state.into_data();
+            state.budget.release(state.text.len());
+            state.text
+        })
     }
     #[requires(self.state.is_some())]
     #[ensures(true)]
     pub fn scope(&self) -> TextScope {
         TextScope {
-            limit: self
+            budget: self
                 .state
                 .as_ref()
                 .expect("open text buffer")
                 .budget
-                .limit(),
+                .clone(),
             failed: Arc::clone(&self.failed),
         }
     }
@@ -224,6 +249,16 @@ impl TextBuffer {
         }
         self.state = Some(TextState::from_data(state));
         character
+    }
+}
+impl Drop for TextBuffer {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            let state = state.into_data();
+            state.budget.release(state.text.len());
+        }
     }
 }
 impl std::ops::Deref for TextBuffer {
@@ -322,5 +357,27 @@ mod tests {
             "ab"
         });
         assert!(scope.finish(scope.join(pieces, "")).is_err());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn finished_siblings_share_one_allowance_and_rejected_write_is_atomic() {
+        let scope = TextScope::new(ByteLimit::new(5).unwrap());
+        let stdout = scope.finish(scope.copy("abc")).unwrap();
+        {
+            let mut rejected = scope.buffer();
+            rejected.push_str("de");
+            rejected.push_str("x");
+            assert!(scope.is_exceeded());
+        }
+        assert!(scope.finish(scope.copy("de")).is_err());
+        drop(stdout);
+
+        let scope = TextScope::new(ByteLimit::new(5).unwrap());
+        let _stdout = scope.finish(scope.copy("abc")).unwrap();
+        let _stderr = scope.finish(scope.copy("de")).unwrap();
+        assert!(scope.finish(String::new()).is_ok());
+        assert!(scope.finish(scope.copy("x")).is_err());
     }
 }

@@ -1,11 +1,16 @@
 //! Byte budgets shared by renderers and server adapters.
 mod bytes;
+mod capacity;
 mod json_text;
+mod request;
 mod text;
 #[cfg(any(test, feature = "test_work_counter"))]
 mod work_counter;
 pub use bytes::*;
+pub(crate) use capacity::CapacityRoot;
+pub use capacity::{CapacityReservation, CapacityReservationError, CapacitySnapshot};
 pub use json_text::{bounded_json_with_text_budget, check_json_text_budget};
+pub use request::RequestOutput;
 pub use text::{TextBuffer, TextScope};
 #[cfg(any(test, feature = "test_work_counter"))]
 pub use work_counter::{WorkCounter, WorkCounterGuard};

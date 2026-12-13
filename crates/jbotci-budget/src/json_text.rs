@@ -49,6 +49,41 @@ struct TextCompound<'a, C> {
     budget: &'a TextBudget,
 }
 
+#[invariant(true)]
+struct TextDisplay<'a, T: ?Sized> {
+    value: &'a T,
+    budget: &'a TextBudget,
+}
+
+impl<T: ?Sized + std::fmt::Display> std::fmt::Display for TextDisplay<'_, T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[invariant(true)]
+        struct Writer<'a, 'b> {
+            formatter: &'a mut std::fmt::Formatter<'b>,
+            budget: &'a TextBudget,
+        }
+        impl std::fmt::Write for Writer<'_, '_> {
+            #[requires(true)]
+            #[ensures(true)]
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                if self.budget.charge(text.len()).is_err() {
+                    return Ok(());
+                }
+                self.formatter.write_str(text)
+            }
+        }
+        std::fmt::write(
+            &mut Writer {
+                formatter,
+                budget: self.budget,
+            },
+            format_args!("{}", self.value),
+        )
+    }
+}
+
 /// Count UTF-8 string values. Field names and scalar values are protocol structure.
 #[requires(true)]
 #[ensures(true)]
@@ -361,15 +396,10 @@ impl<'a, S: Serializer> Serializer for TextSerializer<'a, S> {
         self,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        let mut writer = self.budget.output.writer();
-        if let Err(error) = std::io::Write::write_fmt(&mut writer, format_args!("{value}")) {
-            if error.kind() == std::io::ErrorKind::FileTooLarge {
-                self.budget.exhausted.store(true, Ordering::Release);
-            }
-            return Err(S::Error::custom(error));
-        }
-        let rendered = writer.into_string().expect("formatting writes UTF-8");
-        self.inner.serialize_str(&rendered)
+        self.inner.collect_str(&TextDisplay {
+            value,
+            budget: self.budget,
+        })
     }
     #[requires(true)]
     #[ensures(true)]

@@ -1,6 +1,8 @@
 //! Byte budgets checked before output buffers grow.
+use crate::{CapacityReservation, CapacityRoot, CapacitySnapshot};
 #[allow(unused_imports)]
 use bityzba::{ensures, expensive_ensures, invariant, new, requires};
+use std::alloc::Layout;
 use std::io::{self, Write};
 use std::sync::{
     Arc,
@@ -31,6 +33,7 @@ impl ByteLimit {
 struct BudgetState {
     limit: ByteLimit,
     used: AtomicUsize,
+    capacity: std::sync::Arc<CapacityRoot>,
 }
 
 #[invariant(true)]
@@ -42,12 +45,34 @@ impl OutputBudget {
     #[requires(true)]
     #[ensures(ret.remaining() == limit.get())]
     pub fn new(limit: ByteLimit) -> Self {
+        Self::with_capacity(limit, &CapacityRoot::new())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.remaining() == limit.get())]
+    pub(crate) fn with_capacity(limit: ByteLimit, capacity: &Arc<CapacityRoot>) -> Self {
         Self {
             state: Arc::new(new!(BudgetState {
                 limit,
-                used: AtomicUsize::new(0)
+                used: AtomicUsize::new(0),
+                capacity: Arc::clone(capacity),
             })),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn reserve_capacity(
+        &self,
+        layout: Layout,
+    ) -> Result<CapacityReservation, crate::CapacityReservationError> {
+        self.state.capacity.reserve(layout)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn capacity(&self) -> CapacitySnapshot {
+        self.state.capacity.snapshot()
     }
     #[requires(true)]
     #[ensures(ret <= self.state.limit.get())]
@@ -81,8 +106,29 @@ impl OutputBudget {
     #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() == text.len() && bytes <= old(self.remaining())) || ret.is_err())]
     #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text) || ret.is_err())]
     pub fn copy_accounted(&self, text: &str, bytes: usize) -> Result<String, OutputLimitError> {
+        let layout = Layout::array::<u8>(text.len()).map_err(|_| OutputLimitError {
+            limit: self.limit(),
+        })?;
         self.charge(bytes)?;
-        Ok(text.to_owned())
+        let reservation = match self.reserve_capacity(layout) {
+            Ok(reservation) => reservation,
+            Err(_) => {
+                self.release(bytes);
+                return Err(OutputLimitError {
+                    limit: self.limit(),
+                });
+            }
+        };
+        let mut copied = String::new();
+        if copied.try_reserve_exact(text.len()).is_err() {
+            self.release(bytes);
+            return Err(OutputLimitError {
+                limit: self.limit(),
+            });
+        }
+        copied.push_str(text);
+        drop(reservation);
+        Ok(copied)
     }
 
     #[requires(bytes <= self.used())]
@@ -110,7 +156,8 @@ impl OutputBudget {
         BudgetedWriter {
             state: Some(new!(WriterState {
                 bytes: Vec::new(),
-                budget: self.clone()
+                budget: self.clone(),
+                reservation: None,
             })),
         }
     }
@@ -123,12 +170,59 @@ pub struct OutputLimitError {
     pub limit: ByteLimit,
 }
 
+#[invariant(true)]
+#[derive(Debug)]
+pub struct OutputPiece {
+    bytes: Vec<u8>,
+    budget: Option<OutputBudget>,
+    reservation: Option<CapacityReservation>,
+}
+
+impl OutputPiece {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn capacity_reservation(&self) -> Option<&CapacityReservation> {
+        self.reservation.as_ref()
+    }
+}
+
+impl AsRef<[u8]> for OutputPiece {
+    #[requires(true)]
+    #[ensures(true)]
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Drop for OutputPiece {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        if let Some(budget) = self.budget.take() {
+            budget.release(self.bytes.len());
+        }
+    }
+}
+
 #[invariant(bytes.len() <= budget.state.used.load(Ordering::Acquire))]
 #[invariant(bytes.capacity() <= budget.state.limit.get())]
 #[derive(Debug)]
 struct WriterState {
     bytes: Vec<u8>,
     budget: OutputBudget,
+    reservation: Option<CapacityReservation>,
 }
 
 /// The optional state lets writes move the validated buffer without copying it.
@@ -140,10 +234,29 @@ pub struct BudgetedWriter {
 }
 impl BudgetedWriter {
     #[requires(true)]
+    #[ensures(true)]
+    pub fn into_output(mut self) -> OutputPiece {
+        self.state.take().map_or_else(
+            || OutputPiece {
+                bytes: Vec::new(),
+                budget: None,
+                reservation: None,
+            },
+            |state| {
+                let state = state.into_data();
+                OutputPiece {
+                    bytes: state.bytes,
+                    budget: Some(state.budget),
+                    reservation: state.reservation,
+                }
+            },
+        )
+    }
+
+    #[requires(true)]
     #[ensures(ret.len() <= old(self.state.as_ref().map_or(0, |state| state.budget.state.limit.get())))]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.state
-            .map_or_else(Vec::new, |state| state.into_data().bytes)
+        self.into_output().into_bytes()
     }
     #[requires(true)]
     #[ensures(true)]
@@ -162,7 +275,15 @@ impl BudgetedWriter {
                 .budget
                 .charge(count)
                 .map_err(|error| io::Error::new(io::ErrorKind::FileTooLarge, error))?;
-            reserve_output(&mut state.bytes, state.budget.state.limit, count)?;
+            if let Err(error) = reserve_output(
+                &mut state.bytes,
+                &state.budget,
+                &mut state.reservation,
+                count,
+            ) {
+                state.budget.release(count);
+                return Err(error);
+            }
             state.bytes.resize(state.bytes.len() + count, byte);
             Ok(())
         })();
@@ -178,6 +299,16 @@ impl BudgetedWriter {
             .map_or(&[], |state| state.bytes.as_slice())
     }
 }
+impl Drop for BudgetedWriter {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            let state = state.into_data();
+            state.budget.release(state.bytes.len());
+        }
+    }
+}
 impl Write for BudgetedWriter {
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|written| *written == bytes.len()) || ret.is_err())]
@@ -191,7 +322,15 @@ impl Write for BudgetedWriter {
                 .budget
                 .charge(bytes.len())
                 .map_err(|error| io::Error::new(io::ErrorKind::FileTooLarge, error))?;
-            reserve_output(&mut state.bytes, state.budget.state.limit, bytes.len())?;
+            if let Err(error) = reserve_output(
+                &mut state.bytes,
+                &state.budget,
+                &mut state.reservation,
+                bytes.len(),
+            ) {
+                state.budget.release(bytes.len());
+                return Err(error);
+            }
             state.bytes.extend_from_slice(bytes);
             Ok(bytes.len())
         })();
@@ -356,6 +495,8 @@ mod tests {
             let mut writer = OutputBudget::new(ByteLimit::new(8).unwrap()).writer();
             assert!(writer.repeat(b' ', usize::MAX / 2).is_err());
             assert_eq!(writer.state.as_ref().unwrap().bytes.capacity(), 0);
+            assert_eq!(writer.remaining(), 8);
+            assert_eq!(writer.state.as_ref().unwrap().budget.used(), 0);
             assert!(writer.into_bytes().is_empty());
             let scope = crate::TextScope::new(ByteLimit::new(8).unwrap());
             assert!(scope.repeat(" ", usize::MAX).is_empty());
@@ -417,17 +558,25 @@ pub fn bounded_json_size<T: serde::Serialize>(
 }
 
 /// Grow geometrically without reserving beyond the byte limit.
-#[requires(bytes.capacity() <= limit.get() && additional <= limit.get() - bytes.len())]
-#[ensures(ret.is_ok() -> bytes.capacity() <= limit.get())]
-fn reserve_output(bytes: &mut Vec<u8>, limit: ByteLimit, additional: usize) -> io::Result<()> {
+#[requires(bytes.capacity() <= budget.limit().get() && additional <= budget.limit().get() - bytes.len())]
+#[ensures(ret.is_ok() -> bytes.capacity() <= budget.limit().get())]
+fn reserve_output(
+    bytes: &mut Vec<u8>,
+    budget: &OutputBudget,
+    reservation: &mut Option<CapacityReservation>,
+    additional: usize,
+) -> io::Result<()> {
     let needed = bytes.len() + additional;
     if needed > bytes.capacity() {
         let capacity = needed
             .max(bytes.capacity().saturating_mul(2))
-            .min(limit.get());
+            .min(budget.limit().get());
+        let layout = Layout::array::<u8>(capacity).map_err(io::Error::other)?;
+        let next = budget.reserve_capacity(layout).map_err(io::Error::other)?;
         bytes
             .try_reserve_exact(capacity - bytes.len())
             .map_err(io::Error::other)?;
+        *reservation = Some(next);
     }
     Ok(())
 }
