@@ -153,15 +153,6 @@ impl BudgetAccount {
     }
 
     #[doc(hidden)]
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn set_live_for_test(&self, bytes: usize) {
-        let mut counters = self.counters.lock().unwrap();
-        counters.live = bytes;
-        counters.peak = bytes;
-    }
-
-    #[doc(hidden)]
     #[cfg(feature = "memory_probe")]
     #[requires(parties > 0)]
     #[ensures(true)]
@@ -201,10 +192,10 @@ impl BudgetAccount {
     #[requires(true)]
     #[ensures(ret.is_none_or(|usage| usage.live <= usage.peak && usage.limit == self.limit))]
     pub fn snapshot(&self) -> Option<MemoryUsage> {
+        let counters = self.counters.try_lock().ok()?;
         if self.writers.load(Ordering::Acquire) != 0 {
             return None;
         }
-        let counters = self.counters.try_lock().ok()?;
         Some(new!(MemoryUsage {
             live: counters.live,
             peak: counters.peak,
@@ -426,19 +417,27 @@ unsafe impl GlobalAlloc for CountingAllocator {
             let base = unsafe { pointer.sub(old_offset) };
             let reserved = unsafe { original.as_ref() }
                 .is_none_or(|account| account.reserve(new_charged.size()));
-            let replacement = unsafe { System.realloc(base, old_charged, new_charged.size()) };
-            if replacement.is_null() {
-                if reserved && let Some(account) = unsafe { original.as_ref() } {
-                    account.release(new_charged.size());
+            if reserved {
+                let replacement = unsafe { System.realloc(base, old_charged, new_charged.size()) };
+                if replacement.is_null() {
+                    if let Some(account) = unsafe { original.as_ref() } {
+                        account.release(new_charged.size());
+                    }
+                    return replacement;
                 }
-                return replacement;
+                if let Some(account) = unsafe { original.as_ref() } {
+                    account.release(old_charged.size());
+                }
+                return unsafe { replacement.add(new_offset) };
             }
-            if let Some(account) = unsafe { original.as_ref() } {
-                account.release(old_charged.size());
-            }
-            return unsafe { replacement.add(new_offset) };
         }
-        let owner = if active.is_null() { original } else { active };
+        let owner = if original == active {
+            ptr::null()
+        } else if active.is_null() {
+            original
+        } else {
+            active
+        };
         let replacement = unsafe { self.allocate_with_owner(new_layout, owner) };
         if replacement.is_null() {
             return replacement;

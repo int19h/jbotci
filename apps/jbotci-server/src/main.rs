@@ -559,6 +559,28 @@ mod memory_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn real_allocator_overflow_resize_has_an_exact_later_free() {
+        let account = Arc::new(BudgetAccount::standalone_with_counter_limit_for_test(
+            NonZeroUsize::MAX,
+            255,
+        ));
+        let mut bytes = with_budget_scope(Arc::clone(&account), || {
+            let mut bytes = Vec::with_capacity(16);
+            bytes.extend(0_u8..16);
+            bytes
+        });
+        assert_eq!(account.snapshot_for_test().live, expected_charge(16, 1));
+        with_budget_scope(Arc::clone(&account), || bytes.reserve(256));
+        assert!(account.memory_limit_exceeded());
+        assert!(bytes.iter().copied().eq(0_u8..16));
+        assert_eq!(account.snapshot_for_test().live, 0);
+        drop(bytes);
+        assert_eq!(account.snapshot_for_test().live, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn real_allocator_keeps_escaped_blocks_until_their_actual_free() {
         let charge = expected_charge(1024, 1);
         let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
