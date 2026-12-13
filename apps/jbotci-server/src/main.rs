@@ -976,7 +976,7 @@ mod memory_measurement_tests {
             ..Default::default()
         };
         let uri = jbotci_web_core::gentufa_export_url(
-            "/jbotci",
+            "",
             &state,
             format,
             jbotci_web_core::GentufaScript::Latin,
