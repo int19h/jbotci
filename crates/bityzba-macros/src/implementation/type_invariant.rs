@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bityzba_contract_syntax::{StandardDerive, path_is_ident, standard_derive, unraw};
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
     Attribute, Expr, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Generics, Ident, ItemEnum,
@@ -234,14 +234,7 @@ fn generate_struct(
     let serialize_impl = shape.serialize_impl();
     let deserialize_impl = shape.deserialize_impl();
     let default_impl = shape.default_impl();
-    let invariant_expr = invariant_expression(&contracts, quote! { true });
-    let legacy_field_bindings =
-        invariant_uses_field_aliases(&contracts, &field_idents).then(|| {
-            quote! {
-                let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
-                let _ = (#(&#field_idents,)*);
-            }
-        });
+    let invariant_expr = struct_invariant_expression(&contracts, &data_ident, &field_idents);
     let invariant_docs = invariant_docs(&contracts);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
@@ -384,7 +377,6 @@ fn generate_struct(
         impl #impl_generics ::bityzba::__private::Invariant for #wrapper_ident #ty_generics #where_clause {
             fn __bityzba_holds(&self) -> ::core::primitive::bool {
                 {
-                    #legacy_field_bindings
                     #invariant_expr
                 }
             }
@@ -826,46 +818,64 @@ fn invariant_expression(contracts: &[Contract], extra_check: TokenStream) -> Tok
     quote! { true #(&& #checks)* && (#extra_check) }
 }
 
-fn invariant_uses_field_aliases(contracts: &[Contract], field_idents: &[Ident]) -> bool {
-    struct AliasVisitor<'a> {
-        fields: &'a BTreeSet<String>,
-        found: bool,
-    }
-
-    impl Visit<'_> for AliasVisitor<'_> {
-        fn visit_expr_path(&mut self, path: &syn::ExprPath) {
-            if path.qself.is_none()
-                && path.path.leading_colon.is_none()
-                && path
-                    .path
-                    .get_ident()
-                    .is_some_and(|ident| self.fields.contains(&unraw(ident).to_string()))
-            {
-                self.found = true;
+fn predicate_is_projection(expr: &Expr) -> bool {
+    fn contains_self(tokens: TokenStream) -> bool {
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match token {
+                TokenTree::Ident(ident) if ident == "self" => {
+                    let followed_by_colon = match tokens.peek() {
+                        Some(TokenTree::Punct(punct)) => punct.as_char() == ':',
+                        _ => false,
+                    };
+                    if !followed_by_colon {
+                        return true;
+                    }
+                }
+                TokenTree::Group(group) => {
+                    if contains_self(group.stream()) {
+                        return true;
+                    }
+                }
+                _ => {}
             }
-            visit::visit_expr_path(self, path);
         }
-
-        fn visit_macro(&mut self, _mac: &syn::Macro) {
-            self.found = true;
-        }
+        false
     }
 
-    let fields = field_idents
+    contains_self(expr.to_token_stream())
+}
+
+fn struct_invariant_expression(
+    contracts: &[Contract],
+    data_ident: &Ident,
+    field_idents: &[Ident],
+) -> TokenStream {
+    let checks = contracts
         .iter()
-        .map(|ident| unraw(ident).to_string())
-        .collect::<BTreeSet<_>>();
-    contracts
-        .iter()
-        .flat_map(|contract| &contract.assertions)
-        .any(|expr| {
-            let mut visitor = AliasVisitor {
-                fields: &fields,
-                found: false,
-            };
-            visitor.visit_expr(expr);
-            visitor.found
+        .flat_map(|contract| {
+            let mode = contract.mode.final_mode();
+            contract.assertions.iter().map(move |expr| {
+                let check = if matches!(expr, Expr::Lit(_)) || predicate_is_projection(expr) {
+                    quote!(#expr)
+                } else {
+                    quote!({
+                        let #data_ident { #(#field_idents: #field_idents @ _,)* } = self.as_data();
+                        let _ = (#(&#field_idents,)*);
+                        (#expr)
+                    })
+                };
+                if mode == ContractMode::Expensive {
+                    quote! { (!::core::cfg!(feature = "expensive_contracts") || (#check)) }
+                } else if mode == ContractMode::Disabled {
+                    quote! { true }
+                } else {
+                    quote! { (#check) }
+                }
+            })
         })
+        .collect::<Vec<_>>();
+    quote! { true #(&& #checks)* }
 }
 
 fn invariant_docs(contracts: &[Contract]) -> String {
@@ -1495,5 +1505,59 @@ impl TypeShape {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_search_accepts_only_projection_tokens() {
+        assert!(predicate_is_projection(&parse_quote!(self.gate)));
+        assert!(predicate_is_projection(&parse_quote!(
+            self.values.iter().all(|value| *value > self.gate)
+        )));
+        assert!(predicate_is_projection(&parse_quote!({
+            let value = 1;
+            self.gate > value
+        })));
+        assert!(predicate_is_projection(&parse_quote!(matches!(
+            self.state,
+            1 | 2
+        ))));
+        assert!(!predicate_is_projection(&parse_quote!(Self)));
+        assert!(!predicate_is_projection(&parse_quote!(myself)));
+        assert!(!predicate_is_projection(&parse_quote!(self::MAX)));
+        assert!(!predicate_is_projection(&parse_quote!("self")));
+    }
+
+    #[test]
+    fn projection_predicates_emit_no_field_aliases() {
+        let item = parse_quote! {
+            #[invariant(self.values.iter().all(|value| *value > self.gate))]
+            #[invariant({ let value = 1; self.gate > value })]
+            #[invariant(match self.state { value => value > 0 })]
+            #[invariant(if let Some(value) = self.optional { value > 0 } else { false })]
+            #[invariant(self.values.iter().all(|value| {
+                for inner in &self.values {
+                    if *inner == 0 {
+                        return false;
+                    }
+                }
+                true
+            }))]
+            struct S {
+                gate: u8,
+                values: Vec<u8>,
+                value: u8,
+                state: u8,
+                optional: Option<u8>,
+            }
+        };
+
+        let generated =
+            invariant_struct(ContractMode::Always, TokenStream::new(), item).to_string();
+        assert!(!generated.contains("@ _"));
     }
 }

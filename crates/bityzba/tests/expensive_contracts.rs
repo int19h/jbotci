@@ -161,13 +161,7 @@ mod primitive_resolution {
     #[test]
     fn expensive_predicates_use_the_primitive_bool() {
         let outcome = std::panic::catch_unwind(|| positive(0));
-        assert_eq!(
-            outcome.is_err(),
-            cfg!(all(
-                feature = "expensive_contracts",
-                not(feature = "disable_contracts")
-            ))
-        );
+        assert_eq!(outcome.is_err(), cfg!(feature = "expensive_contracts"));
     }
 }
 

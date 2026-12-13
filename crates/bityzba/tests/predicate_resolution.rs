@@ -133,10 +133,7 @@ fn qualified_old_calls_stay_live_and_nested_capture_runs_once() {
     assert_eq!(update(&state, &captures), 5);
     assert_eq!(
         captures.get(),
-        u8::from(cfg!(all(
-            feature = "expensive_contracts",
-            not(feature = "disable_contracts")
-        ))),
+        u8::from(cfg!(feature = "expensive_contracts")),
     );
 }
 
@@ -169,5 +166,130 @@ fn local_macros_cannot_disable_contract_assertions() {
         let message = error.downcast_ref::<String>().unwrap();
         ::core::assert!(message.contains("from contract"));
         ::core::assert!(message.contains("false"));
+    }
+}
+
+#[invariant(self.values.iter().all(|value| *value > self.gate))]
+struct ClosureProjection {
+    gate: u8,
+    values: Vec<u8>,
+    value: u8,
+}
+
+#[test]
+fn projection_allows_a_closure_parameter_with_a_field_name() {
+    let valid = try_new!(ClosureProjection {
+        gate: 0,
+        values: vec![1, 2],
+        value: 0,
+    })
+    .unwrap();
+    assert_eq!(valid.gate, 0);
+    assert_eq!(valid.values, [1, 2]);
+    assert!(valid.values.iter().all(|value| *value > valid.gate));
+    assert_eq!(valid.value, 0);
+    assert_eq!(
+        try_new!(ClosureProjection {
+            gate: 1,
+            values: vec![1, 2],
+            value: 5,
+        })
+        .is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+}
+
+#[invariant(self.gate > 0)]
+#[bityzba::expensive_invariant(matches!(self.state, 1 | 2))]
+struct IndependentPredicates {
+    gate: u8,
+    state: u8,
+}
+
+#[test]
+fn each_predicate_selects_its_own_alias_form() {
+    assert!(try_new!(IndependentPredicates { gate: 1, state: 1 }).is_ok());
+    assert_eq!(
+        try_new!(IndependentPredicates { gate: 0, state: 1 }).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+    assert_eq!(
+        try_new!(IndependentPredicates { gate: 1, state: 3 }).is_err(),
+        cfg!(feature = "expensive_contracts")
+    );
+}
+
+#[invariant(self.limit > 0)]
+#[invariant(values.len() > 0)]
+struct MixedPredicates {
+    limit: u8,
+    values: Vec<u8>,
+    value: u8,
+}
+
+#[test]
+fn projection_and_field_forms_share_one_struct() {
+    assert!(
+        try_new!(MixedPredicates {
+            limit: 1,
+            values: vec![1],
+            value: 0,
+        })
+        .is_ok()
+    );
+    assert_eq!(
+        try_new!(MixedPredicates {
+            limit: 1,
+            values: vec![],
+            value: 0,
+        })
+        .is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+}
+
+#[invariant(matches!(state, 1 | 2))]
+struct FieldMacro {
+    state: u8,
+}
+
+#[test]
+fn a_field_form_macro_reads_its_field() {
+    assert!(try_new!(FieldMacro { state: 1 }).is_ok());
+    assert_eq!(
+        try_new!(FieldMacro { state: 3 }).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+}
+
+#[invariant(::Named => values.iter().all(|value| *value > 0))]
+enum EnumClosure {
+    Named { values: Vec<u8>, value: u8 },
+}
+
+#[test]
+fn enum_implicit_arms_keep_their_field_bindings() {
+    assert!(
+        try_new!(EnumClosure::Named {
+            values: vec![1, 2],
+            value: 0,
+        })
+        .is_ok()
+    );
+}
+
+mod enum_constant_pattern {
+    #![allow(non_upper_case_globals)]
+
+    use super::{gate, invariant, try_new};
+
+    #[invariant(::Named { value: gate, other: actual, .. } => *actual > 0)]
+    pub enum EnumConstantPattern {
+        Named { value: u8, other: u8 },
+    }
+
+    #[test]
+    fn explicit_patterns_keep_constant_semantics() {
+        assert!(try_new!(EnumConstantPattern::Named { value: 7, other: 1 }).is_ok());
     }
 }

@@ -111,11 +111,12 @@ impl Buffer {
 `#[invariant]` on a named-field struct or enum creates a wrapper type and an
 unchecked data type named `TypeData`. Values of the wrapper type are valid by
 construction. Public `is_valid()` is not the model for invariant-bearing types.
-Named struct fields are bound by reference inside legacy type invariant expressions,
-so `start <= end` is equivalent to comparing the borrowed fields. Use the projection
-form `self.field` to reference fields without creating any field aliases. For example,
-`#[invariant(self.gate > 0)]` works even when an enclosing constant is named `gate`.
-Legacy unqualified field expressions and opaque macro arguments keep the forced field bindings.
+Each struct predicate selects its field form separately. A literal predicate creates no field
+aliases. A predicate that contains the keyword `self` uses projection form and also creates no
+aliases. Use `self.field` for those field accesses. Every other predicate binds every field by
+reference in its own block. A token search includes closures, blocks, and macro arguments, but
+`self::MAX` names a module rather than the value. For example, `#[invariant(self.gate > 0)]`
+works even when an enclosing constant is named `gate`.
 
 On structs and data-less enums, `#[invariant(true)]` and
 `#[expensive_invariant(true)]` are explicit "audited no data invariant" markers
