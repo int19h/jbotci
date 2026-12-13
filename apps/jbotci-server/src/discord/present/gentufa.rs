@@ -25,7 +25,7 @@ pub(crate) fn render_in_scope(
         GentufaTextView::Brackets => "brackets",
         GentufaTextView::Tree => "tree",
     };
-    let source = request.text.as_str();
+    let source = &outcome.source;
     match &outcome.result {
         GentufaWebResult::Blank => {
             let mut rendered = RenderedResult::new_in_scope(
@@ -434,6 +434,9 @@ mod tests {
         });
         let rendered = render(
             &GentufaOutcome {
+                source: jbotci_source::IndexedSource::owned(std::sync::Arc::from(
+                    request.text.as_str(),
+                )),
                 result,
                 diagram: None,
             },

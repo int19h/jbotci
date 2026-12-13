@@ -25,11 +25,12 @@ const MAX_LISTED_WORDS: usize = 80;
 #[ensures(text_scope.is_exceeded() || (ret.tool() == DiscordTool::Vlasei))]
 pub(crate) fn render_in_scope(
     analysis: &VlaseiAnalysis,
+    indexed_source: &jbotci_source::IndexedSource<'_>,
     request: &VlaseiRequest,
     text_scope: &jbotci_output::budget::TextScope,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> RenderedResult {
-    let source = request.text.as_str();
+    let source = indexed_source.text();
     let options = request.options;
     let view_label = match options.view {
         VlaseiView::Words => "words",
@@ -119,7 +120,7 @@ pub(crate) fn render_in_scope(
         rendered.set_full_text(full_text);
     }
     rendered.set_diagnostics(render_diagnostics_in_scope(
-        source,
+        indexed_source,
         &analysis.diagnostics,
         text_scope,
     ));
@@ -315,6 +316,7 @@ pub(crate) fn render(analysis: &VlaseiAnalysis, request: &VlaseiRequest) -> Rend
     );
     let result = render_in_scope(
         analysis,
+        &jbotci_source::IndexedSource::borrowed(request.text.as_str()),
         request,
         &text_scope,
         &jbotci_interrupt::CancellationToken::never(),

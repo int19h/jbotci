@@ -188,9 +188,13 @@ fn render_in_scope(
         (ToolOutcome::Gentufa(outcome), DiscordRequest::Gentufa(request)) => {
             gentufa::render_in_scope(outcome, request, text_scope)
         }
-        (ToolOutcome::Vlasei(analysis), DiscordRequest::Vlasei(request)) => {
-            vlasei::render_in_scope(analysis, request, text_scope, cancellation)
-        }
+        (ToolOutcome::Vlasei(outcome), DiscordRequest::Vlasei(request)) => vlasei::render_in_scope(
+            &outcome.analysis,
+            &outcome.source,
+            request,
+            text_scope,
+            cancellation,
+        ),
         (ToolOutcome::Vlatai(report), DiscordRequest::Vlatai(request)) => {
             vlatai::render_in_scope(report, request, text_scope)
         }
