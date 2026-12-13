@@ -344,9 +344,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn split_rejects_floor_results_above_their_budgets() {
-        let left = 2..=2;
+        // The left range reaches above the budgets that the callback sees. Without the
+        // `left_units > units` guard, `(3, 1)` and `(4, 0)` would qualify.
+        let left = 2..=4;
         let right = 0..=4;
-        assert!(split_units(4, &left, &right, |_| usize::MAX, std::convert::identity).is_none());
+        assert!(split_units(4, &left, &right, |n| n + 1, std::convert::identity).is_none());
         assert!(split_units(4, &left, &right, std::convert::identity, |n| n + 1).is_none());
     }
 
