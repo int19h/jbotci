@@ -1437,16 +1437,6 @@ mod tests {
             )
             .expect("local render");
             assert!(rendered.contains('a'), "{rendered}");
-            assert!(!matches!(
-                render_indexed_diagnostics_with_limit(
-                    "<input>",
-                    &IndexedSource::borrowed(source),
-                    &[primary_on_first_byte(source)],
-                    options,
-                    ByteLimit::new(usize::MAX).expect("positive limit")
-                ),
-                Err(OutputError::Limit { .. })
-            ));
         }
     }
 

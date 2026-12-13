@@ -695,7 +695,7 @@ fn grouped_acceptance_examples_and_annotations_match_design_table() {
         );
 
         let GentufaWebResult::Success(web_res) = parse_gentufa_indexed_for_web(
-            &jbotci_source::IndexedSource::borrowed(&kooi_src.to_owned()),
+            &jbotci_source::IndexedSource::borrowed(kooi_src),
             &GentufaWebOptions {
                 show_compounds: true,
                 show_elided: true,

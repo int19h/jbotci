@@ -1,7 +1,7 @@
 use std::ops::{Range, RangeInclusive};
 
 #[allow(unused_imports)]
-use bityzba::{ensures, expensive_requires, invariant, new, requires};
+use bityzba::{ensures, expensive_invariant, expensive_requires, invariant, new, requires};
 
 use crate::{LineView, Utf16Offset};
 
@@ -18,6 +18,7 @@ pub struct NormalizedScalarOffset(pub usize);
 /// A retained slice with its original UTF-16 boundaries.
 #[invariant(units.start <= units.end)]
 #[invariant(units.end.0 - units.start.0 <= text.len())]
+#[expensive_invariant(text.encode_utf16().count() == units.end.0 - units.start.0)]
 #[derive(Debug)]
 pub struct WindowPiece<'source> {
     pub text: &'source str,
@@ -167,6 +168,7 @@ impl Flanks {
 
 #[requires(line.start().utf16 == row.start && line.content_end().utf16 == row.end)]
 #[requires(row.start < row.end && row.start <= label.start && label.start <= label.end && label.end <= row.end)]
+#[requires(line.clamp_utf16(label.start).utf16 == label.start && line.clamp_utf16(label.end).utf16 == label.end, "label endpoints must be scalar boundaries")]
 #[ensures(ret.is_none_or(|flanks| flanks.left + flanks.right <= cap))]
 fn full_label_flanks(
     line: LineView<'_>,
@@ -216,6 +218,7 @@ fn full_label_flanks(
 
 #[requires(line.start().utf16 == row.start && line.content_end().utf16 == row.end)]
 #[requires(row.start <= label.start && label.start < label.end && label.end <= row.end)]
+#[requires(line.clamp_utf16(label.start).utf16 == label.start && line.clamp_utf16(label.end).utf16 == label.end, "label endpoints must be scalar boundaries")]
 #[requires(cap >= 7 && cap < row.end.0 - row.start.0)]
 #[expensive_requires(full_label_flanks(line, &row, &label, cap).is_none())]
 #[ensures(ret.second.is_some() && ret.utf16_len() <= cap)]
@@ -295,8 +298,12 @@ fn split_units(
         .filter(|units| left.contains(units))
         .filter_map(|units| {
             let left_units = floor_left(units);
-            let right_units = floor_right((total - left_units).min(*right.end()));
-            (left.contains(&left_units) && right.contains(&right_units)).then(|| {
+            if left_units > units || !left.contains(&left_units) {
+                return None;
+            }
+            let right_budget = (total - left_units).min(*right.end());
+            let right_units = floor_right(right_budget);
+            (right_units <= right_budget && right.contains(&right_units)).then(|| {
                 new!(Flanks {
                     left: left_units,
                     right: right_units
@@ -304,4 +311,56 @@ fn split_units(
             })
         })
         .max_by_key(|flanks| flanks.rank())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{IndexedSource, LineConvention};
+
+    #[test]
+    #[should_panic(expected = "label endpoints must be scalar boundaries")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn full_label_rejects_start_inside_a_scalar() {
+        let source = IndexedSource::borrowed("a😀bbbbbbb");
+        let line = source.line(0, LineConvention::Lf).unwrap();
+        let row = line.start().utf16..line.content_end().utf16;
+        full_label_flanks(line, &row, &(Utf16Offset(2)..Utf16Offset(7)), 7);
+    }
+
+    #[test]
+    #[should_panic(expected = "label endpoints must be scalar boundaries")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn split_label_rejects_end_inside_a_scalar() {
+        let source = IndexedSource::borrowed("a😀bbbbbbb");
+        let line = source.line(0, LineConvention::Lf).unwrap();
+        let row = line.start().utf16..line.content_end().utf16;
+        split_label_window(line, row, Utf16Offset(0)..Utf16Offset(2), 7);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn split_rejects_floor_results_above_their_budgets() {
+        let left = 2..=2;
+        let right = 0..=4;
+        assert!(split_units(4, &left, &right, |_| usize::MAX, std::convert::identity).is_none());
+        assert!(split_units(4, &left, &right, std::convert::identity, |n| n + 1).is_none());
+    }
+
+    #[cfg(feature = "expensive_contracts")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn piece_rejects_incorrect_utf16_length() {
+        assert!(
+            bityzba::try_new!(WindowPiece {
+                text: "😀",
+                units: Utf16Offset(0)..Utf16Offset(1),
+            })
+            .is_err()
+        );
+    }
 }
