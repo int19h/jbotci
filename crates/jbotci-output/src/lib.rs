@@ -6,6 +6,8 @@ mod brackets;
 
 #[cfg(test)]
 mod cancellation_tests;
+#[cfg(test)]
+mod json_deep_tests;
 pub use brackets::{
     pretty_generated_model_brackets_with_limit,
     pretty_generated_model_source_fragment_pair_with_options,
@@ -16,6 +18,8 @@ pub mod budget;
 mod diagnostics;
 mod indentation;
 mod json;
+mod json_document;
+mod json_elision;
 mod json_writer;
 mod markdown;
 mod places;
@@ -431,11 +435,9 @@ pub fn compact_json_string_with_limits<T: Serialize>(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    render_compact_json_value_with_limit(
-        &compact_json_value_with_limit(value, projection_limit)?,
-        options,
-        text_limit,
-    )
+    let document =
+        json_document::JsonDocument::from_bounded_serde(value, projection_limit)?.compact(false);
+    json_writer::render_document(&document, 0, options, true, text_limit)
 }
 
 #[requires(true)]
@@ -446,13 +448,8 @@ pub fn compact_generated_model_json_string_with_limits(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value =
-        compact_json_value_with_limit_and_elision(tree, projection_limit, options.show_elided)?;
-    if options.show_elided {
-        json::insert_generated_model_elided_terminators(&mut value, options);
-    }
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    render_compact_json_value_with_limit(&value, options, text_limit)
+    let document = json_document::JsonDocument::from_bounded_serde(tree, projection_limit)?;
+    render_generated_json_document(document, options, text_limit)
 }
 
 #[requires(true)]
@@ -548,7 +545,9 @@ pub fn ipa_morphology_text(words: &[WordLike], source: &str) -> Result<String, O
 pub fn compact_generated_model_json_value(
     tree: &jbotci_syntax::generated_model::TextSyntax,
 ) -> Result<Value, OutputError> {
-    compact_json_value(tree)
+    let unlimited = budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit");
+    let document = json_document::JsonDocument::from_bounded_serde(tree, unlimited)?;
+    Ok(document.compact(false).into_value())
 }
 
 #[requires(true)]
@@ -557,12 +556,27 @@ pub fn compact_generated_model_json_string_with_options(
     tree: &jbotci_syntax::generated_model::TextSyntax,
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
-    let mut value = compact_json_value_with_elision(tree, options.show_elided)?;
+    compact_generated_model_json_string_with_limits(
+        tree,
+        options,
+        budget::ByteLimit::new(usize::MAX).expect("positive unlimited text limit"),
+        budget::ByteLimit::new(usize::MAX).expect("positive unlimited projection limit"),
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= text_limit.get()) || ret.is_err())]
+fn render_generated_json_document(
+    document: json_document::JsonDocument,
+    options: JsonRenderOptions,
+    text_limit: budget::ByteLimit,
+) -> Result<String, OutputError> {
+    let mut document = document.compact(options.show_elided);
     if options.show_elided {
-        json::insert_generated_model_elided_terminators(&mut value, options);
+        document = json_elision::insert_elided_terminators(&document, options);
     }
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    Ok(format_compact_json_value(&value, 0, options))
+    json_elision::render_phoneme_fields(&mut document, options.phonemes);
+    json_writer::render_document(&document, 0, options, true, text_limit)
 }
 
 #[requires(true)]

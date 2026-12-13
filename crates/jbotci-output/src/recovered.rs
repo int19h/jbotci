@@ -1028,16 +1028,11 @@ pub fn compact_recovered_syntax_json_string_with_limits(
     limit: ByteLimit,
     projection_limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value = crate::compact_json_value_with_limit_and_elision(
+    let document = crate::json_document::JsonDocument::from_bounded_serde(
         recovered.parse_tree.as_ref(),
         projection_limit,
-        options.show_elided,
     )?;
-    if options.show_elided {
-        json::insert_generated_model_elided_terminators(&mut value, options);
-    }
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    crate::render_compact_json_value_with_limit(&value, options, limit)
+    crate::render_generated_json_document(document, options, limit)
 }
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
