@@ -74,6 +74,15 @@ impl LspClient {
     #[requires(true)]
     #[ensures(true)]
     fn spawn_with_stdio_flag(stdio: bool) -> Self {
+        Self::spawn_after_first_reader(stdio, |_| {})
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn spawn_after_first_reader(
+        stdio: bool,
+        after_first_reader: impl FnOnce(&test_process::TestProcess),
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_jbotci"));
         command.arg("lsp");
         if stdio {
@@ -91,6 +100,7 @@ impl LspClient {
         let mut process = test_process::TestProcess::new(child);
         let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         process.add_reader(stdout_reader);
+        after_first_reader(&process);
         let process = Arc::new(Mutex::new(process));
         let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
         Self {
@@ -1849,6 +1859,38 @@ fn two_frames_in_one_write_both_arrive_before_the_timeout() {
     assert_eq!(first["id"], 1);
     assert_eq!(second["id"], 2);
     guard.finish();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn setup_failure_after_the_first_reader_reaps_the_child_and_joins_the_reader() {
+    const SETUP_FAILURE: &str = "planned LSP setup failure before the stdin writer";
+    let mut flags = None;
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        LspClient::spawn_after_first_reader(false, |process| {
+            assert_eq!(process.reader_count(), 1);
+            let reaped = process.reaped_flag();
+            let joined = process.joined_flag();
+            assert!(!reaped.load(Ordering::SeqCst));
+            assert!(!joined.load(Ordering::SeqCst));
+            flags = Some((reaped, joined));
+            panic!("{SETUP_FAILURE}");
+        })
+    }));
+    let Err(panic) = outcome else {
+        panic!("the setup failure reaches the test");
+    };
+    assert_eq!(
+        jbotci_interrupt::panic_message(panic.as_ref(), "the setup panicked"),
+        SETUP_FAILURE
+    );
+    let (reaped, joined) = flags.expect("the setup reached the first reader registration");
+    assert!(reaped.load(Ordering::SeqCst), "the child was collected");
+    assert!(
+        joined.load(Ordering::SeqCst),
+        "the registered reader was joined"
+    );
 }
 
 /// A panic must reap the server and join the reader before the test continues.
