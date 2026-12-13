@@ -686,4 +686,38 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn json_output_drop_releases_its_two_exact_charges() {
+        let request = RequestOutput::for_text(ByteLimit::new(32).unwrap());
+        let output = bounded_json_with_text_budget_in_request(&"😀", &request).unwrap();
+        assert_eq!(request.text().used(), 4);
+        assert_eq!(request.response().used(), 6);
+        drop(output);
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.response().used(), 0);
+        assert_eq!(request.capacity().current, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn json_output_drop_preserves_a_second_text_owner() {
+        let request = RequestOutput::for_text(ByteLimit::new(32).unwrap());
+        let scope = request.text_scope();
+        let mut owner = scope.buffer();
+        owner.push_str("abc");
+        let owner = owner.into_text_piece();
+        assert_eq!(request.text().used(), 3);
+        let output = bounded_json_with_text_budget_in_request(&"😀", &request).unwrap();
+        assert_eq!(request.text().used(), 7);
+        drop(output);
+        assert_eq!(request.text().used(), 3);
+        assert_eq!(request.response().used(), 0);
+        drop(owner);
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.capacity().current, 0);
+    }
 }
