@@ -7,11 +7,11 @@ use jbotci_output::{
     pretty_bracket_source_fragments_with_options,
     pretty_recovered_syntax_bracket_source_fragments_with_options,
 };
-use jbotci_source::SourceSpan;
+use jbotci_source::{IndexedSource, SourceSpan};
 use jbotci_syntax::{
     ParseOptions, SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData,
-    SyntaxTextUnitGranularity, Token, generated_model,
-    parse_syntax_tokens_with_recovery_with_source_and_options_attempt, partition_syntax_text_units,
+    SyntaxTextUnitGranularity, Token, generated_model, parse_syntax_tokens_with_recovery_indexed,
+    partition_syntax_text_units,
 };
 use serde::{Deserialize, Serialize};
 
@@ -193,15 +193,23 @@ impl DocumentSnapshot {
 #[ensures(true)]
 pub(super) fn build_decoration_fragments(
     parse: &SyntaxRecoveryParse,
-    source: &str,
+    source: &IndexedSource<'_>,
 ) -> Vec<DecorationFragment> {
     let options = BracketRenderOptions::default();
     let source_fragments = match parse.as_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
-            pretty_bracket_source_fragments_with_options(parse.parse_tree.as_ref(), source, options)
+            pretty_bracket_source_fragments_with_options(
+                parse.parse_tree.as_ref(),
+                source.text(),
+                options,
+            )
         }
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
-            pretty_recovered_syntax_bracket_source_fragments_with_options(parse, source, options)
+            pretty_recovered_syntax_bracket_source_fragments_with_options(
+                parse,
+                source.text(),
+                options,
+            )
         }
         data!(SyntaxRecoveryParse::Interrupted) => {
             return Vec::new();
@@ -238,7 +246,7 @@ impl<'tree> generated_model::recovered::TreeWalker<'tree> for SkippedTokenRunCol
 fn augment_skipped_token_fragments(
     fragments: &mut Vec<DecorationFragment>,
     parse: &jbotci_syntax::RecoveredSyntaxParse,
-    source: &str,
+    source: &IndexedSource<'_>,
     options: BracketRenderOptions,
 ) {
     let mut collector = new!(SkippedTokenRunCollector {
@@ -259,7 +267,7 @@ fn augment_skipped_token_fragments(
 fn append_skipped_text_unit_fragments(
     fragments: &mut Vec<DecorationFragment>,
     tokens: &[Token],
-    source: &str,
+    source: &IndexedSource<'_>,
     options: BracketRenderOptions,
 ) {
     let units = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Statement)
@@ -279,24 +287,28 @@ fn append_skipped_text_unit_fragments(
 fn append_text_unit_fragments(
     fragments: &mut Vec<DecorationFragment>,
     tokens: &[Token],
-    source: &str,
+    source: &IndexedSource<'_>,
     options: BracketRenderOptions,
 ) {
     if tokens.is_empty() {
         return;
     }
-    let parse = parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
-        tokens,
-        source,
-        &ParseOptions::default(),
-    )
-    .result;
+    let parse =
+        parse_syntax_tokens_with_recovery_indexed(tokens, source, &ParseOptions::default()).result;
     let source_fragments = match parse.as_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
-            pretty_bracket_source_fragments_with_options(parse.parse_tree.as_ref(), source, options)
+            pretty_bracket_source_fragments_with_options(
+                parse.parse_tree.as_ref(),
+                source.text(),
+                options,
+            )
         }
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
-            pretty_recovered_syntax_bracket_source_fragments_with_options(parse, source, options)
+            pretty_recovered_syntax_bracket_source_fragments_with_options(
+                parse,
+                source.text(),
+                options,
+            )
         }
         data!(SyntaxRecoveryParse::Interrupted) => return,
         data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) => {

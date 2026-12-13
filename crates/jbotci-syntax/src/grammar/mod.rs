@@ -17,14 +17,13 @@ use std::{
 
 use jbotci_diagnostics::{
     TraceEventKind, TraceLevel, TracePhase, TraceRecorder, TraceReplayOutcome, TraceReport,
-    source_span_from_byte_offsets,
 };
 use jbotci_dialect::DialectFeature;
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
     Cmavo, Phonemes, Selmaho, SourceAttributionOrder, Word, WordKind, WordLike,
 };
-use jbotci_source::SourceSpan;
+use jbotci_source::{ByteOffset, IndexedSource, SourceSpan};
 use jbotci_tree::{RecoveryItemState, TreeVisitor};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vec1::Vec1;
@@ -2408,7 +2407,7 @@ struct RecoveryTrialState<'tokens> {
     abandoned_ranges: Vec<BoundaryAbandonedRange>,
     completed_boundary_location: Option<TokenLocation>,
     tokens: Vec<Token>,
-    source: Option<Arc<str>>,
+    source: Option<IndexedSource<'tokens>>,
 }
 
 #[invariant(true)]
@@ -2598,7 +2597,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.recovery_trial.is_some())]
     pub(in crate::grammar) fn new_with_recovery(
         words: &[Token],
-        source: Option<&str>,
+        source: Option<&IndexedSource<'tokens>>,
         options: &ParseOptions,
         directives: &[RecoveryDirective],
         memo_trial: SyntaxRecoveryMemoTrial<'tokens>,
@@ -2626,7 +2625,7 @@ impl<'tokens> ParserState<'tokens> {
             abandoned_ranges: Vec::new(),
             completed_boundary_location: None,
             tokens: words.to_vec(),
-            source: source.map(Arc::<str>::from),
+            source: source.cloned(),
         });
         state.continuation_cut = continuation_cut;
         state.continuation_time_limit = continuation_time_limit;
@@ -4545,10 +4544,10 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(self.recovery_trial.is_none() -> ret.is_none())]
-    fn recovery_source(&self) -> Option<&str> {
+    fn recovery_source(&self) -> Option<&IndexedSource<'tokens>> {
         self.recovery_trial
             .as_ref()
-            .and_then(|trial| trial.source.as_deref())
+            .and_then(|trial| trial.source.as_ref())
     }
 
     /// The recovery item for a `SkipThrough` action, built from the range the input actually
@@ -5240,7 +5239,7 @@ pub(crate) fn parse_generated_model_syntax_entry_attempt(
 #[ensures(true)]
 pub(crate) fn parse_recovered_generated_model_syntax_tree_with_source_attempt(
     words: &[WordLike],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
 ) -> RecoveredSyntaxParseAttempt {
     let attempt = parse_generated_model_syntax_tree_with_recovery_attempt(
@@ -5404,7 +5403,7 @@ fn syntax_error_expectations(error: &SyntaxError) -> Vec<SyntaxExpectation> {
 pub(crate) fn parse_generated_model_syntax_tree_with_recovery_attempt(
     entry: SyntaxParseEntry,
     words: &[WordLike],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
     let tokens = match crate::syntax_tokens(words) {
@@ -5429,7 +5428,7 @@ fn invalid_prepared_token_order_attempt(
 #[ensures(true)]
 pub(crate) fn parse_generated_model_syntax_tokens_with_recovery_attempt(
     tokens: Vec<Token>,
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
     if let Err(error) = validate_prepared_token_order(&tokens) {
@@ -5449,7 +5448,7 @@ pub(crate) fn parse_generated_model_syntax_tokens_with_recovery_attempt(
 fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     entry: SyntaxParseEntry,
     tokens: Vec<Token>,
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
     record_captured_prepared_tokens(&tokens);
@@ -5551,7 +5550,7 @@ fn valid_syntax_recovery_attempt(
 fn recover_after_strict_failure(
     entry: SyntaxParseEntry,
     tokens: Vec<Token>,
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
     mut failure: generated::generated_model::GeneratedParseFailure,
     mut trace: Option<TraceReport>,
@@ -6123,7 +6122,7 @@ fn replay_winning_continuation_expectations<'tokens>(
     entry: SyntaxParseEntry,
     tokens: &[Token],
     parser_tokens: &'tokens [SpannedToken],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
     directives: &[RecoveryDirective],
     expected_unconsumed_directives: usize,
@@ -6187,7 +6186,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
     entry: SyntaxParseEntry,
     tokens: &[Token],
     parser_tokens: &'tokens [SpannedToken],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
     directives: &[RecoveryDirective],
     expected_unconsumed_directives: usize,
@@ -6229,7 +6228,7 @@ fn replay_winning_continuation_attempt<'tokens>(
     entry: SyntaxParseEntry,
     tokens: &[Token],
     parser_tokens: &'tokens [SpannedToken],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
     directives: &[RecoveryDirective],
     continuation_cut: CompletionCut,
@@ -6322,7 +6321,7 @@ pub fn with_parser_work_budget<R>(
 fn run_recovery_trial<'tokens>(
     tokens: &[Token],
     parser_tokens: &'tokens [SpannedToken],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'tokens>>,
     options: &ParseOptions,
     trial_directives: &[RecoveryDirective],
     directive: &RecoveryDirective,
@@ -6422,7 +6421,7 @@ fn classify_recovery_trial(
 fn try_final_recovery_from_current_failure<'tokens>(
     entry: SyntaxParseEntry,
     tokens: &[Token],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'tokens>>,
     options: &ParseOptions,
     failure: &generated::generated_model::GeneratedParseFailure,
     directives: &[RecoveryDirective],
@@ -6985,7 +6984,7 @@ fn recovery_anchor_matches_cmavo(
 #[ensures(ret.trailing.len() == 1)]
 fn degraded_recovered_text(
     tokens: &[Token],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     errors: &[SyntaxError],
 ) -> generated::generated_model::recovered::TextSyntax {
     let mut tree = empty_recovered_text();
@@ -7017,7 +7016,7 @@ fn all_tokens_recovery_item(error_index: usize, tokens: &[Token]) -> Option<Synt
 #[ensures(true)]
 fn fallback_recovery_item(
     tokens: &[Token],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     error_index: usize,
     error: &SyntaxError,
 ) -> SyntaxRecoveryItem {
@@ -7059,12 +7058,16 @@ fn skipped_recovery_item(
 fn missing_recovery_item(
     error_index: usize,
     tokens: &[Token],
-    source: Option<&str>,
+    source: Option<&IndexedSource<'_>>,
     directive: &RecoveryDirective,
 ) -> SyntaxRecoveryItem {
     let byte = recovery_byte_at(tokens, directive.fail_token_index);
     let span = source
-        .and_then(|source| source_span_from_byte_offsets(None, source, byte, byte).ok())
+        .and_then(|source| {
+            source
+                .span_from_bytes(None, ByteOffset(byte), ByteOffset(byte))
+                .ok()
+        })
         .unwrap_or_else(|| {
             SourceSpan::new(None, byte, byte, byte, byte)
                 .expect("zero-width byte and char span is valid")
@@ -8328,7 +8331,7 @@ mod tests {
         (
             ParserState::new_with_recovery(
                 &tokens,
-                Some(source),
+                Some(&IndexedSource::borrowed(source)),
                 &ParseOptions::default(),
                 &[directive],
                 trial,
@@ -10459,7 +10462,7 @@ mod tests {
         let store = Rc::clone(&trial.store);
         let mut state = ParserState::new_with_recovery(
             &tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &ParseOptions::default(),
             &directives,
             trial,
@@ -13085,7 +13088,7 @@ mod tests {
         let memo_trial = session.begin_trial();
         let mut state = ParserState::new_with_recovery(
             &tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &ParseOptions::default(),
             &directives,
             memo_trial,
@@ -13165,7 +13168,7 @@ mod tests {
         let mut session = SyntaxRecoveryMemoSession::new();
         let mut state = ParserState::new_with_recovery(
             &tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &ParseOptions::default(),
             &directives,
             session.begin_trial(),
@@ -13235,7 +13238,7 @@ mod tests {
         let mut strict_session = SyntaxRecoveryMemoSession::new();
         let mut strict_state = ParserState::new_with_recovery(
             &tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &ParseOptions::default(),
             &directives,
             strict_session.begin_trial(),
@@ -13304,7 +13307,7 @@ mod tests {
         let mut session = SyntaxRecoveryMemoSession::new();
         let mut state = ParserState::new_with_recovery(
             &tokens,
-            Some(source),
+            Some(&IndexedSource::borrowed(source)),
             &ParseOptions::default(),
             &directives,
             session.begin_trial(),
