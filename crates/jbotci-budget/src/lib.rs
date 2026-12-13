@@ -10,7 +10,7 @@ pub use bytes::*;
 pub(crate) use capacity::CapacityRoot;
 pub use capacity::{CapacityReservation, CapacityReservationError, CapacitySnapshot};
 pub use json_text::{
-    bounded_json_with_text_budget, bounded_json_with_text_budget_in_request,
+    JsonOutput, bounded_json_with_text_budget, bounded_json_with_text_budget_in_request,
     check_json_text_budget, check_json_text_budget_with_budget,
 };
 pub use request::RequestOutput;

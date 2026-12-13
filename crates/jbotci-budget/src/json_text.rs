@@ -3,18 +3,45 @@ use crate::{ByteLimit, OutputBudget, OutputLimitError, OutputPiece, RequestOutpu
 use bityzba::{invariant, requires};
 use serde::ser::*;
 use serde::{Serialize, Serializer};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[invariant(true)]
+#[derive(Debug)]
+pub struct JsonOutput {
+    body: OutputPiece,
+    _text: crate::ChargeGuard,
+}
+
+impl JsonOutput {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.body.as_bytes()
+    }
+}
 
 #[invariant(true)]
 struct TextBudget {
     output: OutputBudget,
+    charge: RefCell<crate::ChargeGuard>,
     exhausted: AtomicBool,
 }
 impl TextBudget {
     #[requires(true)]
     #[ensures(true)]
+    fn new(output: OutputBudget) -> Self {
+        Self {
+            charge: RefCell::new(output.guard()),
+            output,
+            exhausted: AtomicBool::new(false),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn charge(&self, bytes: usize) -> Result<(), OutputLimitError> {
-        self.output.charge(bytes).inspect_err(|_| {
+        self.charge.borrow_mut().grow(bytes).inspect_err(|_| {
             self.exhausted.store(true, Ordering::Release);
         })
     }
@@ -91,10 +118,7 @@ pub fn check_json_text_budget<T: Serialize>(
     value: &T,
     limit: ByteLimit,
 ) -> Result<(), serde_json::Error> {
-    let budget = TextBudget {
-        output: OutputBudget::new(limit),
-        exhausted: AtomicBool::new(false),
-    };
+    let budget = TextBudget::new(OutputBudget::new(limit));
     let mut serializer = serde_json::Serializer::new(std::io::sink());
     finish_text_serialization(
         TextValue {
@@ -112,10 +136,7 @@ pub fn bounded_json_with_text_budget<T: Serialize>(
     text: ByteLimit,
     wire: ByteLimit,
 ) -> Result<Vec<u8>, serde_json::Error> {
-    let budget = TextBudget {
-        output: OutputBudget::new(text),
-        exhausted: AtomicBool::new(false),
-    };
+    let budget = TextBudget::new(OutputBudget::new(text));
     let mut writer = OutputBudget::new(wire).writer();
     let mut serializer = serde_json::Serializer::new(&mut writer);
     finish_text_serialization(
@@ -134,11 +155,8 @@ pub fn bounded_json_with_text_budget<T: Serialize>(
 pub fn bounded_json_with_text_budget_in_request<T: Serialize>(
     value: &T,
     request: &RequestOutput,
-) -> Result<OutputPiece, serde_json::Error> {
-    let budget = TextBudget {
-        output: request.text(),
-        exhausted: AtomicBool::new(false),
-    };
+) -> Result<JsonOutput, serde_json::Error> {
+    let budget = TextBudget::new(request.text());
     let mut writer = request.response().writer();
     let mut serializer = serde_json::Serializer::new(&mut writer);
     finish_text_serialization(
@@ -149,10 +167,10 @@ pub fn bounded_json_with_text_budget_in_request<T: Serialize>(
         .serialize(&mut serializer),
         &budget,
     )?;
-    let text_bytes = budget.output.used();
-    Ok(writer
-        .into_output()
-        .with_text_budget(budget.output, text_bytes))
+    Ok(JsonOutput {
+        body: writer.into_output(),
+        _text: budget.charge.into_inner(),
+    })
 }
 
 #[requires(true)]
@@ -161,19 +179,18 @@ pub fn check_json_text_budget_with_budget<T: Serialize + ?Sized>(
     value: &T,
     output: OutputBudget,
 ) -> Result<(), serde_json::Error> {
-    let budget = TextBudget {
-        output,
-        exhausted: AtomicBool::new(false),
-    };
+    let budget = TextBudget::new(output);
     let mut serializer = serde_json::Serializer::new(std::io::sink());
-    finish_text_serialization(
+    let result = finish_text_serialization(
         TextValue {
             value,
             budget: &budget,
         }
         .serialize(&mut serializer),
         &budget,
-    )
+    );
+    budget.charge.into_inner().commit();
+    result
 }
 
 #[requires(true)]
@@ -632,6 +649,17 @@ mod tests {
             Some(std::io::ErrorKind::FileTooLarge)
         );
     }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn check_with_budget_commits_the_exact_text_charge() {
+        let budget = OutputBudget::new(ByteLimit::new(6).unwrap());
+        check_json_text_budget_with_budget("😀", budget.clone()).unwrap();
+        assert_eq!(budget.used(), 4);
+        assert!(check_json_text_budget_with_budget("😀", budget.clone()).is_err());
+        assert_eq!(budget.used(), 4);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

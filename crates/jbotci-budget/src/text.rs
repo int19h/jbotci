@@ -54,6 +54,7 @@ impl TextScope {
             state: Some(new!(TextState {
                 text: String::new(),
                 budget: self.budget.clone(),
+                charge: self.budget.guard(),
                 reservation: None,
             })),
             failed: Arc::clone(&self.failed),
@@ -152,12 +153,13 @@ impl TextScope {
     }
 }
 
-#[invariant(text.len() <= budget.used())]
+#[invariant(charge.bytes() == text.len())]
 #[invariant(text.capacity() <= budget.limit().get())]
 #[derive(Debug)]
 struct TextState {
     text: String,
     budget: OutputBudget,
+    charge: crate::ChargeGuard,
     reservation: Option<CapacityReservation>,
 }
 
@@ -181,7 +183,7 @@ impl TextBuffer {
         };
         let mut state = state.into_data();
         let result = (|| {
-            state.budget.charge(text.len())?;
+            state.charge.grow(text.len())?;
             let needed = state.text.len() + text.len();
             if needed > state.text.capacity() {
                 let capacity = needed
@@ -191,7 +193,7 @@ impl TextBuffer {
                     .ok()
                     .and_then(|layout| state.budget.reserve_capacity(layout).ok());
                 let Some(reservation) = reservation else {
-                    state.budget.release(text.len());
+                    state.charge.shrink(text.len());
                     return Err(OutputLimitError {
                         limit: state.budget.limit(),
                     });
@@ -201,7 +203,7 @@ impl TextBuffer {
                     .try_reserve_exact(capacity - state.text.len())
                     .is_err()
                 {
-                    state.budget.release(text.len());
+                    state.charge.shrink(text.len());
                     return Err(OutputLimitError {
                         limit: state.budget.limit(),
                     });
@@ -227,7 +229,7 @@ impl TextBuffer {
     pub fn into_piece(mut self) -> String {
         self.state.take().map_or_else(String::new, |state| {
             let state = state.into_data();
-            state.budget.release(state.text.len());
+            drop(state.charge);
             state.text
         })
     }
@@ -257,20 +259,10 @@ impl TextBuffer {
         let mut state = state.into_data();
         let character = state.text.pop();
         if let Some(character) = character {
-            state.budget.release(character.len_utf8());
+            state.charge.shrink(character.len_utf8());
         }
         self.state = Some(TextState::from_data(state));
         character
-    }
-}
-impl Drop for TextBuffer {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        if let Some(state) = self.state.take() {
-            let state = state.into_data();
-            state.budget.release(state.text.len());
-        }
     }
 }
 impl std::ops::Deref for TextBuffer {

@@ -189,7 +189,7 @@ fn response_for_code(
 #[invariant(::Output(_) => true)]
 enum ResponseStorage {
     Bytes(Vec<u8>),
-    Output(jbotci_output::budget::OutputPiece),
+    Output(jbotci_output::budget::JsonOutput),
 }
 
 impl ResponseStorage {
@@ -234,7 +234,7 @@ pub(crate) fn owned_body(bytes: Vec<u8>, context: Option<AdmittedWorkContext>) -
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn owned_output(
-    output: jbotci_output::budget::OutputPiece,
+    output: jbotci_output::budget::JsonOutput,
     context: Option<AdmittedWorkContext>,
 ) -> axum::body::Body {
     axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
