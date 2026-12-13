@@ -7,7 +7,8 @@ use jbotci_diagnostics::{
     DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextRole, DiagnosticTextSegment,
 };
 use jbotci_output::{
-    DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DiagnosticRenderOptions, GlyphStyle, render_diagnostics,
+    DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DiagnosticRenderOptions, GlyphStyle,
+    render_indexed_diagnostics_with_limit,
 };
 use jbotci_source::{SourceId, SourceSpan};
 
@@ -91,9 +92,9 @@ fn expected_syntax_stderr(detail: DiagnosticDetailMode, error_count: usize) -> S
             }
         })
         .collect::<Vec<_>>();
-    render_diagnostics(
+    render_indexed_diagnostics_with_limit(
         "<input>",
-        SYNTAX_MULTI_ERROR_SOURCE,
+        &jbotci_source::IndexedSource::borrowed(SYNTAX_MULTI_ERROR_SOURCE),
         &diagnostics,
         new!(DiagnosticRenderOptions {
             color: false,
@@ -101,6 +102,7 @@ fn expected_syntax_stderr(detail: DiagnosticDetailMode, error_count: usize) -> S
             glyphs: GlyphStyle::Unicode,
             terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
         }),
+        jbotci_output::budget::ByteLimit::new(usize::MAX).unwrap(),
     )
     .expect("documented syntax diagnostics should render")
 }
@@ -127,9 +129,9 @@ fn expected_morphology_stderr(error_count: usize) -> String {
             )
         })
         .collect::<Vec<_>>();
-    render_diagnostics(
+    render_indexed_diagnostics_with_limit(
         "<input>",
-        MORPHOLOGY_MULTI_ERROR_SOURCE,
+        &jbotci_source::IndexedSource::borrowed(MORPHOLOGY_MULTI_ERROR_SOURCE),
         &diagnostics,
         new!(DiagnosticRenderOptions {
             color: false,
@@ -137,6 +139,7 @@ fn expected_morphology_stderr(error_count: usize) -> String {
             glyphs: GlyphStyle::Unicode,
             terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
         }),
+        jbotci_output::budget::ByteLimit::new(usize::MAX).unwrap(),
     )
     .expect("documented morphology diagnostics should render")
 }

@@ -745,7 +745,7 @@ fn page_find_entries_for_route(
     gimfihi_committed_state: &GimfihiWebState,
     gimfihi_result_state: &GimfihiAsyncResultState,
     gentufa_result: &GentufaWebResult,
-    gentufa_request: Option<&GentufaWebRequest>,
+    gentufa_source: Option<&IndexedSource<'_>>,
     gentufa_view_mode: GentufaWebViewMode,
     gentufa_output: GentufaTextOutput,
     gentufa_display: GentufaDisplayState,
@@ -771,7 +771,7 @@ fn page_find_entries_for_route(
         AppRoute::Gentufa => collect_gentufa_page_find_entries(
             &mut entries,
             gentufa_result,
-            gentufa_request,
+            gentufa_source.unwrap_or(&IndexedSource::borrowed("")),
             gentufa_view_mode,
             gentufa_output,
             gentufa_display,
@@ -1400,7 +1400,7 @@ fn collect_vlacku_inlines_page_find_entries(
 fn collect_gentufa_page_find_entries(
     entries: &mut Vec<PageFindTextEntry>,
     result: &GentufaWebResult,
-    request: Option<&GentufaWebRequest>,
+    source: &IndexedSource<'_>,
     view_mode: GentufaWebViewMode,
     output: GentufaTextOutput,
     display: GentufaDisplayState,
@@ -1412,7 +1412,7 @@ fn collect_gentufa_page_find_entries(
             collect_diagnostics_pane_page_find_entries(
                 entries,
                 &error.diagnostics,
-                gentufa_request_source(request),
+                source,
                 Some(error.message.as_str()),
                 true,
                 script,
@@ -1431,7 +1431,7 @@ fn collect_gentufa_page_find_entries(
             collect_diagnostics_pane_page_find_entries(
                 entries,
                 &success.diagnostics,
-                gentufa_request_source(request),
+                source,
                 None,
                 true,
                 script,
@@ -1493,7 +1493,7 @@ fn collect_bracket_fragments_page_find_entries(
 fn collect_diagnostics_pane_page_find_entries(
     entries: &mut Vec<PageFindTextEntry>,
     diagnostics: &[Diagnostic],
-    source: &str,
+    source: &IndexedSource<'_>,
     fallback_error: Option<&str>,
     diagnostics_open: bool,
     script: GentufaScript,
@@ -1527,7 +1527,7 @@ fn collect_diagnostics_pane_page_find_entries(
 fn collect_diagnostic_card_page_find_entries(
     entries: &mut Vec<PageFindTextEntry>,
     diagnostic: &Diagnostic,
-    source: &str,
+    source: &IndexedSource<'_>,
     script: GentufaScript,
 ) {
     push_page_find_entry(entries, diagnostic_severity_text(diagnostic.severity));

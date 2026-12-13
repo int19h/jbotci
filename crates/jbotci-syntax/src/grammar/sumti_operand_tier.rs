@@ -223,7 +223,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn recovery_placeholder() -> SyntaxRecoveryItem {
-        let span = jbotci_diagnostics::source_span_from_byte_offsets(None, "", 0, 0)
+        let span = jbotci_source::IndexedSource::borrowed("")
+            .span_from_bytes(
+                None,
+                jbotci_source::ByteOffset(0),
+                jbotci_source::ByteOffset(0),
+            )
             .expect("valid zero-width source span");
         new!(SyntaxRecoveryItem::MissingRequiredField {
             error_index: 0,

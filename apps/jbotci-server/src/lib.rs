@@ -2242,7 +2242,7 @@ mod tests {
         ToolAlineSaliences, ToolCollisionScope, ToolGimfihiFormat, ToolGimfihiScorer,
         ToolGimfihiSource,
     };
-    use jbotci_web_core::parse_gentufa_for_web;
+    use jbotci_web_core::parse_gentufa_indexed_for_web;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use tower::ServiceExt;
 
@@ -3648,7 +3648,10 @@ mod tests {
             text: "mi klama".to_owned(),
             options: Default::default(),
         };
-        let expected = parse_gentufa_for_web(&request);
+        let expected = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let response = app
             .oneshot(
                 Request::builder()

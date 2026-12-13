@@ -1836,13 +1836,12 @@ fn strict_and_recovered_decisions_match_across_entries_and_dialect_trials() {
                     &words,
                     &parse_options,
                 );
-                let recovery_attempt =
-                    crate::parse_syntax_entry_with_recovery_with_source_and_options_attempt(
-                        entry,
-                        &words,
-                        source,
-                        &parse_options,
-                    );
+                let recovery_attempt = crate::parse_syntax_entry_with_recovery_indexed(
+                    entry,
+                    &words,
+                    &jbotci_source::IndexedSource::borrowed(source),
+                    &parse_options,
+                );
 
                 // Also run the generated recovered parser spine directly with an unreachable
                 // sentinel directive so valid inputs execute every generated `recovered_*`
