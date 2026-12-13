@@ -677,6 +677,18 @@ pub fn complete_gentufa_indexed_analysis(
     })
 }
 
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(true)]
+pub fn complete_gentufa_indexed_analysis_for_probe(
+    source: &IndexedSource<'_>,
+    options: &GentufaWebOptions,
+    morphology: GentufaMorphologyAnalysis,
+    cancellation: &CancellationToken,
+) {
+    let _ = complete_gentufa_indexed_analysis(source, options, morphology, cancellation);
+}
+
 /// Merge parser diagnostics without losing the phase-sensitive recovery order.
 ///
 /// A recovered parse contributes its syntax errors before `morphology_diagnostics`

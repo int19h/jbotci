@@ -22,6 +22,12 @@ mod mcp;
 mod stub_failure;
 
 pub use discord::register_discord_commands_from_env;
+#[cfg(feature = "memory_probe")]
+#[doc(hidden)]
+pub use discord::{
+    DiscordMemoryProbe, measure_cukta_projection_for_probe, measure_gentufa_publication_for_probe,
+    measure_private_note_for_probe,
+};
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -292,8 +298,9 @@ impl AdmittedEmbeddingJob {
             self.expire();
             return;
         }
-        let _scope = crate::memory::BudgetScope::enter(self.context.memory_account());
-        self.job.run(cache, &self.context);
+        crate::memory::with_budget_scope(self.context.memory_account(), || {
+            self.job.run(cache, &self.context);
+        });
     }
 
     #[requires(true)]
@@ -817,7 +824,8 @@ impl ToolServices {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 async fn await_rendered_reply(
     received: oneshot::Receiver<Result<ToolRenderedOutput>>,
     context: &AdmittedWorkContext,
@@ -829,6 +837,7 @@ async fn await_rendered_reply(
         Ok(outcome) => outcome,
         Err(_) => return Err(anyhow!(context.stop_at_deadline(WorkLane::Compute))),
     };
+    // Expiry wins over a channel close or error that became ready at the same time.
     if let Some(error) = context.cancellation_error() {
         return Err(anyhow!(error));
     }
@@ -863,6 +872,7 @@ async fn await_typed_reply<T>(
             ));
         }
     };
+    // Expiry wins over a channel close or error that became ready at the same time.
     if let Some(error) = context.cancellation_error_for(WorkLane::Embedding) {
         return Err(SemanticSearchError::lane(error));
     }
@@ -1444,10 +1454,12 @@ async fn rest_tool_output_admitted(
         .await
     {
         Ok(response) => {
-            let mut response = response;
-            response
-                .extensions_mut()
-                .insert(context.memory_usage_for_probe());
+            #[cfg(feature = "memory_probe")]
+            if let Some(usage) = context.memory_usage_for_probe() {
+                let mut response = response;
+                response.extensions_mut().insert(usage);
+                return response;
+            }
             response
         }
         Err(error) => execution::work_error_response(error),
@@ -1830,12 +1842,19 @@ async fn gentufa_export_response(
         }
         Err(error) => return execution::work_error_response(error),
     };
-    Response::builder()
+    let response = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, export.content_type)
         .header(CACHE_CONTROL, "no-cache")
-        .body(execution::owned_body(export.bytes, Some(context)))
-        .expect("gentufa export response builder is valid")
+        .body(execution::owned_body(export.bytes, Some(context.clone())))
+        .expect("gentufa export response builder is valid");
+    #[cfg(feature = "memory_probe")]
+    if let Some(usage) = context.memory_usage_for_probe() {
+        let mut response = response;
+        response.extensions_mut().insert(usage);
+        return response;
+    }
+    response
 }
 
 #[requires(base_path.starts_with('/'))]

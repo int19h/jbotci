@@ -41,13 +41,12 @@ impl ServerErrorCode {
             Self::Failed => "The operation failed.",
             Self::OutputLimit => "The generated output exceeds the server limit.",
             Self::OperationLimit => "The requested operation exceeds the server limit.",
-            Self::MemoryLimit => {
-                "The operation exceeded the server memory limit. Try a shorter input."
-            }
+            Self::MemoryLimit => "The operation exceeds the server memory limit.",
         }
     }
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Busy | Self::Deadline | Self::MemoryLimit))]
+    #[ensures(true)]
+    #[bityzba::expensive_ensures(ret == matches!(self, Self::Busy | Self::Deadline | Self::MemoryLimit))]
     pub(crate) fn uses_refusal_grace(self) -> bool {
         matches!(self, Self::Busy | Self::Deadline | Self::MemoryLimit)
     }
@@ -115,7 +114,7 @@ mod tests {
                 assert!(code.uses_refusal_grace());
                 assert_eq!(
                     error.to_string(),
-                    "The operation exceeded the server memory limit. Try a shorter input."
+                    "The operation exceeds the server memory limit."
                 );
             }
         }

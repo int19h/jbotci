@@ -1146,7 +1146,7 @@ pub(crate) fn seal_admitted(
 pub(crate) async fn run_admitted<T, F>(
     lease: WorkLease,
     deadline: Instant,
-    cancellation: &jbotci_interrupt::CancellationSource,
+    cancellation: &std::sync::Arc<crate::execution::AdmissionCancellation>,
     account: std::sync::Arc<crate::memory::BudgetAccount>,
     seal: bool,
     job: F,
@@ -1164,12 +1164,14 @@ where
         });
     }
     if Instant::now() >= deadline {
-        return Err(stop_at_deadline(cancellation, &account));
+        return Err(stop_at_deadline(&cancellation.source, &account));
     }
-    let token = cancellation.token();
-    let flag = cancellation.clone();
+    let token = cancellation.source.token();
+    let flag = cancellation.source.clone();
+    let cancellation_owner = std::sync::Arc::clone(cancellation);
     let worker_account = std::sync::Arc::clone(&account);
     let handle = tokio::task::spawn_blocking(move || {
+        let _cancellation_owner = cancellation_owner;
         if admission_error(&worker_account).is_some() {
             return None;
         }
@@ -1177,9 +1179,7 @@ where
             let _ = stop_at_deadline(&flag, &worker_account);
             return None;
         }
-        let scope = crate::memory::BudgetScope::enter(worker_account);
-        let value = job();
-        drop(scope);
+        let value = crate::memory::with_budget_scope(worker_account, job);
         trace_permit_release(&token, deadline);
         Some(CompletedWork {
             value,
@@ -1192,11 +1192,12 @@ where
                 return Err(error);
             }
             if seal {
-                return seal_admitted(&account, deadline, cancellation).map(|()| completed.value);
+                return seal_admitted(&account, deadline, &cancellation.source)
+                    .map(|()| completed.value);
             }
             Ok(completed.value)
         }
-        Ok(Ok(Some(_completed))) => Err(stop_at_deadline(cancellation, &account)),
+        Ok(Ok(Some(_completed))) => Err(stop_at_deadline(&cancellation.source, &account)),
         Ok(Ok(None)) => Err(admission_error(&account).unwrap_or(WorkError::TimedOut {
             lane: WorkLane::Compute,
         })),
@@ -1209,7 +1210,7 @@ where
                 lane: WorkLane::Compute,
             })
         }
-        Err(_) => Err(stop_at_deadline(cancellation, &account)),
+        Err(_) => Err(stop_at_deadline(&cancellation.source, &account)),
     }
 }
 
@@ -1220,6 +1221,7 @@ where
 pub(crate) async fn run_canonical_refusal<T, F>(
     lease: WorkLease,
     deadline: Instant,
+    expiry: WorkError,
     job: F,
 ) -> Result<T, WorkError>
 where
@@ -1227,9 +1229,7 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     if Instant::now() >= deadline {
-        return Err(WorkError::TimedOut {
-            lane: WorkLane::Compute,
-        });
+        return Err(expiry);
     }
     let handle = tokio::task::spawn_blocking(move || CompletedWork {
         value: job(),
@@ -1237,9 +1237,7 @@ where
     });
     match tokio::time::timeout_at(deadline, handle).await {
         Ok(Ok(completed)) if Instant::now() < deadline => Ok(completed.value),
-        Ok(Ok(_)) | Err(_) => Err(WorkError::TimedOut {
-            lane: WorkLane::Compute,
-        }),
+        Ok(Ok(_)) | Err(_) => Err(expiry),
         Ok(Err(error)) => {
             eprintln!("server canonical refusal worker failed: {error}");
             Err(WorkError::Panicked {

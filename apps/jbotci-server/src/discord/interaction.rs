@@ -183,6 +183,7 @@ impl DiscordService {
         published: PublishedRequest,
         ticket: Arc<DeliveryTicket>,
     ) {
+        let published = Arc::new(published);
         let deadline = Instant::now() + self.tools.execution.policy.deadline;
         let keepalive: WorkKeepalive = ticket.clone();
         let target = Target {
@@ -234,8 +235,8 @@ impl DiscordService {
                 // message instead.
                 self.publish_failure(
                     &target,
-                    &published,
-                    &error,
+                    Arc::clone(&published),
+                    error,
                     deadline,
                     command.attachment_limit,
                     Some(keepalive),
@@ -302,8 +303,8 @@ impl DiscordService {
     async fn publish_failure(
         &self,
         target: &Target,
-        published: &PublishedRequest,
-        error: &ResultError,
+        published: Arc<PublishedRequest>,
+        error: ResultError,
         operation_deadline: Instant,
         attachment_limit: Option<u64>,
         keepalive: Option<WorkKeepalive>,
@@ -312,7 +313,7 @@ impl DiscordService {
         let deadline = error.admission().map_or(operation_deadline, |context| {
             context.deadline.min(operation_deadline)
         });
-        let code = result_error_code(error);
+        let code = result_error_code(&error);
         if code == Some(ServerErrorCode::OutputLimit)
             || code == Some(ServerErrorCode::MemoryLimit)
             || (code.is_some_and(|code| code.uses_refusal_grace())
@@ -351,7 +352,7 @@ impl DiscordService {
         #[invariant(::Message(_) => true)]
         #[invariant(::Text { .. } => true)]
         #[invariant(::OutputLimit => true)]
-        #[invariant(::Private => true)]
+        #[invariant(::Private { .. } => true)]
         enum PreparedFailure {
             Message(AssembledMessage),
             Text {
@@ -359,12 +360,14 @@ impl DiscordService {
                 wire: std::sync::Arc<PreparedDiscordBody>,
             },
             OutputLimit,
-            Private,
+            Private {
+                wire: PreparedDiscordBody,
+            },
         }
         let admission = context.clone();
-        let published_request = published.clone();
-        let admitted_error = error.clone();
+        let published_request = published;
         let is_link = matches!(error, ResultError::Link(_));
+        let admitted_error = error;
         let attachment_limit = self.attachment_limit(attachment_limit);
         let prepared = context.run_final(move || {
             let Ok(rendered) = render_failure(format_args!("{admitted_error}"), &published_request.request, limit) else {
@@ -403,7 +406,15 @@ impl DiscordService {
                     }
                 }
                 Ok(_) => PreparedFailure::OutputLimit,
-                Err(_) => PreparedFailure::Private,
+                Err(_) => match prepare_private_note(
+                    "Nothing was published.",
+                    Some(&reason),
+                    limit,
+                    response_limit,
+                ) {
+                    Ok(wire) => PreparedFailure::Private { wire },
+                    Err(_) => PreparedFailure::OutputLimit,
+                },
             }
         }).await;
         match prepared {
@@ -425,15 +436,9 @@ impl DiscordService {
                 self.publish_refusal(target, ServerErrorCode::OutputLimit, deadline, keepalive)
                     .await;
             }
-            Ok(PreparedFailure::Private) => {
-                self.report_privately(
-                    target,
-                    "Nothing was published.",
-                    Some(error),
-                    deadline,
-                    keepalive,
-                )
-                .await;
+            Ok(PreparedFailure::Private { wire }) => {
+                self.deliver_private_note(target, wire, deadline, keepalive)
+                    .await;
             }
             Err(error) => {
                 self.publish_refusal(target, ServerErrorCode::from(&error), deadline, keepalive)
@@ -755,7 +760,7 @@ impl DiscordService {
                 self.report_result_error(
                     &target,
                     "The page was not turned.",
-                    &error,
+                    error,
                     deadline,
                     Some(keepalive.clone()),
                 )
@@ -988,7 +993,7 @@ impl DiscordService {
                 self.report_result_error(
                     &target,
                     "Nothing was changed.",
-                    &error,
+                    error,
                     deadline,
                     Some(keepalive.clone()),
                 )
@@ -1012,7 +1017,7 @@ impl DiscordService {
     #[ensures(true)]
     async fn run_for_publication(
         &self,
-        published: &PublishedRequest,
+        published: &Arc<PublishedRequest>,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
         attachment_limit: Option<u64>,
@@ -1057,14 +1062,15 @@ impl DiscordService {
         attachment_limit: Option<u64>,
         rebuilt_by_another_build: bool,
     ) -> Result<AssembledMessage, ResultError> {
+        let published = Arc::new(published.clone());
         app_link(&published.request, &self.config.public_base_url).map_err(ResultError::Link)?;
         let outcome = self
-            .run_tool(published, deadline, keepalive, attachment_limit)
+            .run_tool(&published, deadline, keepalive, attachment_limit)
             .await
             .map_err(ResultError::Preflight)?;
         self.prepare_result(
             outcome,
-            published,
+            &published,
             attachment_limit,
             rebuilt_by_another_build,
             false,
@@ -1077,14 +1083,14 @@ impl DiscordService {
     async fn prepare_result(
         &self,
         completed: CompletedOperation,
-        published: &PublishedRequest,
+        published: &Arc<PublishedRequest>,
         attachment_limit: Option<u64>,
         rebuilt: bool,
         editable_failure: bool,
     ) -> Result<AssembledMessage, ResultError> {
         let context = completed.context;
         let admission = context.clone();
-        let published = published.clone();
+        let published = Arc::clone(published);
         let attachment_limit = self.attachment_limit(attachment_limit);
         let cancellation = context.token();
         context.run_final_result(move || {
@@ -1395,7 +1401,7 @@ impl DiscordService {
         &self,
         target: &Target,
         summary: &str,
-        error: &ResultError,
+        error: ResultError,
         operation_deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
@@ -1403,7 +1409,7 @@ impl DiscordService {
             context.deadline.min(operation_deadline)
         });
         let keepalive = Some(retain_delivery(error.admission().cloned(), keepalive));
-        let Some(code) = result_refusal_code(error) else {
+        let Some(code) = result_refusal_code(&error) else {
             if let Some(context) = error.admission().cloned() {
                 self.report_admitted_error_privately(
                     target,
@@ -1539,9 +1545,19 @@ impl DiscordService {
                     .map_err(|_| jbotci_output::budget::OutputLimitError { limit })
             })
             .transpose();
-        let note = reason.and_then(|reason| private_note(summary, reason.as_deref(), limit));
-        let (content, detail) = match note {
-            Ok(note) => note,
+        let response_limit = jbotci_output::budget::ByteLimit::new(
+            self.tools
+                .execution
+                .policy
+                .response_bytes
+                .min(super::transport::MAX_REQUEST_BYTES),
+        )
+        .expect("validated response limit");
+        let note = reason.and_then(|reason| {
+            prepare_private_note(summary, reason.as_deref(), limit, response_limit)
+        });
+        let wire = match note {
+            Ok(wire) => wire,
             Err(_) => {
                 self.report_code(
                     target,
@@ -1553,7 +1569,7 @@ impl DiscordService {
                 return;
             }
         };
-        self.deliver_private_note(target, content, detail, deadline, keepalive)
+        self.deliver_private_note(target, wire, deadline, keepalive)
             .await;
     }
 
@@ -1563,21 +1579,29 @@ impl DiscordService {
         &self,
         target: &Target,
         summary: &str,
-        error: &ResultError,
+        error: ResultError,
         context: crate::execution::AdmittedWorkContext,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
         let summary = summary.to_owned();
-        let admitted_error = error.clone();
+        let admitted_error = error;
         let limit = context.execution.policy.tool_limits().render.text;
-        let note = context.run(move || {
+        let response_limit = jbotci_output::budget::ByteLimit::new(
+            context
+                .execution
+                .policy
+                .response_bytes
+                .min(super::transport::MAX_REQUEST_BYTES),
+        )
+        .expect("validated response limit");
+        let note = context.run_final(move || {
             let reason =
                 jbotci_output::budget::bounded_format(format_args!("{admitted_error}"), limit)
                     .map_err(|_| jbotci_output::budget::OutputLimitError { limit })?;
-            private_note(&summary, Some(&reason), limit)
+            prepare_private_note(&summary, Some(&reason), limit, response_limit)
         });
-        let (content, detail) = match note.await {
+        let wire = match note.await {
             Ok(Ok(note)) => note,
             Ok(Err(_)) => {
                 self.report_code(
@@ -1600,7 +1624,7 @@ impl DiscordService {
                 return;
             }
         };
-        self.deliver_private_note(target, content, detail, deadline, keepalive)
+        self.deliver_private_note(target, wire, deadline, keepalive)
             .await;
     }
 
@@ -1609,8 +1633,7 @@ impl DiscordService {
     async fn deliver_private_note(
         &self,
         target: &Target,
-        content: String,
-        detail: Option<Vec<u8>>,
+        wire: PreparedDiscordBody,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
@@ -1619,15 +1642,7 @@ impl DiscordService {
         let token = target.token.clone();
         let _ = self
             .run_discord_request(deadline, keepalive, move |remaining| {
-                api.create_ephemeral_followup(
-                    &application_id,
-                    &token,
-                    &content,
-                    detail
-                        .as_ref()
-                        .map(|bytes| (PRIVATE_DETAIL_FILENAME, bytes.as_slice())),
-                    remaining,
-                )
+                api.create_ephemeral_followup_prepared(&application_id, &token, &wire, remaining)
             })
             .await;
     }
@@ -1671,6 +1686,27 @@ fn ephemeral_about(summary: &str, reason: &str) -> InteractionResponse {
 
 /// The file a private note carries when its reason does not fit in a message.
 const PRIVATE_DETAIL_FILENAME: &str = "jbotci-detail.txt";
+
+#[requires(!summary.trim().is_empty())]
+#[ensures(true)]
+pub(crate) fn prepare_private_note(
+    summary: &str,
+    reason: Option<&str>,
+    text_limit: jbotci_output::budget::ByteLimit,
+    response_limit: jbotci_output::budget::ByteLimit,
+) -> Result<PreparedDiscordBody, jbotci_output::budget::OutputLimitError> {
+    let (content, detail) = private_note(summary, reason, text_limit)?;
+    PreparedDiscordBody::build_ephemeral_with_limit(
+        &content,
+        detail
+            .as_ref()
+            .map(|bytes| (PRIVATE_DETAIL_FILENAME, bytes.as_slice())),
+        response_limit,
+    )
+    .map_err(|_| jbotci_output::budget::OutputLimitError {
+        limit: response_limit,
+    })
+}
 
 /// What a private note shows, and what it carries. The reason came from the
 /// reader's own request, so it is escaped rather than rendered as Markdown;
@@ -2877,8 +2913,8 @@ mod tests {
         let started = Instant::now();
         wait_for_worker(service.publish_failure(
             &failure_target(),
-            &malformed_jvozba_request(),
-            &error,
+            Arc::new(malformed_jvozba_request()),
+            error,
             Instant::now() + Duration::from_secs(3600),
             None,
             None,
@@ -2914,7 +2950,7 @@ mod tests {
         let published = malformed_jvozba_request();
         let deadline = Instant::now() + Duration::from_secs(5);
         let message = service
-            .run_for_publication(&published, deadline, None, None)
+            .run_for_publication(&Arc::new(published), deadline, None, None)
             .await
             .unwrap();
         assert!(
@@ -2972,7 +3008,7 @@ mod tests {
                                 message: "operation failed".to_owned(),
                             }),
                         },
-                        &published,
+                        &Arc::new(published.clone()),
                         None,
                         false,
                         true,
@@ -2985,8 +3021,8 @@ mod tests {
                     service
                         .publish_failure(
                             &failure_target(),
-                            &published,
-                            &error,
+                            Arc::new(published.clone()),
+                            error,
                             deadline,
                             None,
                             None,
@@ -3110,8 +3146,8 @@ mod tests {
             service
                 .publish_failure(
                     &failure_target(),
-                    &request,
-                    &error,
+                    Arc::new(request.clone()),
+                    error,
                     Instant::now() + Duration::from_secs(3600),
                     None,
                     None,
@@ -4070,8 +4106,8 @@ mod tests {
         let admission = service.tools.execution.admit(None).await.unwrap();
         wait_for_worker(service.publish_failure(
             &target,
-            &published,
-            &ResultError::Operation {
+            Arc::new(published.clone()),
+            ResultError::Operation {
                 error: OperationError::Internal {
                     message: "operation failed".to_owned(),
                 },
@@ -4133,8 +4169,8 @@ mod tests {
         let admission = service.tools.execution.admit(None).await.unwrap();
         wait_for_worker(service.publish_failure(
             &target,
-            &published,
-            &ResultError::Operation {
+            Arc::new(published.clone()),
+            ResultError::Operation {
                 error: OperationError::Work(WorkError::MemoryLimit {
                     lane: WorkLane::Compute,
                 }),
@@ -4224,7 +4260,7 @@ mod tests {
             .report_result_error(
                 &target,
                 "Nothing was changed.",
-                &error,
+                error,
                 Instant::now() + Duration::from_secs(3600),
                 None,
             )
@@ -4269,8 +4305,8 @@ mod tests {
         let writes = discord.count("PATCH");
         wait_for_worker(service.publish_failure(
             &target,
-            &state,
-            &ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
+            Arc::new(state.clone()),
+            ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
                 lane: WorkLane::Compute,
             })),
             Instant::now() + Duration::from_secs(3600),

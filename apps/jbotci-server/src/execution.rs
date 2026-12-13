@@ -113,8 +113,8 @@ impl ServerExecution {
 /// The owner of one admission's cancellation flag, and the task that sets it.
 #[invariant(true)]
 #[derive(Debug)]
-struct AdmissionCancellation {
-    source: jbotci_interrupt::CancellationSource,
+pub(crate) struct AdmissionCancellation {
+    pub(crate) source: jbotci_interrupt::CancellationSource,
     sleeper: tokio::task::JoinHandle<()>,
     stop: Arc<AdmissionStopState>,
     account: Arc<BudgetAccount>,
@@ -138,7 +138,7 @@ pub(crate) struct AdmittedWorkContext {
     cancellation: Arc<AdmissionCancellation>,
 }
 impl AdmittedWorkContext {
-    /// The flag this admission's jobs check. It stays clear until the deadline.
+    /// The flag this admission's jobs check. It stays clear until memory or the deadline stops it.
     #[requires(true)]
     #[ensures(!ret.is_cancelled_uninstrumented() || self.cancellation.source.is_cancelled())]
     pub(crate) fn token(&self) -> jbotci_interrupt::CancellationToken {
@@ -158,9 +158,10 @@ impl AdmittedWorkContext {
     }
 
     #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
     #[requires(true)]
     #[ensures(true)]
-    pub fn memory_usage_for_probe(&self) -> crate::memory::MemoryUsage {
+    pub fn memory_usage_for_probe(&self) -> Option<crate::memory::MemoryUsage> {
         self.cancellation.account.snapshot()
     }
 
@@ -206,7 +207,7 @@ impl AdmittedWorkContext {
         run_admitted(
             self.lease.clone(),
             self.deadline,
-            self.cancellation_source(),
+            &self.cancellation,
             self.memory_account(),
             false,
             job,
@@ -224,7 +225,7 @@ impl AdmittedWorkContext {
         run_admitted(
             self.lease.clone(),
             self.deadline,
-            self.cancellation_source(),
+            &self.cancellation,
             self.memory_account(),
             true,
             job,
@@ -493,10 +494,12 @@ pub(crate) async fn admitted_json_response<T: serde::Serialize + Send + 'static>
         .await
     {
         Ok(response) => {
-            let mut response = response;
-            response
-                .extensions_mut()
-                .insert(context.memory_usage_for_probe());
+            #[cfg(feature = "memory_probe")]
+            if let Some(usage) = context.memory_usage_for_probe() {
+                let mut response = response;
+                response.extensions_mut().insert(usage);
+                return response;
+            }
             response
         }
         Err(error) => work_error_response(error),
@@ -594,7 +597,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn dropping_an_admitted_caller_keeps_its_running_worker_in_the_slot() {
+    fn dropping_an_admitted_caller_keeps_its_worker_and_deadline_owner_alive() {
         use crate::work::paused_blocking::{
             block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
         };
@@ -602,6 +605,7 @@ mod tests {
         block_on_hang_guard(paused_runtime(), async {
             let execution = ServerExecution::new(ServerPolicy::default());
             let context = execution.admit(None).await.unwrap();
+            let token = context.token();
             let (started_tx, started_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let caller = tokio::spawn(async move {
@@ -616,6 +620,19 @@ mod tests {
             caller.abort();
             let _ = caller.await;
             assert_eq!(execution.governor.snapshot().compute_active, 1);
+            tokio::time::advance(execution.policy.deadline).await;
+            let mut deadline_fired = false;
+            for _ in 0..100 {
+                if token.is_cancelled_uninstrumented() {
+                    deadline_fired = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                deadline_fired,
+                "the dropped caller must not disarm the worker's deadline"
+            );
             release_tx.send(()).unwrap();
             drain_blocking_thread().await;
             assert_eq!(execution.governor.snapshot().compute_active, 0);
@@ -700,7 +717,7 @@ mod memory_admission_tests {
             .unwrap();
         assert_eq!(
             body.as_ref(),
-            b"The operation exceeded the server memory limit. Try a shorter input."
+            b"The operation exceeds the server memory limit."
         );
     }
 

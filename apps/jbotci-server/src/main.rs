@@ -7,10 +7,10 @@ use anyhow::{Result, anyhow, bail};
 use bityzba::{ensures, requires};
 use jbotci_embeddings::native::setup_embeddings_with_progress;
 use jbotci_embeddings::{SetupOptions, SetupProgress, UsePrecomputed};
-#[cfg(feature = "request_memory")]
+#[cfg(not(feature = "benchmark_system_allocator"))]
 use jbotci_server::memory::CountingAllocator;
 
-#[cfg(feature = "request_memory")]
+#[cfg(not(feature = "benchmark_system_allocator"))]
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
@@ -250,14 +250,14 @@ fn print_setup_help() {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "benchmark_system_allocator")))]
 mod memory_tests {
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Barrier};
 
     #[allow(unused_imports)]
     use bityzba::{ensures, invariant, requires};
-    use jbotci_server::memory::{BudgetAccount, BudgetScope};
+    use jbotci_server::memory::{BudgetAccount, with_budget_scope};
 
     #[requires(size > 0 && align.is_power_of_two())]
     #[ensures(ret >= size)]
@@ -292,30 +292,29 @@ mod memory_tests {
                 barrier.wait();
             }
         });
-        {
-            let _scope = BudgetScope::enter(Arc::clone(&account));
+        with_budget_scope(Arc::clone(&account), || {
             let first = Vec::<u8>::with_capacity(40);
-            assert_eq!(account.snapshot().live, charge_40);
+            assert_eq!(account.snapshot_for_test().live, charge_40);
             let second = Vec::<u8>::with_capacity(24);
-            assert_eq!(account.snapshot().live, charge_40 + charge_24);
+            assert_eq!(account.snapshot_for_test().live, charge_40 + charge_24);
             *second_slot.lock().unwrap() = Some(second);
             barrier.wait();
             barrier.wait();
-            assert_eq!(account.snapshot().live, charge_40);
+            assert_eq!(account.snapshot_for_test().live, charge_40);
             let zeroed = vec![0_u8; 25];
             assert!(zeroed.iter().all(|byte| *byte == 0));
-            assert_eq!(account.snapshot().live, charge_40 + charge_25);
+            assert_eq!(account.snapshot_for_test().live, charge_40 + charge_25);
             assert_eq!(
-                account.snapshot().peak,
+                account.snapshot_for_test().peak,
                 (charge_40 + charge_24).max(charge_40 + charge_25)
             );
             assert!(account.memory_limit_exceeded());
             assert!(cancellation.is_cancelled_uninstrumented());
             drop(zeroed);
             drop(first);
-            assert_eq!(account.snapshot().live, 0);
+            assert_eq!(account.snapshot_for_test().live, 0);
             assert!(account.memory_limit_exceeded());
-        }
+        });
         helper.join().unwrap();
         assert!(cancellation.is_cancelled_uninstrumented());
     }
@@ -342,30 +341,28 @@ mod memory_tests {
         let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
         let mut escaped = Vec::with_capacity(4);
         escaped.extend((0..4).map(|_| OverAligned([0; 24])));
-        assert_eq!(account.snapshot().live, 0);
-        {
-            let _scope = BudgetScope::enter(Arc::clone(&account));
+        assert_eq!(account.snapshot_for_test().live, 0);
+        with_budget_scope(Arc::clone(&account), || {
             escaped.reserve_exact(8 - escaped.len());
             assert_eq!(escaped.capacity(), 8);
-            assert_eq!(account.snapshot().live, charge_8);
-            assert_eq!(account.snapshot().peak, charge_8);
-        }
-        assert_eq!(account.snapshot().live, charge_8);
+            assert_eq!(account.snapshot_for_test().live, charge_8);
+            assert_eq!(account.snapshot_for_test().peak, charge_8);
+        });
+        assert_eq!(account.snapshot_for_test().live, charge_8);
         escaped.extend((0..4).map(|_| OverAligned([0; 24])));
-        {
-            let _scope = BudgetScope::enter(Arc::clone(&account));
+        with_budget_scope(Arc::clone(&account), || {
             escaped.reserve_exact(12 - escaped.len());
             assert_eq!(escaped.capacity(), 12);
-            assert_eq!(account.snapshot().live, charge_12);
-            assert_eq!(account.snapshot().peak, charge_8 + charge_12);
-        }
+            assert_eq!(account.snapshot_for_test().live, charge_12);
+            assert_eq!(account.snapshot_for_test().peak, charge_8 + charge_12);
+        });
         escaped.truncate(2);
         escaped.shrink_to_fit();
         assert!(escaped.iter().all(|value| value.0 == [0; 24]));
         assert_eq!(escaped.capacity(), 2);
-        assert_eq!(account.snapshot().live, charge_2);
+        assert_eq!(account.snapshot_for_test().live, charge_2);
         std::thread::spawn(move || drop(escaped)).join().unwrap();
-        assert_eq!(account.snapshot().live, 0);
+        assert_eq!(account.snapshot_for_test().live, 0);
         assert!(!account.memory_limit_exceeded());
     }
 
@@ -381,48 +378,102 @@ mod memory_tests {
             let account = Arc::clone(&account);
             let barrier = Arc::clone(&barrier);
             helpers.push(std::thread::spawn(move || {
-                let _scope = BudgetScope::enter(account);
-                let bytes = Vec::<u8>::with_capacity(1024);
-                barrier.wait();
-                drop(bytes);
+                with_budget_scope(account, || {
+                    let bytes = Vec::<u8>::with_capacity(1024);
+                    barrier.wait();
+                    drop(bytes);
+                });
             }));
         }
         barrier.wait();
         for helper in helpers {
             helper.join().unwrap();
         }
-        assert_eq!(account.snapshot().live, 0);
-        assert_eq!(account.snapshot().peak, 2 * charge);
+        assert_eq!(account.snapshot_for_test().live, 0);
+        assert_eq!(account.snapshot_for_test().peak, 2 * charge);
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn snapshots_stay_consistent_during_concurrent_reserve_and_release() {
-        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
-        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let mut helpers = Vec::new();
-        for _ in 0..2 {
-            let account = Arc::clone(&account);
-            let running = Arc::clone(&running);
-            helpers.push(std::thread::spawn(move || {
-                let _scope = BudgetScope::enter(account);
-                while running.load(std::sync::atomic::Ordering::Acquire) {
-                    let bytes = Vec::<u8>::with_capacity(64);
-                    std::hint::spin_loop();
-                    drop(bytes);
-                }
+    fn nested_and_unwinding_scopes_restore_the_previous_job() {
+        let outer = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let inner = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        with_budget_scope(Arc::clone(&outer), || {
+            let outer_bytes = Vec::<u8>::with_capacity(40);
+            assert!(outer.snapshot_for_test().live > 0);
+            with_budget_scope(Arc::clone(&inner), || {
+                let inner_bytes = Vec::<u8>::with_capacity(24);
+                assert!(inner.snapshot_for_test().live > 0);
+                drop(inner_bytes);
+            });
+            assert_eq!(inner.snapshot_for_test().live, 0);
+            let before_nested = outer.snapshot_for_test().live;
+            let after_inner = Vec::<u8>::with_capacity(24);
+            assert!(outer.snapshot_for_test().live > before_nested);
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_budget_scope(Arc::clone(&inner), || {
+                    let _inner_bytes = Vec::<u8>::with_capacity(24);
+                    panic!("exercise scope restoration during unwinding");
+                });
             }));
-        }
-        for _ in 0..10_000 {
-            let usage = account.snapshot();
-            assert!(usage.live <= usage.peak);
-        }
-        running.store(false, std::sync::atomic::Ordering::Release);
-        for helper in helpers {
-            helper.join().unwrap();
-        }
-        assert_eq!(account.snapshot().live, 0);
+            assert!(unwound.is_err());
+            drop(unwound);
+            let inner_before = inner.snapshot_for_test().live;
+            let before_unwind = outer.snapshot_for_test().live;
+            let after_unwind = Vec::<u8>::with_capacity(24);
+            assert!(outer.snapshot_for_test().live > before_unwind);
+            assert_eq!(inner.snapshot_for_test().live, inner_before);
+            drop((outer_bytes, after_inner, after_unwind));
+            assert_eq!(inner.snapshot_for_test().live, inner_before);
+        });
+        assert_eq!(outer.snapshot_for_test().live, 0);
+        let unowned = Vec::<u8>::with_capacity(24);
+        assert_eq!(outer.snapshot_for_test().live, 0);
+        drop(unowned);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn snapshots_refuse_the_two_writer_schedule_until_quiescent() {
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let reserved = Arc::new(Barrier::new(3));
+        let release_first = Arc::new(Barrier::new(2));
+        let release_second = Arc::new(Barrier::new(2));
+        let first = std::thread::spawn({
+            let account = Arc::clone(&account);
+            let reserved = Arc::clone(&reserved);
+            let release = Arc::clone(&release_first);
+            move || {
+                with_budget_scope(Arc::clone(&account), || {
+                    account.charge_for_test(32);
+                    reserved.wait();
+                    release.wait();
+                });
+            }
+        });
+        let second = std::thread::spawn({
+            let account = Arc::clone(&account);
+            let reserved = Arc::clone(&reserved);
+            let release = Arc::clone(&release_second);
+            move || {
+                with_budget_scope(Arc::clone(&account), || {
+                    account.charge_for_test(32);
+                    reserved.wait();
+                    release.wait();
+                });
+            }
+        });
+        reserved.wait();
+        assert!(account.snapshot().is_none());
+        release_first.wait();
+        first.join().unwrap();
+        assert!(account.snapshot().is_none());
+        release_second.wait();
+        second.join().unwrap();
+        let usage = account.snapshot().unwrap();
+        assert_eq!((usage.live, usage.peak), (64, 64));
     }
 
     #[test]
@@ -431,13 +482,10 @@ mod memory_tests {
     fn real_allocator_keeps_escaped_blocks_until_their_actual_free() {
         let charge = expected_charge(1024, 1);
         let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
-        let escaped = {
-            let _scope = BudgetScope::enter(Arc::clone(&account));
-            Vec::<u8>::with_capacity(1024)
-        };
-        assert_eq!(account.snapshot().live, charge);
+        let escaped = with_budget_scope(Arc::clone(&account), || Vec::<u8>::with_capacity(1024));
+        assert_eq!(account.snapshot_for_test().live, charge);
         std::thread::spawn(move || drop(escaped)).join().unwrap();
-        assert_eq!(account.snapshot().live, 0);
+        assert_eq!(account.snapshot_for_test().live, 0);
     }
 
     #[requires(true)]
@@ -492,7 +540,7 @@ mod memory_tests {
             .unwrap();
         assert_eq!(
             body.as_ref(),
-            b"The operation exceeded the server memory limit. Try a shorter input."
+            b"The operation exceeds the server memory limit."
         );
 
         use tower::ServiceExt;
@@ -543,6 +591,110 @@ mod memory_tests {
         );
     }
 
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn meaning_cukta_card_projection_is_the_only_stage_that_crosses() {
+        let output = jbotci_cll::CuktaSearchOutput {
+            mode: jbotci_cll::CuktaSearchMode::Meaning,
+            query: "water".to_owned(),
+            count: 1,
+            matches: vec![jbotci_cll::CllSearchMatch {
+                chunk_index: 0,
+                rank: 1,
+                similarity: None,
+                chunk: bityzba::new!(jbotci_cll::CllSearchChunk {
+                    kind: jbotci_cll::CllSearchChunkKind::Section,
+                    role: None,
+                    section_id: "1".to_owned(),
+                    anchor_id: "1".to_owned(),
+                    section_number: Some("1".to_owned()),
+                    section_title: "Water".to_owned(),
+                    label: "water".to_owned(),
+                    text: "x".repeat(1024 * 1024),
+                    tagged_words: Default::default(),
+                }),
+            }],
+            message: None,
+            has_more: false,
+        };
+        let probe = jbotci_server::measure_cukta_projection_for_probe(
+            output,
+            NonZeroUsize::new(64 * 1024).unwrap(),
+        );
+        assert_eq!(probe.tool_status, "cards:1:1048576");
+        assert!(probe.usage.unwrap().peak > 64 * 1024);
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn private_edit_body_preparation_is_the_final_stage_that_crosses() {
+        let reason = "reason ".repeat(96 * 1024);
+        let encoded = jbotci_server::measure_private_note_for_probe(
+            reason,
+            NonZeroUsize::new(64 * 1024).unwrap(),
+        );
+        assert_eq!(encoded.tool_status, "encoded");
+        assert!(encoded.usage.unwrap().peak > 64 * 1024);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn real_allocator_records_syntax_as_the_first_crossing_after_morphology() {
+        let request = jbotci_web_core::GentufaWebRequest {
+            text: format!("{}ku", "tu'e ".repeat(20)),
+            options: Default::default(),
+        };
+        let source = jbotci_source::IndexedSource::borrowed(&request.text);
+        let warm = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let morphology_peak = with_budget_scope(Arc::clone(&warm), || {
+            let cancellation = warm.cancellation_token();
+            let morphology = jbotci_web_core::analyze_gentufa_morphology_indexed(
+                &source,
+                &request.options,
+                &cancellation,
+            )
+            .unwrap();
+            let peak = warm.snapshot_for_test().peak;
+            drop(morphology);
+            peak
+        });
+        let account = Arc::new(BudgetAccount::standalone(
+            NonZeroUsize::new(morphology_peak).unwrap(),
+        ));
+        let (stage, crossed) = with_budget_scope(Arc::clone(&account), || {
+            let cancellation = account.cancellation_token();
+            let mut stage = "morphology";
+            let morphology = jbotci_web_core::analyze_gentufa_morphology_indexed(
+                &source,
+                &request.options,
+                &cancellation,
+            )
+            .unwrap();
+            assert!(
+                !account.memory_limit_exceeded(),
+                "unexpected first crossing stage: {stage}"
+            );
+            stage = "syntax";
+            jbotci_web_core::complete_gentufa_indexed_analysis_for_probe(
+                &source,
+                &request.options,
+                morphology,
+                &cancellation,
+            );
+            (stage, account.memory_limit_exceeded())
+        });
+        assert!(
+            crossed,
+            "the syntax stage must cross the morphology-only budget"
+        );
+        assert_eq!(stage, "syntax");
+    }
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
@@ -551,6 +703,13 @@ mod memory_tests {
         let ordinary = jbotci_server::router(test_config());
         let policy = jbotci_server::ServerPolicy::default()
             .with_request_memory_bytes_for_probe(NonZeroUsize::new(4 * 1024 * 1024).unwrap());
+        // Initialize shared grammar caches outside admissions so the 4 MiB
+        // probe measures per-request work rather than one-time registration.
+        let warm = jbotci_web_core::parse_gentufa_for_web(&jbotci_web_core::GentufaWebRequest {
+            text: "coi".to_owned(),
+            options: Default::default(),
+        });
+        drop(warm);
         let app = jbotci_server::router_with_policy(test_config(), policy);
         for (count, suffix, units) in [
             (99, "ku", 497),
@@ -584,6 +743,14 @@ mod memory_tests {
                 .await
                 .unwrap();
             assert_eq!(health.status(), axum::http::StatusCode::OK);
+            let admitted_again = gentufa_response(&app, String::new()).await;
+            assert_eq!(
+                admitted_again.status(),
+                axum::http::StatusCode::OK,
+                "headers: {:?}",
+                admitted_again.headers()
+            );
+            drop(admitted_again);
             let response = gentufa_response(&ordinary, "mi klama".to_owned()).await;
             assert_eq!(response.status(), axum::http::StatusCode::OK);
             let body = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
@@ -594,7 +761,11 @@ mod memory_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "memory_probe",
+    not(feature = "benchmark_system_allocator")
+))]
 mod memory_measurement_tests {
     use std::io::Write;
     use std::num::NonZeroUsize;
@@ -616,6 +787,7 @@ mod memory_measurement_tests {
         peak: Option<usize>,
         live: Option<usize>,
         status: u16,
+        tool_status: String,
         error: Option<String>,
     }
 
@@ -623,6 +795,7 @@ mod memory_measurement_tests {
     struct ProbeResponse {
         usage: Option<MemoryUsage>,
         status: axum::http::StatusCode,
+        tool_status: String,
         error: Option<String>,
     }
 
@@ -713,12 +886,117 @@ mod memory_measurement_tests {
         let body = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
             .await
             .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tool_status = if value["result"]["isError"] == true {
+            value["result"]["structuredContent"]["error"]["code"]
+                .as_str()
+                .unwrap_or("tool_error")
+                .to_owned()
+        } else {
+            "success".to_owned()
+        };
         drop(body);
         ProbeResponse {
             usage,
             status,
+            tool_status,
             error,
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn http_probe(
+        app: &axum::Router,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> ProbeResponse {
+        use tower::ServiceExt;
+        let response = app.clone().oneshot(request).await.unwrap();
+        let usage = response.extensions().get::<MemoryUsage>().copied();
+        let status = response.status();
+        let error = response
+            .headers()
+            .get("x-jbotci-error")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let tool_status = if status.is_success() {
+            "success".to_owned()
+        } else {
+            error.clone().unwrap_or_else(|| status.to_string())
+        };
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .unwrap();
+        drop(body);
+        ProbeResponse {
+            usage,
+            status,
+            tool_status,
+            error,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn measure_rest(
+        app: &axum::Router,
+        text: String,
+        dialect: Option<String>,
+    ) -> ProbeResponse {
+        let request = jbotci_web_core::GentufaWebRequest {
+            text,
+            options: jbotci_web_core::GentufaWebOptions {
+                dialect,
+                ..Default::default()
+            },
+        };
+        http_probe(
+            app,
+            axum::http::Request::post("/api/gentufa")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&request).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn measure_export(
+        app: &axum::Router,
+        text: String,
+        dialect: Option<String>,
+        format: jbotci_web_core::GentufaExportFormat,
+    ) -> ProbeResponse {
+        let state = jbotci_web_core::GentufaWebState {
+            text,
+            dialect,
+            ..Default::default()
+        };
+        let uri = jbotci_web_core::gentufa_export_url(
+            "/jbotci",
+            &state,
+            format,
+            jbotci_web_core::GentufaScript::Latin,
+        );
+        http_probe(
+            app,
+            axum::http::Request::get(uri)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    #[invariant(true)]
+    #[derive(Clone, serde::Deserialize)]
+    struct MeasurementSelection {
+        path: String,
+        dialect_mode: String,
+        dialect: Option<String>,
+        peak: Option<usize>,
     }
 
     #[requires(true)]
@@ -744,6 +1022,7 @@ mod memory_measurement_tests {
             peak: response.usage.map(|usage| usage.peak),
             live: response.usage.map(|usage| usage.live),
             status: response.status.as_u16(),
+            tool_status: response.tool_status,
             error: response.error,
         };
         serde_json::to_writer(&mut *output, &row).unwrap();
@@ -805,6 +1084,111 @@ mod memory_measurement_tests {
                         response,
                     );
                 }
+            }
+            output.flush().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    #[ignore = "top-200 representation measurement; set INPUT and OUTPUT"]
+    async fn measure_top_real_text_representations() {
+        use std::io::BufRead;
+
+        let input = std::env::var_os("JBOTCI_MEMORY_MEASUREMENT_INPUT")
+            .map(PathBuf::from)
+            .expect("the complete MCP measurement JSONL");
+        let mut selected =
+            std::collections::HashMap::<(String, String), MeasurementSelection>::new();
+        for line in std::io::BufReader::new(std::fs::File::open(input).unwrap()).lines() {
+            let row: MeasurementSelection = serde_json::from_str(&line.unwrap()).unwrap();
+            let key = (row.path.clone(), row.dialect_mode.clone());
+            selected
+                .entry(key)
+                .and_modify(|current| {
+                    if row.peak > current.peak {
+                        *current = row.clone();
+                    }
+                })
+                .or_insert(row);
+        }
+        let mut selected = selected.into_values().collect::<Vec<_>>();
+        selected.sort_by_key(|row| std::cmp::Reverse(row.peak));
+        selected.truncate(200);
+        assert_eq!(selected.len(), 200);
+        let output_path = std::env::var_os("JBOTCI_MEMORY_MEASUREMENT_OUTPUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from("/build/jbotci/scratch/issue-1308/representation-memory.jsonl")
+            });
+        if let Some(parent) = output_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut output = std::io::BufWriter::new(std::fs::File::create(output_path).unwrap());
+        let policy = jbotci_server::ServerPolicy::default()
+            .with_request_memory_bytes_for_probe(
+                NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
+                    .unwrap(),
+            )
+            .with_source_total_units_for_probe(usize::MAX)
+            .with_deadline_for_probe(std::time::Duration::from_secs(3600));
+        let app = jbotci_server::router_with_policy(measurement_config(), policy.clone());
+        for selection in selected {
+            let loaded =
+                xtask_common::fixtures::load_fixture_path(Path::new(&selection.path)).unwrap();
+            let text = cut_to_server_units(&loaded.test_case.lojban);
+            let dialect_mode = match selection.dialect_mode.as_str() {
+                "default" => "default",
+                "fixture" => "fixture",
+                other => panic!("unknown dialect mode {other}"),
+            };
+            let response = measure_rest(&app, text.clone(), selection.dialect.clone()).await;
+            write_measurement(
+                &mut output,
+                &loaded,
+                dialect_mode,
+                "rest",
+                text.clone(),
+                response,
+            );
+            for (label, format) in [
+                ("export-svg", jbotci_web_core::GentufaExportFormat::Svg),
+                ("export-png", jbotci_web_core::GentufaExportFormat::Png),
+            ] {
+                let response =
+                    measure_export(&app, text.clone(), selection.dialect.clone(), format).await;
+                write_measurement(
+                    &mut output,
+                    &loaded,
+                    dialect_mode,
+                    label,
+                    text.clone(),
+                    response,
+                );
+            }
+            for (label, diagram) in [("discord-text", false), ("discord-image", true)] {
+                let probe = jbotci_server::measure_gentufa_publication_for_probe(
+                    text.clone(),
+                    selection.dialect.clone(),
+                    diagram,
+                    policy.clone(),
+                )
+                .await;
+                let response = ProbeResponse {
+                    usage: probe.usage,
+                    status: axum::http::StatusCode::OK,
+                    tool_status: probe.tool_status,
+                    error: None,
+                };
+                write_measurement(
+                    &mut output,
+                    &loaded,
+                    dialect_mode,
+                    label,
+                    text.clone(),
+                    response,
+                );
             }
             output.flush().unwrap();
         }
@@ -912,10 +1296,10 @@ mod allocator_benchmark_tests {
             let after = resource_usage();
             println!(
                 "{{\"allocator\":{:?},\"text\":{:?},\"iterations\":{},\"cpu_ns\":{},\"peak_live\":{},\"peak_rss\":{},\"response_sha256\":{:?}}}",
-                if cfg!(feature = "request_memory") {
-                    "counting"
-                } else {
+                if cfg!(feature = "benchmark_system_allocator") {
                     "system"
+                } else {
+                    "counting"
                 },
                 label,
                 iterations,

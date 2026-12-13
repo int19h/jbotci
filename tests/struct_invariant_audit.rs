@@ -282,16 +282,24 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The nonzero limit, atomic counters, stop state, and cancellation source are independently valid.",
     ),
     (
-        "apps/jbotci-server/src/memory.rs:BudgetScope",
-        "The scope owns an account and restores the previous thread-local owner on drop.",
+        "apps/jbotci-server/src/memory.rs:ScopeRestore",
+        "The closure retains the account Arc while the private guard holds snapshot read access and restores the previous owner.",
     ),
     (
         "apps/jbotci-server/src/memory.rs:CountingAllocator",
         "The stateless allocator delegates storage to System and charges the current account.",
     ),
     (
+        "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",
+        "A Discord sizing row carries an optional quiescent snapshot and its tool status.",
+    ),
+    (
         "apps/jbotci-server/src/main.rs:MeasurementRow",
         "Each probe row records one request, dialect, format, and any observed response or peak.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:MeasurementSelection",
+        "A selected sizing row identifies a fixture, dialect mode, and observed peak.",
     ),
     (
         "apps/jbotci-server/src/main.rs:OverAligned",

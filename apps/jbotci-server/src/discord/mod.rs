@@ -39,6 +39,152 @@ use interaction::DiscordService;
 use request::Snowflake;
 use transport::DiscordApi;
 
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct DiscordMemoryProbe {
+    pub usage: Option<crate::memory::MemoryUsage>,
+    pub tool_status: String,
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub fn measure_cukta_projection_for_probe(
+    output: jbotci_cll::CuktaSearchOutput,
+    budget: std::num::NonZeroUsize,
+) -> DiscordMemoryProbe {
+    let account = Arc::new(crate::memory::BudgetAccount::standalone(budget));
+    let result = crate::memory::with_budget_scope(Arc::clone(&account), || {
+        let cancellation = account.cancellation_token();
+        operations::cukta_search_outcome(output, request::PageNumber::first(), &cancellation)
+    });
+    let tool_status = match result {
+        Ok(operations::CuktaOutcome::Search { results, .. }) => results.items.first().map_or_else(
+            || "cards:0".to_owned(),
+            |card| format!("cards:{}:{}", results.items.len(), card.text.len()),
+        ),
+        Ok(_) => "unexpected Cukta outcome".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    DiscordMemoryProbe {
+        usage: account.snapshot(),
+        tool_status,
+    }
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub fn measure_private_note_for_probe(
+    reason: String,
+    budget: std::num::NonZeroUsize,
+) -> DiscordMemoryProbe {
+    let text_limit = jbotci_output::budget::ByteLimit::new(2 * reason.len()).unwrap();
+    let response_limit = jbotci_output::budget::ByteLimit::new(2 * reason.len()).unwrap();
+    let account = Arc::new(crate::memory::BudgetAccount::standalone(budget));
+    let result = crate::memory::with_budget_scope(Arc::clone(&account), || {
+        interaction::prepare_private_note(
+            "Nothing was changed.",
+            Some(&reason),
+            text_limit,
+            response_limit,
+        )
+        .map(|_| "encoded".to_owned())
+    });
+    DiscordMemoryProbe {
+        usage: account.snapshot(),
+        tool_status: result.unwrap_or_else(|error| error.to_string()),
+    }
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub async fn measure_gentufa_publication_for_probe(
+    text: String,
+    dialect: Option<String>,
+    include_diagram: bool,
+    policy: crate::ServerPolicy,
+) -> DiscordMemoryProbe {
+    let execution = Arc::new(crate::ServerExecution::new(policy));
+    let tools = crate::ToolServices::with_execution(Arc::clone(&execution));
+    let deadline = tokio::time::Instant::now() + execution.policy.deadline;
+    let request = request::DiscordRequest::Gentufa(request::GentufaRequest {
+        text: request::SourceText::new(&text).expect("probe text is within the source limit"),
+        dialect: dialect.as_ref().map(|dialect| {
+            request::SourceText::new(dialect).expect("fixture dialect is within the source limit")
+        }),
+        options: request::GentufaOptions {
+            include_diagram,
+            ..Default::default()
+        },
+    });
+    let published = request::PublishedRequest {
+        request: request.clone(),
+        revision: request::Revision::INITIAL,
+        initiator: request::Snowflake::parse("1").unwrap(),
+        build_tag: request::BuildTag::current(),
+    };
+    let completed = operations::run_request(
+        request,
+        operations::OperationContext {
+            tools: &tools,
+            deadline,
+            keepalive: None,
+            attachment_size_limit: Some(transport::MAX_REQUEST_BYTES as u64),
+        },
+    )
+    .await;
+    let completed = match completed {
+        Ok(completed) => completed,
+        Err(error) => {
+            return DiscordMemoryProbe {
+                usage: None,
+                tool_status: error.to_string(),
+            };
+        }
+    };
+    let context = completed.context.clone();
+    let account = context.memory_account();
+    let cancellation = context.token();
+    let limits = context.execution.policy.tool_limits();
+    let admission = context.clone();
+    let result = context
+        .run_final_result(move || {
+            let outcome = completed.outcome.map_err(|error| error.to_string())?;
+            let rendered = present::render_with_limits(
+                &outcome,
+                &published.request,
+                limits.render,
+                &cancellation,
+            )
+            .map_err(|error| error.to_string())?;
+            let tool_status = rendered.status.text.clone();
+            let _message = assemble::assemble_admitted(
+                &rendered,
+                &published,
+                transport::MAX_REQUEST_BYTES,
+                admission.clone(),
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(tool_status)
+        })
+        .await;
+    DiscordMemoryProbe {
+        usage: account.snapshot(),
+        tool_status: match result {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => error,
+            Err(error) => error.to_string(),
+        },
+    }
+}
+
 const DISCORD_SIGNATURE_HEADER: &str = "x-signature-ed25519";
 const DISCORD_TIMESTAMP_HEADER: &str = "x-signature-timestamp";
 pub(crate) const DEFAULT_PUBLIC_BASE_URL: &str = "https://jbotci.app";

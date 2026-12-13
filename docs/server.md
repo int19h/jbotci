@@ -43,11 +43,14 @@ It counts allocation capacity, including each allocation's ownership prefix, ali
 Allocations remain charged to their original admission when another thread frees them or when a response retains them.
 The budget covers live bytes, not cumulative allocation traffic.
 Crossing it sets the admission's cooperative cancellation flag and produces `memory_limit_exceeded` with HTTP 422 and this message:
-`The operation exceeded the server memory limit. Try a shorter input.`
+`The operation exceeds the server memory limit.`
 MCP preserves the JSON-RPC ID and reports the same code in `structuredContent.error`.
 Discord publishes the same canonical message without replacing an earlier successful result.
 Ingress, transport buffers, native library allocations, thread stacks, and direct stack mappings have their own limits or remain outside this Rust allocation account.
 The allocator does not impose a hard heap bound: computation between two cancellation polls can allocate beyond the configured value.
+A layout is supported when its ownership prefix and alignment padding fit within Rust's `isize::MAX` allocation-layout bound.
+An unsupported layout or a null result from the system allocator is an actual allocation failure.
+A cooperative memory refusal latches cancellation but still allocates storage; it is not reported as a system allocation failure.
 The CLI, LSP, desktop application, and browser worker do not install this server allocator.
 
 On the 512 MiB deployment, keep `JBOTCI_COMPUTE_ACTIVE=1`.

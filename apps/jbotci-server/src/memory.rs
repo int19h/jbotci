@@ -3,6 +3,12 @@
 //! The binary installs [`CountingAllocator`]. The library owns scopes and
 //! accounts so one admission can span several blocking jobs and helper threads.
 //! Installing the allocator in the library would change every other host.
+//!
+//! A payload is supported when its layout can be extended by the owner prefix
+//! without exceeding [`Layout`]'s `isize::MAX` size bound. An unsupported layout
+//! or a null result from the system allocator is an actual allocation failure.
+//! A cooperative memory refusal only latches cancellation; storage allocation
+//! still proceeds so ordinary Rust allocation-failure behavior is preserved.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -10,8 +16,8 @@ use std::marker::PhantomData;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::ptr;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
@@ -40,6 +46,7 @@ pub struct BudgetAccount {
     live: AtomicUsize,
     peak: AtomicUsize,
     version: AtomicUsize,
+    snapshot: RwLock<()>,
     stop: Arc<AdmissionStopState>,
     cancellation: jbotci_interrupt::CancellationSource,
 }
@@ -57,6 +64,7 @@ impl BudgetAccount {
             live: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             version: AtomicUsize::new(0),
+            snapshot: RwLock::new(()),
             stop,
             cancellation,
         }
@@ -99,16 +107,30 @@ impl BudgetAccount {
         self.stop.reason() == AdmissionStop::Memory
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn charge_for_test(&self, bytes: usize) {
-        let _ = self.reserve(bytes);
+    pub fn charge_for_test(&self, bytes: usize) {
+        self.reserve(bytes);
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some_and(|usage| usage.live <= usage.peak))]
+    pub fn snapshot(&self) -> Option<MemoryUsage> {
+        let _quiescent = self.snapshot.try_write().ok()?;
+        Some(self.snapshot_unchecked())
+    }
+
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(ret.live <= ret.peak)]
+    pub fn snapshot_for_test(&self) -> MemoryUsage {
+        self.snapshot_unchecked()
     }
 
     #[requires(true)]
     #[ensures(ret.live <= ret.peak)]
-    pub fn snapshot(&self) -> MemoryUsage {
+    fn snapshot_unchecked(&self) -> MemoryUsage {
         loop {
             let before = self.version.load(Ordering::Acquire);
             if before % 2 == 1 {
@@ -147,29 +169,20 @@ impl BudgetAccount {
 
     #[requires(true)]
     #[ensures(true)]
-    fn reserve(&self, bytes: usize) -> bool {
+    fn reserve(&self, bytes: usize) {
         self.version.fetch_add(1, Ordering::AcqRel);
-        let reservation = self
+        let previous = self
             .live
             .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
-                live.checked_add(bytes)
-            });
-        let reserved = match reservation {
-            Ok(previous) => {
-                let total = previous + bytes;
-                self.peak.fetch_max(total, Ordering::AcqRel);
-                if total > self.limit.get() {
-                    self.cross_memory_limit();
-                }
-                true
-            }
-            Err(_) => {
-                self.cross_memory_limit();
-                false
-            }
-        };
+                Some(live.saturating_add(bytes))
+            })
+            .unwrap_or_else(|previous| previous);
+        let total = previous.saturating_add(bytes);
+        self.peak.fetch_max(total, Ordering::AcqRel);
+        if total > self.limit.get() {
+            self.cross_memory_limit();
+        }
         self.version.fetch_add(1, Ordering::AcqRel);
-        reserved
     }
 
     #[requires(bytes <= self.live.load(Ordering::Acquire))]
@@ -191,38 +204,33 @@ pub struct MemoryUsage {
 
 #[invariant(true)]
 #[derive(Debug)]
-pub struct BudgetScope {
-    account: Arc<BudgetAccount>,
+struct ScopeRestore<'a> {
     previous: *const BudgetAccount,
+    _read: RwLockReadGuard<'a, ()>,
     not_send: PhantomData<Rc<()>>,
 }
 
-impl BudgetScope {
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn enter(account: Arc<BudgetAccount>) -> Self {
-        let current = Arc::as_ptr(&account);
-        let previous = ACTIVE_ACCOUNT.with(|active| active.replace(current));
-        Self {
-            account,
-            previous,
-            not_send: PhantomData,
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn account(&self) -> &Arc<BudgetAccount> {
-        &self.account
-    }
-}
-
-impl Drop for BudgetScope {
+impl Drop for ScopeRestore<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
         ACTIVE_ACCOUNT.with(|active| active.set(self.previous));
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn with_budget_scope<T>(account: Arc<BudgetAccount>, job: impl FnOnce() -> T) -> T {
+    let read = account.snapshot.read().unwrap();
+    let current = Arc::as_ptr(&account);
+    let restore = ScopeRestore {
+        previous: ACTIVE_ACCOUNT.with(|active| active.replace(current)),
+        _read: read,
+        not_send: PhantomData,
+    };
+    let result = job();
+    drop(restore);
+    result
 }
 
 #[requires(layout.size() > 0)]
@@ -257,11 +265,7 @@ impl CountingAllocator {
                 .write(AllocationPrefix { owner });
             if let Some(account) = owner.as_ref() {
                 Arc::increment_strong_count(owner);
-                if !account.reserve(charged.size()) {
-                    Arc::decrement_strong_count(owner);
-                    System.dealloc(base, charged);
-                    return ptr::null_mut();
-                }
+                account.reserve(charged.size());
             }
             base.add(offset)
         }
@@ -291,11 +295,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
                 .write(AllocationPrefix { owner });
             if let Some(account) = owner.as_ref() {
                 Arc::increment_strong_count(owner);
-                if !account.reserve(charged.size()) {
-                    Arc::decrement_strong_count(owner);
-                    System.dealloc(base, charged);
-                    return ptr::null_mut();
-                }
+                account.reserve(charged.size());
             }
             base.add(offset)
         }
@@ -340,10 +340,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let active = active_account();
         if original == active {
             let base = unsafe { pointer.sub(old_offset) };
-            if let Some(account) = (unsafe { original.as_ref() })
-                && !account.reserve(new_charged.size())
-            {
-                return ptr::null_mut();
+            if let Some(account) = unsafe { original.as_ref() } {
+                account.reserve(new_charged.size());
             }
             let replacement = unsafe { System.realloc(base, old_charged, new_charged.size()) };
             if replacement.is_null() {
