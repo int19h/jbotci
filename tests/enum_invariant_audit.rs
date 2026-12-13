@@ -3698,6 +3698,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "identity of one observing frame; the nonzero counters are unique by construction within the state that issues them and no combination of them is invalid",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:DiagnosticCandidateUndo::Push",
+        "the pushed candidate's optional exact-content hash and the previous furthest location fully describe its inverse operation",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:DiagnosticCandidateUndo::Extent",
+        "the candidate index and previous valid error restore the prior extent without changing order or buckets",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:DiagnosticCandidateUndo::ReplaceGeneration",
+        "the boxed prior generation restores its furthest location, ordered candidates, and exact-content buckets in one swap",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/parse_error.rs:RulePath::Chain",
+        "a pure shared stack is a complete rule path without a moved caller",
+    ),
+    (
         "apps/jbotci/tests/support/lsp_stdin.rs:WriterState::Open",
         "The open variant owns the job sender and the writer thread together. Those two values have no further constraint.",
     ),

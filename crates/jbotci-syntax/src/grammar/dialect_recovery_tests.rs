@@ -527,8 +527,13 @@ fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
         .store
         .borrow();
     let node = node.expect("an insensitive observation has a memo node");
-    assert!(state.syntax_rule_observation_contains(&memo, node, earlier));
-    assert!(!state.syntax_rule_observation_contains(&memo, node, later));
+    assert_eq!(
+        state.syntax_rule_observation_latest_recovery_target_index(&memo, node),
+        None
+    );
+    let trial = state.recovery_trial.as_ref().unwrap();
+    assert_eq!(trial.rule_target_last_indices.get(&earlier), None);
+    assert_eq!(trial.rule_target_last_indices.get(&later), Some(&0));
 }
 
 #[test]

@@ -407,7 +407,7 @@ fn rule_enter<'tokens, 'parse>(
             return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
         }
     }
-    let warning_start = input.state().warning_count();
+    let warning_start = input.state().warning_effect_position();
     let accepted_trace_start = input.state().enter_rule_construction_trace(name);
     // A full-token byte start (see `ParserState::byte_offset_for_location`),
     // the same kind as error and trace spans (#1174).

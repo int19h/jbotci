@@ -465,6 +465,9 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
             last_end: Some(token.span.end),
         });
         self.state.on_token(&token.inner, token.span);
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        super::update_recovery_work(|work| work.token_reads += 1);
+        self.state.note_observed_failure_location(self.position());
         Some(token.into_inner())
     }
 
@@ -671,6 +674,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     #[requires(true)]
     #[ensures(true)]
     fn add_alternative_error(&mut self, position: CursorInner, error: SyntaxParseError<'tokens>) {
+        self.state.note_observed_failure_location(position.index);
         self.errors.alternative = Some(match self.errors.alternative.take() {
             Some(alternative) => match alternative.position.index.cmp(&position.index) {
                 Ordering::Equal => LocatedError {

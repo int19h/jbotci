@@ -11,9 +11,9 @@ use super::tokens::{
     select_located_syntax_error, selmaho, spanned_tokens, syntax_error_with_diagnostic_candidate,
 };
 use super::{
-    BoxedParser, ContinuationTimeLimit, ParserState, RecoveryCheckpointIndex, RecoveryDirective,
-    RecoveryFrameRank, SpannedToken, SyntaxFrameRank, SyntaxParseError, SyntaxRecoveryMemoSession,
-    SyntaxRuleFrame,
+    BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
+    RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxFrameRank, SyntaxParseError,
+    SyntaxRecoveryMemoSession, SyntaxRuleFrame,
 };
 use crate::{
     ParseOptions, SyntaxParseEntry, SyntaxWarning, SyntaxWordCategory, Token, TraceReport,
@@ -6690,9 +6690,11 @@ pub mod generated_model {
     /// The reported location comes from the selected error. The recovery
     /// location comes from the candidates used to rank the frames.
     #[bityzba::invariant(matches!(public_error, crate::SyntaxError::Parse { .. }))]
+    #[bityzba::invariant(matches!(directive_error.as_ref(), crate::SyntaxError::Parse { .. }))]
     #[derive(Debug, Clone)]
     pub(crate) struct GeneratedParseFailure {
         pub public_error: crate::SyntaxError,
+        pub directive_error: std::rc::Rc<crate::SyntaxError>,
         pub reported_location: TokenLocation,
         pub recovery_location: TokenLocation,
         pub frame_ranks: Vec<RecoveryFrameRank>,
@@ -6704,6 +6706,28 @@ pub mod generated_model {
         pub result: Result<GeneratedParsedText, GeneratedParseFailure>,
         pub trace: Option<TraceReport>,
         pub continuation_expectations: Vec<crate::SyntaxExpectation>,
+    }
+
+    #[bityzba::invariant(true)]
+    pub(crate) struct GeneratedParsedTextRecognitionAttempt {
+        pub result: Result<GeneratedParsedText, ()>,
+        pub trace: Option<TraceReport>,
+    }
+
+    #[bityzba::invariant(primary_location <= observed_upper_bound)]
+    pub(crate) struct GeneratedRecognitionFailure {
+        pub primary_location: TokenLocation,
+        pub observed_upper_bound: TokenLocation,
+    }
+
+    #[bityzba::invariant(effective_fail_token_indices.len() + unconsumed_directives == recovery_directives.len())]
+    pub(crate) struct GeneratedRecoveredTextRecognitionAttempt {
+        pub result: Result<GeneratedRecoveredParsedText, GeneratedRecognitionFailure>,
+        pub trace: Option<TraceReport>,
+        pub unconsumed_directives: usize,
+        pub recovery_directives: Vec<RecoveryDirective>,
+        pub effective_fail_token_indices: Vec<TokenLocation>,
+        pub completed_recovery_boundary_location: Option<TokenLocation>,
     }
 
     #[bityzba::invariant(true)]
@@ -6730,6 +6754,8 @@ pub mod generated_model {
         parser: BoxedParser<'tokens, generated_runtime::SharedSyntaxOutput<recovered::TextSyntax>>,
         continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
+        shared_tokens: Option<std::rc::Rc<[Token]>>,
+        shared_source: Option<Option<jbotci_source::IndexedSource<'tokens>>>,
     }
 
     impl<'tokens> GeneratedRecoveryParseSession<'tokens> {
@@ -6744,6 +6770,8 @@ pub mod generated_model {
                 parser: recovered_generated_entry_parser_with_eof(entry),
                 continuation_cut: None,
                 continuation_time_limit,
+                shared_tokens: None,
+                shared_source: None,
             }
         }
 
@@ -6760,6 +6788,8 @@ pub mod generated_model {
                 parser: recovered_generated_entry_parser_with_eof(entry),
                 continuation_cut: Some(cut),
                 continuation_time_limit,
+                shared_tokens: None,
+                shared_source: None,
             }
         }
 
@@ -6815,6 +6845,36 @@ pub mod generated_model {
         };
         GeneratedParsedTextAttempt {
             result,
+            trace: finish.trace,
+        }
+    }
+
+    #[bityzba::requires(true)]
+    #[bityzba::ensures(true)]
+    pub(crate) fn parse_entry_recognition_attempt(
+        entry: SyntaxParseEntry,
+        words: &[Token],
+        options: &ParseOptions,
+    ) -> GeneratedParsedTextRecognitionAttempt {
+        let tokens = spanned_tokens(words);
+        let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
+        let mut state = ParserState::new(words, options);
+        state.set_failure_reporting(FailureReporting::Recognition);
+        let result = strict_generated_entry_parser_with_eof(entry)
+            .parse_with_state(
+                tokens
+                    .as_slice()
+                    .split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
+                &mut state,
+            )
+            .into_result();
+        let finish = state.finish();
+        let result = result.map(|text| GeneratedParsedText {
+            text: text.into_owned(),
+            warnings: finish.warnings,
+        });
+        GeneratedParsedTextRecognitionAttempt {
+            result: result.map_err(|_| ()),
             trace: finish.trace,
         }
     }
@@ -6907,6 +6967,7 @@ pub mod generated_model {
                 let public_error =
                     render_located_syntax_error(Some(error), options.error_context_depth);
                 Err(bityzba::new!(GeneratedParseFailure {
+                    directive_error: std::rc::Rc::new(public_error.clone()),
                     public_error,
                     reported_location,
                     recovery_location,
@@ -6926,6 +6987,72 @@ pub mod generated_model {
 
     #[bityzba::requires(!directives.is_empty())]
     #[bityzba::ensures(ret.effective_fail_token_indices.len() + ret.unconsumed_directives == ret.recovery_directives.len())]
+    pub(in crate::grammar) fn parse_recovered_text_recognition_with_session<'tokens>(
+        words: &[Token],
+        parser_tokens: &'tokens [SpannedToken],
+        source: Option<&jbotci_source::IndexedSource<'tokens>>,
+        options: &ParseOptions,
+        directives: &[RecoveryDirective],
+        recovery_session: &mut GeneratedRecoveryParseSession<'tokens>,
+        reporting: FailureReporting,
+    ) -> GeneratedRecoveredTextRecognitionAttempt {
+        let eoi_offset = parser_tokens.last().map_or(0, |token| token.span.end);
+        let memo_trial = recovery_session.memo_session.begin_trial();
+        let trial_id = memo_trial.trial_id.get();
+        let shared_tokens = recovery_session
+            .shared_tokens
+            .get_or_insert_with(|| std::rc::Rc::from(words));
+        let shared_source = recovery_session
+            .shared_source
+            .get_or_insert_with(|| source.cloned());
+        let mut state = ParserState::new_with_recovery_shared(
+            std::rc::Rc::clone(shared_tokens),
+            shared_source.clone(),
+            options,
+            directives,
+            memo_trial,
+            recovery_session.continuation_cut,
+            recovery_session.continuation_time_limit,
+        );
+        state.set_failure_reporting(reporting);
+        let parser = recovery_session.parser.clone();
+        let result = parser
+            .parse_with_state(
+                parser_tokens.split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
+                &mut state,
+            )
+            .into_result();
+        let observed_upper_bound = state.observed_failure_upper_bound();
+        let finish = state.finish();
+        recovery_session.memo_session.finish_trial(trial_id);
+        let result = match result {
+            Ok(text) => Ok(GeneratedRecoveredParsedText {
+                text,
+                warnings: finish.warnings,
+                accepted_construction_trace: finish.accepted_construction_trace,
+            }),
+            Err(errors) => {
+                let primary_location = select_located_syntax_error(errors, None)
+                    .expect("a failed parser supplies an error")
+                    .failure_location();
+                Err(bityzba::new!(GeneratedRecognitionFailure {
+                    primary_location,
+                    observed_upper_bound,
+                }))
+            }
+        };
+        bityzba::new!(GeneratedRecoveredTextRecognitionAttempt {
+            result,
+            trace: finish.trace,
+            unconsumed_directives: finish.unconsumed_recovery_directives,
+            recovery_directives: finish.recovery_directives,
+            effective_fail_token_indices: finish.effective_fail_token_indices,
+            completed_recovery_boundary_location: finish.completed_recovery_boundary_location,
+        })
+    }
+
+    #[bityzba::requires(!directives.is_empty())]
+    #[bityzba::ensures(ret.effective_fail_token_indices.len() + ret.unconsumed_directives == ret.recovery_directives.len())]
     pub(in crate::grammar) fn parse_recovered_text_attempt_with_session<'tokens>(
         words: &[Token],
         parser_tokens: &'tokens [SpannedToken],
@@ -6937,9 +7064,15 @@ pub mod generated_model {
         let eoi_offset = parser_tokens.last().map_or(0, |token| token.span.end);
         let memo_trial = recovery_session.memo_session.begin_trial();
         let trial_id = memo_trial.trial_id.get();
-        let mut state = ParserState::new_with_recovery(
-            words,
-            source,
+        let shared_tokens = recovery_session
+            .shared_tokens
+            .get_or_insert_with(|| std::rc::Rc::from(words));
+        let shared_source = recovery_session
+            .shared_source
+            .get_or_insert_with(|| source.cloned());
+        let mut state = ParserState::new_with_recovery_shared(
+            std::rc::Rc::clone(shared_tokens),
+            shared_source.clone(),
             options,
             directives,
             memo_trial,
@@ -6987,6 +7120,7 @@ pub mod generated_model {
                 let public_error =
                     render_located_syntax_error(Some(error), options.error_context_depth);
                 Err(bityzba::new!(GeneratedParseFailure {
+                    directive_error: std::rc::Rc::new(public_error.clone()),
                     public_error,
                     reported_location,
                     recovery_location,
