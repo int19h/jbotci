@@ -52,21 +52,46 @@ pub struct DiscordMemoryProbe {
 #[cfg(feature = "memory_probe")]
 #[requires(true)]
 #[ensures(true)]
-pub fn measure_cukta_projection_for_probe(
+pub async fn measure_cukta_projection_for_probe(
     output: jbotci_cll::CuktaSearchOutput,
     budget: std::num::NonZeroUsize,
 ) -> DiscordMemoryProbe {
-    let account = Arc::new(crate::memory::BudgetAccount::standalone(budget));
-    let result = crate::memory::with_budget_scope(Arc::clone(&account), || {
-        let cancellation = account.cancellation_token();
-        operations::cukta_search_outcome(output, request::PageNumber::first(), &cancellation)
+    let policy = crate::ServerPolicy::default().with_request_memory_bytes_for_probe(budget);
+    let execution = crate::ServerExecution::new(policy);
+    let mut output = Some(output);
+    let tools = crate::ToolServices::with_worker_and_execution(execution, move || {
+        move |envelope| match envelope.job {
+            crate::EmbeddingJob::CuktaSearch { reply, .. } => {
+                let _ = reply.send(Ok(output.take().unwrap()));
+            }
+            _ => panic!("the probe dispatches only Cukta meaning search"),
+        }
     });
-    let tool_status = match result {
-        Ok(operations::CuktaOutcome::Search { results, .. }) => results.items.first().map_or_else(
-            || "cards:0".to_owned(),
-            |card| format!("cards:{}:{}", results.items.len(), card.text.len()),
-        ),
-        Ok(_) => "unexpected Cukta outcome".to_owned(),
+    let request = request::DiscordRequest::Cukta(request::CuktaRequest {
+        query: Some(request::SourceText::new("water").unwrap()),
+        options: request::CuktaOptions {
+            mode: request::CuktaMode::Meaning,
+            kinds: request::CuktaResultKindSet::empty(),
+            page: request::PageNumber::first(),
+        },
+    });
+    let completed = operations::run_request(
+        request,
+        operations::OperationContext {
+            tools: &tools,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(3600),
+            keepalive: None,
+            attachment_size_limit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let account = completed.context.memory_account();
+    let tool_status = match completed.outcome {
+        Ok(_) => "success".to_owned(),
+        Err(operations::OperationError::Work(crate::work::WorkError::MemoryLimit { .. })) => {
+            "memory_limit_exceeded".to_owned()
+        }
         Err(error) => error.to_string(),
     };
     DiscordMemoryProbe {
@@ -79,26 +104,11 @@ pub fn measure_cukta_projection_for_probe(
 #[cfg(feature = "memory_probe")]
 #[requires(true)]
 #[ensures(true)]
-pub fn measure_private_note_for_probe(
+pub async fn measure_private_note_for_probe(
     reason: String,
     budget: std::num::NonZeroUsize,
 ) -> DiscordMemoryProbe {
-    let text_limit = jbotci_output::budget::ByteLimit::new(2 * reason.len()).unwrap();
-    let response_limit = jbotci_output::budget::ByteLimit::new(2 * reason.len()).unwrap();
-    let account = Arc::new(crate::memory::BudgetAccount::standalone(budget));
-    let result = crate::memory::with_budget_scope(Arc::clone(&account), || {
-        interaction::prepare_private_note(
-            "Nothing was changed.",
-            Some(&reason),
-            text_limit,
-            response_limit,
-        )
-        .map(|_| "encoded".to_owned())
-    });
-    DiscordMemoryProbe {
-        usage: account.snapshot(),
-        tool_status: result.unwrap_or_else(|error| error.to_string()),
-    }
+    DiscordService::measure_private_note_for_probe(reason, budget).await
 }
 
 #[doc(hidden)]
@@ -111,7 +121,7 @@ pub async fn measure_gentufa_publication_for_probe(
     include_diagram: bool,
     policy: crate::ServerPolicy,
 ) -> DiscordMemoryProbe {
-    let execution = Arc::new(crate::ServerExecution::new(policy));
+    let execution = crate::ServerExecution::new(policy);
     let tools = crate::ToolServices::with_execution(Arc::clone(&execution));
     let deadline = tokio::time::Instant::now() + execution.policy.deadline;
     let request = request::DiscordRequest::Gentufa(request::GentufaRequest {

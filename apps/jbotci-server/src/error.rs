@@ -46,7 +46,6 @@ impl ServerErrorCode {
     }
     #[requires(true)]
     #[ensures(true)]
-    #[bityzba::expensive_ensures(ret == matches!(self, Self::Busy | Self::Deadline | Self::MemoryLimit))]
     pub(crate) fn uses_refusal_grace(self) -> bool {
         matches!(self, Self::Busy | Self::Deadline | Self::MemoryLimit)
     }

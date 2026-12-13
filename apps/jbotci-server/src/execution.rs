@@ -267,21 +267,32 @@ pub(crate) fn work_error_response(error: WorkError) -> axum::response::Response 
 
 #[requires(true)]
 #[ensures(true)]
-fn response_for_code(
+pub(crate) fn response_for_code(
     code: ServerErrorCode,
     context: Option<AdmittedWorkContext>,
 ) -> axum::response::Response {
+    #[cfg(feature = "memory_probe")]
+    let probe = context.clone();
     let body = match context {
         Some(context) => owned_body(code.message().as_bytes().to_vec(), Some(context)),
         None => axum::body::Body::from(code.message()),
     };
-    axum::http::Response::builder()
+    let response = axum::http::Response::builder()
         .status(code.status())
         .header("x-jbotci-error", code.as_str())
         .header("content-type", "text/plain; charset=utf-8")
         .extension(code)
         .body(body)
-        .expect("fixed error response")
+        .expect("fixed error response");
+    #[cfg(feature = "memory_probe")]
+    if let Some(context) = probe
+        && let Some(usage) = context.memory_usage_for_probe()
+    {
+        let mut response = response;
+        response.extensions_mut().insert(usage);
+        return response;
+    }
+    response
 }
 
 #[invariant(context.as_ref().is_none_or(|context| {
@@ -452,7 +463,7 @@ pub(crate) async fn operation_error_response(
     context: AdmittedWorkContext,
 ) -> axum::response::Response {
     if let Some(error) = context.cancellation_error() {
-        return work_error_response(error);
+        return response_for_code(ServerErrorCode::from(&error), Some(context));
     }
     if let Some(code) = operation_error_code(&error) {
         return response_for_code(code, Some(context));
@@ -502,7 +513,7 @@ pub(crate) async fn admitted_json_response<T: serde::Serialize + Send + 'static>
             }
             response
         }
-        Err(error) => work_error_response(error),
+        Err(error) => response_for_code(ServerErrorCode::from(&error), Some(context)),
     }
 }
 

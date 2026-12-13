@@ -1080,27 +1080,33 @@ mod tests {
             .unwrap();
         assert!(ServerErrorCode::MemoryLimit.message().len() <= longest_earlier);
         let unlimited = jbotci_output::budget::ByteLimit::new(usize::MAX).unwrap();
-        for id in [json!(0), json!("a\n\"\\")] {
+        for (id, earlier_maximum, memory_maximum) in
+            [(json!(0), 265, 256), (json!("a\n\"\\"), 273, 264)]
+        {
+            let envelope_size = |code| {
+                let payload = ToolPayload::Error {
+                    message: canonical_tool_error(code).to_owned(),
+                    code: Some(code),
+                };
+                jbotci_output::budget::bounded_json_size(
+                    &ToolEnvelope {
+                        jsonrpc: "2.0",
+                        id: &id,
+                        result: &payload,
+                    },
+                    unlimited,
+                )
+                .unwrap()
+            };
             let exact = ServerErrorCode::ALL
                 .into_iter()
-                .map(|code| {
-                    let payload = ToolPayload::Error {
-                        message: canonical_tool_error(code).to_owned(),
-                        code: Some(code),
-                    };
-                    jbotci_output::budget::bounded_json_size(
-                        &ToolEnvelope {
-                            jsonrpc: "2.0",
-                            id: &id,
-                            result: &payload,
-                        },
-                        unlimited,
-                    )
-                    .unwrap()
-                })
+                .filter(|code| *code != ServerErrorCode::MemoryLimit)
+                .map(envelope_size)
                 .max()
                 .unwrap();
-            assert!(exact <= 280);
+            assert_eq!(exact, earlier_maximum);
+            assert_eq!(envelope_size(ServerErrorCode::MemoryLimit), memory_maximum);
+            assert!(memory_maximum <= exact);
             for (limit, expected) in [(exact, true), (exact - 1, false)] {
                 let policy = crate::ServerPolicy::default().with_data(data! {
                     response_bytes: limit,
@@ -1176,30 +1182,30 @@ async fn admitted_tool_json_response(
         &result.payload,
         ToolPayload::Error { code: Some(code), .. } if code.uses_refusal_grace()
     );
-    if refusal {
-        return coded_error_json_response(id, result, context).await;
-    }
-    let policy = context.execution.policy.clone();
-    let error_id = std::sync::Arc::clone(&id);
-    match context
-        .run_final(move || tool_json_response(id, result, &policy))
-        .await
-    {
-        Ok(response) => {
-            #[cfg(feature = "memory_probe")]
-            if let Some(usage) = context.memory_usage_for_probe() {
-                let mut response = response;
-                response.extensions_mut().insert(usage);
-                return response;
+    let response = if refusal {
+        coded_error_json_response(id, result, context.clone()).await
+    } else {
+        let policy = context.execution.policy.clone();
+        let error_id = std::sync::Arc::clone(&id);
+        match context
+            .run_final(move || tool_json_response(id, result, &policy))
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let mut refusal = ToolResult::work_error(error);
+                refusal.context = Some(context.clone());
+                coded_error_json_response(error_id, refusal, context.clone()).await
             }
-            response
         }
-        Err(error) => {
-            let mut refusal = ToolResult::work_error(error);
-            refusal.context = Some(context.clone());
-            coded_error_json_response(error_id, refusal, context).await
-        }
+    };
+    #[cfg(feature = "memory_probe")]
+    if let Some(usage) = context.memory_usage_for_probe() {
+        let mut response = response;
+        response.extensions_mut().insert(usage);
+        return response;
     }
+    response
 }
 
 #[requires(true)]

@@ -1438,7 +1438,9 @@ async fn gimfihi(
     {
         Ok(Ok(output)) => rest_tool_output_admitted(output, context).await,
         Ok(Err(error)) => execution::operation_error_response(error, context).await,
-        Err(error) => execution::work_error_response(error),
+        Err(error) => {
+            execution::response_for_code(execution::work_error_code(&error), Some(context))
+        }
     }
 }
 
@@ -1462,7 +1464,9 @@ async fn rest_tool_output_admitted(
             }
             response
         }
-        Err(error) => execution::work_error_response(error),
+        Err(error) => {
+            execution::response_for_code(execution::work_error_code(&error), Some(context))
+        }
     }
 }
 #[requires(true)]
@@ -1840,7 +1844,9 @@ async fn gentufa_export_response(
         Ok(Err(error)) => {
             return execution::operation_error_response(anyhow!(error), context).await;
         }
-        Err(error) => return execution::work_error_response(error),
+        Err(error) => {
+            return execution::response_for_code(execution::work_error_code(&error), Some(context));
+        }
     };
     let response = Response::builder()
         .status(StatusCode::OK)

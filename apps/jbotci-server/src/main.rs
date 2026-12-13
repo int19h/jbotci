@@ -1,3 +1,5 @@
+#![recursion_limit = "1024"]
+
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -436,7 +438,7 @@ mod memory_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn snapshots_refuse_the_two_writer_schedule_until_quiescent() {
+    fn snapshots_wait_for_writers_not_scopes() {
         let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
         let reserved = Arc::new(Barrier::new(3));
         let release_first = Arc::new(Barrier::new(2));
@@ -466,14 +468,92 @@ mod memory_tests {
             }
         });
         reserved.wait();
-        assert!(account.snapshot().is_none());
+        let active = account.snapshot().unwrap();
+        assert_eq!((active.live, active.peak), (64, 64));
         release_first.wait();
         first.join().unwrap();
-        assert!(account.snapshot().is_none());
+        assert!(account.snapshot().is_some());
         release_second.wait();
         second.join().unwrap();
         let usage = account.snapshot().unwrap();
         assert_eq!((usage.live, usage.peak), (64, 64));
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn snapshots_refuse_late_resize_writers() {
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let (first, second) = with_budget_scope(Arc::clone(&account), || {
+            (Vec::<u8>::with_capacity(8), Vec::<u8>::with_capacity(8))
+        });
+        account.pause_next_reservations_for_test(3);
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        let other = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let other_thread = std::thread::spawn({
+            let other = Arc::clone(&other);
+            move || {
+                with_budget_scope(other, || {
+                    let _bytes = Vec::<u8>::with_capacity(64);
+                    other_tx.send(()).unwrap();
+                });
+            }
+        });
+        assert!(
+            other_rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .is_ok(),
+            "an allocation on another account must not join the pause"
+        );
+        other_thread.join().unwrap();
+        let first_thread = std::thread::spawn({
+            let account = Arc::clone(&account);
+            move || {
+                let mut first = first;
+                first.reserve(32);
+                drop(account);
+                first
+            }
+        });
+        let second_thread = std::thread::spawn({
+            let account = Arc::clone(&account);
+            move || {
+                let mut second = second;
+                second.reserve(32);
+                drop(account);
+                second
+            }
+        });
+        account.wait_for_reserve_pause_for_test();
+        let overlapping = account.snapshot();
+        account.release_reserve_pause_for_test();
+        account.clear_reserve_pause_for_test();
+        assert!(overlapping.is_none());
+        let first = first_thread.join().unwrap();
+        let second = second_thread.join().unwrap();
+        let usage = account.snapshot().unwrap();
+        assert_eq!((usage.live, usage.peak), (80, 112));
+        drop((first, second));
+        assert_eq!(account.snapshot().unwrap().live, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reservation_rollbacks_restore_the_reduced_counter_range() {
+        let account = BudgetAccount::standalone_with_counter_limit_for_test(NonZeroUsize::MAX, 255);
+        account.charge_for_test(16);
+        account.charge_for_test(16);
+        account.charge_for_test(120);
+        account.charge_for_test(120);
+        account.release_for_test(120);
+        account.charge_for_test(120);
+        account.release_for_test(120);
+        account.release_for_test(16);
+        account.release_for_test(16);
+        assert_eq!(account.snapshot_for_test().live, 0);
+        assert!(account.memory_limit_exceeded());
     }
 
     #[test]
@@ -592,10 +672,10 @@ mod memory_tests {
     }
 
     #[cfg(feature = "memory_probe")]
-    #[test]
+    #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
-    fn meaning_cukta_card_projection_is_the_only_stage_that_crosses() {
+    async fn meaning_cukta_card_projection_is_the_only_stage_that_crosses() {
         let output = jbotci_cll::CuktaSearchOutput {
             mode: jbotci_cll::CuktaSearchMode::Meaning,
             query: "water".to_owned(),
@@ -619,26 +699,57 @@ mod memory_tests {
             message: None,
             has_more: false,
         };
+        let mut empty = output.clone();
+        empty.matches.clear();
+        empty.count = 0;
+        let before = jbotci_server::measure_cukta_projection_for_probe(
+            empty,
+            NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>()).unwrap(),
+        )
+        .await;
+        assert_eq!(before.tool_status, "success");
+        let before_peak = before.usage.unwrap().peak;
         let probe = jbotci_server::measure_cukta_projection_for_probe(
             output,
-            NonZeroUsize::new(64 * 1024).unwrap(),
-        );
-        assert_eq!(probe.tool_status, "cards:1:1048576");
-        assert!(probe.usage.unwrap().peak > 64 * 1024);
+            NonZeroUsize::new(before_peak).unwrap(),
+        )
+        .await;
+        assert_eq!(probe.tool_status, "memory_limit_exceeded");
     }
 
     #[cfg(feature = "memory_probe")]
-    #[test]
+    #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
-    fn private_edit_body_preparation_is_the_final_stage_that_crosses() {
+    async fn private_edit_body_preparation_is_the_final_stage_that_crosses() {
         let reason = "reason ".repeat(96 * 1024);
         let encoded = jbotci_server::measure_private_note_for_probe(
-            reason,
-            NonZeroUsize::new(64 * 1024).unwrap(),
-        );
+            reason.clone(),
+            NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>()).unwrap(),
+        )
+        .await;
         assert_eq!(encoded.tool_status, "encoded");
-        assert!(encoded.usage.unwrap().peak > 64 * 1024);
+        let encoded_peak = encoded.usage.unwrap().peak;
+        let refused = jbotci_server::measure_private_note_for_probe(
+            reason,
+            NonZeroUsize::new(encoded_peak - 1).unwrap(),
+        )
+        .await;
+        assert_eq!(refused.tool_status, "memory_limit_exceeded");
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn empty_private_note_probe_stays_bounded() {
+        let probe = jbotci_server::measure_private_note_for_probe(
+            String::new(),
+            NonZeroUsize::new(64 * 1024).unwrap(),
+        )
+        .await;
+        assert_eq!(probe.tool_status, "encoded");
+        assert!(probe.usage.is_some());
     }
 
     #[test]
@@ -680,12 +791,13 @@ mod memory_tests {
                 "unexpected first crossing stage: {stage}"
             );
             stage = "syntax";
-            jbotci_web_core::complete_gentufa_indexed_analysis_for_probe(
+            let analysis = jbotci_web_core::complete_gentufa_indexed_analysis(
                 &source,
                 &request.options,
                 morphology,
                 &cancellation,
             );
+            drop(analysis);
             (stage, account.memory_limit_exceeded())
         });
         assert!(
@@ -1010,6 +1122,11 @@ mod memory_measurement_tests {
         response: ProbeResponse,
     ) {
         let test_case = &loaded.test_case;
+        assert!(
+            response.usage.is_some(),
+            "missing memory measurement for {format} {}",
+            test_case.id
+        );
         let row = MeasurementRow {
             id: test_case.id.clone(),
             path: loaded.path.display().to_string(),

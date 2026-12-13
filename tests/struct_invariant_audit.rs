@@ -278,16 +278,24 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The owner pointer is null for uncharged blocks or references a live BudgetAccount.",
     ),
     (
+        "apps/jbotci-server/src/memory.rs:AccountCounters",
+        "Live charged bytes never exceed the peak charged bytes.",
+    ),
+    (
         "apps/jbotci-server/src/memory.rs:BudgetAccount",
-        "The nonzero limit, atomic counters, stop state, and cancellation source are independently valid.",
+        "The limits, locked counters, stop state, and cancellation source are independently valid.",
     ),
     (
         "apps/jbotci-server/src/memory.rs:ScopeRestore",
-        "The closure retains the account Arc while the private guard holds snapshot read access and restores the previous owner.",
+        "The closure retains the account Arc while the private guard restores the previous owner on drop.",
     ),
     (
         "apps/jbotci-server/src/memory.rs:CountingAllocator",
         "The stateless allocator delegates storage to System and charges the current account.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PrivateNoteError",
+        "Private-note text refusal and delivery encoding failure stay distinct.",
     ),
     (
         "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",

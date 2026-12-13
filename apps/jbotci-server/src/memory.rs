@@ -17,10 +17,10 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex};
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{data, ensures, invariant, new, requires};
 
 use crate::stop::{AdmissionStop, AdmissionStopState};
 use crate::work::{WorkError, WorkLane};
@@ -39,14 +39,30 @@ struct AllocationPrefix {
     owner: *const BudgetAccount,
 }
 
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+struct ReservePause {
+    started: std::sync::Barrier,
+    release: std::sync::Barrier,
+}
+
+#[invariant(*live <= *peak)]
+#[derive(Debug)]
+struct AccountCounters {
+    live: usize,
+    peak: usize,
+}
+
 #[invariant(true)]
 #[derive(Debug)]
 pub struct BudgetAccount {
     limit: NonZeroUsize,
-    live: AtomicUsize,
-    peak: AtomicUsize,
-    version: AtomicUsize,
-    snapshot: RwLock<()>,
+    counter_limit: usize,
+    counters: Mutex<AccountCountersData>,
+    writers: AtomicUsize,
+    #[cfg(feature = "memory_probe")]
+    pause: Mutex<Option<Arc<ReservePause>>>,
     stop: Arc<AdmissionStopState>,
     cancellation: jbotci_interrupt::CancellationSource,
 }
@@ -61,10 +77,13 @@ impl BudgetAccount {
     ) -> Self {
         Self {
             limit,
-            live: AtomicUsize::new(0),
-            peak: AtomicUsize::new(0),
-            version: AtomicUsize::new(0),
-            snapshot: RwLock::new(()),
+            counter_limit: usize::MAX,
+            counters: Mutex::new(
+                AccountCounters::from_data(data!(AccountCounters { live: 0, peak: 0 })).into_data(),
+            ),
+            writers: AtomicUsize::new(0),
+            #[cfg(feature = "memory_probe")]
+            pause: Mutex::new(None),
             stop,
             cancellation,
         }
@@ -110,46 +129,94 @@ impl BudgetAccount {
     #[doc(hidden)]
     #[requires(true)]
     #[ensures(true)]
-    pub fn charge_for_test(&self, bytes: usize) {
-        self.reserve(bytes);
-    }
-
-    #[requires(true)]
-    #[ensures(ret.is_some_and(|usage| usage.live <= usage.peak))]
-    pub fn snapshot(&self) -> Option<MemoryUsage> {
-        let _quiescent = self.snapshot.try_write().ok()?;
-        Some(self.snapshot_unchecked())
+    pub fn standalone_with_counter_limit_for_test(
+        limit: NonZeroUsize,
+        counter_limit: usize,
+    ) -> Self {
+        let mut account = Self::standalone(limit);
+        account.counter_limit = counter_limit;
+        account
     }
 
     #[doc(hidden)]
     #[requires(true)]
-    #[ensures(ret.live <= ret.peak)]
-    pub fn snapshot_for_test(&self) -> MemoryUsage {
-        self.snapshot_unchecked()
+    #[ensures(true)]
+    pub fn charge_for_test(&self, bytes: usize) -> bool {
+        self.reserve(bytes)
+    }
+
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn release_for_test(&self, bytes: usize) {
+        self.release(bytes);
+    }
+
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn set_live_for_test(&self, bytes: usize) {
+        let mut counters = self.counters.lock().unwrap();
+        counters.live = bytes;
+        counters.peak = bytes;
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(parties > 0)]
+    #[ensures(true)]
+    pub fn pause_next_reservations_for_test(&self, parties: usize) {
+        *self.pause.lock().unwrap() = Some(Arc::new(ReservePause {
+            started: std::sync::Barrier::new(parties),
+            release: std::sync::Barrier::new(parties),
+        }));
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn wait_for_reserve_pause_for_test(&self) {
+        let pause = self.pause.lock().unwrap().as_ref().unwrap().clone();
+        pause.started.wait();
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn release_reserve_pause_for_test(&self) {
+        let pause = self.pause.lock().unwrap().as_ref().unwrap().clone();
+        pause.release.wait();
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn clear_reserve_pause_for_test(&self) {
+        *self.pause.lock().unwrap() = None;
     }
 
     #[requires(true)]
-    #[ensures(ret.live <= ret.peak)]
-    fn snapshot_unchecked(&self) -> MemoryUsage {
-        loop {
-            let before = self.version.load(Ordering::Acquire);
-            if before % 2 == 1 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let live = self.live.load(Ordering::Acquire);
-            let peak = self.peak.load(Ordering::Acquire);
-            std::sync::atomic::fence(Ordering::Acquire);
-            let after = self.version.load(Ordering::Relaxed);
-            if before == after {
-                return new!(MemoryUsage {
-                    live,
-                    peak,
-                    limit: self.limit,
-                });
-            }
-            std::hint::spin_loop();
+    #[ensures(ret.is_none_or(|usage| usage.live <= usage.peak && usage.limit == self.limit))]
+    pub fn snapshot(&self) -> Option<MemoryUsage> {
+        if self.writers.load(Ordering::Acquire) != 0 {
+            return None;
         }
+        let counters = self.counters.try_lock().ok()?;
+        Some(new!(MemoryUsage {
+            live: counters.live,
+            peak: counters.peak,
+            limit: self.limit,
+        }))
+    }
+
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(ret.live <= ret.peak && ret.limit == self.limit)]
+    pub fn snapshot_for_test(&self) -> MemoryUsage {
+        self.snapshot().expect("test snapshot overlaps a writer")
     }
 
     #[requires(matches!(self.stop.reason(), AdmissionStop::Memory | AdmissionStop::Deadline))]
@@ -169,28 +236,40 @@ impl BudgetAccount {
 
     #[requires(true)]
     #[ensures(true)]
-    fn reserve(&self, bytes: usize) {
-        self.version.fetch_add(1, Ordering::AcqRel);
-        let previous = self
+    fn reserve(&self, bytes: usize) -> bool {
+        let mut counters = self.counters.lock().unwrap();
+        let Some(total) = counters
             .live
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
-                Some(live.saturating_add(bytes))
-            })
-            .unwrap_or_else(|previous| previous);
-        let total = previous.saturating_add(bytes);
-        self.peak.fetch_max(total, Ordering::AcqRel);
+            .checked_add(bytes)
+            .filter(|total| *total <= self.counter_limit)
+        else {
+            self.cross_memory_limit();
+            return false;
+        };
+        counters.live = total;
+        self.writers.fetch_add(1, Ordering::AcqRel);
+        drop(counters);
+        #[cfg(feature = "memory_probe")]
+        let pause = self.pause.lock().unwrap().clone();
+        #[cfg(feature = "memory_probe")]
+        if let Some(pause) = pause {
+            pause.started.wait();
+            pause.release.wait();
+        }
+        let mut counters = self.counters.lock().unwrap();
+        counters.peak = counters.peak.max(total);
+        self.writers.fetch_sub(1, Ordering::AcqRel);
         if total > self.limit.get() {
             self.cross_memory_limit();
         }
-        self.version.fetch_add(1, Ordering::AcqRel);
+        true
     }
 
-    #[requires(bytes <= self.live.load(Ordering::Acquire))]
+    #[requires(bytes <= self.counters.lock().unwrap().live)]
     #[ensures(true)]
     fn release(&self, bytes: usize) {
-        self.version.fetch_add(1, Ordering::AcqRel);
-        self.live.fetch_sub(bytes, Ordering::AcqRel);
-        self.version.fetch_add(1, Ordering::AcqRel);
+        let mut counters = self.counters.lock().unwrap();
+        counters.live -= bytes;
     }
 }
 
@@ -204,13 +283,12 @@ pub struct MemoryUsage {
 
 #[invariant(true)]
 #[derive(Debug)]
-struct ScopeRestore<'a> {
+struct ScopeRestore {
     previous: *const BudgetAccount,
-    _read: RwLockReadGuard<'a, ()>,
     not_send: PhantomData<Rc<()>>,
 }
 
-impl Drop for ScopeRestore<'_> {
+impl Drop for ScopeRestore {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
@@ -221,11 +299,9 @@ impl Drop for ScopeRestore<'_> {
 #[requires(true)]
 #[ensures(true)]
 pub fn with_budget_scope<T>(account: Arc<BudgetAccount>, job: impl FnOnce() -> T) -> T {
-    let read = account.snapshot.read().unwrap();
     let current = Arc::as_ptr(&account);
     let restore = ScopeRestore {
         previous: ACTIVE_ACCOUNT.with(|active| active.replace(current)),
-        _read: read,
         not_send: PhantomData,
     };
     let result = job();
@@ -265,7 +341,11 @@ impl CountingAllocator {
                 .write(AllocationPrefix { owner });
             if let Some(account) = owner.as_ref() {
                 Arc::increment_strong_count(owner);
-                account.reserve(charged.size());
+                if !account.reserve(charged.size()) {
+                    Arc::decrement_strong_count(owner);
+                    base.cast::<AllocationPrefix>()
+                        .write(AllocationPrefix { owner: ptr::null() });
+                }
             }
             base.add(offset)
         }
@@ -295,7 +375,11 @@ unsafe impl GlobalAlloc for CountingAllocator {
                 .write(AllocationPrefix { owner });
             if let Some(account) = owner.as_ref() {
                 Arc::increment_strong_count(owner);
-                account.reserve(charged.size());
+                if !account.reserve(charged.size()) {
+                    Arc::decrement_strong_count(owner);
+                    base.cast::<AllocationPrefix>()
+                        .write(AllocationPrefix { owner: ptr::null() });
+                }
             }
             base.add(offset)
         }
@@ -340,12 +424,11 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let active = active_account();
         if original == active {
             let base = unsafe { pointer.sub(old_offset) };
-            if let Some(account) = unsafe { original.as_ref() } {
-                account.reserve(new_charged.size());
-            }
+            let reserved = unsafe { original.as_ref() }
+                .is_none_or(|account| account.reserve(new_charged.size()));
             let replacement = unsafe { System.realloc(base, old_charged, new_charged.size()) };
             if replacement.is_null() {
-                if let Some(account) = unsafe { original.as_ref() } {
+                if reserved && let Some(account) = unsafe { original.as_ref() } {
                     account.release(new_charged.size());
                 }
                 return replacement;

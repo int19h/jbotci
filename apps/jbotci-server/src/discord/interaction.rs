@@ -353,6 +353,8 @@ impl DiscordService {
         #[invariant(::Text { .. } => true)]
         #[invariant(::OutputLimit => true)]
         #[invariant(::Private { .. } => true)]
+        #[invariant(::TextDeliveryFailed { .. } => true)]
+        #[invariant(::PrivateDeliveryFailed => true)]
         enum PreparedFailure {
             Message(AssembledMessage),
             Text {
@@ -363,6 +365,10 @@ impl DiscordService {
             Private {
                 wire: PreparedDiscordBody,
             },
+            TextDeliveryFailed {
+                reason: String,
+            },
+            PrivateDeliveryFailed,
         }
         let admission = context.clone();
         let published_request = published;
@@ -402,7 +408,9 @@ impl DiscordService {
                             payload,
                             wire: std::sync::Arc::new(wire),
                         },
-                        Err(_) => PreparedFailure::OutputLimit,
+                        Err(error) => PreparedFailure::TextDeliveryFailed {
+                            reason: error.to_string(),
+                        },
                     }
                 }
                 Ok(_) => PreparedFailure::OutputLimit,
@@ -413,7 +421,8 @@ impl DiscordService {
                     response_limit,
                 ) {
                     Ok(wire) => PreparedFailure::Private { wire },
-                    Err(_) => PreparedFailure::OutputLimit,
+                    Err(PrivateNoteError::Text) => PreparedFailure::OutputLimit,
+                    Err(PrivateNoteError::Delivery) => PreparedFailure::PrivateDeliveryFailed,
                 },
             }
         }).await;
@@ -440,6 +449,17 @@ impl DiscordService {
                 self.deliver_private_note(target, wire, deadline, keepalive)
                     .await;
             }
+            Ok(PreparedFailure::TextDeliveryFailed { reason }) => {
+                self.report_privately(
+                    target,
+                    "Nothing was changed.",
+                    Some(&reason),
+                    deadline,
+                    keepalive,
+                )
+                .await;
+            }
+            Ok(PreparedFailure::PrivateDeliveryFailed) => {}
             Err(error) => {
                 self.publish_refusal(target, ServerErrorCode::from(&error), deadline, keepalive)
                     .await;
@@ -1542,7 +1562,7 @@ impl DiscordService {
         let reason = reason
             .map(|reason| {
                 jbotci_output::budget::bounded_format(format_args!("{reason}"), limit)
-                    .map_err(|_| jbotci_output::budget::OutputLimitError { limit })
+                    .map_err(|_| PrivateNoteError::Text)
             })
             .transpose();
         let response_limit = jbotci_output::budget::ByteLimit::new(
@@ -1558,7 +1578,7 @@ impl DiscordService {
         });
         let wire = match note {
             Ok(wire) => wire,
-            Err(_) => {
+            Err(PrivateNoteError::Text) => {
                 self.report_code(
                     target,
                     crate::error::ServerErrorCode::OutputLimit,
@@ -1568,6 +1588,7 @@ impl DiscordService {
                 .await;
                 return;
             }
+            Err(PrivateNoteError::Delivery) => return,
         };
         self.deliver_private_note(target, wire, deadline, keepalive)
             .await;
@@ -1598,12 +1619,12 @@ impl DiscordService {
         let note = context.run_final(move || {
             let reason =
                 jbotci_output::budget::bounded_format(format_args!("{admitted_error}"), limit)
-                    .map_err(|_| jbotci_output::budget::OutputLimitError { limit })?;
+                    .map_err(|_| PrivateNoteError::Text)?;
             prepare_private_note(&summary, Some(&reason), limit, response_limit)
         });
         let wire = match note.await {
             Ok(Ok(note)) => note,
-            Ok(Err(_)) => {
+            Ok(Err(PrivateNoteError::Text)) => {
                 self.report_code(
                     target,
                     crate::error::ServerErrorCode::OutputLimit,
@@ -1613,6 +1634,7 @@ impl DiscordService {
                 .await;
                 return;
             }
+            Ok(Err(PrivateNoteError::Delivery)) => return,
             Err(error) => {
                 self.report_code(
                     target,
@@ -1645,6 +1667,56 @@ impl DiscordService {
                 api.create_ephemeral_followup_prepared(&application_id, &token, &wire, remaining)
             })
             .await;
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub async fn measure_private_note_for_probe(
+        reason: String,
+        budget: std::num::NonZeroUsize,
+    ) -> super::DiscordMemoryProbe {
+        let policy = crate::ServerPolicy::default().with_request_memory_bytes_for_probe(budget);
+        let execution = crate::execution::ServerExecution::new(policy);
+        let tools = ToolServices::with_worker_and_execution(execution, || {
+            |_job| panic!("the private-note probe dispatches no embedding job")
+        });
+        let config = new!(DiscordConfig {
+            public_key: "00".repeat(32),
+            api_base: "http://127.0.0.1:9".to_owned(),
+            public_base_url: "https://jbotci.app".to_owned(),
+        });
+        let service = DiscordService::new(config, tools);
+        let context = service.tools.execution.admit(None).await.unwrap();
+        let account = context.memory_account();
+        let error = ResultError::Operation {
+            error: OperationError::Internal { message: reason },
+            context: context.clone(),
+        };
+        let target = Target {
+            application_id: Snowflake::parse("1").unwrap(),
+            token: InteractionToken::parse("probe-token").unwrap(),
+        };
+        service
+            .report_admitted_error_privately(
+                &target,
+                "Nothing was changed.",
+                error,
+                context,
+                Instant::now() + Duration::from_secs(3600),
+                None,
+            )
+            .await;
+        let tool_status = if account.memory_limit_exceeded() {
+            "memory_limit_exceeded".to_owned()
+        } else {
+            "encoded".to_owned()
+        };
+        super::DiscordMemoryProbe {
+            usage: account.snapshot(),
+            tool_status,
+        }
     }
 
     /// Time in the queue counts against the budget for the send.
@@ -1687,6 +1759,14 @@ fn ephemeral_about(summary: &str, reason: &str) -> InteractionResponse {
 /// The file a private note carries when its reason does not fit in a message.
 const PRIVATE_DETAIL_FILENAME: &str = "jbotci-detail.txt";
 
+#[invariant(::Text => true)]
+#[invariant(::Delivery => true)]
+#[derive(Debug)]
+pub(crate) enum PrivateNoteError {
+    Text,
+    Delivery,
+}
+
 #[requires(!summary.trim().is_empty())]
 #[ensures(true)]
 pub(crate) fn prepare_private_note(
@@ -1694,8 +1774,9 @@ pub(crate) fn prepare_private_note(
     reason: Option<&str>,
     text_limit: jbotci_output::budget::ByteLimit,
     response_limit: jbotci_output::budget::ByteLimit,
-) -> Result<PreparedDiscordBody, jbotci_output::budget::OutputLimitError> {
-    let (content, detail) = private_note(summary, reason, text_limit)?;
+) -> Result<PreparedDiscordBody, PrivateNoteError> {
+    let (content, detail) =
+        private_note(summary, reason, text_limit).map_err(|_| PrivateNoteError::Text)?;
     PreparedDiscordBody::build_ephemeral_with_limit(
         &content,
         detail
@@ -1703,9 +1784,7 @@ pub(crate) fn prepare_private_note(
             .map(|bytes| (PRIVATE_DETAIL_FILENAME, bytes.as_slice())),
         response_limit,
     )
-    .map_err(|_| jbotci_output::budget::OutputLimitError {
-        limit: response_limit,
-    })
+    .map_err(|_| PrivateNoteError::Delivery)
 }
 
 /// What a private note shows, and what it carries. The reason came from the
@@ -4456,6 +4535,43 @@ mod tests {
             "the reader is told why: {complaint}"
         );
         assert_eq!(discord.count("PATCH"), writes, "nothing was written");
+        assert_eq!(
+            discord.original().expect("a result"),
+            second,
+            "the message is untouched"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_private_delivery_size_error_does_not_become_an_output_refusal() {
+        let discord = FakeDiscord::start().await;
+        let service = new_service(&discord);
+        discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
+        service
+            .handle(&command("213", "vlacku", vec![option("query", "kla*")]))
+            .await;
+        settle(&discord, &service, 1).await;
+        let first = discord.original().expect("a result");
+        let writes = discord.count("PATCH");
+        service
+            .handle(&page_click("214", &first, ACTOR, "Next"))
+            .await;
+        settle(&discord, &service, writes + 1).await;
+        let second = discord.original().expect("a result");
+
+        let policy = crate::ServerPolicy::default().with_data(data! { response_bytes: 128 });
+        let limited = service_with_policy(&discord, policy);
+        limited
+            .handle(&page_click("215", &first, ACTOR, "Next"))
+            .await;
+        quiet(&discord, &limited).await;
+        let complaint = discord.private_messages().join("\n");
+        assert!(
+            complaint.is_empty(),
+            "a failed delivery must stay silent: {complaint}"
+        );
         assert_eq!(
             discord.original().expect("a result"),
             second,
