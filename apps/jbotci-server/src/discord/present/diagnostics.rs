@@ -655,6 +655,11 @@ mod tests {
         let wide = IndexedSource::borrowed("a😀bcxfg😀h");
         assert_eq!(
             excerpt_for_test(&wide, 7..8, Some(9)),
+            Some(("…bcxfg😀h\n   ^ L".to_owned(), true)),
+        );
+        let wide = IndexedSource::borrowed("ja😀bcxfg😀hij");
+        assert_eq!(
+            excerpt_for_test(&wide, 8..9, Some(9)),
             Some(("…bcxfg😀…\n   ^ L".to_owned(), true)),
         );
         let backslash = IndexedSource::borrowed("abcdef\\ghijk");
