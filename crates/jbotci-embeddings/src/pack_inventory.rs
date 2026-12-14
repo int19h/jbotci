@@ -33,6 +33,29 @@ impl PackFileInventory {
         Ok(())
     }
 
+    /// Include catalogs at the named roots and in their model directories.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn protect_setup_indexes(
+        &mut self,
+        destination: &Path,
+        roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<(), EmbeddingError> {
+        for root in roots {
+            let root = root.as_ref();
+            if !same_root(root, destination)? {
+                self.protect_index(root)?;
+            }
+            for model in NATIVE_F2LLM_MODELS {
+                let index = root.join(model.model_key);
+                if !same_root(&index, destination)? {
+                    self.protect_index(&index)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Include each known model file, even before setup creates its index.
     #[requires(true)]
     #[ensures(true)]
@@ -113,7 +136,7 @@ impl PackFileInventory {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn extend(&mut self, other: &Self) {
+    pub fn extend(&mut self, other: &Self) {
         self.protected.extend(other.protected.iter().cloned());
     }
 
@@ -192,6 +215,16 @@ impl PackFileInventory {
     pub fn refuse_catalog_write(&self, path: &Path) -> Result<(), EmbeddingError> {
         for target in catalog_write_paths(path)? {
             self.refuse_overlap(&target)?;
+        }
+        Ok(())
+    }
+
+    /// Include the path and siblings that a later catalog write will use.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn protect_catalog_write(&mut self, path: &Path) -> Result<(), EmbeddingError> {
+        for target in catalog_write_paths(path)? {
+            self.protect(&target)?;
         }
         Ok(())
     }

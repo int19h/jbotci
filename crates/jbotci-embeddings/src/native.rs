@@ -18,9 +18,9 @@ use crate::{
     SetupProgress, SetupProgressCallback, SetupProgressPhase, SetupReport, UsePrecomputed,
     build_native_pack, default_index_root, default_model_root, download_precomputed_native_pack,
     ensure_model_file_with_progress, model_file_path, model_spec, native_corpus_identity,
-    normalize_vector, preflight_native_setup, reuse_existing_embedding_pack_with_progress,
-    semantic_cukta_output, semantic_vlacku_hits, validate_model_file_with_progress,
-    validate_native_reuse_source_with_adoption,
+    normalize_vector, preflight_native_setup, read_index_catalog, reuse_existing_native_pack,
+    semantic_cukta_output, semantic_vlacku_hits, setup_index_inputs,
+    validate_model_file_with_progress, validate_native_reuse_source_with_adoption,
 };
 
 const N_BATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
@@ -354,11 +354,11 @@ fn setup_embeddings_with_progress_inner(
     let rebuild = source.is_some();
 
     let identity = native_corpus_identity(dictionary, cll_chunks);
-    let mut inputs = crate::PackFileInventory::default();
+    let mut inputs = setup_index_inputs(&index_root, options)?;
     if let Some(source) = &source {
         source.protect_if_separate(&index_root, &mut inputs)?;
     }
-    preflight_native_setup(
+    let _ = preflight_native_setup(
         &index_root,
         &model_root,
         &spec,
@@ -369,14 +369,17 @@ fn setup_embeddings_with_progress_inner(
             identity: Some(&identity),
             row_source: source.as_ref(),
         },
+        None,
     )?;
+    inputs.protect_models(&model_root)?;
     if !rebuild
         && !options.force
-        && let Some(mut report) = reuse_existing_embedding_pack_with_progress(
+        && let Some(mut report) = reuse_existing_native_pack(
             dictionary,
             cll_chunks,
             &index_root,
             &spec,
+            &inputs,
             progress,
         )?
     {
@@ -411,12 +414,14 @@ fn setup_embeddings_with_progress_inner(
                 &spec,
                 &options.precomputed_base_url,
                 options.force,
+                &inputs,
                 progress,
             )?;
             report.model_path = Some(model_path);
             return Ok(report);
         }
         UsePrecomputed::Auto => {
+            let before = read_index_catalog(&index_root)?;
             match download_precomputed_native_pack(
                 dictionary,
                 cll_chunks,
@@ -424,6 +429,7 @@ fn setup_embeddings_with_progress_inner(
                 &spec,
                 &options.precomputed_base_url,
                 options.force,
+                &inputs,
                 progress,
             ) {
                 Ok(mut report) => {
@@ -431,6 +437,10 @@ fn setup_embeddings_with_progress_inner(
                     return Ok(report);
                 }
                 Err(error) => {
+                    // A failure in catalog sidecar or slot cleanup can follow the switch.
+                    if read_index_catalog(&index_root)? != before {
+                        return Err(error);
+                    }
                     progress(SetupProgress::indeterminate(
                         SetupProgressPhase::Indexing,
                         "index",
@@ -461,6 +471,7 @@ fn setup_embeddings_with_progress_inner(
         options.force,
         source,
         rebuild,
+        inputs,
         progress,
     )?;
     report.model_path = Some(model_path);

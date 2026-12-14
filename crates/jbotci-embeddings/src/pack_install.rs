@@ -124,6 +124,13 @@ pub(super) struct PackInstall {
     pub(super) retire: Option<PathBuf>,
 }
 
+#[invariant(catalog.schema_version == INDEX_SCHEMA_VERSION)]
+pub(super) struct ProjectedSeed<'a> {
+    pub(super) catalog: EmbeddingCatalog,
+    pub(super) target: PathBuf,
+    pub(super) source: &'a NativeReuseSource,
+}
+
 #[requires(!spec.model_key.is_empty() && spec.dimensions > 0)]
 #[ensures(!force || ret.as_ref().is_ok_and(|plan| plan.reusable.is_none()) || ret.is_err())]
 pub(super) fn plan_install(
@@ -160,7 +167,51 @@ pub(super) fn plan_install_with_reader(
     inputs: &PackFileInventory,
     reader: InstallPackReader<'_>,
 ) -> Result<PackInstall, EmbeddingError> {
-    let catalog = read_index_catalog(index)?;
+    plan_install_from_selection(index, spec, pack_id, force, workspace, inputs, reader, None)
+}
+
+#[requires(!spec.model_key.is_empty() && spec.dimensions > 0)]
+#[ensures(true)]
+pub(super) fn plan_install_after_seed(
+    index: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    force: bool,
+    inputs: &PackFileInventory,
+    reader: InstallPackReader<'_>,
+    seed: &ProjectedSeed<'_>,
+) -> Result<PackInstall, EmbeddingError> {
+    plan_install_from_selection(
+        index,
+        spec,
+        pack_id,
+        force,
+        PackWork::Rebuild,
+        inputs,
+        reader,
+        Some(seed),
+    )
+}
+
+#[requires(!spec.model_key.is_empty() && spec.dimensions > 0)]
+#[requires(seed.is_none() || workspace == PackWork::Rebuild)]
+#[ensures(!force || ret.as_ref().is_ok_and(|plan| plan.reusable.is_none()) || ret.is_err())]
+#[allow(clippy::too_many_arguments)]
+fn plan_install_from_selection(
+    index: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    force: bool,
+    workspace: PackWork,
+    inputs: &PackFileInventory,
+    reader: InstallPackReader<'_>,
+    seed: Option<&ProjectedSeed<'_>>,
+) -> Result<PackInstall, EmbeddingError> {
+    let catalog = match seed {
+        Some(seed) => seed.catalog.clone(),
+        None => read_index_catalog(index)?,
+    };
+    let seeded_manifest = seed.map(|seed| seed.target.join("manifest.json"));
     let mut retained = inputs.clone();
     let mut selected_files = PackFileInventory::default();
     let mut selected = None;
@@ -176,7 +227,12 @@ pub(super) fn plan_install_with_reader(
                 message: format!("catalog contains multiple entries for `{}`", spec.model_key),
             });
         }
-        selected_files.protect_manifest(&manifest)?;
+        if let Some(seed) = seed.filter(|_| Some(&manifest) == seeded_manifest.as_ref()) {
+            selected_files.protect(&manifest)?;
+            selected_files.protect_pack_data(&manifest, &seed.source.manifest.corpora)?;
+        } else {
+            selected_files.protect_manifest(&manifest)?;
+        }
         selected = Some((entry, manifest));
     }
     let selected_slot = selected.as_ref().and_then(|(entry, path)| {
@@ -199,7 +255,7 @@ pub(super) fn plan_install_with_reader(
         if let Some((entry, manifest)) = &selected {
             if entry.latest_pack_id == pack_id {
                 candidates = vec![manifest.clone()];
-            } else {
+            } else if Some(manifest) != seeded_manifest.as_ref() {
                 require_index_file(manifest, "embedding pack manifest")?;
                 // A different ID stays on disk. Its data files remain protected,
                 // and the installer checks the hash of each file that it reuses.
@@ -226,6 +282,16 @@ pub(super) fn plan_install_with_reader(
                     });
                 }
             }
+            if let Some(seed) = seed.filter(|_| Some(&manifest) == seeded_manifest.as_ref()) {
+                // The seed reader already accepted the files that placement will install.
+                let pack = &seed.source.manifest;
+                if let InstallPackReader::Current { identity, .. } = reader
+                    && !requires_row_reuse(pack, spec)
+                {
+                    validate_current_pack_identity(pack, spec, pack_id, identity)?;
+                }
+                break;
+            }
             // A build can use the rows of its validated source even if search
             // cannot use that pack directly.
             if let InstallPackReader::Current {
@@ -236,7 +302,7 @@ pub(super) fn plan_install_with_reader(
                 let pack = &source.manifest;
                 let adopt_legacy_pack =
                     native_reuse_validation(pack, true)? == NativePackValidation::LegacyRows;
-                if (adopt_legacy_pack || pack.input_format_version != spec.input_format_version)
+                if requires_row_reuse(pack, spec)
                     && pack_inventory::same_root(index, &source.index_root)?
                     && pack_inventory::same_root(&manifest, &source.pack_dir.join("manifest.json"))?
                 {
@@ -345,6 +411,14 @@ pub(super) fn plan_install_with_reader(
     }))
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn requires_row_reuse(manifest: &EmbeddingPackManifest, spec: &EmbeddingModelSpec) -> bool {
+    manifest.model_sha256.is_none()
+        || manifest.vector_parameters.is_none()
+        || manifest.input_format_version != spec.input_format_version
+}
+
 #[requires(stage.is_dir())]
 #[ensures(true)]
 pub(super) fn place_staged_pack(stage: &Path, target: &Path) -> Result<(), EmbeddingError> {
@@ -369,6 +443,19 @@ pub(super) fn switch_pack_catalog(
     pack_id: &str,
     target: &Path,
 ) -> Result<(), EmbeddingError> {
+    let catalog = catalog_selecting_pack(index, catalog, spec, pack_id, target)?;
+    write_catalog_file(&catalog_path(index)?, &catalog)
+}
+
+#[requires(catalog.schema_version == INDEX_SCHEMA_VERSION)]
+#[ensures(ret.as_ref().is_ok_and(|catalog| catalog.schema_version == INDEX_SCHEMA_VERSION) || ret.is_err())]
+pub(super) fn catalog_selecting_pack(
+    index: &Path,
+    catalog: EmbeddingCatalog,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    target: &Path,
+) -> Result<EmbeddingCatalog, EmbeddingError> {
     let relative_dir = target
         .strip_prefix(index.join(INDEX_BASE_VERSION))
         .map_err(|_| EmbeddingError::InvalidIndex {
@@ -387,7 +474,7 @@ pub(super) fn switch_pack_catalog(
         .collect::<Result<Vec<_>, _>>()?;
     let manifest_url = parts.join("/");
     safe_pack_relative_path(&manifest_url)?;
-    write_index_catalog_entry_at(index, catalog, spec, pack_id, manifest_url)
+    Ok(select_catalog_entry(catalog, spec, pack_id, manifest_url))
 }
 
 #[requires(true)]
@@ -467,6 +554,30 @@ fn copy_brotli_sibling(source: &Path, target: &Path) -> Result<(), EmbeddingErro
     Ok(())
 }
 
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+pub(super) fn plan_seed_install(
+    source: &NativeReuseSource,
+    index: &Path,
+    spec: &EmbeddingModelSpec,
+    force: bool,
+    adopt_legacy_pack: bool,
+    inputs: &mut PackFileInventory,
+) -> Result<PackInstall, EmbeddingError> {
+    native_reuse_validation(&source.manifest, adopt_legacy_pack)?;
+    refuse_pack_copy_links(&source.pack_dir)?;
+    source.protect_inputs(inputs)?;
+    plan_install_with_reader(
+        index,
+        spec,
+        &source.manifest.pack_id,
+        force,
+        PackWork::Download,
+        inputs,
+        InstallPackReader::Seed { adopt_legacy_pack },
+    )
+}
+
 /// Publish a copy of a validated reuse source in the destination index.
 #[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
 #[ensures(true)]
@@ -477,22 +588,31 @@ pub fn seed_native_reuse_index(
     force: bool,
     adopt_legacy_pack: bool,
 ) -> Result<(), EmbeddingError> {
-    native_reuse_validation(&source.manifest, adopt_legacy_pack)?;
-    refuse_pack_copy_links(&source.pack_dir)?;
-    let pack_id = &source.manifest.pack_id;
-    let mut inputs = PackFileInventory::default();
-    source.protect_inputs(&mut inputs)?;
-    let reader = InstallPackReader::Seed { adopt_legacy_pack };
-    let plan = plan_install_with_reader(
+    seed_native_reuse_index_with_inventory(
+        source,
         index,
         spec,
-        pack_id,
         force,
-        PackWork::Download,
-        &inputs,
-        reader,
-    )?
-    .into_data();
+        adopt_legacy_pack,
+        PackFileInventory::default(),
+    )
+}
+
+/// Publish a seed while protecting the other inputs of the command.
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+pub fn seed_native_reuse_index_with_inventory(
+    source: &NativeReuseSource,
+    index: &Path,
+    spec: &EmbeddingModelSpec,
+    force: bool,
+    adopt_legacy_pack: bool,
+    mut inputs: PackFileInventory,
+) -> Result<(), EmbeddingError> {
+    let pack_id = &source.manifest.pack_id;
+    let reader = InstallPackReader::Seed { adopt_legacy_pack };
+    let plan =
+        plan_seed_install(source, index, spec, force, adopt_legacy_pack, &mut inputs)?.into_data();
     retire_pack_slot(plan.stale.as_deref())?;
     remove_dir_all_if_exists(&plan.work)?;
     let manifest_path = plan.work.join("manifest.json");

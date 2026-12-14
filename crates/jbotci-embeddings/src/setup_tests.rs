@@ -1883,6 +1883,43 @@ fn skip_validation_with_always_installs_a_pack_that_search_accepts() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn auto_setup_does_not_build_after_a_catalog_switch() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let desired = current_fixture(remote.path(), &spec);
+    let model = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&model).unwrap();
+    File::create(&model)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let catalog = catalog_path(index.path()).unwrap();
+    let brotli = sibling_path_with_suffix(&catalog, FileSuffix::Brotli).unwrap();
+    fs::create_dir_all(&brotli).unwrap();
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    let error = native::setup_embeddings(&options).unwrap_err();
+    assert!(matches!(error, EmbeddingError::Io { .. }));
+    assert!(error.to_string().contains("catalog.json.br"), "{error}");
+    let (installed, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+    assert_eq!(manifest, desired);
+    validate_pack_dir(&installed).unwrap();
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn skip_validation_without_a_precomputed_pack_is_refused_before_any_write() {
     let index = setup_test_dir();
     let models = setup_test_dir();
@@ -2861,6 +2898,7 @@ fn seed_replaces_a_selected_pack_with_the_same_id() {
                 false,
                 Some(reuse),
                 true,
+                PackFileInventory::default(),
                 &mut |_| {},
             )
             .unwrap();
@@ -2989,6 +3027,49 @@ fn export_preflight_accepts_an_unselected_seed_with_the_current_pack_id() {
     .unwrap();
     assert_eq!(tests::snapshot_pack_files(dest.path()), before);
     assert!(!catalog_path(dest.path()).unwrap().exists());
+
+    let mut external = PackFileInventory::default();
+    let alternate = placed.with_file_name(format!("{}.alt", manifest.pack_id));
+    let held = alternate.join("kept-items.json");
+    ensure_parent_dir(&held).unwrap();
+    fs::write(&held, b"keep items").unwrap();
+    external.protect(&held).unwrap();
+    let before = tests::snapshot_pack_files(dest.path());
+    let error = preflight_native_export_setup(
+        dest.path(),
+        models.path(),
+        &spec,
+        Some(&reuse),
+        false,
+        false,
+        &external,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("must not overlap"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(dest.path()), before);
+
+    manifest
+        .input_format_version
+        .clone_from(&spec.input_format_version);
+    for corpus in &mut manifest.corpora {
+        corpus
+            .input_format_version
+            .clone_from(&spec.input_format_version);
+    }
+    write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+    let reuse = validate_native_reuse_source(input.path(), &spec).unwrap();
+    let error = preflight_native_export_setup(
+        dest.path(),
+        models.path(),
+        &spec,
+        Some(&reuse),
+        false,
+        false,
+        &PackFileInventory::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("fingerprint"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(dest.path()), before);
 }
 
 #[expensive_requires(["no-catalog", "other-model", "before-switch", "after-switch"].contains(&state))]
@@ -3128,6 +3209,7 @@ fn assert_seed_restart_after_placement(legacy: bool, state: &str) {
             false,
             Some(installed),
             true,
+            PackFileInventory::default(),
             &mut |_| {},
         )
         .unwrap();

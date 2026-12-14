@@ -5,12 +5,13 @@ mod pack_install;
 mod pack_inventory;
 
 use pack_install::{
-    InstallPackReader, PackWork, place_staged_pack, plan_install, plan_install_with_reader,
+    InstallPackReader, PackWork, ProjectedSeed, catalog_selecting_pack, place_staged_pack,
+    plan_install, plan_install_after_seed, plan_install_with_reader, plan_seed_install,
     retire_pack_slot, switch_pack_catalog,
 };
 pub use pack_install::{
     copy_native_pack_for_export, refuse_pack_copy_links, seed_native_reuse_index,
-    validate_native_export,
+    seed_native_reuse_index_with_inventory, validate_native_export,
 };
 pub use pack_inventory::PackFileInventory;
 #[cfg(all(test, feature = "native-llama"))]
@@ -535,6 +536,7 @@ pub trait EmbeddingBackend {
 #[invariant(true)]
 pub struct SetupOptions {
     pub reuse_index_dir: Option<PathBuf>,
+    pub protected_index_dirs: Vec<PathBuf>,
     pub adopt_legacy_pack: bool,
     pub model_key: String,
     pub force: bool,
@@ -552,6 +554,7 @@ impl Default for SetupOptions {
     fn default() -> Self {
         Self {
             reuse_index_dir: None,
+            protected_index_dirs: Vec::new(),
             adopt_legacy_pack: false,
             model_key: DEFAULT_MODEL_KEY.to_owned(),
             force: false,
@@ -2306,6 +2309,7 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
         force,
         reusable_source,
         false,
+        PackFileInventory::default(),
         progress,
     )
 }
@@ -2323,6 +2327,7 @@ fn build_native_pack<B: EmbeddingBackend>(
     force: bool,
     reusable_source: Option<NativeReuseSource>,
     rebuild: bool,
+    mut inputs: PackFileInventory,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
     if let Some(source) = &reusable_source {
@@ -2355,7 +2360,6 @@ fn build_native_pack<B: EmbeddingBackend>(
     let dictionary_rows = identity.dictionary_rows;
     let cll_rows = identity.cll_rows;
     let total_rows = (dictionary_rows + cll_rows) as u64;
-    let mut inputs = PackFileInventory::default();
     if let Some(source) = &reusable_source {
         source.protect_if_separate(index_root, &mut inputs)?;
     }
@@ -2826,6 +2830,26 @@ pub fn reuse_existing_embedding_pack_with_progress(
     spec: &EmbeddingModelSpec,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<Option<SetupReport>, EmbeddingError> {
+    reuse_existing_native_pack(
+        dictionary,
+        cll_chunks,
+        index_root,
+        spec,
+        &PackFileInventory::default(),
+        progress,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn reuse_existing_native_pack(
+    dictionary: &Dictionary<'_>,
+    cll_chunks: &[CllSearchChunk],
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    inputs: &PackFileInventory,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<Option<SetupReport>, EmbeddingError> {
     let identity = native_corpus_identity(dictionary, cll_chunks);
     let pack_id = native_pack_id(spec, &identity);
     progress(SetupProgress::indeterminate(
@@ -2841,7 +2865,7 @@ pub fn reuse_existing_embedding_pack_with_progress(
         Some(&identity),
         false,
         PackWork::Reuse,
-        &PackFileInventory::default(),
+        inputs,
     )?
     .into_data();
     let Some(root) = destination.reusable else {
@@ -2888,12 +2912,20 @@ pub fn download_precomputed_embedding_pack_with_progress(
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
     download_precomputed_native_pack(
-        dictionary, cll_chunks, index_root, spec, base_url, false, progress,
+        dictionary,
+        cll_chunks,
+        index_root,
+        spec,
+        base_url,
+        false,
+        &PackFileInventory::default(),
+        progress,
     )
 }
 
 #[requires(!base_url.trim().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|report| report.index_source == SetupIndexSource::DownloadedPrecomputed) || ret.is_err())]
+#[allow(clippy::too_many_arguments)]
 fn download_precomputed_native_pack(
     dictionary: &Dictionary<'_>,
     cll_chunks: &[CllSearchChunk],
@@ -2901,11 +2933,11 @@ fn download_precomputed_native_pack(
     spec: &EmbeddingModelSpec,
     base_url: &str,
     force: bool,
+    inputs: &PackFileInventory,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
     let identity = native_corpus_identity(dictionary, cll_chunks);
     let expected_pack_id = native_pack_id(spec, &identity);
-    let inputs = PackFileInventory::default();
     let destination = plan_install(
         index_root,
         spec,
@@ -2913,7 +2945,7 @@ fn download_precomputed_native_pack(
         Some(&identity),
         force,
         PackWork::Download,
-        &inputs,
+        inputs,
     )?
     .into_data();
     let work_pack_root = destination.work;
@@ -3011,7 +3043,7 @@ fn download_precomputed_native_pack(
         &manifest.pack_id,
         force,
         PackWork::Download,
-        &inputs,
+        inputs,
         reader,
     )?;
     let total_rows = (dictionary.entries().len() + cll_chunks.len()) as u64;
@@ -3558,16 +3590,31 @@ fn read_index_catalog(index_root: &Path) -> Result<EmbeddingCatalog, EmbeddingEr
     Ok(catalog)
 }
 
+#[cfg(test)]
 #[requires(catalog.schema_version == INDEX_SCHEMA_VERSION)]
 #[ensures(true)]
 fn write_index_catalog_entry_at(
     index_root: &Path,
-    mut catalog: EmbeddingCatalog,
+    catalog: EmbeddingCatalog,
     spec: &EmbeddingModelSpec,
     pack_id: &str,
     manifest_url: String,
 ) -> Result<(), EmbeddingError> {
     let path = catalog_path(index_root)?;
+    write_catalog_file(
+        &path,
+        &select_catalog_entry(catalog, spec, pack_id, manifest_url),
+    )
+}
+
+#[requires(catalog.schema_version == INDEX_SCHEMA_VERSION)]
+#[ensures(ret.schema_version == INDEX_SCHEMA_VERSION)]
+fn select_catalog_entry(
+    mut catalog: EmbeddingCatalog,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    manifest_url: String,
+) -> EmbeddingCatalog {
     if let Some(model) = catalog
         .models
         .iter_mut()
@@ -3582,7 +3629,7 @@ fn write_index_catalog_entry_at(
             manifest_url,
         });
     }
-    write_catalog_file(&path, &catalog)
+    catalog
 }
 
 #[requires(true)]
@@ -3732,6 +3779,7 @@ fn publish_native_pack(
 
 #[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
 #[ensures(true)]
+#[allow(clippy::too_many_arguments)]
 fn preflight_native_setup(
     index: &Path,
     model_root: &Path,
@@ -3740,13 +3788,19 @@ fn preflight_native_setup(
     options: &SetupOptions,
     inputs: &PackFileInventory,
     build_reader: InstallPackReader<'_>,
-) -> Result<(), EmbeddingError> {
+    seed: Option<&ProjectedSeed<'_>>,
+) -> Result<Option<PathBuf>, EmbeddingError> {
     let pack_id = native_pack_id(spec, identity);
     let path = model_file_path(model_root, spec);
     let write_model = !path.is_file() || (options.force && options.reuse_index_dir.is_none());
     let mut protected = inputs.clone();
     if write_model {
         protected.protect_index(index)?;
+        if let Some(seed) = seed {
+            let manifest = seed.target.join("manifest.json");
+            protected.protect(&manifest)?;
+            protected.protect_pack_data(&manifest, &seed.source.manifest.corpora)?;
+        }
         protected.protect_other_models(model_root, spec)?;
         protected.refuse_overlap(&path)?;
         protected.protect(&path)?;
@@ -3757,7 +3811,7 @@ fn preflight_native_setup(
     pack_inputs.protect(&path)?;
     if !options.force
         && options.reuse_index_dir.is_none()
-        && plan_install(
+        && let Some(root) = plan_install(
             index,
             spec,
             &pack_id,
@@ -3768,20 +3822,33 @@ fn preflight_native_setup(
         )?
         .into_data()
         .reusable
-        .is_some()
     {
-        return Ok(());
+        return Ok(Some(root));
     }
+    let mut target = None;
     if options.use_precomputed != UsePrecomputed::Always || options.reuse_index_dir.is_some() {
-        plan_install_with_reader(
-            index,
-            spec,
-            &pack_id,
-            options.force,
-            PackWork::Rebuild,
-            &pack_inputs,
-            build_reader,
-        )?;
+        let plan = if let Some(seed) = seed {
+            plan_install_after_seed(
+                index,
+                spec,
+                &pack_id,
+                options.force,
+                &pack_inputs,
+                build_reader,
+                seed,
+            )?
+        } else {
+            plan_install_with_reader(
+                index,
+                spec,
+                &pack_id,
+                options.force,
+                PackWork::Rebuild,
+                &pack_inputs,
+                build_reader,
+            )?
+        };
+        target = Some(plan.into_data().target);
     }
     if options.use_precomputed != UsePrecomputed::Never && options.reuse_index_dir.is_none() {
         plan_install(
@@ -3794,7 +3861,23 @@ fn preflight_native_setup(
             &pack_inputs,
         )?;
     }
-    Ok(())
+    Ok(target)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn setup_index_inputs(
+    index: &Path,
+    options: &SetupOptions,
+) -> Result<PackFileInventory, EmbeddingError> {
+    let mut inputs = PackFileInventory::default();
+    inputs.protect_setup_indexes(
+        index,
+        std::iter::once(index)
+            .chain(options.reuse_index_dir.as_deref())
+            .chain(options.protected_index_dirs.iter().map(PathBuf::as_path)),
+    )?;
+    Ok(inputs)
 }
 
 /// Check all cache paths used by the local setup subprocess before export starts.
@@ -3808,7 +3891,7 @@ pub fn preflight_native_export_setup(
     force: bool,
     adopt_legacy_pack: bool,
     external: &PackFileInventory,
-) -> Result<(), EmbeddingError> {
+) -> Result<PathBuf, EmbeddingError> {
     let options = SetupOptions {
         reuse_index_dir: reuse.map(|_| index.to_owned()),
         use_precomputed: UsePrecomputed::Never,
@@ -3820,6 +3903,32 @@ pub fn preflight_native_export_setup(
     protected.protect_index(index)?;
     protected.protect_models(model_root)?;
     protected.protect(&model_file_path(model_root, spec))?;
+    let identity = current_native_corpus_identity()?;
+    let pack_id = native_pack_id(spec, identity);
+    let seed = if let Some(source) = reuse {
+        let mut inputs = external.clone();
+        inputs.protect_models(model_root)?;
+        inputs.protect(&model_file_path(model_root, spec))?;
+        let plan = plan_seed_install(source, index, spec, force, adopt_legacy_pack, &mut inputs)?
+            .into_data();
+        let catalog = catalog_selecting_pack(
+            index,
+            plan.catalog,
+            spec,
+            &source.manifest.pack_id,
+            &plan.target,
+        )?;
+        let manifest = plan.target.join("manifest.json");
+        protected.protect(&manifest)?;
+        protected.protect_pack_data(&manifest, &source.manifest.corpora)?;
+        Some(new!(ProjectedSeed {
+            catalog,
+            target: plan.target,
+            source
+        }))
+    } else {
+        None
+    };
     for suffix in [
         "setup-report.json",
         "setup-report.json.br",
@@ -3827,26 +3936,18 @@ pub fn preflight_native_export_setup(
     ] {
         protected.refuse_overlap(&index.join(suffix))?;
     }
-    let identity = current_native_corpus_identity()?;
-    let pack_id = native_pack_id(spec, identity);
-    let seed_reader = InstallPackReader::Seed { adopt_legacy_pack };
-    let build_reader = if reuse.is_some_and(|source| source.manifest.pack_id == pack_id) {
-        // Setup will rebuild from the rows that the seed accepts for this ID.
-        seed_reader
-    } else {
-        InstallPackReader::Current {
-            identity: Some(identity),
-            row_source: None,
-        }
-    };
-    preflight_native_setup(
+    let target = preflight_native_setup(
         index,
         model_root,
         spec,
         identity,
         &options,
         external,
-        build_reader,
+        InstallPackReader::Current {
+            identity: Some(identity),
+            row_source: None,
+        },
+        seed.as_ref(),
     )?;
     if reuse.is_none() && !force {
         if let Some(root) = plan_install(
@@ -3864,24 +3965,7 @@ pub fn preflight_native_export_setup(
             refuse_pack_copy_links(&root)?;
         }
     }
-    if let Some(reuse) = reuse {
-        native_reuse_validation(&reuse.manifest, adopt_legacy_pack)?;
-        refuse_pack_copy_links(&reuse.pack_dir)?;
-        let mut protected = external.clone();
-        reuse.protect_inputs(&mut protected)?;
-        protected.protect_models(model_root)?;
-        protected.protect(&model_file_path(model_root, spec))?;
-        plan_install_with_reader(
-            index,
-            spec,
-            &reuse.manifest.pack_id,
-            force,
-            PackWork::Download,
-            &protected,
-            seed_reader,
-        )?;
-    }
-    Ok(())
+    Ok(target.expect("export setup always selects or builds a local pack"))
 }
 
 // The embedded corpora cannot change while this process runs. Hash them once.
@@ -4173,9 +4257,22 @@ fn read_validated_cached_pack(
     let Some(manifest) = read_cached_manifest_if_present(path, &spec.model_key, pack_id)? else {
         return Ok(None);
     };
+    validate_current_pack_identity(&manifest, spec, pack_id, identity)?;
+    validate_pack_files(path.parent().expect("manifest has a parent"), &manifest)?;
+    Ok(Some(manifest))
+}
+
+#[requires(spec.dimensions > 0)]
+#[ensures(true)]
+fn validate_current_pack_identity(
+    manifest: &EmbeddingPackManifest,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    identity: Option<&NativeCorpusIdentity>,
+) -> Result<(), EmbeddingError> {
     if let Some(identity) = identity {
         validate_native_pack_manifest(
-            &manifest,
+            manifest,
             spec,
             pack_id,
             &identity.dictionary_fingerprint,
@@ -4183,12 +4280,10 @@ fn read_validated_cached_pack(
             &identity.cll_fingerprint,
             identity.cll_rows,
             NativePackValidation::CurrentCorpus,
-        )?;
+        )
     } else {
-        validate_native_model_manifest(&manifest, spec, NativePackValidation::CurrentCorpus)?;
+        validate_native_model_manifest(manifest, spec, NativePackValidation::CurrentCorpus)
     }
-    validate_pack_files(path.parent().expect("manifest has a parent"), &manifest)?;
-    Ok(Some(manifest))
 }
 
 #[cfg(test)]
@@ -5025,6 +5120,7 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
         })
         .transpose()?;
     let rebuild = source.is_some();
+    let inputs = setup_index_inputs(&index_root, options)?;
     build_native_pack(
         backend,
         dictionary,
@@ -5034,6 +5130,7 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
         options.force,
         source,
         rebuild,
+        inputs,
         progress,
     )
 }

@@ -1111,6 +1111,9 @@ pub struct SetupInput {
     pub report_json: Option<PathBuf>,
     #[arg(long, conflicts_with = "skip_validation")]
     pub reuse_index_dir: Option<PathBuf>,
+    /// Protect catalogs in this index root. Repeat to name more roots.
+    #[arg(long = "protect-index-dir")]
+    pub protected_index_dirs: Vec<PathBuf>,
     #[arg(long)]
     pub adopt_legacy_pack: bool,
     #[arg(long = "embedding")]

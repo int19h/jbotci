@@ -275,7 +275,11 @@ If setup reuses no rows, the xtask fails.
 `jbotci setup --skip-validation` skips the model hash comparison when setup installs or reuses a precomputed pack.
 If `auto` falls back to a local build, setup compares the model hash first.
 The flag conflicts with `--use-precomputed never` and `--reuse-index-dir`.
-The native xtask build and publish commands always compare the model hash.
+The native xtask build and publish commands compare the model hash when they build.
+Setup protects catalogs in `--index-dir`, in `--reuse-index-dir`, and in each root named by `--protect-index-dir`.
+It reads `v1/catalog.json` at each root and `<model-key>/v1/catalog.json` under it.
+Setup searches only the roots that you name.
+If you reuse packs across index roots, repeat `--protect-index-dir` for each other root that uses the packs.
 Reuse flags conflict with `--skip-build` on both publish commands.
 
 Without a reuse flag, no completed source pack supplies rows, but compatible partial work still resumes.
