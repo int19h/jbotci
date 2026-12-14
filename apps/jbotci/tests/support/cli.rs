@@ -5734,11 +5734,27 @@ fn run_on_normal_stack(test: impl FnOnce()) {
     test();
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn run_on_cap_stack(test: impl FnOnce() + Send + 'static) {
+    if cfg!(feature = "expensive_contracts") {
+        std::thread::Builder::new()
+            .name("gentufa-cap-expensive".to_owned())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(test)
+            .expect("spawn expensive cap test")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    } else {
+        test();
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_cap_inputs_render_every_text_format_and_svg() {
-    run_on_normal_stack(|| {
+    run_on_cap_stack(|| {
         let texts = [
             format!("{}broda", "ke ".repeat(1331)),
             format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),

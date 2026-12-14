@@ -1184,6 +1184,23 @@ mod budget_integration_tests {
     }
     #[requires(true)]
     #[ensures(true)]
+    async fn run_on_cap_stack(test: impl Future<Output = ()> + Send + 'static) {
+        let runtime = tokio::runtime::Handle::current();
+        if cfg!(feature = "expensive_contracts") {
+            std::thread::Builder::new()
+                .name("gentufa-cap-expensive".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || runtime.block_on(test))
+                .expect("spawn expensive cap test")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        } else {
+            test.await;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn params(name: &str, arguments: Value) -> ToolCallParams {
         new!(ToolCallParams {
             name: name.to_owned(),
@@ -1437,33 +1454,36 @@ mod budget_integration_tests {
     #[requires(true)]
     #[ensures(true)]
     async fn gentufa_cap_inputs_render_all_tool_formats() {
-        let texts = [
-            format!("{}broda", "ke ".repeat(1331)),
-            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
-            format!("a{}", " ui".repeat(1333)),
-        ];
-        let tools = services(crate::ServerPolicy::default());
-        for text in texts {
-            assert!((3986..=4000).contains(&text.len()));
-            for format in ["json", "tree", "brackets", "plain", "raw", "svg", "png"] {
-                let arguments = if matches!(format, "json" | "tree" | "raw") {
-                    json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
-                } else {
-                    json!({ "text": &text, "format": format, "show-defs": false })
-                };
-                let result = call_tool(params("gentufa", arguments), tools.clone()).await;
-                match result.payload {
-                    ToolPayload::Output(output) => {
-                        assert!(!output.stdout.is_empty(), "{format}");
-                        assert!(output.stderr.is_empty(), "{format}: {}", output.stderr);
+        run_on_cap_stack(async {
+            let texts = [
+                format!("{}broda", "ke ".repeat(1331)),
+                format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+                format!("a{}", " ui".repeat(1333)),
+            ];
+            let tools = services(crate::ServerPolicy::default());
+            for text in texts {
+                assert!((3986..=4000).contains(&text.len()));
+                for format in ["json", "tree", "brackets", "plain", "raw", "svg", "png"] {
+                    let arguments = if matches!(format, "json" | "tree" | "raw") {
+                        json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
+                    } else {
+                        json!({ "text": &text, "format": format, "show-defs": false })
+                    };
+                    let result = call_tool(params("gentufa", arguments), tools.clone()).await;
+                    match result.payload {
+                        ToolPayload::Output(output) => {
+                            assert!(!output.stdout.is_empty(), "{format}");
+                            assert!(output.stderr.is_empty(), "{format}: {}", output.stderr);
+                        }
+                        ToolPayload::Error {
+                            code: Some(ServerErrorCode::OutputLimit),
+                            ..
+                        } if matches!(format, "svg" | "png") => {}
+                        _ => panic!("{format} returned a tool error"),
                     }
-                    ToolPayload::Error {
-                        code: Some(ServerErrorCode::OutputLimit),
-                        ..
-                    } if matches!(format, "svg" | "png") => {}
-                    _ => panic!("{format} returned a tool error"),
                 }
             }
-        }
+        })
+        .await;
     }
 }

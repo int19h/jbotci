@@ -2436,43 +2436,63 @@ mod tests {
         assert!(!results.items.is_empty());
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    async fn run_on_cap_stack(test: impl std::future::Future<Output = ()> + Send + 'static) {
+        let runtime = tokio::runtime::Handle::current();
+        if cfg!(feature = "expensive_contracts") {
+            std::thread::Builder::new()
+                .name("gentufa-cap-expensive".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || runtime.block_on(test))
+                .expect("spawn expensive cap test")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        } else {
+            test.await;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[requires(true)]
     #[ensures(true)]
     async fn gentufa_cap_inputs_compute_all_discord_results() {
-        let texts = [
-            format!("{}broda", "ke ".repeat(1331)),
-            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
-            format!("a{}", " ui".repeat(1333)),
-        ];
-        for source in texts {
-            assert!((3986..=4000).contains(&source.len()));
-            for view in [GentufaTextView::Brackets, GentufaTextView::Tree] {
-                for include_diagram in [false, true] {
-                    let result = run(DiscordRequest::Gentufa(GentufaRequest {
-                        text: text(&source),
-                        dialect: None,
-                        options: GentufaOptions {
-                            view,
-                            include_diagram,
-                            ..GentufaOptions::default()
-                        },
-                    }))
-                    .await;
-                    match result {
-                        Ok(ToolOutcome::Gentufa(outcome)) => {
-                            assert!(
-                                matches!(outcome.result, GentufaWebResult::Success(_)),
-                                "cap parse succeeds"
-                            );
-                            assert_eq!(outcome.diagram.is_some(), include_diagram);
+        run_on_cap_stack(async {
+            let texts = [
+                format!("{}broda", "ke ".repeat(1331)),
+                format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+                format!("a{}", " ui".repeat(1333)),
+            ];
+            for source in texts {
+                assert!((3986..=4000).contains(&source.len()));
+                for view in [GentufaTextView::Brackets, GentufaTextView::Tree] {
+                    for include_diagram in [false, true] {
+                        let result = run(DiscordRequest::Gentufa(GentufaRequest {
+                            text: text(&source),
+                            dialect: None,
+                            options: GentufaOptions {
+                                view,
+                                include_diagram,
+                                ..GentufaOptions::default()
+                            },
+                        }))
+                        .await;
+                        match result {
+                            Ok(ToolOutcome::Gentufa(outcome)) => {
+                                assert!(
+                                    matches!(outcome.result, GentufaWebResult::Success(_)),
+                                    "cap parse succeeds"
+                                );
+                                assert_eq!(outcome.diagram.is_some(), include_diagram);
+                            }
+                            Err(OperationError::Work(WorkError::OutputLimit)) => {}
+                            Err(OperationError::Diagram(_)) if include_diagram => {}
+                            other => panic!("unexpected Discord outcome: {other:?}"),
                         }
-                        Err(OperationError::Work(WorkError::OutputLimit)) => {}
-                        Err(OperationError::Diagram(_)) if include_diagram => {}
-                        other => panic!("unexpected Discord outcome: {other:?}"),
                     }
                 }
             }
-        }
+        })
+        .await;
     }
 }
