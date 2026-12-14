@@ -2547,7 +2547,7 @@ fn overlay_sweep_preserves_unicode_carets_and_coverage_precedence() {
         .map(|fragment| {
             (
                 fragment.text.as_str(),
-                fragment.selection_start,
+                fragment.source_start.0,
                 fragment.diagnostic_index,
                 css_class_contains(&fragment.class_name, "gentufa-diagnostic-overlay-caret"),
             )
@@ -2957,7 +2957,7 @@ fn selected_overlay_context_does_not_activate_outer_context_span() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
+fn diagnostic_overlay_source_offsets_are_utf16_offsets() {
     let source = "a 😀 broda";
     let diagnostic = test_diagnostic(
         source,
@@ -2997,10 +2997,7 @@ fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
         .find(|fragment| fragment.text == "broda")
         .expect("primary span should be present");
 
-    assert_eq!(
-        primary.selection_start,
-        "a 😀 ".encode_utf16().count() as u32
-    );
+    assert_eq!(primary.source_start.0, "a 😀 ".encode_utf16().count());
 }
 
 #[test]
