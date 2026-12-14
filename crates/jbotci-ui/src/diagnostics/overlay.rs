@@ -290,7 +290,7 @@ pub(crate) fn diagnostic_overlay_fragments(
                 fragments.push(new!(DiagnosticOverlayFragment {
                     text: source.text()[start.byte.0..end.byte.0].to_owned(),
                     class_name: diagnostic_overlay_class(run_mark, diagnostics),
-                    selection_start: u32::try_from(start.utf16.0).unwrap_or(u32::MAX),
+                    source_start: start.utf16,
                     diagnostic_index: run_mark.map(|mark| mark.diagnostic_index),
                 }));
             }
@@ -307,7 +307,7 @@ pub(crate) fn diagnostic_overlay_fragments(
                 fragments.push(new!(DiagnosticOverlayFragment {
                     text: String::new(),
                     class_name: diagnostic_overlay_caret_class(Some(*mark), diagnostics),
-                    selection_start: u32::try_from(offset.utf16.0).unwrap_or(u32::MAX),
+                    source_start: offset.utf16,
                     diagnostic_index: Some(mark.diagnostic_index),
                 }));
             }

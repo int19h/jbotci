@@ -384,7 +384,7 @@ pub(super) fn GentufaPage(
 pub(super) fn render_gentufa_input(
     mut input_text: Signal<String>,
     result: &GentufaWebResult,
-    source: Option<&IndexedSource<'_>>,
+    source: Option<&IndexedSource<'static>>,
     active_diagnostic: Option<ActiveDiagnosticTarget>,
     mut active_diagnostic_signal: Signal<Option<ActiveDiagnosticTarget>>,
     mut diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,

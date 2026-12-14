@@ -2794,6 +2794,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic overlay marks are transient render annotations whose index is validated against the paired diagnostics slice at render time",
     ),
     (
+        "crates/jbotci-ui/src/diagnostics.rs:TextareaOffset",
+        "The conversion bounds the position using the source text and its CRLF pairs.",
+    ),
+    (
         "crates/jbotci-ui/src/f2llm_webgpu_runtime.rs:JbotciF2LlmTokenizer",
         "F2LLM tokenizer facade wraps tokenizer state already validated during artifact loading",
     ),
