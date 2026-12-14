@@ -1679,7 +1679,15 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn run(request: DiscordRequest) -> Result<ToolOutcome, OperationError> {
-        let tools = ToolServices::new();
+        let tools = ToolServices::with_execution(crate::ServerExecution::new(
+            crate::ServerPolicy::default().with_data(data! {
+                deadline: Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                    3600
+                } else {
+                    60
+                })
+            }),
+        ));
         run_request(
             request,
             OperationContext {

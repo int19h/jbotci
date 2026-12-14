@@ -41,7 +41,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, new, requires, try_new};
+use bityzba::{contract_trait, data, ensures, invariant, new, requires, try_new};
 use dioxus::server::FullstackState;
 use jbotci_cli::{
     GimfihiSourceWordKind, ToolCuktaRequest, ToolEmbeddingSearchService, ToolExecutionContext,
@@ -6269,7 +6269,13 @@ mod tests {
             let state = Arc::new(AppState::new(
                 test_config(public_dir.clone()),
                 production_page_meta_builder,
-                ServerPolicy::default(),
+                ServerPolicy::default().with_data(data! {
+                    deadline: Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                        3600
+                    } else {
+                        60
+                    })
+                }),
             ));
             let texts = [
                 format!("{}broda", "ke ".repeat(1331)),
