@@ -539,7 +539,8 @@ fn main() {
         )
         return package
 
-    def test_cargo_lock_edge_change_reuses_unchanged_workspace_crate(self) -> None:
+    def test_manifest_source_and_lock_edge_change_keeps_unchanged_crates_fresh(self) -> None:
+        # Unchanged crates stay fresh across a combined change of a manifest, a source, and the lock.
         (self.repo / "Cargo.toml").write_text(
             '[workspace]\nmembers = ["unchanged", "consumer", "helper"]\nresolver = "2"\n'
             f'\n[profile.{self.profile}]\ninherits = "dev"\n',
