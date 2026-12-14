@@ -6237,12 +6237,19 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn run_on_cap_stack(test: impl Future<Output = ()> + Send + 'static) {
-        let runtime = tokio::runtime::Handle::current();
         if cfg!(feature = "expensive_contracts") {
             std::thread::Builder::new()
                 .name("gentufa-cap-expensive".to_owned())
                 .stack_size(16 * 1024 * 1024)
-                .spawn(move || runtime.block_on(test))
+                .spawn(move || {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .thread_stack_size(16 * 1024 * 1024)
+                        .enable_all()
+                        .build()
+                        .expect("expensive cap runtime")
+                        .block_on(test)
+                })
                 .expect("spawn expensive cap test")
                 .join()
                 .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
