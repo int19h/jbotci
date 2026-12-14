@@ -332,18 +332,18 @@ mod tests {
     use super::*;
     use crate::discord::request::{GentufaOptions, SourceText};
     use jbotci_web_core::GentufaSuccess;
-    use jbotci_web_core::{GentufaWebOptions, GentufaWebRequest, parse_gentufa_for_web};
+    use jbotci_web_core::{GentufaWebOptions, parse_gentufa_indexed_for_web};
 
     #[requires(!text.is_empty())]
     #[ensures(true)]
     fn success(text: &str, show_elided: bool) -> GentufaSuccess {
-        let GentufaWebResult::Success(success) = parse_gentufa_for_web(&GentufaWebRequest {
-            text: text.to_owned(),
-            options: GentufaWebOptions {
+        let GentufaWebResult::Success(success) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(text),
+            &GentufaWebOptions {
                 show_elided,
                 ..GentufaWebOptions::default()
             },
-        }) else {
+        ) else {
             panic!("{text} parses");
         };
         success
@@ -428,10 +428,10 @@ mod tests {
             dialect: None,
             options: GentufaOptions::default(),
         };
-        let result = parse_gentufa_for_web(&GentufaWebRequest {
-            text: request.text.as_str().to_owned(),
-            options: GentufaWebOptions::default(),
-        });
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(request.text.as_str()),
+            &GentufaWebOptions::default(),
+        );
         let rendered = render(
             &GentufaOutcome {
                 source: jbotci_source::IndexedSource::owned(std::sync::Arc::from(

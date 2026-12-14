@@ -10904,7 +10904,12 @@ mod tests {
             error_index: 0,
             tokens: Vec1::try_from_vec(vec![skipped_token]).expect("one skipped token"),
         });
-        let missing_span = jbotci_diagnostics::source_span_from_byte_offsets(None, source, 2, 2)
+        let missing_span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                None,
+                jbotci_source::ByteOffset(2),
+                jbotci_source::ByteOffset(2),
+            )
             .expect("valid zero-width source span");
         let missing_item = new!(SyntaxRecoveryItem::MissingRequiredField {
             error_index: 1,

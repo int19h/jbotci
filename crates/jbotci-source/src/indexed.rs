@@ -342,7 +342,7 @@ impl<'text> IndexedSource<'text> {
     }
 }
 
-impl LineView<'_> {
+impl<'source> LineView<'source> {
     /// A zero-based row number in this view's line convention.
     #[requires(true)]
     #[ensures(ret == self.number)]
@@ -381,8 +381,18 @@ impl LineView<'_> {
 
     #[requires(true)]
     #[ensures(ret.len() == self.content_end().byte.0 - self.start().byte.0)]
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> &'source str {
         &self.text[self.start().byte.0..self.content_end().byte.0]
+    }
+
+    /// Clamp a UTF-16 offset to a scalar boundary within this row.
+    #[requires(true)]
+    #[ensures(self.start().utf16 <= ret.utf16 && ret.utf16 <= self.content_end().utf16)]
+    pub(crate) fn clamp_utf16(&self, offset: Utf16Offset) -> SourceOffsets {
+        let end = self.content_end();
+        let start = self.start();
+        let unit = offset.clamp(start.utf16, end.utf16);
+        self.tables.offsets(self.tables.utf16_to_scalar[unit.0])
     }
 
     #[requires(true)]

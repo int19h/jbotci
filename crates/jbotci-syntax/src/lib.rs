@@ -3085,12 +3085,6 @@ impl SyntaxWarning {
 
     #[requires(true)]
     #[ensures(!ret.code.is_empty())]
-    pub fn to_diagnostic(&self, source_id: Option<SourceId>, source: &str) -> Diagnostic {
-        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
-    }
-
-    #[requires(true)]
-    #[ensures(!ret.code.is_empty())]
     pub fn to_indexed_diagnostic(
         &self,
         source_id: Option<SourceId>,
@@ -3356,49 +3350,9 @@ pub fn parse_syntax_tree_recovered_with_source_and_options_attempt(
     )
 }
 
-/// Parse strictly, then recover if needed, and retain one attempt report.
+/// Parse one grammar entry strictly, then recover if needed.
 ///
-/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It does
-/// not describe the whole recovery search, and it is not necessarily the last trial.
-#[requires(true)]
-#[ensures(true)]
-#[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
-pub fn parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-    words: &[WordLike],
-    source: &str,
-    options: &ParseOptions,
-) -> SyntaxRecoveryParseAttempt {
-    parse_syntax_entry_with_recovery_with_source_and_options_attempt(
-        SyntaxParseEntry::Text,
-        words,
-        source,
-        options,
-    )
-}
-
-/// Parse `words` from the grammar rule `entry`, strictly and then with recovery, as
-/// [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`] does for a text.
-///
-/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
-/// one attempt, not the whole recovery search or necessarily the last trial.
-#[requires(true)]
-#[ensures(true)]
-#[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
-pub fn parse_syntax_entry_with_recovery_with_source_and_options_attempt(
-    entry: SyntaxParseEntry,
-    words: &[WordLike],
-    source: &str,
-    options: &ParseOptions,
-) -> SyntaxRecoveryParseAttempt {
-    parse_syntax_entry_with_recovery_indexed(
-        entry,
-        words,
-        &IndexedSource::borrowed(source),
-        options,
-    )
-}
-
-/// Parse one grammar entry with recovery against an indexed document.
+/// The report follows the selection rules of [`SyntaxRecoveryParseAttempt`].
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
@@ -3431,25 +3385,9 @@ pub fn parse_syntax_entry_with_source_and_options_attempt(
     grammar::parse_generated_model_syntax_entry_attempt(entry, words, options)
 }
 
-/// Parse an already-normalized syntax-token slice with recovery.
+/// Parse prepared tokens against an indexed document and retain one attempt report.
 ///
-/// This preserves attached BAhE and indicator structure when a recovered tree
-/// reparses a skipped token run. Callers starting from morphology words should
-/// use [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`].
-///
-/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
-/// one attempt, not the whole recovery search or necessarily the last trial.
-#[requires(true)]
-#[ensures(true)]
-pub fn parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
-    tokens: &[Token],
-    source: &str,
-    options: &ParseOptions,
-) -> SyntaxRecoveryParseAttempt {
-    parse_syntax_tokens_with_recovery_indexed(tokens, &IndexedSource::borrowed(source), options)
-}
-
-/// Parse prepared tokens against an indexed document.
+/// This preserves attached BAhE and indicators when recovery reparses a skipped run.
 #[requires(true)]
 #[ensures(true)]
 pub fn parse_syntax_tokens_with_recovery_indexed(
@@ -3558,9 +3496,7 @@ mod tests {
             SyntaxError::InvalidPreparedTokenOrder(expected),
         );
         assert!(matches!(
-            parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
-                &tokens, source, &options
-            ).result.into_data(),
+            parse_syntax_tokens_with_recovery_indexed(&tokens, &jbotci_source::IndexedSource::borrowed(source), &options).result.into_data(),
             data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) if error == expected,
         ));
         assert_eq!(
@@ -5547,8 +5483,11 @@ mod tests {
             parse_syntax_tree_generated_model_with_source_and_options(&words, source, &options)
                 .expect("strict parse succeeds");
 
-        let attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-            &words, source, &options,
+        let attempt = parse_syntax_entry_with_recovery_indexed(
+            crate::SyntaxParseEntry::Text,
+            &words,
+            &jbotci_source::IndexedSource::borrowed(source),
+            &options,
         );
         match attempt.result.into_data() {
             data!(SyntaxRecoveryParse::Valid { parse }) => {
@@ -6401,11 +6340,7 @@ mod tests {
                 drop(recovered);
 
                 let token = CancellationToken::trip_after_checks(100);
-                let cancelled = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-                    &words,
-                    cadga,
-                    &ParseOptions::default().with_cancellation(&token),
-                );
+                let cancelled = parse_syntax_entry_with_recovery_indexed(crate::SyntaxParseEntry::Text, &words, &jbotci_source::IndexedSource::borrowed(cadga), &ParseOptions::default().with_cancellation(&token));
                 assert!(matches!(
                     cancelled.result.as_data(),
                     SyntaxRecoveryParseData::Interrupted
