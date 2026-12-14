@@ -6275,7 +6275,12 @@ mod tests {
                     let response = gentufa(
                         Extension(state.clone()),
                         Extension(delivery::OperationDeadline(
-                            Instant::now() + Duration::from_secs(60),
+                            Instant::now()
+                                + Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                                    3600
+                                } else {
+                                    60
+                                }),
                         )),
                         Json(GentufaWebRequest {
                             text: text.clone(),

@@ -1684,7 +1684,12 @@ mod tests {
             request,
             OperationContext {
                 tools: &tools,
-                deadline: Instant::now() + Duration::from_secs(60),
+                deadline: Instant::now()
+                    + Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                        3600
+                    } else {
+                        60
+                    }),
                 keepalive: None,
                 attachment_size_limit: None,
             },

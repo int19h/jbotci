@@ -1460,7 +1460,13 @@ mod budget_integration_tests {
                 format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
                 format!("a{}", " ui".repeat(1333)),
             ];
-            let tools = services(crate::ServerPolicy::default());
+            let tools = services(crate::ServerPolicy::default().with_data(data! {
+                deadline: std::time::Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                    3600
+                } else {
+                    60
+                })
+            }));
             for text in texts {
                 assert!((3986..=4000).contains(&text.len()));
                 for format in ["json", "tree", "brackets", "plain", "raw", "svg", "png"] {
