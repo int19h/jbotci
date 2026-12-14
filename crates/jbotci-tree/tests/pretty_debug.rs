@@ -154,11 +154,11 @@ fn const_generic_arguments_keep_their_kind_with_a_local_type_alias() {
     #[allow(dead_code)]
     type N = u8;
 
-    #[invariant(true)]
+    #[invariant(*value > 0)]
     #[derive(Debug, StreamDebug)]
     struct ConstValue<const N: usize> {
         value: usize,
     }
 
-    assert_native(&ConstValue::<2> { value: 7 });
+    assert_native(&new!(ConstValue::<2> { value: 7 }));
 }
