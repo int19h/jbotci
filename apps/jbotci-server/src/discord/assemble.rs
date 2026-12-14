@@ -1193,6 +1193,7 @@ pub(crate) fn retain_delivery(
 #[requires(rendered.tool() == published.request.tool())]
 #[requires(attachment_size_limit > 0)]
 #[ensures(ret.as_ref().is_ok_and(|message| message.admission.is_some()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|message| message.wire.is_some()) || ret.is_err())]
 pub(crate) fn assemble_admitted(
     rendered: &RenderedResult,
     published: &PublishedRequest,

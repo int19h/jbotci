@@ -634,7 +634,7 @@ impl DiscordApi {
     }
 
     #[requires(!timeout.is_zero())]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().err().is_none_or(|error| !error.may_have_applied() || body.body.is_ok()))]
     pub(crate) fn edit_original_prepared(
         &self,
         application_id: &Snowflake,

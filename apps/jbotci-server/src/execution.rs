@@ -129,7 +129,8 @@ impl MemoryProbe {
         for mut admission in pending {
             match tokio::time::timeout(wait, &mut admission.receiver).await {
                 Ok(Ok(sample)) => completed.push(sample),
-                Ok(Err(_)) | Err(_) => {
+                Ok(Err(_)) => completed.push(FinalSample::Unfinished),
+                Err(_) => {
                     completed.push(FinalSample::Unfinished);
                     unfinished.push(admission);
                 }
@@ -944,6 +945,23 @@ mod memory_admission_tests {
             };
             assert_eq!(usage.peak, 96);
         });
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_closed_final_sample_channel_reports_unfinished_once() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        execution.probe.add(receiver);
+        drop(sender);
+        assert_eq!(
+            probe.finish(std::time::Duration::ZERO).await,
+            [FinalSample::Unfinished]
+        );
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
     }
 
     #[cfg(feature = "memory_probe")]

@@ -342,7 +342,7 @@ impl DiscordService {
         };
         let keepalive = Some(retain_delivery(Some(context.clone()), keepalive));
         let limit = context.execution.policy.tool_limits().render.text;
-        #[invariant(::Message(_) => true)]
+        #[invariant(::Message(message) => message.wire.is_some())]
         #[invariant(::Text { .. } => true)]
         #[invariant(::OutputLimit => true)]
         #[invariant(::Private { .. } => true)]
@@ -364,7 +364,7 @@ impl DiscordService {
         let attachment_limit = self.attachment_limit(attachment_limit);
         let prepared = context.run_final(move || {
             let Ok(rendered) = render_failure(format_args!("{admitted_error}"), &published_request.request, limit) else {
-                return PreparedFailure::OutputLimit;
+                return new!(PreparedFailure::OutputLimit);
             };
             if !is_link {
                 match assemble_admitted(
@@ -374,9 +374,9 @@ impl DiscordService {
                     &api,
                     admission.clone(),
                 ) {
-                    Ok(message) => return PreparedFailure::Message(message),
+                    Ok(message) => return new!(PreparedFailure::Message(message)),
                     Err(error) if matches!(error.as_data(), data!(AssembleError::OutputLimit)) => {
-                        return PreparedFailure::OutputLimit;
+                        return new!(PreparedFailure::OutputLimit);
                     }
                     Err(_) => {}
                 }
@@ -387,21 +387,21 @@ impl DiscordService {
                 markdown::escape_in_scope(&reason, &scope),
                 markdown::subtext_in_scope("jbotci publishes only a result its ⚙️ form can reopen, so nothing was published here. Run the command again with a smaller request.", &scope)));
             let Ok(text) = scope.finish(text) else {
-                return PreparedFailure::OutputLimit;
+                return new!(PreparedFailure::OutputLimit);
             };
             match text_only_payload(&text) {
-                Ok(payload) if payload.check_text_size(limit).is_ok() => PreparedFailure::Text {
+                Ok(payload) if payload.check_text_size(limit).is_ok() => new!(PreparedFailure::Text {
                     wire: std::sync::Arc::new(api.prepare_message(&payload)),
-                },
-                Ok(_) => PreparedFailure::OutputLimit,
+                }),
+                Ok(_) => new!(PreparedFailure::OutputLimit),
                 Err(_) => match prepare_private_note(&api, "Nothing was published.", Some(&reason), limit) {
-                    Ok(wire) => PreparedFailure::Private { wire },
-                    Err(_) => PreparedFailure::OutputLimit,
+                    Ok(wire) => new!(PreparedFailure::Private { wire }),
+                    Err(_) => new!(PreparedFailure::OutputLimit),
                 },
             }
         }).await;
-        match prepared {
-            Ok(PreparedFailure::Message(message)) => {
+        match prepared.map(|prepared| prepared.into_data()) {
+            Ok(data!(PreparedFailure::Message(message))) => {
                 self.publish_first(
                     target,
                     message
@@ -413,14 +413,14 @@ impl DiscordService {
                 )
                 .await;
             }
-            Ok(PreparedFailure::Text { wire }) => {
+            Ok(data!(PreparedFailure::Text { wire })) => {
                 self.publish_first(target, &wire, deadline, keepalive).await;
             }
-            Ok(PreparedFailure::OutputLimit) => {
+            Ok(data!(PreparedFailure::OutputLimit)) => {
                 self.publish_refusal(target, ServerErrorCode::OutputLimit, deadline, keepalive)
                     .await;
             }
-            Ok(PreparedFailure::Private { wire }) => {
+            Ok(data!(PreparedFailure::Private { wire })) => {
                 self.deliver_private_note(target, wire, deadline, keepalive)
                     .await;
             }
@@ -1002,7 +1002,7 @@ impl DiscordService {
     /// Run a request for publication: what cannot run yet is still a result,
     /// carrying its ⚙️ form so the reader can complete or correct it.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_ok_and(|message| message.wire.is_some()) || ret.is_err())]
     async fn run_for_publication(
         &self,
         published: &Arc<PublishedRequest>,
@@ -1041,7 +1041,7 @@ impl DiscordService {
     /// the message it would replace still holds the result the reader asked
     /// for, and losing that to a typo would be worse than not applying it.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_ok_and(|message| message.wire.is_some()) || ret.is_err())]
     async fn run_for_edit(
         &self,
         published: &PublishedRequest,
@@ -1067,7 +1067,7 @@ impl DiscordService {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_ok_and(|message| message.wire.is_some()) || ret.is_err())]
     async fn prepare_result(
         &self,
         completed: CompletedOperation,

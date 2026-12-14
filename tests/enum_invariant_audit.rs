@@ -206,10 +206,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "admission memory error names the lane it concerns",
     ),
     (
-        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Message",
-        "a fully assembled message and its prepared wire body are valid by construction",
-    ),
-    (
         "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Text",
         "a text payload and its prepared wire body are valid by construction",
     ),
