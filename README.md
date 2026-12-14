@@ -166,7 +166,7 @@ Setup saves each finished 256-row shard under `<pack-id>.tmp` beside the selecte
 Resume with the same `--index-dir`, model, and corpus.
 Setup compares the GGUF SHA-256, model identity, window size and scheme, pooling, corpus fingerprints, layout, and saved shard hashes.
 An incompatible native checkpoint causes a full rebuild.
-A build with `--skip-validation` cannot resume unverified native chunks.
+Local builds always compare and record the model hash. A checkpoint without that hash cannot resume.
 A missing or damaged native shard causes only that shard to be embedded again.
 Native chunks and checkpoints sync their file bytes before rename and sync their parent directories afterward.
 To start fresh, remove the matching `<pack-id>.tmp` directory under `<index-dir>/<model-key>/v1/models/<model-key>/packs`.
@@ -272,7 +272,10 @@ It also compares vector dimensions and the full vector function, including the p
 The search backend compares the GGUF file with its pinned hash once when it loads the model.
 If an explicit source is unusable, setup fails.
 If setup reuses no rows, the xtask fails.
-`--reuse-index-dir` conflicts with `--skip-validation`, so the model must pass its pinned hash comparison.
+`jbotci setup --skip-validation` skips the model hash comparison when setup installs or reuses a precomputed pack.
+If `auto` falls back to a local build, setup compares the model hash first.
+The flag conflicts with `--use-precomputed never` and `--reuse-index-dir`.
+The native xtask build and publish commands always compare the model hash.
 Reuse flags conflict with `--skip-build` on both publish commands.
 
 Without a reuse flag, no completed source pack supplies rows, but compatible partial work still resumes.

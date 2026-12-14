@@ -1828,7 +1828,7 @@ fn current_fixture(root: &Path, spec: &EmbeddingModelSpec) -> EmbeddingPackManif
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
+fn skip_validation_with_always_installs_a_pack_that_search_accepts() {
     let remote = setup_test_dir();
     let index = setup_test_dir();
     let models = setup_test_dir();
@@ -1874,9 +1874,100 @@ fn public_setup_downloads_current_pack_when_cached_manifest_uses_old_format() {
     let (installed, manifest) = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap();
     assert_eq!(manifest, desired);
     validate_pack_dir(&installed).unwrap();
+    load_model_pack_for_search(index.path(), &spec).unwrap();
     server
         .shutdown()
         .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn skip_validation_without_a_precomputed_pack_is_refused_before_any_write() {
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    fs::write(index.path().join("keep"), b"index").unwrap();
+    fs::write(models.path().join("keep"), b"model").unwrap();
+    let before_index = tests::snapshot_pack_files(index.path());
+    let before_models = tests::snapshot_pack_files(models.path());
+    let mut options = SetupOptions {
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        use_precomputed: UsePrecomputed::Never,
+        ..SetupOptions::default()
+    };
+    let never = native::setup_embeddings(&options).unwrap_err();
+    assert!(matches!(
+        never,
+        EmbeddingError::SkipValidationRequiresPrecomputed
+    ));
+    assert_eq!(tests::snapshot_pack_files(index.path()), before_index);
+    assert_eq!(tests::snapshot_pack_files(models.path()), before_models);
+
+    options.use_precomputed = UsePrecomputed::Auto;
+    options.reuse_index_dir = Some(index.path().to_owned());
+    let reuse = native::setup_embeddings(&options).unwrap_err();
+    assert!(matches!(
+        reuse,
+        EmbeddingError::SkipValidationRequiresPrecomputed
+    ));
+    assert_eq!(tests::snapshot_pack_files(index.path()), before_index);
+    assert_eq!(tests::snapshot_pack_files(models.path()), before_models);
+
+    options.reuse_index_dir = None;
+    let spec = model_spec(&options.model_key).unwrap();
+    let mut backend = tests::FakeBackend {
+        dimensions: spec.dimensions,
+        calls: 0,
+    };
+    let supplied = setup_embeddings_with_backend(&mut backend, &options).unwrap_err();
+    assert!(matches!(
+        supplied,
+        EmbeddingError::SkipValidationRequiresPrecomputed
+    ));
+    assert_eq!(backend.calls, 0);
+    assert_eq!(tests::snapshot_pack_files(index.path()), before_index);
+    assert_eq!(tests::snapshot_pack_files(models.path()), before_models);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn skip_validation_with_auto_compares_the_hash_before_a_local_build() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let path = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&path).unwrap();
+    File::create(&path)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let mut server = PackServer::start(remote.path().to_owned());
+    let options = SetupOptions {
+        model_key: spec.model_key,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    let mut phases = Vec::new();
+    let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+        phases.push(update.phase);
+    })
+    .unwrap_err();
+    assert!(!phases.contains(&SetupProgressPhase::LoadingModel));
+    assert!(
+        matches!(error, EmbeddingError::InvalidModel { .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("SHA-256"), "{error}");
+    assert_eq!(server.progress.lock().unwrap().requests, ["catalog.json"]);
+    assert!(tests::snapshot_pack_files(index.path()).is_empty());
+    server.shutdown().unwrap();
 }
 
 #[test]

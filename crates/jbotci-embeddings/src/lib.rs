@@ -142,6 +142,7 @@ static CLL_CORPUS_CACHE: OnceLock<
 #[invariant(::InvalidModel { .. } => true)]
 #[invariant(::InvalidIndex { .. } => true)]
 #[invariant(::UnsupportedModel { .. } => true)]
+#[invariant(::SkipValidationRequiresPrecomputed => true)]
 #[invariant(::MissingCompatiblePack { .. } => true)]
 #[invariant(::DimensionMismatch { .. } => true)]
 #[invariant(::Backend { .. } => true)]
@@ -168,6 +169,8 @@ pub enum EmbeddingError {
     InvalidIndex { message: String },
     #[error("unsupported embedding model `{model_key}`")]
     UnsupportedModel { model_key: String },
+    #[error("--skip-validation requires precomputed setup without --reuse-index-dir")]
+    SkipValidationRequiresPrecomputed,
     #[error(
         "no compatible embedding vector pack found for `{model_key}`; run `jbotci setup --embedding`"
     )]
@@ -521,6 +524,7 @@ pub struct SetupOptions {
     pub model_key: String,
     pub force: bool,
     pub use_precomputed: UsePrecomputed,
+    /// Skip the GGUF hash comparison when setup installs or reuses a precomputed pack.
     pub skip_validation: bool,
     pub index_dir: Option<PathBuf>,
     pub model_dir: Option<PathBuf>,
@@ -2252,15 +2256,7 @@ pub fn build_embedding_pack_with_progress<B: EmbeddingBackend>(
 ) -> Result<SetupReport, EmbeddingError> {
     let source = load_reusable_native_source(index_root, spec)?;
     build_embedding_pack_with_reuse(
-        backend,
-        dictionary,
-        cll_chunks,
-        index_root,
-        spec,
-        force,
-        source,
-        Some(spec.native_sha256.clone()),
-        progress,
+        backend, dictionary, cll_chunks, index_root, spec, force, source, progress,
     )
 }
 
@@ -2268,8 +2264,7 @@ pub fn build_embedding_pack_with_progress<B: EmbeddingBackend>(
 /// Model bytes and vector format define identity. Backend versions and hardware
 /// remain provenance. The identity records model bytes and processing rules.
 #[requires(spec.dimensions > 0)]
-#[requires(reusable_source.is_none() || model_sha256.as_deref() == Some(spec.native_sha256.as_str()))]
-#[requires(reusable_source.as_ref().is_none_or(|source| source.manifest.model_key == spec.model_key && source.manifest.model_revision == spec.model_revision && source.manifest.dimensions == spec.dimensions))]
+#[expensive_requires(reusable_source.as_ref().is_none_or(|source| source.manifest.model_key == spec.model_key && source.manifest.model_revision == spec.model_revision && source.manifest.dimensions == spec.dimensions))]
 #[ensures(true)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
@@ -2280,7 +2275,6 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
     spec: &EmbeddingModelSpec,
     force: bool,
     reusable_source: Option<NativeReuseSource>,
-    model_sha256: Option<String>,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
     build_native_pack(
@@ -2291,7 +2285,6 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
         spec,
         force,
         reusable_source,
-        model_sha256,
         false,
         progress,
     )
@@ -2299,7 +2292,6 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
 
 #[allow(clippy::too_many_arguments)]
 #[requires(spec.dimensions > 0)]
-#[requires(reusable_source.is_none() || model_sha256.as_deref() == Some(spec.native_sha256.as_str()))]
 #[expensive_requires(reusable_source.as_ref().is_none_or(|source| source.manifest.model_key == spec.model_key && source.manifest.model_revision == spec.model_revision && source.manifest.dimensions == spec.dimensions))]
 #[ensures(true)]
 fn build_native_pack<B: EmbeddingBackend>(
@@ -2310,23 +2302,10 @@ fn build_native_pack<B: EmbeddingBackend>(
     spec: &EmbeddingModelSpec,
     force: bool,
     reusable_source: Option<NativeReuseSource>,
-    model_sha256: Option<String>,
     rebuild: bool,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
-    if let Some(hash) = &model_sha256
-        && hash != &spec.native_sha256
-    {
-        return Err(EmbeddingError::InvalidModel {
-            message: "build GGUF SHA-256 differs from the pinned model".to_owned(),
-        });
-    }
     if let Some(source) = &reusable_source {
-        if model_sha256.as_deref() != Some(spec.native_sha256.as_str()) {
-            return Err(EmbeddingError::InvalidIndex {
-                message: "row reuse requires the pinned GGUF SHA-256".to_owned(),
-            });
-        }
         let manifest = &source.manifest;
         let dictionary = manifest_corpus(manifest, VLACKU_CORPUS_ID)?;
         let cll = manifest_corpus(manifest, CUKTA_CORPUS_ID)?;
@@ -2399,7 +2378,7 @@ fn build_native_pack<B: EmbeddingBackend>(
         &work_root,
         &work_pack_root,
         spec,
-        model_sha256.as_deref(),
+        Some(&spec.native_sha256),
         &pack_id,
         dimensions,
         dictionary_fingerprint,
@@ -2411,7 +2390,7 @@ fn build_native_pack<B: EmbeddingBackend>(
         remove_dir_all_if_exists(&work_root)?;
         checkpoint = Some(initial_native_partial_checkpoint(
             spec,
-            model_sha256.as_deref(),
+            Some(&spec.native_sha256),
             &pack_id,
             dimensions,
             dictionary_fingerprint,
@@ -2497,7 +2476,7 @@ fn build_native_pack<B: EmbeddingBackend>(
     let row_counts = vec![dictionary_counts, cll_counts];
     let manifest = EmbeddingPackManifest {
         vector_space: native_vector_space_key(),
-        model_sha256,
+        model_sha256: Some(spec.native_sha256.clone()),
         build_provenance: Some(NativeBuildProvenance {
             llama_backend: if cfg!(feature = "metal") {
                 "metal"
@@ -4822,6 +4801,9 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
     options: &SetupOptions,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
+    if options.skip_validation {
+        return Err(EmbeddingError::SkipValidationRequiresPrecomputed);
+    }
     let spec = model_spec(&options.model_key).ok_or_else(|| EmbeddingError::UnsupportedModel {
         model_key: options.model_key.clone(),
     })?;
@@ -4835,11 +4817,6 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
         jbotci_cll::embedded_cll_site().map_err(|error| EmbeddingError::InvalidIndex {
             message: error.to_string(),
         })?;
-    if options.reuse_index_dir.is_some() && options.skip_validation {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "--reuse-index-dir conflicts with --skip-validation".to_owned(),
-        });
-    }
     let source = options
         .reuse_index_dir
         .as_ref()
@@ -4856,7 +4833,6 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
         &spec,
         options.force,
         source,
-        (!options.skip_validation).then(|| spec.native_sha256.clone()),
         rebuild,
         progress,
     )
@@ -5497,7 +5473,6 @@ mod tests {
                 &spec,
                 false,
                 None,
-                Some(spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap_err();
@@ -5800,7 +5775,6 @@ mod tests {
                     &spec,
                     false,
                     None,
-                    Some(spec.native_sha256.clone()),
                     &mut |_| {},
                 )
                 .unwrap_err();
@@ -5872,7 +5846,6 @@ mod tests {
             &spec,
             true,
             None,
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -5975,7 +5948,6 @@ mod tests {
                     &spec,
                     false,
                     None,
-                    Some(spec.native_sha256.clone()),
                     &mut |_| {},
                 )
                 .unwrap_err();
@@ -6176,7 +6148,6 @@ mod tests {
             &spec,
             true,
             Some(source),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -7449,7 +7420,6 @@ mod tests {
                 &spec,
                 true,
                 None,
-                (change != "unverified").then(|| spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .expect_err("interruption");
@@ -7458,6 +7428,7 @@ mod tests {
             let mut checkpoint: NativePartialBuildCheckpoint = read_json_file(&path).unwrap();
             match change {
                 "model_sha256" => checkpoint.model_sha256 = Some("other-model".to_owned()),
+                "unverified" => checkpoint.model_sha256 = None,
                 "native_sha256" => checkpoint.native_sha256 = "other-pinned-model".to_owned(),
                 "layout" => checkpoint.chunk_rows += 1,
                 "window" => {
@@ -7504,7 +7475,6 @@ mod tests {
                 &spec,
                 true,
                 None,
-                (change != "unverified").then(|| spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap();
@@ -7529,7 +7499,6 @@ mod tests {
                 &spec,
                 true,
                 None,
-                (change != "unverified").then(|| spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap();
@@ -7581,7 +7550,6 @@ mod tests {
             &spec,
             true,
             None,
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -7599,7 +7567,6 @@ mod tests {
             &spec,
             true,
             Some(reuse),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .expect_err("interrupt second shard");
@@ -7616,7 +7583,6 @@ mod tests {
             &spec,
             true,
             Some(reuse),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -7637,7 +7603,6 @@ mod tests {
             &spec,
             true,
             None,
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -8159,7 +8124,6 @@ mod tests {
                 &spec,
                 false,
                 None,
-                Some(spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap_err();
@@ -8223,7 +8187,6 @@ mod tests {
                 &other,
                 true,
                 Some(reusable),
-                Some(other.native_sha256.clone()),
                 &mut |_| {}
             )
             .is_err()

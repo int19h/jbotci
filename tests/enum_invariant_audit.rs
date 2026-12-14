@@ -1626,6 +1626,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding error variant carries the requested model key for rendering",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SkipValidationRequiresPrecomputed",
+        "this unit variant reports a setup option conflict",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::UnsupportedModel",
         "embedding error variant carries the unsupported model key for rendering",
     ),

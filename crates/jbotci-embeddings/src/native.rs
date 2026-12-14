@@ -20,7 +20,7 @@ use crate::{
     ensure_model_file_with_progress, model_file_path, model_spec, native_corpus_identity,
     native_pack_id, normalize_vector, read_current_pack_destination,
     reuse_existing_embedding_pack_with_progress, semantic_cukta_output, semantic_vlacku_hits,
-    validate_native_reuse_source_with_adoption,
+    validate_model_file_with_progress, validate_native_reuse_source_with_adoption,
 };
 
 const N_BATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
@@ -313,6 +313,11 @@ fn setup_embeddings_with_progress_inner(
     options: &SetupOptions,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
+    if options.skip_validation
+        && (options.use_precomputed == UsePrecomputed::Never || options.reuse_index_dir.is_some())
+    {
+        return Err(EmbeddingError::SkipValidationRequiresPrecomputed);
+    }
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::ResolvingPaths,
         "setup",
@@ -332,11 +337,6 @@ fn setup_embeddings_with_progress_inner(
         .clone()
         .map(Ok)
         .unwrap_or_else(default_index_root)?;
-    if options.reuse_index_dir.is_some() && options.skip_validation {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "--reuse-index-dir conflicts with --skip-validation".to_owned(),
-        });
-    }
     let source = options
         .reuse_index_dir
         .as_ref()
@@ -433,6 +433,9 @@ fn setup_embeddings_with_progress_inner(
         }
         UsePrecomputed::Never => {}
     }
+    if options.skip_validation {
+        validate_model_file_with_progress(&spec, &model_path, false, progress)?;
+    }
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::LoadingModel,
         "load",
@@ -448,7 +451,6 @@ fn setup_embeddings_with_progress_inner(
         &spec,
         options.force,
         source,
-        (!options.skip_validation).then(|| spec.native_sha256.clone()),
         rebuild,
         progress,
     )?;

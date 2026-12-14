@@ -837,7 +837,7 @@ struct BuildF2LlmWebgpuAssetsArgs {
 #[invariant(true)]
 struct BuildGgufEmbeddingsArgs {
     /// Previous index root with MODEL/v1/catalog.json for each selected model.
-    #[arg(long, conflicts_with = "skip_validation")]
+    #[arg(long)]
     reuse_index_dir: Option<PathBuf>,
     #[arg(long)]
     adopt_legacy_pack: bool,
@@ -849,8 +849,6 @@ struct BuildGgufEmbeddingsArgs {
     model_dir: Option<PathBuf>,
     #[arg(long = "model")]
     models: Vec<String>,
-    #[arg(long)]
-    skip_validation: bool,
     /// Rebuild the local embedding pack even if a pack already exists.
     #[arg(long)]
     force: bool,
@@ -1036,7 +1034,7 @@ struct PublishGgufEmbeddingsR2Args {
     #[command(flatten)]
     publication: r2_skip::Options,
     /// Previous index root with MODEL/v1/catalog.json for each selected model.
-    #[arg(long, conflicts_with = "skip_validation")]
+    #[arg(long)]
     reuse_index_dir: Option<PathBuf>,
     #[arg(long)]
     adopt_legacy_pack: bool,
@@ -1056,8 +1054,6 @@ struct PublishGgufEmbeddingsR2Args {
     remote_catalog_url: String,
     #[arg(long, conflicts_with_all = ["reuse_index_dir", "adopt_legacy_pack"])]
     skip_build: bool,
-    #[arg(long)]
-    skip_validation: bool,
     /// Rebuild the local embedding pack even if a pack already exists.
     #[arg(long, conflicts_with = "skip_build")]
     force: bool,
@@ -3202,9 +3198,6 @@ fn build_gguf_embeddings_with_setup(
         if let Some(model_dir) = &model_dir {
             command.arg("--model-dir").arg(model_dir);
         }
-        if args.skip_validation {
-            command.arg("--skip-validation");
-        }
         if reuse_root.is_some() {
             command.arg("--reuse-index-dir").arg(&model_index_dir);
         }
@@ -3278,7 +3271,6 @@ fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
             adopt_legacy_pack: args.adopt_legacy_pack,
             model_dir: args.model_dir,
             models: selected_models.to_vec(),
-            skip_validation: args.skip_validation,
             force: args.force,
             overwrite: args.overwrite,
             llama_backend: args.llama_backend,
@@ -15672,7 +15664,6 @@ mod tests {
                     &spec,
                     force,
                     None,
-                    Some(spec.native_sha256.clone()),
                     &mut |_| {},
                 )?;
                 let report_position = argv.iter().position(|arg| *arg == "--report-json").unwrap();
@@ -15800,7 +15791,6 @@ mod tests {
                     &spec,
                     true,
                     Some(reuse),
-                    Some(spec.native_sha256.clone()),
                     &mut |_| {},
                 )?;
                 assert_eq!(backend.calls, 1);
@@ -15932,7 +15922,7 @@ elif 'build-vector-pack.py' in args[0]:
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn reuse_flags_conflict_with_skip_build_and_skip_validation() {
+    fn reuse_flags_conflict_with_skip_build() {
         for flags in [
             vec!["--reuse-from", "previous"],
             vec!["--reuse-catalog", "previous"],
@@ -15955,16 +15945,7 @@ elif 'build-vector-pack.py' in args[0]:
             .is_err()
         );
         for command in ["build-gguf-embeddings", "publish-gguf-embeddings-r2"] {
-            assert!(
-                Cli::try_parse_from([
-                    "xtask-full",
-                    command,
-                    "--skip-validation",
-                    "--reuse-index-dir",
-                    "previous"
-                ])
-                .is_err()
-            );
+            assert!(Cli::try_parse_from(["xtask-full", command, "--skip-validation"]).is_err());
         }
         for command in [
             "build-f2llm-webgpu-vectors",
@@ -16216,7 +16197,6 @@ elif 'build-vector-pack.py' in args[0]:
             &spec,
             true,
             Some(reuse),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -16314,7 +16294,6 @@ elif 'build-vector-pack.py' in args[0]:
                             model_dir,
                             reuse_index_dir,
                             models: vec![model.to_owned()],
-                            skip_validation: false,
                             adopt_legacy_pack: false,
                             force: false,
                             overwrite: true,
@@ -16348,7 +16327,6 @@ elif 'build-vector-pack.py' in args[0]:
                     model_dir: None,
                     reuse_index_dir: Some(fixture),
                     models: vec![model.to_owned()],
-                    skip_validation: false,
                     adopt_legacy_pack: false,
                     force: true,
                     overwrite: true,

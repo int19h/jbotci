@@ -1123,6 +1123,7 @@ pub struct SetupInput {
         default_value_t = CliUsePrecomputed::Auto
     )]
     pub use_precomputed: CliUsePrecomputed,
+    /// Skip the model hash comparison for precomputed packs. Local builds always compare it.
     #[arg(long = "skip-validation")]
     pub skip_validation: bool,
     #[arg(long = "model", default_value = DEFAULT_MODEL_KEY)]
