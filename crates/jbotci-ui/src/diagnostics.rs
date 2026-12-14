@@ -1,12 +1,7 @@
 use super::*;
 
-#[invariant(self.line > 0)]
-#[invariant(self.column > 0)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DiagnosticSourceLocation {
-    pub(super) line: usize,
-    pub(super) column: usize,
-}
+mod overlay;
+pub(super) use overlay::diagnostic_overlay_fragments;
 
 #[invariant(self.errors <= usize::MAX - self.warnings)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +76,7 @@ pub(super) struct DiagnosticContextLabel<'a> {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_gentufa_diagnostic_overlay(
-    text: &str,
+    source: &IndexedSource<'_>,
     diagnostics: &[Diagnostic],
     active_diagnostic: Option<ActiveDiagnosticTarget>,
     diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
@@ -89,7 +84,7 @@ pub(super) fn render_gentufa_diagnostic_overlay(
     if diagnostics.is_empty() {
         return rsx! {};
     }
-    let fragments = diagnostic_overlay_fragments(text, diagnostics, active_diagnostic);
+    let fragments = diagnostic_overlay_fragments(source, diagnostics, active_diagnostic);
     rsx! {
         div { class: "gentufa-text-overlay", aria_hidden: "true",
             for fragment in fragments.iter() {
@@ -176,7 +171,7 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
 pub(super) fn render_gentufa_diagnostic_input_tooltip(
     tooltip: Option<DiagnosticInputTooltip>,
     diagnostics: &[Diagnostic],
-    source: &str,
+    source: &IndexedSource<'_>,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
@@ -346,7 +341,7 @@ pub(super) fn diagnostic_overlay_selection_offset_from_node_offset(
 #[ensures(true)]
 pub(super) fn render_diagnostics_pane(
     diagnostics: &[Diagnostic],
-    source: &str,
+    source: &IndexedSource<'_>,
     fallback_error: Option<&str>,
     mut diagnostics_open: Signal<bool>,
     diagnostics_open_value: bool,
@@ -417,7 +412,7 @@ pub(super) fn render_diagnostics_pane(
 pub(super) fn render_diagnostic_card(
     index: usize,
     diagnostic: &Diagnostic,
-    source: &str,
+    source: &IndexedSource<'_>,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
@@ -526,9 +521,9 @@ pub(super) fn render_diagnostic_note_segment(
 pub(super) fn current_gentufa_input_diagnostics<'a>(
     input_text: &str,
     result: &'a GentufaWebResult,
-    request: Option<&GentufaWebRequest>,
+    source: Option<&IndexedSource<'_>>,
 ) -> &'a [Diagnostic] {
-    if diagnostics_decorate_current_input(input_text, request) {
+    if diagnostics_decorate_current_input(input_text, source) {
         gentufa_result_diagnostics(result)
     } else {
         &[]
@@ -536,12 +531,12 @@ pub(super) fn current_gentufa_input_diagnostics<'a>(
 }
 
 #[requires(true)]
-#[ensures(ret -> request.is_some())]
+#[ensures(ret -> source.is_some())]
 pub(super) fn diagnostics_decorate_current_input(
     input_text: &str,
-    request: Option<&GentufaWebRequest>,
+    source: Option<&IndexedSource<'_>>,
 ) -> bool {
-    request.is_some_and(|request| request.text == input_text)
+    source.is_some_and(|source| source.text() == input_text)
 }
 
 #[requires(true)]
@@ -552,12 +547,6 @@ pub(super) fn gentufa_result_diagnostics(result: &GentufaWebResult) -> &[Diagnos
         GentufaWebResult::Success(success) => &success.diagnostics,
         GentufaWebResult::Error(error) => &error.diagnostics,
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gentufa_request_source(request: Option<&GentufaWebRequest>) -> &str {
-    request.map_or("", |request| request.text.as_str())
 }
 
 #[requires(true)]
@@ -639,33 +628,10 @@ pub(super) fn diagnostic_severity_text(severity: DiagnosticSeverity) -> &'static
 #[ensures(ret.line > 0)]
 #[ensures(ret.column > 0)]
 pub(super) fn diagnostic_label_location(
-    source: &str,
+    source: &IndexedSource<'_>,
     label: &DiagnosticLabel,
-) -> DiagnosticSourceLocation {
-    source_location_for_char_offset(source, label.span.char_start)
-}
-
-#[requires(true)]
-#[ensures(ret.line > 0)]
-#[ensures(ret.column > 0)]
-pub(super) fn source_location_for_char_offset(
-    source: &str,
-    char_offset: usize,
-) -> DiagnosticSourceLocation {
-    let mut line = 1;
-    let mut column = 1;
-    for (index, character) in source.chars().enumerate() {
-        if index == char_offset {
-            return new!(DiagnosticSourceLocation { line, column });
-        }
-        if character == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    new!(DiagnosticSourceLocation { line, column })
+) -> LineColumn {
+    source.lf_location(ScalarOffset(label.span.char_start))
 }
 
 #[requires(true)]
@@ -1150,98 +1116,6 @@ pub(super) fn diagnostic_ebnf_rule_href(base_path: &str, rule_name: &str) -> Str
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_fragments(
-    text: &str,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) -> Vec<DiagnosticOverlayFragment> {
-    let chars = text.chars().collect::<Vec<_>>();
-    let mut fragments = Vec::new();
-    let mut run_text = String::new();
-    let mut run_class = String::new();
-    let mut run_selection_start = 0u32;
-    let mut run_diagnostic_index = None;
-    let mut selection_offset = 0u32;
-
-    for index in 0..=chars.len() {
-        if has_diagnostic_caret_at(index, chars.len(), diagnostics, active_diagnostic) {
-            flush_diagnostic_overlay_run(
-                &mut fragments,
-                &mut run_text,
-                &mut run_class,
-                &mut run_selection_start,
-                &mut run_diagnostic_index,
-            );
-            push_diagnostic_overlay_carets(
-                &mut fragments,
-                index,
-                chars.len(),
-                selection_offset,
-                diagnostics,
-                active_diagnostic,
-            );
-        }
-        let Some(character) = chars.get(index) else {
-            break;
-        };
-        let mark =
-            diagnostic_overlay_mark_for_char(index, chars.len(), diagnostics, active_diagnostic);
-        let class_name = diagnostic_overlay_class(mark, diagnostics);
-        let diagnostic_index = mark.map(|mark| mark.diagnostic_index);
-        if !run_text.is_empty()
-            && (run_class != class_name || run_diagnostic_index != diagnostic_index)
-        {
-            flush_diagnostic_overlay_run(
-                &mut fragments,
-                &mut run_text,
-                &mut run_class,
-                &mut run_selection_start,
-                &mut run_diagnostic_index,
-            );
-        }
-        if run_text.is_empty() {
-            run_class = class_name;
-            run_selection_start = selection_offset;
-            run_diagnostic_index = diagnostic_index;
-        }
-        run_text.push(*character);
-        selection_offset += character.len_utf16() as u32;
-    }
-    flush_diagnostic_overlay_run(
-        &mut fragments,
-        &mut run_text,
-        &mut run_class,
-        &mut run_selection_start,
-        &mut run_diagnostic_index,
-    );
-    mark_active_context_overlay_groups(&mut fragments);
-    fragments
-}
-
-#[requires(true)]
-#[ensures(run_text.is_empty())]
-pub(super) fn flush_diagnostic_overlay_run(
-    fragments: &mut Vec<DiagnosticOverlayFragment>,
-    run_text: &mut String,
-    run_class: &mut String,
-    run_selection_start: &mut u32,
-    run_diagnostic_index: &mut Option<usize>,
-) {
-    if run_text.is_empty() {
-        return;
-    }
-    fragments.push(new!(DiagnosticOverlayFragment {
-        text: std::mem::take(run_text),
-        class_name: std::mem::take(run_class),
-        selection_start: *run_selection_start,
-        diagnostic_index: *run_diagnostic_index,
-    }));
-    *run_selection_start = 0;
-    *run_diagnostic_index = None;
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn mark_active_context_overlay_groups(fragments: &mut [DiagnosticOverlayFragment]) {
     let mut group_start = None;
     for index in 0..=fragments.len() {
@@ -1317,186 +1191,6 @@ pub(super) fn css_class_contains(class_name: &str, expected: &str) -> bool {
         .any(|class_name| class_name == expected)
 }
 
-#[requires(index <= char_len)]
-#[ensures(true)]
-pub(super) fn has_diagnostic_caret_at(
-    index: usize,
-    char_len: usize,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) -> bool {
-    diagnostics
-        .iter()
-        .enumerate()
-        .any(|(diagnostic_index, diagnostic)| {
-            diagnostic
-                .labels
-                .iter()
-                .enumerate()
-                .any(|(label_index, label)| {
-                    diagnostic_label_is_visible_in_overlay(
-                        diagnostic_index,
-                        label_index,
-                        label,
-                        active_diagnostic,
-                    ) && label_span_char_range(label, char_len) == (index, index)
-                })
-        })
-}
-
-#[requires(index <= char_len)]
-#[ensures(true)]
-pub(super) fn push_diagnostic_overlay_carets(
-    fragments: &mut Vec<DiagnosticOverlayFragment>,
-    index: usize,
-    char_len: usize,
-    selection_offset: u32,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) {
-    for (diagnostic_index, diagnostic) in diagnostics.iter().enumerate() {
-        for (label_index, label) in diagnostic.labels.iter().enumerate() {
-            if !diagnostic_label_is_visible_in_overlay(
-                diagnostic_index,
-                label_index,
-                label,
-                active_diagnostic,
-            ) {
-                continue;
-            }
-            if label_span_char_range(label, char_len) != (index, index) {
-                continue;
-            }
-            let role = if label.primary {
-                match active_diagnostic {
-                    Some(ActiveDiagnosticTarget::Primary {
-                        diagnostic_index: active_index,
-                    }) if active_index == diagnostic_index => DiagnosticOverlayRole::ActivePrimary,
-                    Some(ActiveDiagnosticTarget::Context {
-                        diagnostic_index: active_index,
-                        ..
-                    }) if active_index == diagnostic_index => {
-                        DiagnosticOverlayRole::ActivePrimaryWithContext
-                    }
-                    _ => DiagnosticOverlayRole::Primary,
-                }
-            } else {
-                DiagnosticOverlayRole::ActiveContextPrefix
-            };
-            let mark = Some(DiagnosticOverlayMark {
-                diagnostic_index,
-                role,
-            });
-            fragments.push(new!(DiagnosticOverlayFragment {
-                text: String::new(),
-                class_name: diagnostic_overlay_caret_class(mark, diagnostics),
-                selection_start: selection_offset,
-                diagnostic_index: mark.map(|mark| mark.diagnostic_index),
-            }));
-        }
-    }
-}
-
-#[requires(index < char_len)]
-#[ensures(true)]
-pub(super) fn diagnostic_overlay_mark_for_char(
-    index: usize,
-    char_len: usize,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) -> Option<DiagnosticOverlayMark> {
-    if let Some(target) = active_diagnostic {
-        match target {
-            ActiveDiagnosticTarget::Primary { diagnostic_index }
-            | ActiveDiagnosticTarget::Context {
-                diagnostic_index, ..
-            } => {
-                if let Some(diagnostic) = diagnostics.get(diagnostic_index) {
-                    if label_contains_char(diagnostic.primary_label(), index, char_len) {
-                        let role = match target {
-                            ActiveDiagnosticTarget::Primary { .. } => {
-                                DiagnosticOverlayRole::ActivePrimary
-                            }
-                            ActiveDiagnosticTarget::Context { .. } => {
-                                DiagnosticOverlayRole::ActivePrimaryWithContext
-                            }
-                        };
-                        return Some(DiagnosticOverlayMark {
-                            diagnostic_index,
-                            role,
-                        });
-                    }
-                    if let ActiveDiagnosticTarget::Context { label_index, .. } = target
-                        && active_context_label_range_contains_char(
-                            diagnostic,
-                            label_index,
-                            index,
-                            char_len,
-                        )
-                    {
-                        return Some(DiagnosticOverlayMark {
-                            diagnostic_index,
-                            role: DiagnosticOverlayRole::ActiveContextPrefix,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    primary_overlay_mark_for_char(index, char_len, diagnostics)
-}
-
-#[requires(index < char_len)]
-#[ensures(true)]
-pub(super) fn active_context_label_range_contains_char(
-    diagnostic: &Diagnostic,
-    label_index: usize,
-    index: usize,
-    char_len: usize,
-) -> bool {
-    let Some(label) = diagnostic.labels.get(label_index) else {
-        return false;
-    };
-    if label.primary {
-        return false;
-    }
-    let (primary_start, primary_end) = label_span_char_range(diagnostic.primary_label(), char_len);
-    let (context_start, _) = label_span_char_range(label, char_len);
-    let start = context_start.min(primary_start);
-    let end = primary_end.max(primary_start);
-    start <= index && index < end
-}
-
-#[requires(index < char_len)]
-#[ensures(true)]
-pub(super) fn primary_overlay_mark_for_char(
-    index: usize,
-    char_len: usize,
-    diagnostics: &[Diagnostic],
-) -> Option<DiagnosticOverlayMark> {
-    diagnostics
-        .iter()
-        .enumerate()
-        .filter(|(_, diagnostic)| diagnostic.severity == DiagnosticSeverity::Error)
-        .find(|(_, diagnostic)| label_contains_char(diagnostic.primary_label(), index, char_len))
-        .map(|(diagnostic_index, _)| DiagnosticOverlayMark {
-            diagnostic_index,
-            role: DiagnosticOverlayRole::Primary,
-        })
-        .or_else(|| {
-            diagnostics
-                .iter()
-                .enumerate()
-                .find(|(_, diagnostic)| {
-                    label_contains_char(diagnostic.primary_label(), index, char_len)
-                })
-                .map(|(diagnostic_index, _)| DiagnosticOverlayMark {
-                    diagnostic_index,
-                    role: DiagnosticOverlayRole::Primary,
-                })
-        })
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn diagnostic_label_is_visible_in_overlay(
@@ -1515,22 +1209,6 @@ pub(super) fn diagnostic_label_is_visible_in_overlay(
             label_index: active_label_index,
         }) if active_index == diagnostic_index && active_label_index == label_index
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn label_contains_char(label: &DiagnosticLabel, index: usize, char_len: usize) -> bool {
-    let (start, end) = label_span_char_range(label, char_len);
-    start <= index && index < end
-}
-
-#[requires(true)]
-#[ensures(ret.0 <= ret.1)]
-#[ensures(ret.1 <= char_len)]
-pub(super) fn label_span_char_range(label: &DiagnosticLabel, char_len: usize) -> (usize, usize) {
-    let start = label.span.char_start.min(char_len);
-    let end = label.span.char_end.min(char_len).max(start);
-    (start, end)
 }
 
 #[requires(true)]

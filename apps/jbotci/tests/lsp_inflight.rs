@@ -86,6 +86,18 @@ impl RunningServer {
         lsp_stdin::StdinWriter,
         std::sync::mpsc::Receiver<Value>,
     ) {
+        Self::spawn_after_first_reader(|_| {})
+    }
+
+    #[requires(true)]
+    #[ensures(ret.0.pid > 0)]
+    fn spawn_after_first_reader(
+        after_first_reader: impl FnOnce(&test_process::TestProcess),
+    ) -> (
+        Self,
+        lsp_stdin::StdinWriter,
+        std::sync::mpsc::Receiver<Value>,
+    ) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_jbotci"));
         command
             .arg("lsp")
@@ -103,7 +115,8 @@ impl RunningServer {
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
         let stderr = child.stderr.take().expect("child stderr");
-        let pid = child.id();
+        let mut process = test_process::TestProcess::new(child);
+        let pid = process.id();
         let stderr_log = Arc::new(Mutex::new(String::new()));
         let logged = Arc::clone(&stderr_log);
         let stderr_reader = thread::spawn(move || {
@@ -120,9 +133,9 @@ impl RunningServer {
                 }
             }
         });
-        let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
-        let mut process = test_process::TestProcess::new(child);
         process.add_reader(stderr_reader);
+        after_first_reader(&process);
+        let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         process.add_reader(stdout_reader);
         let process = Arc::new(Mutex::new(process));
         let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
@@ -209,6 +222,40 @@ fn restrict_child_to_one_cpu() -> std::io::Result<()> {
             Err(std::io::Error::last_os_error())
         }
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn setup_failure_after_the_first_reader_reaps_the_child_and_joins_the_reader() {
+    use std::sync::atomic::Ordering;
+
+    const SETUP_FAILURE: &str = "planned LSP setup failure before the stdout reader";
+    let mut flags = None;
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        RunningServer::spawn_after_first_reader(|process| {
+            assert_eq!(process.reader_count(), 1);
+            let reaped = process.reaped_flag();
+            let joined = process.joined_flag();
+            assert!(!reaped.load(Ordering::SeqCst));
+            assert!(!joined.load(Ordering::SeqCst));
+            flags = Some((reaped, joined));
+            panic!("{SETUP_FAILURE}");
+        })
+    }));
+    let Err(panic) = outcome else {
+        panic!("the setup failure reaches the test");
+    };
+    assert_eq!(
+        jbotci_interrupt::panic_message(panic.as_ref(), "the setup panicked"),
+        SETUP_FAILURE
+    );
+    let (reaped, joined) = flags.expect("the setup reached the first reader registration");
+    assert!(reaped.load(Ordering::SeqCst), "the child was collected");
+    assert!(
+        joined.load(Ordering::SeqCst),
+        "the registered reader was joined"
+    );
 }
 
 #[cfg(target_os = "linux")]

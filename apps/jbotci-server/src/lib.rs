@@ -2225,6 +2225,13 @@ fn plain_response(status: StatusCode, message: &str) -> Response<Body> {
     (status, message.to_owned()).into_response()
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../tests/support/test_child_limits.rs"]
+mod test_child_limits;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2242,7 +2249,7 @@ mod tests {
         ToolAlineSaliences, ToolCollisionScope, ToolGimfihiFormat, ToolGimfihiScorer,
         ToolGimfihiSource,
     };
-    use jbotci_web_core::parse_gentufa_for_web;
+    use jbotci_web_core::parse_gentufa_indexed_for_web;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use tower::ServiceExt;
 
@@ -3648,7 +3655,10 @@ mod tests {
             text: "mi klama".to_owned(),
             options: Default::default(),
         };
-        let expected = parse_gentufa_for_web(&request);
+        let expected = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let response = app
             .oneshot(
                 Request::builder()
@@ -4036,26 +4046,26 @@ mod tests {
         const CHILD_FLAG: &str = "JBOTCI_INDENTATION_PROBE_CHILD";
         if std::env::var_os(CHILD_FLAG).is_none() {
             // A removed bound must fail this child instead of exhausting the test host.
-            let output = std::process::Command::new("prlimit")
-                .args(["--as=2147483648", "--cpu=20", "--"])
-                .arg(std::env::current_exe().expect("test executable"))
-                .args([
-                    "--exact",
-                    "tests::mcp_indentation_abuse_is_rejected_in_constrained_process",
-                    "--nocapture",
-                ])
-                .env(CHILD_FLAG, "1")
-                .output()
-                .expect("start constrained local probe");
-            assert!(
-                output.status.success(),
-                "status={}\n{}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--exact",
+                        "tests::mcp_indentation_abuse_is_rejected_in_constrained_process",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_FLAG, "1")
+                    .spawn()
+                    .expect("start constrained local probe");
+            let status = super::test_child_deadline::wait_for_test_child(
+                &mut child,
+                std::time::Duration::from_secs(30),
+            )
+            .expect("the constrained probe exits before its deadline");
+            assert!(status.success(), "status={status}");
             return;
         }
+        super::test_child_limits::limit_test_child(2 * 1024 * 1024 * 1024, 20)
+            .expect("limit the test child's address space and CPU time");
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let app = router(test_config(test_static_dir()));
             for name in ["gentufa", "vlasei"] {

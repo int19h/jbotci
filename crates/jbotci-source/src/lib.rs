@@ -16,7 +16,7 @@ pub use indexed::{
 
 #[cfg(feature = "source_work_test_hook")]
 pub use indexed_work::{SourceIndexWork, measure_source_index_work};
-pub use window::{NormalizedScalarOffset, TerminalCellOffset};
+pub use window::{NormalizedScalarOffset, TerminalCellOffset, WindowPiece, WindowPlan, window};
 
 /// Stable identifier for an input source.
 #[invariant(true)]

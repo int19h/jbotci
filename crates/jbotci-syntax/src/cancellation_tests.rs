@@ -16,8 +16,7 @@ use jbotci_interrupt::assert_exit_check;
 
 use super::{
     ContinuationError, ParseOptions, SyntaxError, SyntaxRecoveryParseData, expected_continuations,
-    parse_syntax_tree_with_options,
-    parse_syntax_tree_with_recovery_with_source_and_options_attempt,
+    parse_syntax_entry_with_recovery_indexed, parse_syntax_tree_with_options,
 };
 
 /// Copies of unspaced `lo` in the stage-trigger test. Small enough that
@@ -74,9 +73,10 @@ fn a_stage_trigger_stops_unspaced_lo() {
         .name("syntax-stage-trigger".to_owned())
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
-            let clear = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+            let clear = parse_syntax_entry_with_recovery_indexed(
+                crate::SyntaxParseEntry::Text,
                 &words,
-                &text,
+                &jbotci_source::IndexedSource::borrowed(&text),
                 &ParseOptions::default(),
             );
             assert!(
@@ -98,9 +98,10 @@ fn a_stage_trigger_stops_unspaced_lo() {
                     } else {
                         observer.arm_at_first_work(&source, stage);
                     }
-                    let attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    let attempt = parse_syntax_entry_with_recovery_indexed(
+                        crate::SyntaxParseEntry::Text,
                         &words,
-                        &text,
+                        &jbotci_source::IndexedSource::borrowed(&text),
                         &ParseOptions::default().with_cancellation(&token),
                     );
                     let interrupted = matches!(

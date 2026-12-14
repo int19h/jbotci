@@ -2028,16 +2028,6 @@ impl MorphologyWarning {
 
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|diagnostic| !diagnostic.code.is_empty()) || ret.is_err())]
-    pub fn to_diagnostic(
-        &self,
-        source_id: Option<SourceId>,
-        source: &str,
-    ) -> Result<Diagnostic, DiagnosticSpanError> {
-        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
-    }
-
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|diagnostic| !diagnostic.code.is_empty()) || ret.is_err())]
     pub fn to_indexed_diagnostic(
         &self,
         source_id: Option<SourceId>,
@@ -4978,7 +4968,11 @@ mod tests {
             "x".to_owned(),
             None,
         );
-        assert!(warning.to_diagnostic(None, "é").is_err());
+        assert!(
+            warning
+                .to_indexed_diagnostic(None, &IndexedSource::borrowed("é"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -4995,7 +4989,7 @@ mod tests {
         data.result.expect("CgV relaxation should parse");
         assert_eq!(data.warnings.len(), 1);
         let diagnostic = data.warnings[0]
-            .to_diagnostic(None, source)
+            .to_indexed_diagnostic(None, &IndexedSource::borrowed(source))
             .expect("parser warning offsets belong to the source");
 
         assert_eq!(diagnostic.code, "morphology.warning.experimental-cgv");
@@ -5019,7 +5013,7 @@ mod tests {
         data.result.expect("MZ relaxation should parse");
         assert_eq!(data.warnings.len(), 1);
         let diagnostic = data.warnings[0]
-            .to_diagnostic(None, source)
+            .to_indexed_diagnostic(None, &IndexedSource::borrowed(source))
             .expect("parser warning offsets belong to the source");
 
         assert_eq!(diagnostic.code, "morphology.warning.experimental-mz");
@@ -6741,7 +6735,7 @@ mod tests {
         );
 
         let diagnostic = ignored
-            .to_diagnostic(None, source)
+            .to_indexed_diagnostic(None, &IndexedSource::borrowed(source))
             .expect("parser warning offsets belong to the source");
         assert_eq!(diagnostic.severity, DiagnosticSeverity::Advice);
         assert_eq!(diagnostic.code, "morphology.advice.ignored-characters");

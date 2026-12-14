@@ -49,11 +49,9 @@ fn compounds_display_state_round_trips_disabled_and_explicit_empty_routes() {
 #[requires(true)]
 #[ensures(true)]
 fn compounds_page_find_and_client_export_use_the_same_wide_leaf() {
-    let request = GentufaWebRequest {
-        text: "batke zei uidje".to_owned(),
-        options: GentufaWebOptions::default(),
-    };
-    let result = jbotci_web_core::parse_gentufa_for_web(&request);
+    let source = IndexedSource::borrowed("batke zei uidje");
+    let result =
+        jbotci_web_core::parse_gentufa_indexed_for_web(&source, &GentufaWebOptions::default());
     let GentufaWebResult::Success(success) = &result else {
         panic!("valid ZEI syntax");
     };
@@ -64,12 +62,12 @@ fn compounds_page_find_and_client_export_use_the_same_wide_leaf() {
         .find(|block| block.compound_kind.is_some())
         .unwrap();
     assert_eq!(compound.col_span, 3);
-    assert_eq!(compound.raw_text, request.text);
+    assert_eq!(compound.raw_text, source.text());
     let mut entries = Vec::new();
     collect_gentufa_page_find_entries(
         &mut entries,
         &result,
-        Some(&request),
+        &source,
         GentufaWebViewMode::Blocks,
         GentufaTextOutput::Groups,
         GentufaDisplayState {
@@ -2046,7 +2044,7 @@ fn page_find_collects_gentufa_outputs_and_excludes_edge_labels() {
     collect_gentufa_page_find_entries(
         &mut tree_entries,
         &GentufaWebResult::Success(success.clone()),
-        None,
+        &IndexedSource::borrowed(""),
         GentufaWebViewMode::Tree,
         GentufaTextOutput::Groups,
         GentufaDisplayState {
@@ -2068,7 +2066,7 @@ fn page_find_collects_gentufa_outputs_and_excludes_edge_labels() {
     collect_gentufa_page_find_entries(
         &mut block_entries,
         &GentufaWebResult::Success(success.clone()),
-        None,
+        &IndexedSource::borrowed(""),
         GentufaWebViewMode::Blocks,
         GentufaTextOutput::Groups,
         GentufaDisplayState {
@@ -2086,7 +2084,7 @@ fn page_find_collects_gentufa_outputs_and_excludes_edge_labels() {
     collect_gentufa_page_find_entries(
         &mut ipa_entries,
         &GentufaWebResult::Success(success),
-        None,
+        &IndexedSource::borrowed(""),
         GentufaWebViewMode::Blocks,
         GentufaTextOutput::Ipa,
         GentufaDisplayState {
@@ -2495,7 +2493,8 @@ fn diagnostic_location_uses_one_indexed_line_column() {
         "expected selbri",
     );
 
-    let location = diagnostic_label_location(source, diagnostic.primary_label());
+    let location =
+        diagnostic_label_location(&IndexedSource::borrowed(source), diagnostic.primary_label());
 
     assert_eq!(location.line, 2);
     assert_eq!(location.column, 1);
@@ -2516,10 +2515,55 @@ fn diagnostic_location_uses_character_offsets_for_unicode() {
         "invalid character",
     );
 
-    let location = diagnostic_label_location(source, diagnostic.primary_label());
+    let location =
+        diagnostic_label_location(&IndexedSource::borrowed(source), diagnostic.primary_label());
 
     assert_eq!(location.line, 2);
     assert_eq!(location.column, 4);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn overlay_sweep_preserves_unicode_carets_and_coverage_precedence() {
+    let text = "a😀bc";
+    let source = IndexedSource::borrowed(text);
+    let warning = test_diagnostic(
+        text,
+        DiagnosticSeverity::Warning,
+        "warning",
+        "warning",
+        0,
+        3,
+        "L",
+    );
+    let error = test_diagnostic(text, DiagnosticSeverity::Error, "error", "error", 1, 2, "L");
+    let caret = test_diagnostic(text, DiagnosticSeverity::Error, "caret", "caret", 2, 2, "L");
+    let eof = test_diagnostic(text, DiagnosticSeverity::Error, "eof", "eof", 4, 4, "L");
+    let diagnostics = [warning, error, caret, eof];
+    let fragments = diagnostic_overlay_fragments(&source, &diagnostics, None);
+    let observed = fragments
+        .iter()
+        .map(|fragment| {
+            (
+                fragment.text.as_str(),
+                fragment.selection_start,
+                fragment.diagnostic_index,
+                css_class_contains(&fragment.class_name, "gentufa-diagnostic-overlay-caret"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        [
+            ("a", 0, Some(0), false),
+            ("😀", 1, Some(1), false),
+            ("", 3, Some(2), true),
+            ("b", 3, Some(0), false),
+            ("c", 4, None, false),
+            ("", 5, Some(3), true),
+        ],
+    );
 }
 
 #[test]
@@ -2571,8 +2615,10 @@ fn recovered_two_error_result_drives_blocks_cards_tooltips_and_overlay_spans() {
         text: source.to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("syntax recovery must produce a success-shaped web result");
     };
     let mut error_blocks = success
@@ -2601,7 +2647,8 @@ fn recovered_two_error_result_drives_blocks_cards_tooltips_and_overlay_spans() {
             .all(|class| css_class_contains(class, "is-error"))
     );
 
-    let overlay = diagnostic_overlay_fragments(source, &success.diagnostics, None);
+    let overlay =
+        diagnostic_overlay_fragments(&IndexedSource::borrowed(source), &success.diagnostics, None);
     for block in error_blocks {
         let error_index = block.error_index.expect("error block diagnostic index");
         let diagnostic = success
@@ -2674,10 +2721,7 @@ fn stale_gentufa_input_disables_decorations() {
         1,
         "expected text",
     );
-    let request = GentufaWebRequest {
-        text: source.to_owned(),
-        options: GentufaWebOptions::default(),
-    };
+    let indexed = IndexedSource::borrowed(source);
     let result = GentufaWebResult::Error(GentufaError {
         phase: None,
         message: "unexpected cmavo".to_owned(),
@@ -2685,10 +2729,10 @@ fn stale_gentufa_input_disables_decorations() {
     });
 
     assert_eq!(
-        current_gentufa_input_diagnostics(source, &result, Some(&request)).len(),
+        current_gentufa_input_diagnostics(source, &result, Some(&indexed)).len(),
         1
     );
-    assert!(current_gentufa_input_diagnostics("coi mi", &result, Some(&request)).is_empty());
+    assert!(current_gentufa_input_diagnostics("coi mi", &result, Some(&indexed)).is_empty());
 }
 
 #[test]
@@ -2705,7 +2749,12 @@ fn primary_overlay_target_does_not_activate_context_span() {
         8,
         "expected selbri",
     );
-    let context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 2)
+    let context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(2),
+        )
         .expect("test context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2717,7 +2766,7 @@ fn primary_overlay_target_does_not_activate_context_span() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Primary {
             diagnostic_index: 0,
@@ -2761,7 +2810,12 @@ fn active_overlay_context_prefix_extends_to_primary_span() {
         8,
         "expected selbri",
     );
-    let context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 2)
+    let context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(2),
+        )
         .expect("test context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2773,7 +2827,7 @@ fn active_overlay_context_prefix_extends_to_primary_span() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Context {
             diagnostic_index: 0,
@@ -2832,9 +2886,19 @@ fn selected_overlay_context_does_not_activate_outer_context_span() {
         11,
         "expected selbri",
     );
-    let inner_context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 3, 5)
+    let inner_context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(3),
+            jbotci_source::ScalarOffset(5),
+        )
         .expect("test inner context span is valid");
-    let outer_context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 5)
+    let outer_context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(5),
+        )
         .expect("test outer context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2851,7 +2915,7 @@ fn selected_overlay_context_does_not_activate_outer_context_span() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Context {
             diagnostic_index: 0,
@@ -2904,7 +2968,12 @@ fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
         9,
         "expected selbri",
     );
-    let context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 1)
+    let context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(1),
+        )
         .expect("test context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2916,7 +2985,7 @@ fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Context {
             diagnostic_index: 0,
@@ -5139,9 +5208,13 @@ fn test_diagnostic(
     char_end: usize,
     label: &str,
 ) -> Diagnostic {
-    let span =
-        jbotci_diagnostics::source_span_from_char_offsets(None, source, char_start, char_end)
-            .expect("test span is valid");
+    let span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(char_start),
+            jbotci_source::ScalarOffset(char_end),
+        )
+        .expect("test span is valid");
     Diagnostic::new(
         severity,
         jbotci_diagnostics::DiagnosticPhase::Syntax,
@@ -6120,11 +6193,10 @@ fn switching_gentufa_output_alone_sends_no_compute_request_and_keeps_meta_in_ste
         let WebRoute::Gentufa(base_state) = &base_route.web_route else {
             panic!("expected gentufa route");
         };
-        let parsed = jbotci_web_core::parse_gentufa_for_web(&GentufaWebRequest {
-            text: base_state.text.clone(),
-            options: GentufaWebOptions::default(),
-        });
-        let computed_meta = build_gentufa_page_meta_from_result("", base_state, &parsed);
+        let source = IndexedSource::borrowed(&base_state.text);
+        let parsed =
+            jbotci_web_core::parse_gentufa_indexed_for_web(&source, &GentufaWebOptions::default());
+        let computed_meta = build_gentufa_page_meta_from_result("", base_state, &parsed, &source);
         for path in [
             "/gentufa?text=coi",
             "/gentufa?text=coi&output=plain",

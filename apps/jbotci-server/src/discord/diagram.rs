@@ -151,17 +151,15 @@ pub(crate) fn render_diagram(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jbotci_web_core::{
-        GentufaWebOptions, GentufaWebRequest, GentufaWebResult, parse_gentufa_for_web,
-    };
+    use jbotci_web_core::{GentufaWebOptions, GentufaWebResult, parse_gentufa_indexed_for_web};
 
     #[requires(!text.is_empty())]
     #[ensures(true)]
     fn layout(text: &str) -> GentufaBlocksLayout {
-        let GentufaWebResult::Success(success) = parse_gentufa_for_web(&GentufaWebRequest {
-            text: text.to_owned(),
-            options: GentufaWebOptions::default(),
-        }) else {
+        let GentufaWebResult::Success(success) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(text),
+            &GentufaWebOptions::default(),
+        ) else {
             panic!("{text} parses");
         };
         success.blocks_layout

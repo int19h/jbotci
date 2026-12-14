@@ -12,7 +12,10 @@ fn parse(source: &str, compounds: bool, elided: bool) -> GentufaSuccess {
             ..GentufaWebOptions::default()
         },
     };
-    let GentufaWebResult::Success(success) = parse_gentufa_for_web(&request) else {
+    let GentufaWebResult::Success(success) = parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("expected a success projection: {source}");
     };
     success
@@ -321,8 +324,15 @@ fn client_and_server_exports_share_the_resolved_compound_layout() {
                 format,
             )
             .unwrap();
-            let server =
-                render_gentufa_state_web_export(&state, GentufaScript::Latin, format).unwrap();
+            let server = render_gentufa_state_web_export_with_limits(
+                &state,
+                GentufaScript::Latin,
+                format,
+                None,
+                None,
+                &CancellationToken::never(),
+            )
+            .unwrap();
             assert_eq!(client, server);
             if let Some(expected) = expected_png_dimensions {
                 assert_eq!((client.width.unwrap(), client.height.unwrap()), expected);
@@ -356,14 +366,14 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                     show_elided,
                     ..GentufaWebOptions::default()
                 };
-                let morphology = analyze_gentufa_morphology_source(
-                    source,
+                let morphology = analyze_gentufa_morphology_indexed(
+                    &jbotci_source::IndexedSource::borrowed(source),
                     &options,
                     &jbotci_interrupt::CancellationToken::never(),
                 )
                 .unwrap();
-                let analysis = complete_gentufa_source_analysis(
-                    source,
+                let analysis = complete_gentufa_indexed_analysis(
+                    &jbotci_source::IndexedSource::borrowed(source),
                     &options,
                     morphology,
                     &jbotci_interrupt::CancellationToken::never(),

@@ -24,6 +24,7 @@ use jbotci_output::{
     GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark, render_lojban_text_for_script,
     render_lujvo_fragment_for_script,
 };
+use jbotci_source::{IndexedSource, LineColumn, ScalarOffset};
 use jbotci_web_core::CollisionScope;
 use jbotci_web_core::GentufaBlockRole;
 #[cfg(test)]
@@ -853,7 +854,7 @@ struct CuktaSemanticResultState {
 #[invariant(true)]
 struct GentufaAsyncPageState {
     state: Option<GentufaWebState>,
-    request: Option<GentufaWebRequest>,
+    source: Option<IndexedSource<'static>>,
     result: GentufaWebResult,
     meta: Option<PageMeta>,
     loading: bool,
@@ -1004,7 +1005,7 @@ impl Default for GentufaAsyncPageState {
     fn default() -> Self {
         Self {
             state: None,
-            request: None,
+            source: None,
             result: GentufaWebResult::Blank,
             meta: None,
             loading: false,

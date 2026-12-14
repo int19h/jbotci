@@ -41,25 +41,6 @@ impl VlaseiAnalysis {
     }
 }
 
-/// Segment until `cancellation` is set.
-///
-/// A set flag is [`GentufaWebError::Interrupted`] and carries no word list.
-#[requires(true)]
-#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
-pub fn analyze_vlasei(
-    source: &str,
-    dialect: Option<&str>,
-    source_id: Option<SourceId>,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<VlaseiAnalysis, GentufaWebError> {
-    analyze_vlasei_indexed(
-        &IndexedSource::borrowed(source),
-        dialect,
-        source_id,
-        cancellation,
-    )
-}
-
 /// Segment an indexed document until cancellation is set.
 #[requires(true)]
 #[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
@@ -266,14 +247,20 @@ mod tests {
             };
             let cancellation = CancellationToken::never();
             let (gentufa, gentufa_work) = measure_source_index_work(|| {
-                crate::analyze_gentufa_morphology_source(
-                    &text,
+                crate::analyze_gentufa_morphology_indexed(
+                    &jbotci_source::IndexedSource::borrowed(&text),
                     &crate::GentufaWebOptions::default(),
                     &cancellation,
                 )
             });
-            let (vlasei, vlasei_work) =
-                measure_source_index_work(|| analyze_vlasei(&text, None, None, &cancellation));
+            let (vlasei, vlasei_work) = measure_source_index_work(|| {
+                analyze_vlasei_indexed(
+                    &jbotci_source::IndexedSource::borrowed(&text),
+                    None,
+                    None,
+                    &cancellation,
+                )
+            });
             assert_eq!(gentufa.unwrap().diagnostics().len(), copies);
             assert_eq!(vlasei.unwrap().diagnostics.len(), copies);
             for work in [gentufa_work, vlasei_work] {
@@ -291,8 +278,8 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn vlasei_reports_recovered_regions_and_diagnostics() {
-        let complete = analyze_vlasei(
-            "mi klama",
+        let complete = analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed("mi klama"),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -303,8 +290,8 @@ mod tests {
         assert!(complete.diagnostics.is_empty());
 
         // An apostrophe that cannot start a word forces recovery.
-        let recovered = analyze_vlasei(
-            "mi 'klama do",
+        let recovered = analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed("mi 'klama do"),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -323,8 +310,8 @@ mod tests {
         );
 
         assert!(matches!(
-            analyze_vlasei(
-                "mi klama",
+            analyze_vlasei_indexed(
+                &jbotci_source::IndexedSource::borrowed("mi klama"),
                 Some("not-a-dialect(("),
                 None,
                 &jbotci_interrupt::CancellationToken::never()

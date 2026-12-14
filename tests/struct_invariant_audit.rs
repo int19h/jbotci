@@ -10,6 +10,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayBucket",
+        "The three lists are independent. Their bounds depend on the event arena.",
+    ),
+    (
+        "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayEvent",
+        "The link points into the event arena. A single event does not own that arena.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:WordRegionGuard",
         "The guard closes the frame that it opened when it drops.",
     ),
@@ -183,7 +191,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "xtask-common/src/stub_io.rs:StopOnceChild",
-        "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
+        "The stop attempt and wait outcome are separate observations. A child can exit before any stop signal.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:InterruptedChild",
+        "The fixture tracks the wait, poll, and signal calls independently. The real status arrives in its blocking wait.",
     ),
     (
         "xtask-common/src/stub_io.rs:HangFlag",
@@ -3203,7 +3215,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSuccess",
-        "successful gentufa response is assembled by parse_gentufa_for_web and checked by focused tests",
+        "successful gentufa response is assembled by parse_gentufa_indexed_for_web and checked by focused tests",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaTreeGuide",
