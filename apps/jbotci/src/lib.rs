@@ -2095,7 +2095,8 @@ fn write_debug_output<W: Write, T: jbotci_tree::pretty_debug::PrettyDebug + ?Siz
     indent: Option<Indentation>,
 ) -> Result<()> {
     if indent == Some(Indentation::compact()) {
-        writeln!(stdout, "{value:?}")?;
+        jbotci_tree::pretty_debug::CompactDebug(value).write_io(stdout)?;
+        stdout.write_all(b"\n")?;
     } else {
         jbotci_tree::pretty_debug::RawDebug(value).write_io(stdout)?;
         stdout.write_all(b"\n")?;
