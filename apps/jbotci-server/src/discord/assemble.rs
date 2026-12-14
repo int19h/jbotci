@@ -33,7 +33,7 @@ pub(crate) const RESULT_ATTACHMENT_FILENAME: &str = "jbotci-result.txt";
 pub(crate) const DIAGRAM_ATTACHMENT_FILENAME: &str = "gentufa.png";
 /// Units of the primary source shown inline when the source is attached.
 const INPUT_PREVIEW_UNITS: usize = 200;
-use super::transport::{MAX_REQUEST_BYTES, PreparedDiscordBody, TEXT_CONTENT_TYPE};
+use super::transport::{DiscordApi, PreparedDelivery, TEXT_CONTENT_TYPE};
 const PNG_CONTENT_TYPE: &str = "image/png";
 const FENCE_CLOSE: &str = "\n```";
 /// Most units a presenter's notice keeps in the message under overflow, so an
@@ -50,7 +50,7 @@ const ATTACHMENT_CUT_NOTE: &str =
 #[derive(Debug, Clone)]
 pub(crate) struct AssembledMessage {
     pub(crate) admission: Option<crate::execution::AdmittedWorkContext>,
-    pub(crate) wire: Option<std::sync::Arc<PreparedDiscordBody>>,
+    pub(crate) wire: Option<std::sync::Arc<PreparedDelivery>>,
     pub(crate) payload: MessagePayload,
     /// Where the source fields live (inline block or attachment).
     pub(crate) store: SourceStore,
@@ -1197,21 +1197,13 @@ pub(crate) fn assemble_admitted(
     rendered: &RenderedResult,
     published: &PublishedRequest,
     attachment_size_limit: usize,
+    api: &DiscordApi,
     admission: crate::execution::AdmittedWorkContext,
 ) -> Result<AssembledMessage, AssembleError> {
     let limit = jbotci_output::budget::ByteLimit::new(admission.execution.policy.text_bytes)
         .expect("validated text limit");
     let message = assemble_with_limit(rendered, published, attachment_size_limit, limit)?;
-    let response_limit = jbotci_output::budget::ByteLimit::new(
-        admission
-            .execution
-            .policy
-            .response_bytes
-            .min(MAX_REQUEST_BYTES),
-    )
-    .expect("validated response limit");
-    let wire = PreparedDiscordBody::build_with_limit(&message.payload, response_limit)
-        .map_err(|_| new!(AssembleError::OutputLimit))?;
+    let wire = api.prepare_message(&message.payload);
     Ok(message.with_data(data! {
         admission: Some(admission),
         wire: Some(std::sync::Arc::new(wire)),

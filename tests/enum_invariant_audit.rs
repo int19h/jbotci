@@ -222,20 +222,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the unit variant selects a private failure report",
     ),
     (
-        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::TextDeliveryFailed",
-        "a text delivery error keeps its displayable reason",
+        "apps/jbotci-server/src/execution.rs:FinalSample::WriterActive",
+        "the unit variant reports a counter writer at the admission boundary",
     ),
     (
-        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::PrivateDeliveryFailed",
-        "the unit variant ends a private follow-up whose body could not be encoded",
+        "apps/jbotci-server/src/execution.rs:FinalSample::ScopeActive",
+        "the unit variant reports a scope that outlived its admission owners",
     ),
     (
-        "apps/jbotci-server/src/discord/interaction.rs:PrivateNoteError::Text",
-        "the unit variant identifies a refusal of the note text",
-    ),
-    (
-        "apps/jbotci-server/src/discord/interaction.rs:PrivateNoteError::Delivery",
-        "the unit variant identifies a failed delivery-body encoding",
+        "apps/jbotci-server/src/execution.rs:FinalSample::Unfinished",
+        "the unit variant keeps an admission in the wait list",
     ),
     (
         "apps/jbotci-server/src/discord/assemble.rs:AssembleError::OutputLimit",

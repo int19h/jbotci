@@ -488,25 +488,7 @@ mod memory_tests {
         let (first, second) = with_budget_scope(Arc::clone(&account), || {
             (Vec::<u8>::with_capacity(8), Vec::<u8>::with_capacity(8))
         });
-        account.pause_next_reservations_for_test(3);
-        let (other_tx, other_rx) = std::sync::mpsc::channel();
-        let other = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
-        let other_thread = std::thread::spawn({
-            let other = Arc::clone(&other);
-            move || {
-                with_budget_scope(other, || {
-                    let _bytes = Vec::<u8>::with_capacity(64);
-                    other_tx.send(()).unwrap();
-                });
-            }
-        });
-        assert!(
-            other_rx
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .is_ok(),
-            "an allocation on another account must not join the pause"
-        );
-        other_thread.join().unwrap();
+        let pause = account.pause_next_reservations_for_test(3);
         let first_thread = std::thread::spawn({
             let account = Arc::clone(&account);
             move || {
@@ -525,13 +507,30 @@ mod memory_tests {
                 second
             }
         });
-        account.wait_for_reserve_pause_for_test();
+        pause.wait_started();
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        let other = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let other_thread = std::thread::spawn({
+            let other = Arc::clone(&other);
+            move || {
+                with_budget_scope(other, || {
+                    let _bytes = Vec::<u8>::with_capacity(64);
+                    other_tx.send(()).unwrap();
+                });
+            }
+        });
+        let other_result = other_rx.recv_timeout(std::time::Duration::from_secs(1));
         let overlapping = account.snapshot();
-        account.release_reserve_pause_for_test();
-        account.clear_reserve_pause_for_test();
-        assert!(overlapping.is_none());
+        pause.release();
         let first = first_thread.join().unwrap();
         let second = second_thread.join().unwrap();
+        other_thread.join().unwrap();
+        drop(pause);
+        assert!(
+            other_result.is_ok(),
+            "an allocation on another account must not join the pause"
+        );
+        assert!(overlapping.is_none());
         let usage = account.snapshot().unwrap();
         assert_eq!((usage.live, usage.peak), (80, 112));
         drop((first, second));
@@ -619,6 +618,197 @@ mod memory_tests {
             "/",
             std::path::PathBuf::from("public"),
         )
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn probe_config() -> jbotci_server::ServerConfig {
+        jbotci_server::ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            "/jbotci",
+            std::path::PathBuf::from("public"),
+        )
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn probe_request(
+        request: axum::http::Request<axum::body::Body>,
+        policy: jbotci_server::ServerPolicy,
+        expected: axum::http::StatusCode,
+    ) -> (jbotci_server::memory::MemoryUsage, Vec<u8>) {
+        use tower::ServiceExt;
+        let (app, probe) = jbotci_server::router_with_policy_for_probe(probe_config(), policy);
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec();
+        let samples = probe.finish(std::time::Duration::from_secs(30)).await;
+        let [jbotci_server::FinalSample::Finished(usage)] = samples.as_slice() else {
+            panic!("expected one final sample, got {samples:?}");
+        };
+        (*usage, body)
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn every_admitted_outcome_has_one_final_sample() {
+        use axum::http::StatusCode;
+        let json_request = |path: &str, value: serde_json::Value| {
+            axum::http::Request::post(path)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(serde_json::to_vec(&value).unwrap()))
+                .unwrap()
+        };
+        let unlimited = jbotci_server::ServerPolicy::default();
+        let one_byte = jbotci_server::ServerPolicy::default()
+            .with_request_memory_bytes_for_probe(NonZeroUsize::MIN);
+        let gentufa = serde_json::json!({"text": "mi klama", "options": jbotci_web_core::GentufaWebOptions::default()});
+        let mcp = |text: &str| {
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 0, "method": "tools/call",
+                "params": {"name": "gentufa", "arguments": {"text": text, "format": "tree"}}
+            })
+        };
+        let gimfihi = serde_json::json!({
+            "sources": [{"language": "eng", "word": "ˈkla.ma", "weight": 100}],
+            "scorer": "phonetic", "c-vwl": 8.0, "shapes": ["ccvcv"],
+            "check-collisions": "none", "count": 1, "highlight": "klama", "format": "json"
+        });
+        let cases = vec![
+            (
+                json_request("/api/gentufa", gentufa.clone()),
+                one_byte.clone(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                axum::http::Request::get("/jbotci/gentufa.png?text=perhaps")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                unlimited.clone(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json_request("/api/gentufa", gentufa),
+                unlimited.clone(),
+                StatusCode::OK,
+            ),
+            (
+                json_request("/api/gimfihi", gimfihi),
+                unlimited
+                    .clone()
+                    .with_data(bityzba::data! { text_bytes: 64 * 1024 * 1024, response_bytes: 64 * 1024 * 1024 })
+                    .with_request_memory_bytes_for_probe(
+                        NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
+                            .unwrap(),
+                    ),
+                StatusCode::OK,
+            ),
+            (
+                axum::http::Request::get("/jbotci/gentufa.svg?text=mi+klama")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                unlimited.clone(),
+                StatusCode::OK,
+            ),
+            (
+                axum::http::Request::get("/jbotci/gentufa.png?text=mi+klama")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                unlimited.clone(),
+                StatusCode::OK,
+            ),
+            (
+                json_request("/mcp", mcp("mi klama")),
+                unlimited.clone(),
+                StatusCode::OK,
+            ),
+            (
+                json_request("/mcp", mcp("perhaps")),
+                unlimited.clone(),
+                StatusCode::OK,
+            ),
+            (
+                json_request("/mcp", mcp("mi klama")),
+                one_byte.clone(),
+                StatusCode::OK,
+            ),
+            (
+                json_request(
+                    "/api/gentufa",
+                    serde_json::json!({"text": "mi klama", "options": jbotci_web_core::GentufaWebOptions::default()}),
+                ),
+                unlimited
+                    .clone()
+                    .with_data(bityzba::data! { response_bytes: 64 }),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ];
+        for (request, policy, expected) in cases {
+            let (_, body) = probe_request(request, policy, expected).await;
+            if expected == StatusCode::OK {
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) {
+                    if value.get("jsonrpc").is_some() {
+                        assert!(value.get("result").is_some());
+                    }
+                }
+            }
+        }
+        let (_, body) = probe_request(
+            json_request("/mcp", mcp("perhaps")),
+            unlimited.clone(),
+            StatusCode::OK,
+        )
+        .await;
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["result"]["isError"], true);
+
+        let (_, body) = probe_request(
+            json_request("/mcp", mcp("mi klama")),
+            one_byte,
+            StatusCode::OK,
+        )
+        .await;
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(
+            value["result"]["structuredContent"]["error"]["code"],
+            "memory_limit_exceeded"
+        );
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_request_without_admission_has_no_sample() {
+        use tower::ServiceExt;
+        let policy = jbotci_server::ServerPolicy::default()
+            .with_data(bityzba::data! { source_field_units: 1 });
+        let (app, probe) = jbotci_server::router_with_policy_for_probe(probe_config(), policy);
+        let response = app
+            .oneshot(
+                axum::http::Request::post("/api/gentufa")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "text": "mi klama", "options": jbotci_web_core::GentufaWebOptions::default()
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        drop(response);
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
     }
 
     #[tokio::test]
@@ -745,19 +935,70 @@ mod memory_tests {
     #[ensures(true)]
     async fn private_edit_body_preparation_is_the_final_stage_that_crosses() {
         let reason = "reason ".repeat(96 * 1024);
-        let encoded = jbotci_server::measure_private_note_for_probe(
-            reason.clone(),
-            NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>()).unwrap(),
-        )
-        .await;
+        let encoding_policy = jbotci_server::ServerPolicy::default()
+            .with_data(bityzba::data! { response_bytes: 128 })
+            .with_request_memory_bytes_for_probe(
+                NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
+                    .unwrap(),
+            );
+        let encoded =
+            jbotci_server::measure_private_note_for_probe(reason.clone(), encoding_policy).await;
         assert_eq!(encoded.tool_status, "encoded");
+        assert!(encoded.requests.is_empty());
         let encoded_peak = encoded.usage.unwrap().peak;
         let refused = jbotci_server::measure_private_note_for_probe(
             reason,
-            NonZeroUsize::new(encoded_peak - 1).unwrap(),
+            jbotci_server::ServerPolicy::default()
+                .with_request_memory_bytes_for_probe(NonZeroUsize::new(encoded_peak).unwrap()),
         )
         .await;
         assert_eq!(refused.tool_status, "memory_limit_exceeded");
+        assert_eq!(refused.requests.len(), 1);
+        assert!(
+            String::from_utf8_lossy(&refused.requests[0].body)
+                .contains("The operation exceeds the server memory limit.")
+        );
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn public_edit_body_preparation_is_the_final_stage_that_crosses() {
+        let encoding_policy = jbotci_server::ServerPolicy::default()
+            .with_data(bityzba::data! { response_bytes: 128 })
+            .with_request_memory_bytes_for_probe(
+                NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
+                    .unwrap(),
+            );
+        let encoded = jbotci_server::measure_gentufa_publication_for_probe(
+            "mi klama".to_owned(),
+            None,
+            false,
+            encoding_policy,
+        )
+        .await;
+        assert_ne!(encoded.tool_status, "memory_limit_exceeded");
+        let encoded_peak = encoded.usage.unwrap().peak;
+        let refused = jbotci_server::measure_gentufa_publication_for_probe(
+            "mi klama".to_owned(),
+            None,
+            false,
+            jbotci_server::ServerPolicy::default().with_request_memory_bytes_for_probe(
+                NonZeroUsize::new(encoded_peak - 4096).unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(refused.tool_status, "memory_limit_exceeded");
+        let memory_requests = refused
+            .requests
+            .iter()
+            .filter(|request| {
+                String::from_utf8_lossy(&request.body)
+                    .contains("The operation exceeds the server memory limit.")
+            })
+            .count();
+        assert_eq!(memory_requests, 1, "{:?}", refused.requests);
     }
 
     #[cfg(feature = "memory_probe")]
@@ -767,7 +1008,8 @@ mod memory_tests {
     async fn empty_private_note_probe_stays_bounded() {
         let probe = jbotci_server::measure_private_note_for_probe(
             String::new(),
-            NonZeroUsize::new(64 * 1024).unwrap(),
+            jbotci_server::ServerPolicy::default()
+                .with_request_memory_bytes_for_probe(NonZeroUsize::new(64 * 1024).unwrap()),
         )
         .await;
         assert_eq!(probe.tool_status, "encoded");
@@ -777,7 +1019,7 @@ mod memory_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn real_allocator_records_syntax_as_the_first_crossing_after_morphology() {
+    fn real_allocator_records_a_crossing_after_morphology() {
         let request = jbotci_web_core::GentufaWebRequest {
             text: format!("{}ku", "tu'e ".repeat(20)),
             options: Default::default(),
@@ -812,7 +1054,7 @@ mod memory_tests {
                 !account.memory_limit_exceeded(),
                 "unexpected first crossing stage: {stage}"
             );
-            stage = "syntax";
+            stage = "after morphology";
             let analysis = jbotci_web_core::complete_gentufa_indexed_analysis(
                 &source,
                 &request.options,
@@ -826,7 +1068,7 @@ mod memory_tests {
             crossed,
             "the syntax stage must cross the morphology-only budget"
         );
-        assert_eq!(stage, "syntax");
+        assert_eq!(stage, "after morphology");
     }
 
     #[tokio::test]
@@ -908,6 +1150,7 @@ mod memory_measurement_tests {
     #[allow(unused_imports)]
     use bityzba::{ensures, invariant, requires};
     use jbotci_server::memory::MemoryUsage;
+    use jbotci_server::{FinalSample, MemoryProbe};
 
     #[invariant(true)]
     #[derive(serde::Serialize)]
@@ -975,8 +1218,19 @@ mod memory_measurement_tests {
 
     #[requires(true)]
     #[ensures(true)]
+    async fn final_usage(probe: &MemoryProbe) -> MemoryUsage {
+        let samples = probe.finish(std::time::Duration::from_secs(30)).await;
+        match samples.as_slice() {
+            [FinalSample::Finished(usage)] => *usage,
+            _ => panic!("final memory measurement failed: {samples:?}"),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     async fn measure_mcp(
         app: &axum::Router,
+        probe: &MemoryProbe,
         text: String,
         dialect: Option<String>,
         format: &'static str,
@@ -1010,7 +1264,6 @@ mod memory_measurement_tests {
             )
             .await
             .unwrap();
-        let usage = response.extensions().get::<MemoryUsage>().copied();
         let status = response.status();
         let error = response
             .headers()
@@ -1030,8 +1283,9 @@ mod memory_measurement_tests {
             "success".to_owned()
         };
         drop(body);
+        let usage = final_usage(probe).await;
         ProbeResponse {
-            usage,
+            usage: Some(usage),
             status,
             tool_status,
             error,
@@ -1042,11 +1296,11 @@ mod memory_measurement_tests {
     #[ensures(true)]
     async fn http_probe(
         app: &axum::Router,
+        probe: &MemoryProbe,
         request: axum::http::Request<axum::body::Body>,
     ) -> ProbeResponse {
         use tower::ServiceExt;
         let response = app.clone().oneshot(request).await.unwrap();
-        let usage = response.extensions().get::<MemoryUsage>().copied();
         let status = response.status();
         let error = response
             .headers()
@@ -1062,8 +1316,9 @@ mod memory_measurement_tests {
             .await
             .unwrap();
         drop(body);
+        let usage = final_usage(probe).await;
         ProbeResponse {
-            usage,
+            usage: Some(usage),
             status,
             tool_status,
             error,
@@ -1074,6 +1329,7 @@ mod memory_measurement_tests {
     #[ensures(true)]
     async fn measure_rest(
         app: &axum::Router,
+        probe: &MemoryProbe,
         text: String,
         dialect: Option<String>,
     ) -> ProbeResponse {
@@ -1086,6 +1342,7 @@ mod memory_measurement_tests {
         };
         http_probe(
             app,
+            probe,
             axum::http::Request::post("/api/gentufa")
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from(
@@ -1100,6 +1357,7 @@ mod memory_measurement_tests {
     #[ensures(true)]
     async fn measure_export(
         app: &axum::Router,
+        probe: &MemoryProbe,
         text: String,
         dialect: Option<String>,
         format: jbotci_web_core::GentufaExportFormat,
@@ -1117,6 +1375,7 @@ mod memory_measurement_tests {
         );
         http_probe(
             app,
+            probe,
             axum::http::Request::get(uri)
                 .body(axum::body::Body::empty())
                 .unwrap(),
@@ -1192,7 +1451,8 @@ mod memory_measurement_tests {
             )
             .with_source_total_units_for_probe(usize::MAX)
             .with_deadline_for_probe(std::time::Duration::from_secs(3600));
-        let app = jbotci_server::router_with_policy(measurement_config(), policy);
+        let (app, probe) =
+            jbotci_server::router_with_policy_for_probe(measurement_config(), policy);
         let formats = ["tree", "brackets", "plain", "raw", "json", "svg", "png"];
         let shard = measurement_shard();
         for (path_index, path) in xtask_common::fixtures::fixture_paths(&root)
@@ -1213,7 +1473,8 @@ mod memory_measurement_tests {
                     .then(|| loaded.test_case.dialect.clone())
                     .flatten();
                 for format in formats {
-                    let response = measure_mcp(&app, text.clone(), dialect.clone(), format).await;
+                    let response =
+                        measure_mcp(&app, &probe, text.clone(), dialect.clone(), format).await;
                     write_measurement(
                         &mut output,
                         &loaded,
@@ -1272,7 +1533,8 @@ mod memory_measurement_tests {
             )
             .with_source_total_units_for_probe(usize::MAX)
             .with_deadline_for_probe(std::time::Duration::from_secs(3600));
-        let app = jbotci_server::router_with_policy(measurement_config(), policy.clone());
+        let (app, probe) =
+            jbotci_server::router_with_policy_for_probe(measurement_config(), policy.clone());
         for selection in selected {
             let loaded =
                 xtask_common::fixtures::load_fixture_path(Path::new(&selection.path)).unwrap();
@@ -1282,7 +1544,8 @@ mod memory_measurement_tests {
                 "fixture" => "fixture",
                 other => panic!("unknown dialect mode {other}"),
             };
-            let response = measure_rest(&app, text.clone(), selection.dialect.clone()).await;
+            let response =
+                measure_rest(&app, &probe, text.clone(), selection.dialect.clone()).await;
             write_measurement(
                 &mut output,
                 &loaded,
@@ -1295,8 +1558,14 @@ mod memory_measurement_tests {
                 ("export-svg", jbotci_web_core::GentufaExportFormat::Svg),
                 ("export-png", jbotci_web_core::GentufaExportFormat::Png),
             ] {
-                let response =
-                    measure_export(&app, text.clone(), selection.dialect.clone(), format).await;
+                let response = measure_export(
+                    &app,
+                    &probe,
+                    text.clone(),
+                    selection.dialect.clone(),
+                    format,
+                )
+                .await;
                 write_measurement(
                     &mut output,
                     &loaded,
@@ -1368,7 +1637,12 @@ mod allocator_benchmark_tests {
 
     #[requires(true)]
     #[ensures(true)]
-    async fn run_tool(app: &axum::Router, text: &str) -> (Vec<u8>, Option<usize>) {
+    async fn run_tool(
+        app: &axum::Router,
+        #[cfg(feature = "memory_probe")] probe: &jbotci_server::MemoryProbe,
+        #[cfg(not(feature = "memory_probe"))] _probe: &(),
+        text: &str,
+    ) -> (Vec<u8>, Option<usize>) {
         use tower::ServiceExt;
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1391,14 +1665,21 @@ mod allocator_benchmark_tests {
             )
             .await
             .unwrap();
-        let peak = response
-            .extensions()
-            .get::<jbotci_server::memory::MemoryUsage>()
-            .map(|usage| usage.peak);
         let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
             .await
             .unwrap()
             .to_vec();
+        #[cfg(feature = "memory_probe")]
+        let peak = match probe
+            .finish(std::time::Duration::from_secs(30))
+            .await
+            .as_slice()
+        {
+            [jbotci_server::FinalSample::Finished(usage)] => Some(usage.peak),
+            samples => panic!("final memory measurement failed: {samples:?}"),
+        };
+        #[cfg(not(feature = "memory_probe"))]
+        let peak = None;
         (bytes, peak)
     }
 
@@ -1410,25 +1691,26 @@ mod allocator_benchmark_tests {
         let policy = jbotci_server::ServerPolicy::default().with_request_memory_bytes_for_probe(
             NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>()).unwrap(),
         );
-        let app = jbotci_server::router_with_policy(
-            jbotci_server::ServerConfig::new(
-                "127.0.0.1:0".parse().unwrap(),
-                "/",
-                std::path::PathBuf::from("public"),
-            ),
-            policy,
+        let config = jbotci_server::ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            "/",
+            std::path::PathBuf::from("public"),
         );
+        #[cfg(feature = "memory_probe")]
+        let (app, probe) = jbotci_server::router_with_policy_for_probe(config, policy);
+        #[cfg(not(feature = "memory_probe"))]
+        let (app, probe) = (jbotci_server::router_with_policy(config, policy), ());
         for (label, text, iterations) in [
             ("mi-klama", "mi klama".to_owned(), 16),
             ("nested-valid", format!("{}mi klama", "tu'e ".repeat(30)), 3),
             ("nested-error", format!("{}ku", "tu'e ".repeat(20)), 2),
         ] {
-            let _ = run_tool(&app, &text).await;
+            let _ = run_tool(&app, &probe, &text).await;
             let before = resource_usage();
             let mut digest = Sha256::new();
             let mut peak = 0;
             for _ in 0..iterations {
-                let (bytes, request_peak) = run_tool(&app, &text).await;
+                let (bytes, request_peak) = run_tool(&app, &probe, &text).await;
                 digest.update(&bytes);
                 peak = peak.max(request_peak.unwrap_or(0));
             }

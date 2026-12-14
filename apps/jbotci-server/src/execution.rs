@@ -43,11 +43,109 @@ fn next_admission_id() -> Option<NonZeroU64> {
         .and_then(NonZeroU64::new)
 }
 
+#[cfg(not(feature = "memory_probe"))]
+pub type FinalSample = ();
+
+#[cfg(feature = "memory_probe")]
+#[invariant(::Finished(_) => true)]
+#[invariant(::WriterActive => true)]
+#[invariant(::ScopeActive => true)]
+#[invariant(::Unfinished => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalSample {
+    Finished(crate::memory::MemoryUsage),
+    WriterActive,
+    ScopeActive,
+    Unfinished,
+}
+
+#[cfg(not(feature = "memory_probe"))]
+type ProbeRegistry = ();
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+struct ProbeAdmission {
+    receiver: tokio::sync::oneshot::Receiver<FinalSample>,
+}
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug, Default)]
+struct ProbeRegistry {
+    admissions: std::sync::Mutex<Vec<ProbeAdmission>>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl ProbeRegistry {
+    #[requires(true)]
+    #[ensures(true)]
+    fn add(&self, receiver: tokio::sync::oneshot::Receiver<FinalSample>) {
+        self.admissions
+            .lock()
+            .unwrap()
+            .push(ProbeAdmission { receiver });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn take(&self) -> Vec<ProbeAdmission> {
+        std::mem::take(&mut *self.admissions.lock().unwrap())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn restore(&self, mut unfinished: Vec<ProbeAdmission>) {
+        let mut admissions = self.take();
+        unfinished.append(&mut admissions);
+        *self.admissions.lock().unwrap() = unfinished;
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug)]
+pub struct MemoryProbe {
+    execution: Arc<ServerExecution>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl MemoryProbe {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new(execution: Arc<ServerExecution>) -> Self {
+        Self { execution }
+    }
+
+    /// Return one terminal result for each admission that no earlier call finished.
+    /// An unfinished admission stays in the list for a later call.
+    #[requires(true)]
+    #[ensures(true)]
+    pub async fn finish(&self, wait: std::time::Duration) -> Vec<FinalSample> {
+        let pending = self.execution.probe.take();
+        let mut completed = Vec::new();
+        let mut unfinished = Vec::new();
+        for mut admission in pending {
+            match tokio::time::timeout(wait, &mut admission.receiver).await {
+                Ok(Ok(sample)) => completed.push(sample),
+                Ok(Err(_)) | Err(_) => {
+                    completed.push(FinalSample::Unfinished);
+                    unfinished.push(admission);
+                }
+            }
+        }
+        self.execution.probe.restore(unfinished);
+        completed
+    }
+}
+
 #[invariant(governor.limits() == policy.work)]
 #[derive(Debug)]
 pub(crate) struct ServerExecution {
     pub(crate) policy: ServerPolicy,
     pub(crate) governor: Arc<WorkGovernor>,
+    probe: ProbeRegistry,
 }
 impl ServerExecution {
     #[requires(true)]
@@ -56,6 +154,7 @@ impl ServerExecution {
         Arc::new(new!(ServerExecution {
             governor: Arc::new(WorkGovernor::new(policy.work)),
             policy,
+            probe: ProbeRegistry::default(),
         }))
     }
     #[requires(true)]
@@ -88,6 +187,10 @@ impl ServerExecution {
             Arc::clone(&stop),
             source.clone(),
         ));
+        #[cfg(feature = "memory_probe")]
+        let (final_sample, receiver) = tokio::sync::oneshot::channel();
+        #[cfg(feature = "memory_probe")]
+        self.probe.add(receiver);
         let sleeper_source = source.clone();
         let sleeper_stop = Arc::clone(&stop);
         let sleeper = tokio::spawn(async move {
@@ -105,6 +208,10 @@ impl ServerExecution {
                 sleeper,
                 stop,
                 account,
+                #[cfg(feature = "memory_probe")]
+                final_sample: Some(final_sample),
+                #[cfg(not(feature = "memory_probe"))]
+                final_sample: None,
             }),
         }))
     }
@@ -118,6 +225,8 @@ pub(crate) struct AdmissionCancellation {
     sleeper: tokio::task::JoinHandle<()>,
     stop: Arc<AdmissionStopState>,
     account: Arc<BudgetAccount>,
+    #[cfg_attr(not(feature = "memory_probe"), allow(dead_code))]
+    final_sample: Option<tokio::sync::oneshot::Sender<FinalSample>>,
 }
 
 impl Drop for AdmissionCancellation {
@@ -125,6 +234,17 @@ impl Drop for AdmissionCancellation {
     #[ensures(true)]
     fn drop(&mut self) {
         self.sleeper.abort();
+        #[cfg(feature = "memory_probe")]
+        if let Some(sender) = self.final_sample.take() {
+            let sample = if self.account.scope_is_active_for_probe() {
+                FinalSample::ScopeActive
+            } else if let Some(usage) = self.account.snapshot() {
+                FinalSample::Finished(usage)
+            } else {
+                FinalSample::WriterActive
+            };
+            let _ = sender.send(sample);
+        }
     }
 }
 
@@ -155,14 +275,6 @@ impl AdmittedWorkContext {
     #[ensures(true)]
     pub(crate) fn memory_account(&self) -> Arc<BudgetAccount> {
         Arc::clone(&self.cancellation.account)
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "memory_probe")]
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn memory_usage_for_probe(&self) -> Option<crate::memory::MemoryUsage> {
-        self.cancellation.account.snapshot()
     }
 
     #[requires(true)]
@@ -267,32 +379,21 @@ pub(crate) fn work_error_response(error: WorkError) -> axum::response::Response 
 
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn response_for_code(
+fn response_for_code(
     code: ServerErrorCode,
     context: Option<AdmittedWorkContext>,
 ) -> axum::response::Response {
-    #[cfg(feature = "memory_probe")]
-    let probe = context.clone();
     let body = match context {
         Some(context) => owned_body(code.message().as_bytes().to_vec(), Some(context)),
         None => axum::body::Body::from(code.message()),
     };
-    let response = axum::http::Response::builder()
+    axum::http::Response::builder()
         .status(code.status())
         .header("x-jbotci-error", code.as_str())
         .header("content-type", "text/plain; charset=utf-8")
         .extension(code)
         .body(body)
-        .expect("fixed error response");
-    #[cfg(feature = "memory_probe")]
-    if let Some(context) = probe
-        && let Some(usage) = context.memory_usage_for_probe()
-    {
-        let mut response = response;
-        response.extensions_mut().insert(usage);
-        return response;
-    }
-    response
+        .expect("fixed error response")
 }
 
 #[invariant(context.as_ref().is_none_or(|context| {
@@ -504,16 +605,8 @@ pub(crate) async fn admitted_json_response<T: serde::Serialize + Send + 'static>
         })
         .await
     {
-        Ok(response) => {
-            #[cfg(feature = "memory_probe")]
-            if let Some(usage) = context.memory_usage_for_probe() {
-                let mut response = response;
-                response.extensions_mut().insert(usage);
-                return response;
-            }
-            response
-        }
-        Err(error) => response_for_code(ServerErrorCode::from(&error), Some(context)),
+        Ok(response) => response,
+        Err(error) => work_error_response(error),
     }
 }
 
@@ -805,5 +898,147 @@ mod memory_admission_tests {
                 })
             );
         });
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_final_sample_waits_for_a_timed_out_worker() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+        use std::{future::Future, task::Poll};
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let probe = MemoryProbe::new(Arc::clone(&execution));
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let mut result = Box::pin(context.run(move || {
+                account.charge_for_test(32);
+                started_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                account.charge_for_test(64);
+            }));
+            std::future::poll_fn(|cx| {
+                assert!(result.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            wait_for_worker(started_rx).await.unwrap();
+            tokio::time::advance(execution.policy.deadline).await;
+            assert!(matches!(result.await, Err(WorkError::TimedOut { .. })));
+            drop(context);
+            assert_eq!(
+                probe.finish(std::time::Duration::ZERO).await,
+                [FinalSample::Unfinished]
+            );
+            release.send(()).unwrap();
+            drain_blocking_thread().await;
+            drain_blocking_thread().await;
+            let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+            let [FinalSample::Finished(usage)] = samples.as_slice() else {
+                panic!("expected final sample, got {samples:?}");
+            };
+            assert_eq!(usage.peak, 96);
+        });
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn expect_one_finished(probe: &MemoryProbe) {
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        assert!(
+            matches!(samples.as_slice(), [FinalSample::Finished(_)]),
+            "expected one final sample, got {samples:?}"
+        );
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_admission_can_end_in_any_way_and_still_reports_once() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+
+        let context = execution.admit(None).await.unwrap();
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        context.run(|| ()).await.unwrap();
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        let result = context
+            .run_final_result(|| Err::<(), _>(WorkError::OutputLimit))
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(WorkError::OutputLimit)));
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        assert!(matches!(
+            context.run(|| panic!("probe panic")).await,
+            Err(WorkError::Panicked { .. })
+        ));
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        let body = owned_body(Vec::new(), Some(context));
+        drop(body);
+        expect_one_finished(&probe).await;
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_scope_that_outlives_its_owners_is_reported() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let context = execution.admit(None).await.unwrap();
+        let account = context.memory_account();
+        let (started, wait_started) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::memory::with_budget_scope(account, || {
+                started.send(()).unwrap();
+                wait_release.recv().unwrap();
+            });
+        });
+        wait_started.recv().unwrap();
+        drop(context);
+        assert_eq!(
+            probe.finish(std::time::Duration::from_secs(1)).await,
+            [FinalSample::ScopeActive]
+        );
+        release.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_busy_refusal_has_no_sample() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let lease = execution
+            .governor
+            .acquire_compute(Instant::now() + execution.policy.deadline)
+            .await
+            .unwrap();
+        let result = execution.admit(Some(Instant::now())).await;
+        assert!(result.is_err());
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+        drop(lease);
     }
 }

@@ -294,8 +294,32 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The stateless allocator delegates storage to System and charges the current account.",
     ),
     (
+        "apps/jbotci-server/src/memory.rs:ReservePauseHandle",
+        "The handle owns one account pause and clears that same pause on drop.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission",
+        "Each receiver waits for the terminal sample of one admission.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeRegistry",
+        "The registry retains receivers until their terminal samples are read.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:MemoryProbe",
+        "The probe handle reads final samples from one execution.",
+    ),
+    (
         "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",
         "A Discord sizing row carries an optional quiescent snapshot and its tool status.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/mod.rs:DiscordProbeRequest",
+        "A recorded Discord request carries its method and encoded body.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:ProbeScript",
+        "The scripted sender records each Discord request for its probe.",
     ),
     (
         "apps/jbotci-server/src/main.rs:MeasurementRow",

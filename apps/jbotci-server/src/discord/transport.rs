@@ -362,6 +362,23 @@ impl PreparedDiscordBody {
     }
 }
 
+#[invariant(body.as_ref().err().is_none_or(|error| matches!(error, TransportError::NotSent { .. })))]
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedDelivery {
+    body: Result<PreparedDiscordBody, TransportError>,
+}
+
+impl PreparedDelivery {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn fingerprint(&self) -> &[String] {
+        self.body
+            .as_ref()
+            .expect("an ambiguous write had a prepared body")
+            .fingerprint()
+    }
+}
+
 impl MultipartBody {
     /// Build the body. The boundary is regenerated until it occurs in no part,
     /// so arbitrary upload bytes can never terminate the form early.
@@ -440,7 +457,7 @@ impl MultipartBody {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "memory_probe"))]
 #[bityzba::contract_trait]
 pub(super) trait DiscordScript: fmt::Debug + Send + Sync {
     #[requires(!timeout.is_zero())]
@@ -457,7 +474,7 @@ pub(super) trait DiscordScript: fmt::Debug + Send + Sync {
 #[derive(Debug, Clone)]
 struct DiscordSender {
     agent: ureq::Agent,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "memory_probe"))]
     script: Option<std::sync::Arc<dyn DiscordScript>>,
 }
 
@@ -466,12 +483,14 @@ impl DiscordSender {
     #[ensures(true)]
     fn execute(
         &self,
-        #[cfg_attr(not(test), allow(unused_variables))] method: ureq::http::Method,
+        #[cfg_attr(not(any(test, feature = "memory_probe")), allow(unused_variables))]
+        method: ureq::http::Method,
         timeout: Duration,
-        #[cfg_attr(not(test), allow(unused_variables))] json: &[u8],
+        #[cfg_attr(not(any(test, feature = "memory_probe")), allow(unused_variables))]
+        json: &[u8],
         send: impl FnOnce(&ureq::Agent) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "memory_probe"))]
         if let Some(script) = &self.script {
             return Ok(script.send(method, timeout, json));
         }
@@ -517,7 +536,7 @@ impl DiscordApi {
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
             sender: DiscordSender {
                 agent,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "memory_probe"))]
                 script: None,
             },
             response_limit: ByteLimit::new(response_limit.get().min(MAX_REQUEST_BYTES))
@@ -525,7 +544,7 @@ impl DiscordApi {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "memory_probe"))]
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn with_script(self, script: std::sync::Arc<dyn DiscordScript>) -> Self {
@@ -573,6 +592,32 @@ impl DiscordApi {
         read_json_response(response, CallKind::ReadOnly)
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn prepare_message(&self, payload: &MessagePayload) -> PreparedDelivery {
+        new!(PreparedDelivery {
+            body: PreparedDiscordBody::build_with_limit(payload, self.response_limit)
+                .map_err(output_rejected),
+        })
+    }
+
+    #[requires(!content.trim().is_empty())]
+    #[ensures(true)]
+    pub(crate) fn prepare_followup(
+        &self,
+        content: &str,
+        detail: Option<(&str, &[u8])>,
+    ) -> PreparedDelivery {
+        new!(PreparedDelivery {
+            body: PreparedDiscordBody::build_ephemeral_with_limit(
+                content,
+                detail,
+                self.response_limit,
+            )
+            .map_err(output_rejected),
+        })
+    }
+
     /// `PATCH /webhooks/{app}/{token}/messages/@original` with the full
     /// payload; multipart when files are uploaded. Returns the edited message.
     #[requires(!timeout.is_zero())]
@@ -584,8 +629,7 @@ impl DiscordApi {
         payload: &MessagePayload,
         timeout: Duration,
     ) -> Result<Value, TransportError> {
-        let body = PreparedDiscordBody::build_with_limit(payload, self.response_limit)
-            .map_err(output_rejected)?;
+        let body = self.prepare_message(payload);
         self.edit_original_prepared(application_id, token, &body, timeout)
     }
 
@@ -595,9 +639,10 @@ impl DiscordApi {
         &self,
         application_id: &Snowflake,
         token: &InteractionToken,
-        body: &PreparedDiscordBody,
+        body: &PreparedDelivery,
         timeout: Duration,
     ) -> Result<Value, TransportError> {
+        let body = body.body.as_ref().map_err(Clone::clone)?;
         let url = self.original_message_url(application_id, token);
         let response = self.sender.execute(
             ureq::http::Method::PATCH,
@@ -683,9 +728,7 @@ impl DiscordApi {
         detail: Option<(&str, &[u8])>,
         timeout: Duration,
     ) -> Result<(), TransportError> {
-        let body =
-            PreparedDiscordBody::build_ephemeral_with_limit(content, detail, self.response_limit)
-                .map_err(output_rejected)?;
+        let body = self.prepare_followup(content, detail);
         self.create_ephemeral_followup_prepared(application_id, token, &body, timeout)
     }
 
@@ -695,9 +738,10 @@ impl DiscordApi {
         &self,
         application_id: &Snowflake,
         token: &InteractionToken,
-        body: &PreparedDiscordBody,
+        body: &PreparedDelivery,
         timeout: Duration,
     ) -> Result<(), TransportError> {
+        let body = body.body.as_ref().map_err(Clone::clone)?;
         let url = format!(
             "{}/webhooks/{}/{}",
             self.base_url,

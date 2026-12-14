@@ -1488,7 +1488,6 @@ impl MessagePayload {
         )
     }
 
-    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn check_encoded_size(

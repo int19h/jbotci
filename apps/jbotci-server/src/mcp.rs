@@ -1182,8 +1182,8 @@ async fn admitted_tool_json_response(
         &result.payload,
         ToolPayload::Error { code: Some(code), .. } if code.uses_refusal_grace()
     );
-    let response = if refusal {
-        coded_error_json_response(id, result, context.clone()).await
+    if refusal {
+        coded_error_json_response(id, result, context).await
     } else {
         let policy = context.execution.policy.clone();
         let error_id = std::sync::Arc::clone(&id);
@@ -1195,17 +1195,10 @@ async fn admitted_tool_json_response(
             Err(error) => {
                 let mut refusal = ToolResult::work_error(error);
                 refusal.context = Some(context.clone());
-                coded_error_json_response(error_id, refusal, context.clone()).await
+                coded_error_json_response(error_id, refusal, context).await
             }
         }
-    };
-    #[cfg(feature = "memory_probe")]
-    if let Some(usage) = context.memory_usage_for_probe() {
-        let mut response = response;
-        response.extensions_mut().insert(usage);
-        return response;
     }
-    response
 }
 
 #[requires(true)]

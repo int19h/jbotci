@@ -10,6 +10,9 @@ mod execution;
 pub mod memory;
 mod stop;
 use execution::{AdmittedWorkContext, ServerExecution};
+#[cfg(feature = "memory_probe")]
+#[doc(hidden)]
+pub use execution::{FinalSample, MemoryProbe};
 pub use policy::{PolicyError, ServerPolicy};
 mod policy;
 mod work;
@@ -149,8 +152,18 @@ impl AppState {
     #[requires(true)]
     #[ensures(ret.base_path.starts_with('/'))]
     fn new(config: ServerConfig, page_meta_builder: PageMetaBuilder, policy: ServerPolicy) -> Self {
+        Self::with_execution(config, page_meta_builder, ServerExecution::new(policy))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.base_path.starts_with('/'))]
+    fn with_execution(
+        config: ServerConfig,
+        page_meta_builder: PageMetaBuilder,
+        execution: Arc<ServerExecution>,
+    ) -> Self {
         let config = config.into_data();
-        let tool_services = ToolServices::with_execution(ServerExecution::new(policy));
+        let tool_services = ToolServices::with_execution(execution);
         let discord = discord::configured_service(tool_services.clone());
         new!(AppState {
             base_path: config.base_path,
@@ -905,6 +918,130 @@ mod deadline_reply_tests {
             .with_data(bityzba::data! { deadline: Instant::now() })
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    async fn refusal_after_deadline(
+        response: impl std::future::Future<Output = Response<Body>>,
+        execution: &Arc<ServerExecution>,
+    ) -> Response<Body> {
+        use std::task::Poll;
+        let mut response = Box::pin(response);
+        std::future::poll_fn(|cx| {
+            assert!(response.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::advance(execution.policy.deadline).await;
+        let response = response.await;
+        crate::work::paused_blocking::drain_blocking_thread().await;
+        response
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn one_nanosecond_policy() -> ServerPolicy {
+        ServerPolicy::default().with_data(bityzba::data! {
+            deadline: std::time::Duration::from_nanos(1),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_refusal_released_permit(
+        response: Response<Body>,
+        execution: &Arc<ServerExecution>,
+        stage: &str,
+    ) {
+        assert_eq!(execution.governor.snapshot().compute_active, 0, "{stage}");
+        drop(response);
+        assert_eq!(execution.governor.snapshot().compute_active, 0, "{stage}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_work_error_refusal_does_not_hold_the_compute_permit() {
+        use crate::work::paused_blocking::{block_on_hang_guard, paused_runtime};
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(one_nanosecond_policy());
+            let context = execution
+                .admit(None)
+                .await
+                .unwrap()
+                .with_data(bityzba::data! { deadline: Instant::now() });
+            let output = ToolRenderedOutput {
+                status: ToolStatus::Success,
+                stdout: vec![b'x'; 1024 * 1024],
+                stderr: String::new(),
+                content_type: Some("text/plain".to_owned()),
+            };
+            let response = rest_tool_output_admitted(output, context).await;
+            assert_refusal_released_permit(response, &execution, "REST output");
+
+            let execution = ServerExecution::new(one_nanosecond_policy());
+            let context = execution
+                .admit(None)
+                .await
+                .unwrap()
+                .with_data(bityzba::data! { deadline: Instant::now() });
+            let response = execution::admitted_json_response(
+                StatusCode::OK,
+                serde_json::json!({"text": "x".repeat(1024 * 1024)}),
+                context,
+            )
+            .await;
+            assert_refusal_released_permit(response, &execution, "JSON response");
+
+            let execution = ServerExecution::new(one_nanosecond_policy());
+            let deadline = Instant::now() + execution.policy.deadline;
+            let response = refusal_after_deadline(
+                gentufa_export_response(
+                    GentufaExportFormat::Svg,
+                    "text=mi+klama".to_owned(),
+                    Arc::clone(&execution),
+                    deadline,
+                ),
+                &execution,
+            )
+            .await;
+            assert_refusal_released_permit(response, &execution, "export response");
+
+            let policy = one_nanosecond_policy();
+            let state = Arc::new(AppState::new(
+                ServerConfig::new("127.0.0.1:0".parse().unwrap(), "/", PathBuf::from("public")),
+                production_page_meta_builder,
+                policy,
+            ));
+            let execution = Arc::clone(&state.tool_services.execution);
+            let deadline = Instant::now() + execution.policy.deadline;
+            let request = ToolGimfihiRequest {
+                sources: vec![jbotci_cli::ToolGimfihiSource {
+                    language: "eng".to_owned(),
+                    word: "ˈkla.ma".to_owned(),
+                    weight: Some(100),
+                }],
+                scorer: jbotci_cli::ToolGimfihiScorer::Phonetic,
+                c_vwl: 8.0,
+                shapes: vec!["ccvcv".to_owned()],
+                check_collisions: jbotci_cli::ToolCollisionScope::None,
+                count: Some(1),
+                highlight: Some("klama".to_owned()),
+                format: jbotci_cli::ToolGimfihiFormat::Json,
+                ..ToolGimfihiRequest::default()
+            };
+            let response = refusal_after_deadline(
+                gimfihi(
+                    Extension(state),
+                    Extension(delivery::OperationDeadline(deadline)),
+                    Json(request),
+                ),
+                &execution,
+            )
+            .await;
+            assert_refusal_released_permit(response, &execution, "Gimfihi response");
+        });
+    }
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
@@ -1272,6 +1409,20 @@ pub fn router_with_policy(config: ServerConfig, policy: ServerPolicy) -> Router 
     router_with_builder_and_policy(config, production_page_meta_builder, policy)
 }
 
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub fn router_with_policy_for_probe(
+    config: ServerConfig,
+    policy: ServerPolicy,
+) -> (Router, MemoryProbe) {
+    let execution = ServerExecution::new(policy);
+    let probe = MemoryProbe::new(Arc::clone(&execution));
+    let state = AppState::with_execution(config, production_page_meta_builder, execution);
+    (router_with_state(Arc::new(state)), probe)
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn router_with_builder_and_policy(
@@ -1438,9 +1589,7 @@ async fn gimfihi(
     {
         Ok(Ok(output)) => rest_tool_output_admitted(output, context).await,
         Ok(Err(error)) => execution::operation_error_response(error, context).await,
-        Err(error) => {
-            execution::response_for_code(execution::work_error_code(&error), Some(context))
-        }
+        Err(error) => execution::work_error_response(error),
     }
 }
 
@@ -1455,18 +1604,8 @@ async fn rest_tool_output_admitted(
         .run_final(move || build_rest_tool_output(output, owner))
         .await
     {
-        Ok(response) => {
-            #[cfg(feature = "memory_probe")]
-            if let Some(usage) = context.memory_usage_for_probe() {
-                let mut response = response;
-                response.extensions_mut().insert(usage);
-                return response;
-            }
-            response
-        }
-        Err(error) => {
-            execution::response_for_code(execution::work_error_code(&error), Some(context))
-        }
+        Ok(response) => response,
+        Err(error) => execution::work_error_response(error),
     }
 }
 #[requires(true)]
@@ -1844,23 +1983,14 @@ async fn gentufa_export_response(
         Ok(Err(error)) => {
             return execution::operation_error_response(anyhow!(error), context).await;
         }
-        Err(error) => {
-            return execution::response_for_code(execution::work_error_code(&error), Some(context));
-        }
+        Err(error) => return execution::work_error_response(error),
     };
-    let response = Response::builder()
+    Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, export.content_type)
         .header(CACHE_CONTROL, "no-cache")
-        .body(execution::owned_body(export.bytes, Some(context.clone())))
-        .expect("gentufa export response builder is valid");
-    #[cfg(feature = "memory_probe")]
-    if let Some(usage) = context.memory_usage_for_probe() {
-        let mut response = response;
-        response.extensions_mut().insert(usage);
-        return response;
-    }
-    response
+        .body(execution::owned_body(export.bytes, Some(context)))
+        .expect("gentufa export response builder is valid")
 }
 
 #[requires(base_path.starts_with('/'))]

@@ -39,6 +39,11 @@ struct AllocationPrefix {
     owner: *const BudgetAccount,
 }
 
+#[cfg(not(feature = "memory_probe"))]
+#[invariant(true)]
+#[derive(Debug)]
+struct ReservePause;
+
 #[cfg(feature = "memory_probe")]
 #[invariant(true)]
 #[derive(Debug)]
@@ -61,7 +66,9 @@ pub struct BudgetAccount {
     counter_limit: usize,
     counters: Mutex<AccountCountersData>,
     writers: AtomicUsize,
-    #[cfg(feature = "memory_probe")]
+    #[cfg_attr(not(feature = "memory_probe"), allow(dead_code))]
+    active_scopes: AtomicUsize,
+    #[cfg_attr(not(feature = "memory_probe"), allow(dead_code))]
     pause: Mutex<Option<Arc<ReservePause>>>,
     stop: Arc<AdmissionStopState>,
     cancellation: jbotci_interrupt::CancellationSource,
@@ -82,7 +89,7 @@ impl BudgetAccount {
                 AccountCounters::from_data(data!(AccountCounters { live: 0, peak: 0 })).into_data(),
             ),
             writers: AtomicUsize::new(0),
-            #[cfg(feature = "memory_probe")]
+            active_scopes: AtomicUsize::new(0),
             pause: Mutex::new(None),
             stop,
             cancellation,
@@ -146,7 +153,7 @@ impl BudgetAccount {
     }
 
     #[doc(hidden)]
-    #[requires(true)]
+    #[requires(bytes <= self.counters.lock().unwrap().live)]
     #[ensures(true)]
     pub fn release_for_test(&self, bytes: usize) {
         self.release(bytes);
@@ -156,37 +163,16 @@ impl BudgetAccount {
     #[cfg(feature = "memory_probe")]
     #[requires(parties > 0)]
     #[ensures(true)]
-    pub fn pause_next_reservations_for_test(&self, parties: usize) {
-        *self.pause.lock().unwrap() = Some(Arc::new(ReservePause {
+    pub fn pause_next_reservations_for_test(&self, parties: usize) -> ReservePauseHandle<'_> {
+        let pause = Arc::new(ReservePause {
             started: std::sync::Barrier::new(parties),
             release: std::sync::Barrier::new(parties),
-        }));
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "memory_probe")]
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn wait_for_reserve_pause_for_test(&self) {
-        let pause = self.pause.lock().unwrap().as_ref().unwrap().clone();
-        pause.started.wait();
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "memory_probe")]
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn release_reserve_pause_for_test(&self) {
-        let pause = self.pause.lock().unwrap().as_ref().unwrap().clone();
-        pause.release.wait();
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "memory_probe")]
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn clear_reserve_pause_for_test(&self) {
-        *self.pause.lock().unwrap() = None;
+        });
+        *self.pause.lock().unwrap() = Some(Arc::clone(&pause));
+        ReservePauseHandle {
+            account: self,
+            pause,
+        }
     }
 
     #[requires(true)]
@@ -204,10 +190,18 @@ impl BudgetAccount {
     }
 
     #[doc(hidden)]
+    #[doc = "Call only while no writer on this account is active."]
     #[requires(true)]
     #[ensures(ret.live <= ret.peak && ret.limit == self.limit)]
     pub fn snapshot_for_test(&self) -> MemoryUsage {
         self.snapshot().expect("test snapshot overlaps a writer")
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn scope_is_active_for_probe(&self) -> bool {
+        self.active_scopes.load(Ordering::Acquire) != 0
     }
 
     #[requires(matches!(self.stop.reason(), AdmissionStop::Memory | AdmissionStop::Deadline))]
@@ -264,6 +258,44 @@ impl BudgetAccount {
     }
 }
 
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+pub struct ReservePauseHandle<'a> {
+    account: &'a BudgetAccount,
+    pause: Arc<ReservePause>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl ReservePauseHandle<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn wait_started(&self) {
+        self.pause.started.wait();
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn release(&self) {
+        self.pause.release.wait();
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+impl Drop for ReservePauseHandle<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let mut installed = self.account.pause.lock().unwrap();
+        if installed
+            .as_ref()
+            .is_some_and(|pause| Arc::ptr_eq(pause, &self.pause))
+        {
+            *installed = None;
+        }
+    }
+}
+
 #[invariant(*live <= *peak)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryUsage {
@@ -277,6 +309,8 @@ pub struct MemoryUsage {
 struct ScopeRestore {
     previous: *const BudgetAccount,
     not_send: PhantomData<Rc<()>>,
+    #[cfg_attr(not(feature = "memory_probe"), allow(dead_code))]
+    account: Arc<BudgetAccount>,
 }
 
 impl Drop for ScopeRestore {
@@ -284,6 +318,8 @@ impl Drop for ScopeRestore {
     #[ensures(true)]
     fn drop(&mut self) {
         ACTIVE_ACCOUNT.with(|active| active.set(self.previous));
+        #[cfg(feature = "memory_probe")]
+        self.account.active_scopes.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -291,9 +327,12 @@ impl Drop for ScopeRestore {
 #[ensures(true)]
 pub fn with_budget_scope<T>(account: Arc<BudgetAccount>, job: impl FnOnce() -> T) -> T {
     let current = Arc::as_ptr(&account);
+    #[cfg(feature = "memory_probe")]
+    account.active_scopes.fetch_add(1, Ordering::AcqRel);
     let restore = ScopeRestore {
         previous: ACTIVE_ACCOUNT.with(|active| active.replace(current)),
         not_send: PhantomData,
+        account,
     };
     let result = job();
     drop(restore);

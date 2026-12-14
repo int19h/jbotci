@@ -29,7 +29,7 @@ use super::codec::{
 };
 use super::components::{
     InteractionResponse, MAX_CONTENT_UNITS, MessageComponent, MessagePayload, PayloadError,
-    TYPE_BUTTON, TextDisplay, bound_content, message_fingerprint, payload_fingerprint,
+    TYPE_BUTTON, TextDisplay, bound_content, message_fingerprint,
 };
 use super::dedupe::{Admission, DeliveryTicket, RecentInteractions};
 use super::links::{AppLinkTooLarge, app_link};
@@ -41,7 +41,7 @@ use super::operations::{
 use super::present::{markdown, render_failure, render_validation_error, render_with_limits};
 use super::request::{BuildTag, PublishedRequest, Revision, Snowflake};
 use super::schema::{CommandDecodeError, decode_command};
-use super::transport::{DiscordApi, InteractionToken, PreparedDiscordBody, TransportError};
+use super::transport::{DiscordApi, InteractionToken, PreparedDelivery, TransportError};
 use crate::ToolServices;
 use crate::work::{WorkError, WorkGovernor, WorkKeepalive};
 
@@ -247,8 +247,10 @@ impl DiscordService {
         };
         self.publish_first(
             &target,
-            &message.payload,
-            message.wire.as_ref(),
+            message
+                .wire
+                .as_ref()
+                .expect("admitted message has prepared delivery"),
             message.delivery_deadline(deadline),
             Some(message.delivery_keepalive(Some(keepalive))),
         )
@@ -263,11 +265,10 @@ impl DiscordService {
     /// it. Failures publish through here for the same reason results do.
     #[requires(true)]
     #[ensures(true)]
-    async fn publish_first(
+    pub(crate) async fn publish_first(
         &self,
         target: &Target,
-        payload: &MessagePayload,
-        wire: Option<&std::sync::Arc<PreparedDiscordBody>>,
+        wire: &std::sync::Arc<PreparedDelivery>,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
@@ -289,7 +290,7 @@ impl DiscordService {
                 return;
             }
         }
-        self.write_and_confirm(target, payload, wire, deadline, keepalive)
+        self.write_and_confirm(target, wire, deadline, keepalive)
             .await;
     }
 
@@ -341,36 +342,22 @@ impl DiscordService {
         };
         let keepalive = Some(retain_delivery(Some(context.clone()), keepalive));
         let limit = context.execution.policy.tool_limits().render.text;
-        let response_limit = jbotci_output::budget::ByteLimit::new(
-            context
-                .execution
-                .policy
-                .response_bytes
-                .min(super::transport::MAX_REQUEST_BYTES),
-        )
-        .expect("validated response limit");
         #[invariant(::Message(_) => true)]
         #[invariant(::Text { .. } => true)]
         #[invariant(::OutputLimit => true)]
         #[invariant(::Private { .. } => true)]
-        #[invariant(::TextDeliveryFailed { .. } => true)]
-        #[invariant(::PrivateDeliveryFailed => true)]
         enum PreparedFailure {
             Message(AssembledMessage),
             Text {
-                payload: MessagePayload,
-                wire: std::sync::Arc<PreparedDiscordBody>,
+                wire: std::sync::Arc<PreparedDelivery>,
             },
             OutputLimit,
             Private {
-                wire: PreparedDiscordBody,
+                wire: PreparedDelivery,
             },
-            TextDeliveryFailed {
-                reason: String,
-            },
-            PrivateDeliveryFailed,
         }
         let admission = context.clone();
+        let api = self.api.clone();
         let published_request = published;
         let is_link = matches!(error, ResultError::Link(_));
         let admitted_error = error;
@@ -384,6 +371,7 @@ impl DiscordService {
                     &rendered,
                     &published_request,
                     attachment_limit,
+                    &api,
                     admission.clone(),
                 ) {
                     Ok(message) => return PreparedFailure::Message(message),
@@ -402,27 +390,13 @@ impl DiscordService {
                 return PreparedFailure::OutputLimit;
             };
             match text_only_payload(&text) {
-                Ok(payload) if payload.check_text_size(limit).is_ok() => {
-                    match PreparedDiscordBody::build_with_limit(&payload, response_limit) {
-                        Ok(wire) => PreparedFailure::Text {
-                            payload,
-                            wire: std::sync::Arc::new(wire),
-                        },
-                        Err(error) => PreparedFailure::TextDeliveryFailed {
-                            reason: error.to_string(),
-                        },
-                    }
-                }
+                Ok(payload) if payload.check_text_size(limit).is_ok() => PreparedFailure::Text {
+                    wire: std::sync::Arc::new(api.prepare_message(&payload)),
+                },
                 Ok(_) => PreparedFailure::OutputLimit,
-                Err(_) => match prepare_private_note(
-                    "Nothing was published.",
-                    Some(&reason),
-                    limit,
-                    response_limit,
-                ) {
+                Err(_) => match prepare_private_note(&api, "Nothing was published.", Some(&reason), limit) {
                     Ok(wire) => PreparedFailure::Private { wire },
-                    Err(PrivateNoteError::Text) => PreparedFailure::OutputLimit,
-                    Err(PrivateNoteError::Delivery) => PreparedFailure::PrivateDeliveryFailed,
+                    Err(_) => PreparedFailure::OutputLimit,
                 },
             }
         }).await;
@@ -430,16 +404,17 @@ impl DiscordService {
             Ok(PreparedFailure::Message(message)) => {
                 self.publish_first(
                     target,
-                    &message.payload,
-                    message.wire.as_ref(),
+                    message
+                        .wire
+                        .as_ref()
+                        .expect("admitted message has prepared delivery"),
                     message.delivery_deadline(deadline),
                     Some(message.delivery_keepalive(keepalive)),
                 )
                 .await;
             }
-            Ok(PreparedFailure::Text { payload, wire }) => {
-                self.publish_first(target, &payload, Some(&wire), deadline, keepalive)
-                    .await;
+            Ok(PreparedFailure::Text { wire }) => {
+                self.publish_first(target, &wire, deadline, keepalive).await;
             }
             Ok(PreparedFailure::OutputLimit) => {
                 self.publish_refusal(target, ServerErrorCode::OutputLimit, deadline, keepalive)
@@ -449,17 +424,6 @@ impl DiscordService {
                 self.deliver_private_note(target, wire, deadline, keepalive)
                     .await;
             }
-            Ok(PreparedFailure::TextDeliveryFailed { reason }) => {
-                self.report_privately(
-                    target,
-                    "Nothing was changed.",
-                    Some(&reason),
-                    deadline,
-                    keepalive,
-                )
-                .await;
-            }
-            Ok(PreparedFailure::PrivateDeliveryFailed) => {}
             Err(error) => {
                 self.publish_refusal(target, ServerErrorCode::from(&error), deadline, keepalive)
                     .await;
@@ -790,8 +754,10 @@ impl DiscordService {
         };
         self.write_and_confirm(
             &target,
-            &message.payload,
-            message.wire.as_ref(),
+            message
+                .wire
+                .as_ref()
+                .expect("admitted message has prepared delivery"),
             message.delivery_deadline(deadline),
             Some(message.delivery_keepalive(Some(keepalive))),
         )
@@ -1023,8 +989,10 @@ impl DiscordService {
         };
         self.write_and_confirm(
             &target,
-            &message.payload,
-            message.wire.as_ref(),
+            message
+                .wire
+                .as_ref()
+                .expect("admitted message has prepared delivery"),
             message.delivery_deadline(deadline),
             Some(message.delivery_keepalive(Some(keepalive))),
         )
@@ -1110,6 +1078,7 @@ impl DiscordService {
     ) -> Result<AssembledMessage, ResultError> {
         let context = completed.context;
         let admission = context.clone();
+        let api = self.api.clone();
         let published = Arc::clone(published);
         let attachment_limit = self.attachment_limit(attachment_limit);
         let cancellation = context.token();
@@ -1147,7 +1116,9 @@ impl DiscordService {
                 };
                 rendered.notice = Some(scope.finish(notice).map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?);
             }
-            let message = assemble_admitted(&rendered, &published, attachment_limit, admission.clone()).map_err(|error| ResultError::Assemble {error, context: admission.clone()})?;
+            let message = assemble_admitted(&rendered, &published, attachment_limit, &api, admission.clone()).map_err(|error| ResultError::Assemble {error, context: admission.clone()})?;
+            message.payload.check_encoded_size(jbotci_output::budget::ByteLimit::new(admission.execution.policy.response_bytes).expect("validated policy"))
+                .map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?;
             Ok(message)
         }).await.map_err(|error| ResultError::Operation { error: OperationError::Work(error), context })?
     }
@@ -1193,13 +1164,12 @@ impl DiscordService {
     async fn write_and_confirm(
         &self,
         target: &Target,
-        payload: &MessagePayload,
-        wire: Option<&std::sync::Arc<PreparedDiscordBody>>,
+        wire: &std::sync::Arc<PreparedDelivery>,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
         match self
-            .write_original(target, payload, wire, deadline, keepalive.clone())
+            .write_original(target, wire, deadline, keepalive.clone())
             .await
         {
             Ok(()) => {}
@@ -1209,10 +1179,7 @@ impl DiscordService {
                     .await
                 {
                     Ok(current) => {
-                        let expected = wire.map_or_else(
-                            || payload_fingerprint(payload),
-                            |body| body.fingerprint().to_vec(),
-                        );
+                        let expected = wire.fingerprint().to_vec();
                         message_fingerprint(&current) == expected
                     }
                     Err(RestError::Lane(error)) => {
@@ -1350,25 +1317,17 @@ impl DiscordService {
     async fn write_original(
         &self,
         target: &Target,
-        payload: &MessagePayload,
-        wire: Option<&std::sync::Arc<PreparedDiscordBody>>,
+        wire: &std::sync::Arc<PreparedDelivery>,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) -> Result<(), WriteError> {
         let api = self.api.clone();
         let application_id = target.application_id.clone();
         let token = target.token.clone();
-        let payload = wire.is_none().then(|| payload.clone());
-        let wire = wire.cloned();
+        let wire = Arc::clone(wire);
         match self
-            .run_discord_request(deadline, keepalive, move |remaining| match wire {
-                Some(body) => api.edit_original_prepared(&application_id, &token, &body, remaining),
-                None => api.edit_original(
-                    &application_id,
-                    &token,
-                    payload.as_ref().expect("unprepared payload"),
-                    remaining,
-                ),
+            .run_discord_request(deadline, keepalive, move |remaining| {
+                api.edit_original_prepared(&application_id, &token, &wire, remaining)
             })
             .await
         {
@@ -1497,7 +1456,7 @@ impl DiscordService {
 
     #[requires(true)]
     #[ensures(true)]
-    async fn publish_refusal(
+    pub(crate) async fn publish_refusal(
         &self,
         target: &Target,
         code: crate::error::ServerErrorCode,
@@ -1562,23 +1521,14 @@ impl DiscordService {
         let reason = reason
             .map(|reason| {
                 jbotci_output::budget::bounded_format(format_args!("{reason}"), limit)
-                    .map_err(|_| PrivateNoteError::Text)
+                    .map_err(|_| jbotci_output::budget::OutputLimitError { limit })
             })
             .transpose();
-        let response_limit = jbotci_output::budget::ByteLimit::new(
-            self.tools
-                .execution
-                .policy
-                .response_bytes
-                .min(super::transport::MAX_REQUEST_BYTES),
-        )
-        .expect("validated response limit");
-        let note = reason.and_then(|reason| {
-            prepare_private_note(summary, reason.as_deref(), limit, response_limit)
-        });
+        let note = reason
+            .and_then(|reason| prepare_private_note(&self.api, summary, reason.as_deref(), limit));
         let wire = match note {
             Ok(wire) => wire,
-            Err(PrivateNoteError::Text) => {
+            Err(_) => {
                 self.report_code(
                     target,
                     crate::error::ServerErrorCode::OutputLimit,
@@ -1588,7 +1538,6 @@ impl DiscordService {
                 .await;
                 return;
             }
-            Err(PrivateNoteError::Delivery) => return,
         };
         self.deliver_private_note(target, wire, deadline, keepalive)
             .await;
@@ -1608,23 +1557,16 @@ impl DiscordService {
         let summary = summary.to_owned();
         let admitted_error = error;
         let limit = context.execution.policy.tool_limits().render.text;
-        let response_limit = jbotci_output::budget::ByteLimit::new(
-            context
-                .execution
-                .policy
-                .response_bytes
-                .min(super::transport::MAX_REQUEST_BYTES),
-        )
-        .expect("validated response limit");
+        let api = self.api.clone();
         let note = context.run_final(move || {
             let reason =
                 jbotci_output::budget::bounded_format(format_args!("{admitted_error}"), limit)
-                    .map_err(|_| PrivateNoteError::Text)?;
-            prepare_private_note(&summary, Some(&reason), limit, response_limit)
+                    .map_err(|_| jbotci_output::budget::OutputLimitError { limit })?;
+            prepare_private_note(&api, &summary, Some(&reason), limit)
         });
         let wire = match note.await {
             Ok(Ok(note)) => note,
-            Ok(Err(PrivateNoteError::Text)) => {
+            Ok(Err(_)) => {
                 self.report_code(
                     target,
                     crate::error::ServerErrorCode::OutputLimit,
@@ -1634,7 +1576,6 @@ impl DiscordService {
                 .await;
                 return;
             }
-            Ok(Err(PrivateNoteError::Delivery)) => return,
             Err(error) => {
                 self.report_code(
                     target,
@@ -1655,7 +1596,7 @@ impl DiscordService {
     async fn deliver_private_note(
         &self,
         target: &Target,
-        wire: PreparedDiscordBody,
+        wire: PreparedDelivery,
         deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
@@ -1675,11 +1616,11 @@ impl DiscordService {
     #[ensures(true)]
     pub async fn measure_private_note_for_probe(
         reason: String,
-        budget: std::num::NonZeroUsize,
+        policy: crate::ServerPolicy,
     ) -> super::DiscordMemoryProbe {
-        let policy = crate::ServerPolicy::default().with_request_memory_bytes_for_probe(budget);
         let execution = crate::execution::ServerExecution::new(policy);
-        let tools = ToolServices::with_worker_and_execution(execution, || {
+        let script = Arc::new(ProbeScript::default());
+        let tools = ToolServices::with_worker_and_execution(Arc::clone(&execution), || {
             |_job| panic!("the private-note probe dispatches no embedding job")
         });
         let config = new!(DiscordConfig {
@@ -1688,6 +1629,8 @@ impl DiscordService {
             public_base_url: "https://jbotci.app".to_owned(),
         });
         let service = DiscordService::new(config, tools);
+        let api = service.api.clone().with_script(script.clone());
+        let service = service.with_data(data! { api: api });
         let context = service.tools.execution.admit(None).await.unwrap();
         let account = context.memory_account();
         let error = ResultError::Operation {
@@ -1703,20 +1646,20 @@ impl DiscordService {
                 &target,
                 "Nothing was changed.",
                 error,
-                context,
+                context.clone(),
                 Instant::now() + Duration::from_secs(3600),
                 None,
             )
             .await;
+        drop(context);
         let tool_status = if account.memory_limit_exceeded() {
             "memory_limit_exceeded".to_owned()
         } else {
             "encoded".to_owned()
         };
-        super::DiscordMemoryProbe {
-            usage: account.snapshot(),
-            tool_status,
-        }
+        let mut probe = super::finish_discord_probe(execution, tool_status).await;
+        probe.requests = script.requests();
+        probe
     }
 
     /// Time in the queue counts against the budget for the send.
@@ -1759,32 +1702,21 @@ fn ephemeral_about(summary: &str, reason: &str) -> InteractionResponse {
 /// The file a private note carries when its reason does not fit in a message.
 const PRIVATE_DETAIL_FILENAME: &str = "jbotci-detail.txt";
 
-#[invariant(::Text => true)]
-#[invariant(::Delivery => true)]
-#[derive(Debug)]
-pub(crate) enum PrivateNoteError {
-    Text,
-    Delivery,
-}
-
 #[requires(!summary.trim().is_empty())]
 #[ensures(true)]
 pub(crate) fn prepare_private_note(
+    api: &DiscordApi,
     summary: &str,
     reason: Option<&str>,
     text_limit: jbotci_output::budget::ByteLimit,
-    response_limit: jbotci_output::budget::ByteLimit,
-) -> Result<PreparedDiscordBody, PrivateNoteError> {
-    let (content, detail) =
-        private_note(summary, reason, text_limit).map_err(|_| PrivateNoteError::Text)?;
-    PreparedDiscordBody::build_ephemeral_with_limit(
+) -> Result<PreparedDelivery, jbotci_output::budget::OutputLimitError> {
+    let (content, detail) = private_note(summary, reason, text_limit)?;
+    Ok(api.prepare_followup(
         &content,
         detail
             .as_ref()
             .map(|bytes| (PRIVATE_DETAIL_FILENAME, bytes.as_slice())),
-        response_limit,
-    )
-    .map_err(|_| PrivateNoteError::Delivery)
+    ))
 }
 
 /// What a private note shows, and what it carries. The reason came from the
@@ -1855,12 +1787,50 @@ fn text_only_payload(text: &str) -> Result<MessagePayload, PayloadError> {
     )
 }
 
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub(super) struct ProbeScript {
+    requests: std::sync::Mutex<Vec<super::DiscordProbeRequest>>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl ProbeScript {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn requests(&self) -> Vec<super::DiscordProbeRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+#[bityzba::contract_trait]
+impl super::transport::DiscordScript for ProbeScript {
+    #[requires(!timeout.is_zero())]
+    #[ensures(true)]
+    fn send(
+        &self,
+        method: ureq::http::Method,
+        timeout: Duration,
+        bytes: &[u8],
+    ) -> ureq::http::Response<ureq::Body> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push(super::DiscordProbeRequest {
+                method: method.to_string(),
+                body: bytes.to_vec(),
+            });
+        ureq::http::Response::new(ureq::Body::builder().data(br#"{"id":"probe"}"#.to_vec()))
+    }
+}
+
 /// The message one interaction may read and write.
 #[invariant(true)]
 #[derive(Debug, Clone)]
-struct Target {
-    application_id: Snowflake,
-    token: InteractionToken,
+pub(crate) struct Target {
+    pub(crate) application_id: Snowflake,
+    pub(crate) token: InteractionToken,
 }
 
 /// What this application will send as one file, whatever an interaction
@@ -2232,7 +2202,7 @@ fn snowflake(value: Option<&Value>) -> Option<Snowflake> {
 mod tests {
     use super::*;
     use axum::response::IntoResponse;
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::Mutex;
     use std::sync::mpsc;
     use tokio::sync::oneshot;
@@ -2389,6 +2359,9 @@ mod tests {
         reads: Mutex<VecDeque<Reply>>,
         writes: Mutex<VecDeque<Reply>>,
         recorded: Mutex<Vec<(String, Value)>>,
+        wire_sizes: Mutex<Vec<(usize, usize)>>,
+        base_url: Mutex<String>,
+        uploads: Mutex<HashMap<String, String>>,
         replacement: Mutex<Option<Value>>,
         held_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
         patch_applied: tokio::sync::Notify,
@@ -2627,6 +2600,7 @@ mod tests {
                     axum::routing::post(followup),
                 )
                 .route("/panic", get(discord_stub_panic))
+                .route(&format!("{prefix}/uploads/{{filename}}"), get(read_upload))
                 .with_state(Arc::clone(&state))
                 .layer(tower_http::catch_panic::CatchPanicLayer::custom(
                     failures.on_panic(),
@@ -2637,6 +2611,7 @@ mod tests {
             .await
             .unwrap_or_else(|error| panic!("{error}"));
             let address = listener.local_addr().expect("an address");
+            *state.base_url.lock().expect("state") = format!("http://{address}{prefix}");
             let server = tokio::spawn(async move {
                 let _ = axum::serve(listener, router).await;
             });
@@ -2677,6 +2652,12 @@ mod tests {
         #[ensures(true)]
         fn requests(&self) -> Vec<(String, Value)> {
             self.state.recorded.lock().expect("state").clone()
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn wire_sizes(&self) -> Vec<(usize, usize)> {
+            self.state.wire_sizes.lock().expect("state").clone()
         }
 
         #[requires(!method.is_empty())]
@@ -2721,6 +2702,22 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
+    async fn read_upload(
+        State(state): State<Arc<FakeState>>,
+        Path(filename): Path<String>,
+    ) -> String {
+        let text = state
+            .uploads
+            .lock()
+            .expect("state")
+            .get(&filename)
+            .cloned()
+            .unwrap_or_default();
+        text
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     async fn read_original(
         State(state): State<Arc<FakeState>>,
         Path((_application, _token)): Path<(String, String)>,
@@ -2757,8 +2754,30 @@ mod tests {
         body: axum::body::Bytes,
     ) -> axum::response::Response {
         let mut payload = payload_json(&headers, &body);
+        state
+            .wire_sizes
+            .lock()
+            .expect("state")
+            .push((payload_json_size(&headers, &body), body.len()));
         if let Some(uploaded) = uploaded_part(&headers, &body, "files[0]") {
             payload["jbotci_result"] = json!(uploaded);
+        }
+        for (index, attachment) in payload["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let name = format!("files[{index}]");
+            if let Some(filename) = attachment["filename"].as_str()
+                && let Some(uploaded) = uploaded_part(&headers, &body, &name)
+            {
+                state
+                    .uploads
+                    .lock()
+                    .expect("state")
+                    .insert(filename.to_owned(), uploaded);
+            }
         }
         state
             .recorded
@@ -2766,7 +2785,8 @@ mod tests {
             .expect("state")
             .push(("PATCH @original".to_owned(), payload.clone()));
         let planned = state.writes.lock().expect("state").pop_front();
-        let message = discord_message(&payload);
+        let base_url = state.base_url.lock().expect("state").clone();
+        let message = discord_message(&payload, &base_url);
         match planned {
             Some(Reply::Failed) => {
                 (axum::http::StatusCode::BAD_REQUEST, "rejected").into_response()
@@ -2809,6 +2829,11 @@ mod tests {
         body: axum::body::Bytes,
     ) -> axum::response::Response {
         let mut payload = payload_json(&headers, &body);
+        state
+            .wire_sizes
+            .lock()
+            .expect("state")
+            .push((payload_json_size(&headers, &body), body.len()));
         // Discord refuses a message whose content is longer than this; the
         // fake refuses it too, so a test cannot pass on a note that would not
         // have been delivered.
@@ -2859,7 +2884,7 @@ mod tests {
     /// and the attachments named and addressed as Discord addresses them.
     #[requires(true)]
     #[ensures(true)]
-    fn discord_message(payload: &Value) -> Value {
+    fn discord_message(payload: &Value, base_url: &str) -> Value {
         let attachments = payload
             .get("attachments")
             .and_then(Value::as_array)
@@ -2875,7 +2900,7 @@ mod tests {
                         json!({
                             "id": index.to_string(),
                             "filename": filename,
-                            "url": format!("https://cdn.test/{index}/{filename}?ex=1"),
+                            "url": format!("{base_url}/uploads/{filename}"),
                         })
                     })
                     .collect::<Vec<_>>()
@@ -2914,6 +2939,27 @@ mod tests {
             .map(|offset| after_headers + offset)
             .unwrap_or(text.len());
         serde_json::from_str(&text[after_headers..end]).unwrap_or(Value::Null)
+    }
+
+    #[requires(true)]
+    #[ensures(ret > 0)]
+    fn payload_json_size(headers: &axum::http::HeaderMap, body: &axum::body::Bytes) -> usize {
+        let content_type = headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if !content_type.starts_with("multipart/") {
+            return body.len();
+        }
+        let text = String::from_utf8_lossy(body);
+        let marker = "name=\"payload_json\"";
+        let start = text.find(marker).expect("payload JSON part");
+        let after_headers = start + text[start..].find("\r\n\r\n").expect("part headers") + 4;
+        let end = text[after_headers..]
+            .find("\r\n--")
+            .map(|offset| after_headers + offset)
+            .unwrap_or(text.len());
+        end - after_headers
     }
 
     #[requires(true)]
@@ -3329,14 +3375,13 @@ mod tests {
         let write_task = {
             let service = service.clone();
             tokio::spawn(async move {
+                let wire = Arc::new(
+                    service
+                        .api
+                        .prepare_message(&text_only_payload("normal result").unwrap()),
+                );
                 service
-                    .write_and_confirm(
-                        &failure_target(),
-                        &text_only_payload("normal result").unwrap(),
-                        None,
-                        original,
-                        None,
-                    )
+                    .write_and_confirm(&failure_target(), &wire, original, None)
                     .await;
             })
         };
@@ -4295,10 +4340,16 @@ mod tests {
         )
         .expect("rendered failure");
         let admission = context.clone();
+        let api = DiscordApi::new("http://127.0.0.1:9");
         let result = context
             .run_final_result(move || {
-                let message =
-                    assemble_admitted(&rendered, &published, 25 * 1024 * 1024, admission.clone())?;
+                let message = assemble_admitted(
+                    &rendered,
+                    &published,
+                    25 * 1024 * 1024,
+                    &api,
+                    admission.clone(),
+                )?;
                 assert!(!message.payload.uploads().is_empty());
                 admission.memory_account().charge_for_test(2);
                 Ok::<AssembledMessage, AssembleError>(message)
@@ -4577,6 +4628,406 @@ mod tests {
             second,
             "the message is untouched"
         );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn assembly_stores_delivery_failure_without_mapping_it() {
+        let execution = crate::execution::ServerExecution::new(crate::ServerPolicy::default());
+        let published = failure_request();
+        let rendered = render_failure(
+            format_args!("delivery failure"),
+            &published.request,
+            execution.policy.tool_limits().render.text,
+        )
+        .expect("rendered failure");
+        let context = execution.admit(None).await.unwrap();
+        let api = DiscordApi::with_limit(
+            "http://127.0.0.1:9",
+            jbotci_output::budget::ByteLimit::new(1).unwrap(),
+        );
+        let message = assemble_admitted(
+            &rendered,
+            &published,
+            25 * 1024 * 1024,
+            &api,
+            context.clone(),
+        )
+        .expect("delivery preparation is infallible");
+        let error = api
+            .edit_original_prepared(
+                &Snowflake::parse(ACTOR).unwrap(),
+                &InteractionToken::parse("probe-token").unwrap(),
+                message.wire.as_ref().unwrap(),
+                Duration::from_secs(1),
+            )
+            .expect_err("stored delivery error");
+        assert!(matches!(error, TransportError::NotSent { .. }));
+
+        let limited = execution.policy.clone().with_data(data! { text_bytes: 1 });
+        let execution = crate::execution::ServerExecution::new(limited);
+        let context = execution.admit(None).await.unwrap();
+        let error = assemble_admitted(&rendered, &published, 25 * 1024 * 1024, &api, context)
+            .expect_err("text limit");
+        assert!(matches!(error.as_data(), data!(AssembleError::OutputLimit)));
+    }
+
+    #[invariant(json < wire)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DeliverySizes {
+        json: usize,
+        wire: usize,
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn pending_original(discord: &FakeDiscord) -> Value {
+        let pending = json!({ "id": MESSAGE, "components": [], "attachments": [] });
+        discord.publish(pending.clone());
+        pending
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn request_methods(discord: &FakeDiscord) -> Vec<String> {
+        discord
+            .requests()
+            .into_iter()
+            .map(|(request, _)| {
+                request
+                    .split(' ')
+                    .next()
+                    .expect("request method")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_main_delivery_note(discord: &FakeDiscord) {
+        let note = discord.private_messages().join("\n");
+        assert!(note.contains("Nothing was changed."), "{note}");
+        assert!(note.contains("Discord was not reachable"), "{note}");
+        assert!(
+            note.contains("The generated output exceeds the server limit."),
+            "{note}"
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn publish_vlatai(
+        discord: &FakeDiscord,
+        service: &Arc<DiscordService>,
+        id: &str,
+        attachment_limit: usize,
+    ) {
+        let long = "mi klama lo zarci ".repeat(80);
+        let mut interaction = command(id, "vlatai", vec![option("text", &long)]);
+        interaction["attachment_size_limit"] = json!(attachment_limit);
+        service.handle(&interaction).await;
+        quiet(discord, service).await;
+    }
+
+    #[requires(true)]
+    #[ensures(ret.json < ret.wire)]
+    async fn vlatai_delivery_sizes() -> DeliverySizes {
+        let discord = FakeDiscord::start().await;
+        let service = new_service(&discord);
+        pending_original(&discord);
+        publish_vlatai(&discord, &service, "900000000000000001", 1 << 20).await;
+        assert_eq!(discord.count("PATCH"), 1);
+        let (json, wire) = discord
+            .wire_sizes()
+            .last()
+            .copied()
+            .expect("published body size");
+        assert!(json < wire, "JSON {json}, whole body {wire}");
+        new!(DeliverySizes { json, wire })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn response_policy(bytes: usize) -> crate::ServerPolicy {
+        crate::ServerPolicy::default().with_data(data! { response_bytes: bytes })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn first_publication_delivery_failure_preserves_pending_original() {
+        let sizes = vlatai_delivery_sizes().await;
+        let discord = FakeDiscord::start().await;
+        let pending = pending_original(&discord);
+        let service = service_with_policy(&discord, response_policy(sizes.json));
+        publish_vlatai(&discord, &service, "900000000000000002", 1 << 20).await;
+        assert_eq!(request_methods(&discord), ["GET", "GET", "POST"]);
+        assert_eq!(discord.original(), Some(pending));
+        assert_main_delivery_note(&discord);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn first_publication_delivery_failure_preserves_published_original() {
+        let sizes = vlatai_delivery_sizes().await;
+        let discord = FakeDiscord::start().await;
+        pending_original(&discord);
+        let initial = new_service(&discord);
+        publish_vlatai(&discord, &initial, "900000000000000003", 1 << 20).await;
+        let published = discord.original().expect("published result");
+        let before = discord.requests().len();
+        let limited = service_with_policy(&discord, response_policy(sizes.json));
+        publish_vlatai(&discord, &limited, "900000000000000004", 1 << 20).await;
+        assert_eq!(request_methods(&discord)[before..], ["GET".to_owned()]);
+        assert_eq!(discord.original(), Some(published));
+        assert!(discord.private_messages().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn failure_publication_delivery_failure_preserves_main_effects() {
+        let discord = FakeDiscord::start().await;
+        let pending = pending_original(&discord);
+        let service = service_with_policy(&discord, response_policy(240));
+        publish_vlatai(&discord, &service, "900000000000000005", 64).await;
+        assert_eq!(request_methods(&discord), ["GET", "GET", "POST"]);
+        assert_eq!(discord.original(), Some(pending));
+        assert_main_delivery_note(&discord);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn failure_publication_delivery_failure_preserves_published_original() {
+        let discord = FakeDiscord::start().await;
+        pending_original(&discord);
+        let initial = new_service(&discord);
+        publish_vlatai(&discord, &initial, "900000000000000006", 1 << 20).await;
+        let published = discord.original().expect("published result");
+        let before = discord.requests().len();
+        let limited = service_with_policy(&discord, response_policy(240));
+        publish_vlatai(&discord, &limited, "900000000000000007", 64).await;
+        assert_eq!(request_methods(&discord)[before..], ["GET".to_owned()]);
+        assert_eq!(discord.original(), Some(published));
+        assert!(discord.private_messages().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn json_preflight_precedes_delivery_preparation() {
+        let sizes = vlatai_delivery_sizes().await;
+        let discord = FakeDiscord::start().await;
+        pending_original(&discord);
+        let limited = service_with_policy(&discord, response_policy(sizes.json - 1));
+        publish_vlatai(&discord, &limited, "900000000000000008", 1 << 20).await;
+        assert_eq!(request_methods(&discord), ["GET", "GET", "PATCH"]);
+        assert!(
+            discord
+                .original()
+                .expect("public refusal")
+                .to_string()
+                .contains("The generated output exceeds the server limit.")
+        );
+
+        let discord = FakeDiscord::start().await;
+        pending_original(&discord);
+        let initial = new_service(&discord);
+        publish_vlatai(&discord, &initial, "900000000000000009", 1 << 20).await;
+        let published = discord.original().expect("published result");
+        let modal = modal_of(
+            initial
+                .handle(&component_interaction(
+                    "900000000000000010",
+                    &published,
+                    ACTOR,
+                ))
+                .await,
+        );
+        let before = discord.requests().len();
+        let limited = service_with_policy(&discord, response_policy(sizes.json - 1));
+        limited
+            .handle(&submission(
+                "900000000000000011",
+                &modal,
+                &published,
+                ACTOR,
+                &[("text", json!("mi klama lo zarsi ".repeat(80)))],
+            ))
+            .await;
+        quiet(&discord, &limited).await;
+        assert_eq!(
+            request_methods(&discord)[before..],
+            ["GET".to_owned(), "POST".to_owned()]
+        );
+        assert_eq!(discord.original(), Some(published));
+        let note = discord.private_messages().join("\n");
+        assert!(note.contains("Nothing was changed."), "{note}");
+        assert!(
+            note.contains("The generated output exceeds the server limit."),
+            "{note}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn delivery_body_edges_preserve_main_effects() {
+        let sizes = vlatai_delivery_sizes().await;
+        for (limit, published) in [(sizes.wire, true), (sizes.wire - 1, false)] {
+            let discord = FakeDiscord::start().await;
+            let pending = pending_original(&discord);
+            let service = service_with_policy(&discord, response_policy(limit));
+            publish_vlatai(&discord, &service, "900000000000000012", 1 << 20).await;
+            if published {
+                assert_eq!(request_methods(&discord), ["GET", "GET", "PATCH"]);
+                assert!(discord.private_messages().is_empty());
+            } else {
+                assert_eq!(request_methods(&discord), ["GET", "GET", "POST"]);
+                assert_eq!(discord.original(), Some(pending));
+                assert_main_delivery_note(&discord);
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.json < ret.wire)]
+    async fn settings_edit_delivery_sizes() -> DeliverySizes {
+        let discord = FakeDiscord::start().await;
+        let service = new_service(&discord);
+        pending_original(&discord);
+        publish_vlatai(&discord, &service, "900000000000000013", 1 << 20).await;
+        let published = discord.original().expect("published result");
+        let modal = modal_of(
+            service
+                .handle(&component_interaction(
+                    "900000000000000014",
+                    &published,
+                    ACTOR,
+                ))
+                .await,
+        );
+        service
+            .handle(&submission(
+                "900000000000000015",
+                &modal,
+                &published,
+                ACTOR,
+                &[("text", json!("mi klama lo zarsi ".repeat(80)))],
+            ))
+            .await;
+        quiet(&discord, &service).await;
+        let (json, wire) = discord
+            .wire_sizes()
+            .last()
+            .copied()
+            .expect("edited body size");
+        assert!(json < wire, "JSON {json}, whole body {wire}");
+        new!(DeliverySizes { json, wire })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn settings_edit_delivery_failure_preserves_main_effects() {
+        let sizes = settings_edit_delivery_sizes().await;
+        let discord = FakeDiscord::start().await;
+        pending_original(&discord);
+        let initial = new_service(&discord);
+        publish_vlatai(&discord, &initial, "900000000000000016", 1 << 20).await;
+        let published = discord.original().expect("published result");
+        let modal = modal_of(
+            initial
+                .handle(&component_interaction(
+                    "900000000000000017",
+                    &published,
+                    ACTOR,
+                ))
+                .await,
+        );
+        let before = discord.requests().len();
+        let limited = service_with_policy(&discord, response_policy(sizes.json));
+        limited
+            .handle(&submission(
+                "900000000000000018",
+                &modal,
+                &published,
+                ACTOR,
+                &[("text", json!("mi klama lo zarsi ".repeat(80)))],
+            ))
+            .await;
+        quiet(&discord, &limited).await;
+        assert_eq!(
+            request_methods(&discord)[before..],
+            ["GET".to_owned(), "POST".to_owned()]
+        );
+        assert_eq!(discord.original(), Some(published));
+        assert_main_delivery_note(&discord);
+    }
+
+    #[requires(true)]
+    #[ensures(ret.json < ret.wire)]
+    async fn vlacku_page_delivery_sizes() -> DeliverySizes {
+        let discord = FakeDiscord::start().await;
+        let policy = crate::ServerPolicy::default();
+        let service = service_with_policy(&discord, policy);
+        pending_original(&discord);
+        service
+            .handle(&command(
+                "900000000000000019",
+                "vlacku",
+                vec![option("query", &format!("kla*{}", " ".repeat(1400)))],
+            ))
+            .await;
+        settle(&discord, &service, 1).await;
+        let first = discord.original().expect("first page");
+        service
+            .handle(&page_click("900000000000000020", &first, ACTOR, "Next"))
+            .await;
+        settle(&discord, &service, 2).await;
+        let (json, wire) = discord
+            .wire_sizes()
+            .last()
+            .copied()
+            .expect("page body size");
+        assert!(json < wire, "JSON {json}, whole body {wire}");
+        new!(DeliverySizes { json, wire })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn page_turn_delivery_failure_preserves_main_effects() {
+        let sizes = vlacku_page_delivery_sizes().await;
+        let discord = FakeDiscord::start().await;
+        let initial_policy = crate::ServerPolicy::default();
+        let initial = service_with_policy(&discord, initial_policy);
+        pending_original(&discord);
+        initial
+            .handle(&command(
+                "900000000000000021",
+                "vlacku",
+                vec![option("query", &format!("kla*{}", " ".repeat(1400)))],
+            ))
+            .await;
+        settle(&discord, &initial, 1).await;
+        let first = discord.original().expect("first page");
+        let before = discord.requests().len();
+        let limited = service_with_policy(&discord, response_policy(sizes.json));
+        limited
+            .handle(&page_click("900000000000000022", &first, ACTOR, "Next"))
+            .await;
+        quiet(&discord, &limited).await;
+        assert_eq!(
+            request_methods(&discord)[before..],
+            ["GET".to_owned(), "POST".to_owned()]
+        );
+        assert_eq!(discord.original(), Some(first));
+        assert_main_delivery_note(&discord);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1181,6 +1181,7 @@ where
         }
         let value = crate::memory::with_budget_scope(worker_account, job);
         trace_permit_release(&token, deadline);
+        drop(_cancellation_owner);
         Some(CompletedWork {
             value,
             _lease: lease,
