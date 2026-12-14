@@ -2759,6 +2759,8 @@ impl RecoveryCheckpointCollection {
                 continue;
             }
             *mark = snapshot_mark;
+            #[cfg(any(test, feature = "parser_work_counters"))]
+            note_recovery_checkpoint_copy();
             checkpoints.push(self.checkpoints[checkpoint_id.index].clone());
         }
     }
@@ -7048,6 +7050,7 @@ fn replay_winning_continuation_attempt<'tokens>(
 #[derive(Debug, Default)]
 struct RecoveryWorkState {
     work: crate::RecoveryWork,
+    trial_depth: usize,
     grammar_keys: HashSet<(RuleInstance, usize)>,
     grammar_keys_per_position: FxHashMap<(TokenLocation, usize), usize>,
 }
@@ -7066,6 +7069,48 @@ pub(super) fn update_recovery_work(update: impl FnOnce(&mut crate::RecoveryWork)
             update(&mut state.work);
         }
     });
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn update_trial_recovery_work(update: impl FnOnce(&mut crate::RecoveryWork)) {
+    RECOVERY_WORK.with_borrow_mut(|state| {
+        if let Some(state) = state.as_mut().filter(|state| state.trial_depth > 0) {
+            update(&mut state.work);
+        }
+    });
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[invariant(true)]
+struct RecoveryTrialMeasurementScope;
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+impl RecoveryTrialMeasurementScope {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new() -> Self {
+        RECOVERY_WORK.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.trial_depth += 1;
+            }
+        });
+        Self
+    }
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+impl Drop for RecoveryTrialMeasurementScope {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        RECOVERY_WORK.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.trial_depth -= 1;
+            }
+        });
+    }
 }
 
 #[cfg(any(test, feature = "parser_work_counters"))]
@@ -7160,6 +7205,27 @@ pub(super) fn note_recovery_materialization(groups: usize, contexts: usize) {
         work.group_elements_materialized += groups as u64;
         work.context_frames_materialized += contexts as u64;
     });
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn note_trial_context_frame_comparison() {
+    update_trial_recovery_work(|work| work.trial_context_frames_compared += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn note_trial_payload_group_clone() {
+    update_trial_recovery_work(|work| work.trial_payload_group_elements_cloned += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_checkpoint_copy() {
+    update_recovery_work(|work| work.checkpoint_elements_copied += 1);
 }
 
 #[cfg(any(test, feature = "parser_work_counters"))]
@@ -7268,6 +7334,8 @@ fn run_recovery_trial<'tokens>(
     exact_detail: bool,
 ) -> RecoveryTrialClassification {
     note_recovery_trial();
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    let _trial_measurement = RecoveryTrialMeasurementScope::new();
     if exact_detail {
         #[cfg(any(test, feature = "parser_work_counters"))]
         update_recovery_work(|work| work.detail_passes += 1);
@@ -7390,6 +7458,8 @@ fn run_success_only_recovery_trial<'tokens>(
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
 ) -> RecoveryTrialClassification {
     note_recovery_trial();
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    let _trial_measurement = RecoveryTrialMeasurementScope::new();
     let attempt = generated::generated_model::parse_recovered_text_recognition_with_session(
         tokens,
         parser_tokens,
@@ -15090,6 +15160,30 @@ mod recovery_lifetime_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn trial_measurement_counters_do_not_leak_into_strict_parse() {
+        let source = "lo broda ".repeat(64);
+        let words =
+            jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let measured = with_recovery_work(|| {
+            crate::parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
+                &tokens,
+                &source,
+                &ParseOptions::default(),
+            )
+        });
+        assert!(matches!(
+            measured.result.result.as_data(),
+            SyntaxRecoveryParseData::Valid { .. }
+        ));
+        assert_eq!(measured.work.trials, 0);
+        assert_eq!(measured.work.trial_context_frames_compared, 0);
+        assert_eq!(measured.work.trial_payload_group_elements_cloned, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovery_growth_families_reject_eof_without_full_reports() {
         let mut previous: Option<(&'static str, crate::RecoveryWork)> = None;
         for family in ["L", "U", "K"] {
@@ -15124,6 +15218,12 @@ mod recovery_lifetime_tests {
                 assert_eq!(work.candidate_bucket_rebuilds, 0);
                 assert_eq!(work.stack_elements_copied, 0);
                 assert_eq!(work.target_by_node_rows, 0);
+                assert!(work.trial_context_frames_compared > 0, "{family}({size})");
+                assert!(
+                    work.trial_payload_group_elements_cloned > 0,
+                    "{family}({size})"
+                );
+                assert!(work.checkpoint_elements_copied > 0, "{family}({size})");
                 assert_eq!(work.rank_short_labels, 0, "{family}({size})");
                 if let Some((_, previous_work)) =
                     previous.as_ref().filter(|(name, _)| *name == family)

@@ -348,6 +348,8 @@ impl ExpectationGroups {
                 .group_sequence(self.id)
                 .iter()
                 .map(|id| {
+                    #[cfg(any(test, feature = "parser_work_counters"))]
+                    super::note_trial_payload_group_clone();
                     let group = interner.groups[id.0].clone();
                     if group.reason.is_some() {
                         *id
@@ -370,6 +372,8 @@ impl ExpectationGroups {
                 .group_sequence(self.id)
                 .iter()
                 .map(|id| {
+                    #[cfg(any(test, feature = "parser_work_counters"))]
+                    super::note_trial_payload_group_clone();
                     let group = interner.groups[id.0].clone();
                     interner.intern_group(apply_context_to_group(group, construct))
                 })

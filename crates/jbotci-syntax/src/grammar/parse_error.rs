@@ -1108,11 +1108,25 @@ fn same_active_context_projection(
     }) {
         return true;
     }
-    left.iter_inner_to_outer()
-        .map(|frame| (frame.construct(), frame.byte_start()))
-        .eq(right
-            .iter_inner_to_outer()
-            .map(|frame| (frame.construct(), frame.byte_start())))
+    let mut left = left
+        .iter_inner_to_outer()
+        .map(|frame| (frame.construct(), frame.byte_start()));
+    let mut right = right
+        .iter_inner_to_outer()
+        .map(|frame| (frame.construct(), frame.byte_start()));
+    loop {
+        match (left.next(), right.next()) {
+            (Some(left), Some(right)) => {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                super::note_trial_context_frame_comparison();
+                if left != right {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 #[bityzba::contract_trait]
