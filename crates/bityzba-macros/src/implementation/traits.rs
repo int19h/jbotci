@@ -551,16 +551,20 @@ mod tests {
 
         let dispatch_first = super::contract_trait_item_impl(
             Default::default(),
-            crate::implementation::invariant::invariant(
+            syn::parse2(crate::implementation::invariant::invariant(
                 crate::implementation::ContractMode::Always,
                 quote::quote!(self.0 < 5),
                 source.clone(),
-            ),
+            ))
+            .expect("impl after invariant expansion"),
         );
         let dispatch_last = crate::implementation::invariant::invariant(
             crate::implementation::ContractMode::Always,
             quote::quote!(self.0 < 5),
-            super::contract_trait_item_impl(Default::default(), source),
+            super::contract_trait_item_impl(
+                Default::default(),
+                syn::parse2(source).expect("source impl"),
+            ),
         );
 
         assert_eq!(dispatch_first.to_string(), dispatch_last.to_string());
