@@ -47,7 +47,9 @@ The trace works without Cargo JSON messages or a list of selected units.
 
 ## Inputs and dependencies
 
-Compile records include every path in rustc's `.d` file and Cargo's implicit manifests and configuration.
+Compile records include every path in rustc's `.d` file and Cargo's implicit workspace manifest and configuration.
+Cargo resolves `Cargo.lock` into each unit's dependency graph and fingerprint, so `Cargo.lock` is not an implicit file input.
+A unit that reads `Cargo.lock` directly still declares it through rustc's `.d` file or `rerun-if-changed`.
 Cargo 1.100.0 writes compile `.d` files under `build/<package>/<unit id>/out/`.
 The cache tool supports this layout.
 Cargo's encoded dep-info omits immutable registry package sources, so it cannot replace the full rustc path list.
@@ -430,7 +432,11 @@ The regression proves that changing its value rebuilds the unit.
 The `target-v5` keys reject every earlier cache design.
 The key includes the full `rustc -vV`, runner OS, immutable container image digest, and installed system package hash.
 An image resolution job pins the manifest before the cached job starts.
-Every restore prefix also requires the same lockfile hash.
+The first restore prefix matches the same OS, build environment, and `Cargo.lock` hash.
+The second restore prefix omits the `Cargo.lock` hash.
+A build that edits `Cargo.lock` then restores the newest cache for the same OS and build environment.
+Cargo rebuilds only the units whose resolved dependencies or inputs changed.
+`tools.cargo_inputs restore` evicts any unit whose declared file inputs changed.
 Only successful jobs save target caches.
 DX state and other generated state stay out of the cache.
 CI disables and removes incremental directories because their session hashes do not identify Cargo units.
