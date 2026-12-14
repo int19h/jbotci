@@ -206,6 +206,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies a refused output allocation.",
     ),
     (
+        "apps/jbotci-server/src/execution.rs:ResponseStorage::Bytes",
+        "Every byte vector is valid response storage.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ResponseStorage::Output",
+        "Every JSON output value is valid response storage.",
+    ),
+    (
         "crates/jbotci-phonetic/src/lib.rs:PhoneticError::OutputLimit",
         "The error carries an already validated byte limit.",
     ),
