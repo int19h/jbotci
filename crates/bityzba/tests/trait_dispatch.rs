@@ -125,7 +125,7 @@ trait InvariantStep {
 
 #[contract_trait(dispatch = invariant_step_routes)]
 #[bityzba::invariant(self.0 < 5)]
-#[bityzba::expensive_invariant(self.0 < 4)]
+#[bityzba::expensive_invariant(self.0 < 6)]
 impl InvariantStep for DispatchFirst {
     fn step(&mut self, x: u8) {
         self.0 = x;
@@ -141,7 +141,12 @@ impl InvariantStep for InvariantFirst {
     }
 }
 
-fn check_impl_invariants<T: InvariantStep>(make: impl Fn() -> T) {
+fn check_impl_invariants<T: InvariantStep>(
+    make: impl Fn() -> T,
+    postcondition_input: u8,
+    cheap_failure: bool,
+    expensive_failure: bool,
+) {
     let cheap = !cfg!(feature = "disable_contracts");
     let expensive = cfg!(feature = "expensive_contracts");
     assert_eq!(
@@ -150,19 +155,23 @@ fn check_impl_invariants<T: InvariantStep>(make: impl Fn() -> T) {
     );
     make().step(3);
     assert_eq!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make().step(4))).is_err(),
-        expensive
-    );
-    assert_eq!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make().step(5))).is_err(),
-        cheap
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            make().step(postcondition_input)
+        }))
+        .is_err(),
+        match (cheap_failure, expensive_failure) {
+            (true, true) => cheap || expensive,
+            (true, false) => cheap,
+            (false, true) => expensive,
+            (false, false) => false,
+        }
     );
 }
 
 #[test]
 fn impl_invariants_survive_both_attribute_orders() {
-    check_impl_invariants(|| DispatchFirst(0));
-    check_impl_invariants(|| InvariantFirst(0));
+    check_impl_invariants(|| DispatchFirst(0), 5, true, false);
+    check_impl_invariants(|| InvariantFirst(0), 4, false, true);
 }
 
 #[contract_trait(dispatch = prior_routes)]

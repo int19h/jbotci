@@ -281,6 +281,7 @@ fn enum_implicit_arms_keep_their_field_bindings() {
 mod enum_constant_pattern {
     #![allow(non_upper_case_globals)]
 
+    #[allow(unused_imports)]
     use super::{gate, invariant, try_new};
 
     #[invariant(::Named { value: gate, other: actual, .. } => *actual > 0)]
