@@ -3723,6 +3723,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "terminal_size",
  "tokio",
  "tokio-util",
@@ -3747,6 +3748,8 @@ name = "jbotci-budget"
 version = "0.3.0"
 dependencies = [
  "bityzba",
+ "jbotci-interrupt",
+ "libc",
  "serde",
  "serde_json",
  "serde_stacker",
@@ -4135,6 +4138,7 @@ dependencies = [
  "jbotci-search",
  "jbotci-source",
  "jbotci-web-core",
+ "libc",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",

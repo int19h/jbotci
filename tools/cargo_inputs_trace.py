@@ -1823,27 +1823,30 @@ def trace(workspace: Path, target: Path, journal: Path, command: list[str]) -> i
     dx_version = dioxus_cli_version()
     compiler = supported_compiler(workspace)
     dx = pinned_dx(env, str(workspace), dx_version)
-    read_fd, write_fd = os.pipe()
     journal.parent.mkdir(parents=True, exist_ok=True)
-    with journal.open("w") as output, os.fdopen(read_fd, "rb") as stream:
+    with journal.open("w") as output:
         parser = Parser(
             workspace, target, output, inspect_process=process_snapshot,
             compiler=compiler,
             rustup=rustup_binary(),
             dx=dx,
         )
-        reader = threading.Thread(target=parser.feed, args=(stream,))
-        reader.start()
-        try:
-            process = subprocess.Popen([
-                "strace", "-f", "--seccomp-bpf", "-q", "-v", "-s", "1048576", "-yy", "-Y",
-                "-e", "trace=execve,clone,clone3,fork,vfork,chdir,open,openat,openat2",
-                "-o", f"/dev/fd/{write_fd}", "--", *command,
-            ], cwd=workspace, env=env, pass_fds=(write_fd,))
-        finally:
-            os.close(write_fd)
-        status = process.wait()
-        reader.join()
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as stream, os.fdopen(write_fd, "wb") as writer:
+            reader = threading.Thread(target=parser.feed, args=(stream,))
+            reader.start()
+            try:
+                with subprocess.Popen([
+                    "strace", "-f", "--seccomp-bpf", "-q", "-v", "-s", "1048576", "-yy", "-Y",
+                    "-e", "trace=execve,clone,clone3,fork,vfork,chdir,open,openat,openat2",
+                    "-o", f"/dev/fd/{write_fd}", "--", *command,
+                ], cwd=workspace, env=env, pass_fds=(write_fd,)) as process:
+                    writer.close()
+                    status = process.wait()
+            finally:
+                # A failed spawn leaves the reader with only the parent writer.
+                writer.close()
+                reader.join()
     if parser.errors:
         print(f"Input trace rejected {parser.errors} operations. Read the error events in {journal}.", file=sys.stderr)
     return status if status else (1 if parser.errors else 0)

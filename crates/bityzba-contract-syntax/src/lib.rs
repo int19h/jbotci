@@ -408,13 +408,13 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("start rustc");
-        rustc
+        let written = rustc
             .stdin
             .take()
             .expect("rustc source input")
-            .write_all(definitions.to_string().as_bytes())
-            .expect("write generated definitions");
+            .write_all(definitions.to_string().as_bytes());
         let output = rustc.wait_with_output().expect("wait for rustc");
+        written.expect("write generated definitions");
         assert!(
             output.status.success(),
             "{}",
