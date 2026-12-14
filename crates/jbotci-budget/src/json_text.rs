@@ -658,8 +658,8 @@ mod tests {
         let budget = OutputBudget::new(ByteLimit::new(6).unwrap());
         check_json_text_budget_with_budget("😀", budget.clone()).unwrap();
         assert_eq!(budget.used(), 4);
-        assert!(check_json_text_budget_with_budget("😀", budget.clone()).is_err());
-        assert_eq!(budget.used(), 0);
+        assert!(check_json_text_budget_with_budget(&["a", "😀"], budget.clone()).is_err());
+        assert_eq!(budget.used(), 4);
     }
 
     #[test]
