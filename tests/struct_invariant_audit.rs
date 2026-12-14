@@ -454,6 +454,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test counter accepts every usize and stops after the first atom.",
     ),
     (
+        "crates/jbotci-tree/tests/recovered_fields.rs:BreakAtEvent",
+        "The test records each event kind and stops at the selected one.",
+    ),
+    (
         "crates/jbotci-syntax/tests/i_boundary.rs:Boundaries",
         "Test collections borrow valid nodes from one immutable tree. Empty and partial collections are valid traversal states.",
     ),
