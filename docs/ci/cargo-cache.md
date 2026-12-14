@@ -88,7 +88,8 @@ The check compares repository file reads with each unit's declared input set.
 It excludes test execution, immutable registry source, system files, and owned target output from this contract.
 The trace records the files that a unit opens.
 It does not record metadata queries such as `stat`.
-A build script or proc macro whose output depends on the metadata of a file must declare that file with `cargo:rerun-if-changed`.
+A build script must declare files whose metadata affects its output with `cargo:rerun-if-changed`.
+For a procedural macro, track the file through the consuming crate's build script or rustc dep-info.
 A deliberate undeclared read fails the regression fixture.
 An unreadable input record for a workspace or vendored unit fails the contract check.
 The trace parser retains file paths, unit metadata, and process identities.
