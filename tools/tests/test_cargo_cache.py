@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -516,6 +517,283 @@ fn main() {
         output = self._build()
         self.assertIn("Compiling cache-audit", output)
         self.assertEqual(self._binary(), "https://example.invalid/B")
+
+    def _write_directory_registry_package(self, registry: Path, name: str, version: str) -> Path:
+        package = registry / f"{name}-{version}"
+        (package / "src").mkdir(parents=True)
+        (package / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        (package / "src/lib.rs").write_text(
+            f'pub fn version() -> &\'static str {{ "{version}" }}\n',
+            encoding="utf-8",
+        )
+        checksums = {
+            relative: hashlib.sha256((package / relative).read_bytes()).hexdigest()
+            for relative in ("Cargo.toml", "src/lib.rs")
+        }
+        (package / ".cargo-checksum.json").write_text(
+            json.dumps({"files": checksums}),
+            encoding="utf-8",
+        )
+        return package
+
+    def test_manifest_source_and_lock_edge_change_keeps_unchanged_crates_fresh(self) -> None:
+        # Unchanged crates stay fresh across a combined change of a manifest, a source, and the lock.
+        (self.repo / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["unchanged", "consumer", "helper"]\nresolver = "2"\n'
+            f'\n[profile.{self.profile}]\ninherits = "dev"\n',
+            encoding="utf-8",
+        )
+        shutil.rmtree(self.repo / "src")
+        for name, manifest, source in (
+            (
+                "unchanged",
+                '[package]\nname = "unchanged"\nversion = "0.1.0"\nedition = "2021"\n',
+                'fn main() { println!("unchanged"); }\n',
+            ),
+            (
+                "consumer",
+                '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n',
+                'fn main() { println!("before-edge"); }\n',
+            ),
+            (
+                "helper",
+                '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n',
+                'pub fn label() -> &\'static str { "from-helper" }\n',
+            ),
+        ):
+            directory = self.repo / name
+            (directory / "src").mkdir(parents=True)
+            (directory / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            filename = "lib.rs" if name == "helper" else "main.rs"
+            (directory / "src" / filename).write_text(source, encoding="utf-8")
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        self._run(["git", "add", "."])
+        self._run(["git", "commit", "-m", "Add workspace crates for #1330", "-m", COAUTHOR])
+        self._build("--workspace", "--locked")
+        self.assertEqual(self._run([str(self.profile_dir / "unchanged")]).stdout.strip(), "unchanged")
+        self.assertEqual(self._run([str(self.profile_dir / "consumer")]).stdout.strip(), "before-edge")
+        saved = self._snapshot()
+        old_lock = (self.repo / "Cargo.lock").read_bytes()
+
+        (self.repo / "consumer/Cargo.toml").write_text(
+            '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n'
+            '[dependencies]\nhelper = { path = "../helper" }\n',
+            encoding="utf-8",
+        )
+        (self.repo / "consumer/src/main.rs").write_text(
+            'fn main() { println!("{}", helper::label()); }\n',
+            encoding="utf-8",
+        )
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        self.assertNotEqual((self.repo / "Cargo.lock").read_bytes(), old_lock)
+        self._run(["git", "commit", "-am", "Add workspace dependency edge for #1330", "-m", COAUTHOR])
+
+        self._restore(saved)
+        output = self._build("--workspace", "--locked")
+        self.assertIn("Fresh unchanged", output)
+        self.assertIn("Fresh helper", output)
+        self.assertIn("Compiling consumer", output)
+        self.assertEqual(self._run([str(self.profile_dir / "consumer")]).stdout.strip(), "from-helper")
+
+    def test_cargo_lock_version_change_rebuilds_affected_units_and_keeps_unrelated_units(self) -> None:
+        registry = self.case / "local-registry"
+        self._write_directory_registry_package(registry, "ext", "0.1.0")
+        ext_011 = self._write_directory_registry_package(registry, "ext", "0.1.1")
+        hidden_011 = self.case / "ext-0.1.1-hidden"
+
+        (self.repo / ".cargo").mkdir()
+        (self.repo / ".cargo/config.toml").write_text(
+            '[source.crates-io]\nreplace-with = "local-registry"\n\n'
+            f'[source.local-registry]\ndirectory = "{registry}"\n',
+            encoding="utf-8",
+        )
+        (self.repo / "Cargo.toml").write_text(
+            '[workspace]\n'
+            'members = ["unchanged", "consumer", "script-consumer", "pm", "macro-consumer", "lock-reader"]\n'
+            'resolver = "2"\n'
+            f'\n[profile.{self.profile}]\ninherits = "dev"\n',
+            encoding="utf-8",
+        )
+        shutil.rmtree(self.repo / "src")
+        packages = (
+            (
+                "unchanged",
+                '[package]\nname = "unchanged"\nversion = "0.1.0"\nedition = "2021"\n',
+                'fn main() { println!("unchanged"); }\n',
+            ),
+            (
+                "consumer",
+                '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\next = "0.1"\n',
+                'fn main() { println!("{}", ext::version()); }\n',
+            ),
+            (
+                "script-consumer",
+                '[package]\nname = "script-consumer"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[build-dependencies]\next = "0.1"\n',
+                'fn main() { println!("{}", include_str!(concat!(env!("OUT_DIR"), "/v.txt"))); }\n',
+            ),
+            (
+                "pm",
+                '[package]\nname = "pm"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[lib]\nproc-macro = true\n[dependencies]\next = "0.1"\n',
+                None,
+            ),
+            (
+                "macro-consumer",
+                '[package]\nname = "macro-consumer"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\npm = { path = "../pm" }\n',
+                'fn main() { println!("{}", pm::ver!()); }\n',
+            ),
+            (
+                "lock-reader",
+                '[package]\nname = "lock-reader"\nversion = "0.1.0"\nedition = "2021"\n',
+                'fn main() { println!("{}", include_str!("../../Cargo.lock").contains("0.1.1")); }\n',
+            ),
+        )
+        for name, manifest, main_source in packages:
+            directory = self.repo / name
+            (directory / "src").mkdir(parents=True)
+            (directory / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            if main_source is not None:
+                (directory / "src/main.rs").write_text(main_source, encoding="utf-8")
+        (self.repo / "script-consumer/build.rs").write_text(
+            'fn main() {\n'
+            '    println!("cargo:rerun-if-changed=build.rs");\n'
+            '    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());\n'
+            '    std::fs::write(out.join("v.txt"), ext::version()).unwrap();\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "pm/src/lib.rs").write_text(
+            '#[proc_macro]\n'
+            'pub fn ver(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n'
+            '    format!("{:?}", ext::version()).parse().unwrap()\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        # Generate lockfiles for ext 0.1.0 and ext 0.1.1 without changing any manifest.
+        shutil.move(str(ext_011), str(hidden_011))
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        lock_010 = (self.repo / "Cargo.lock").read_text(encoding="utf-8")
+        shutil.move(str(hidden_011), str(ext_011))
+        self._run(["cargo", "update", "--offline", "-p", "ext", "--precise", "0.1.1"])
+        lock_011 = (self.repo / "Cargo.lock").read_text(encoding="utf-8")
+        self.assertNotEqual(lock_010, lock_011)
+        (self.repo / "Cargo.lock").write_text(lock_010, encoding="utf-8")
+        self._run(["git", "add", "."])
+        self._run(["git", "commit", "-m", "Build workspace with ext 0.1.0 for #1330", "-m", COAUTHOR])
+
+        self._build("--workspace", "--locked")
+        for binary, expected in (
+            ("unchanged", "unchanged"),
+            ("consumer", "0.1.0"),
+            ("script-consumer", "0.1.0"),
+            ("macro-consumer", "0.1.0"),
+            ("lock-reader", "false"),
+        ):
+            self.assertEqual(self._run([str(self.profile_dir / binary)]).stdout.strip(), expected)
+        saved_010 = self._snapshot()
+
+        # Change only Cargo.lock and restore the target directory built from lock_010.
+        (self.repo / "Cargo.lock").write_text(lock_011, encoding="utf-8")
+        self._run(["git", "commit", "-am", "Update ext to 0.1.1 in Cargo.lock for #1330", "-m", COAUTHOR])
+        self._restore(saved_010)
+        output = self._build("--workspace", "--locked")
+        self.assertIn("Fresh unchanged", output)
+        for crate in ("ext v0.1.1", "consumer", "script-consumer", "pm", "macro-consumer", "lock-reader"):
+            self.assertIn(f"Compiling {crate}", output)
+        for binary, expected in (
+            ("unchanged", "unchanged"),
+            ("consumer", "0.1.1"),
+            ("script-consumer", "0.1.1"),
+            ("macro-consumer", "0.1.1"),
+            ("lock-reader", "true"),
+        ):
+            self.assertEqual(self._run([str(self.profile_dir / binary)]).stdout.strip(), expected)
+
+        # Edit consumer source and revert Cargo.lock to 0.1.0: old 0.1.0 consumer must rebuild.
+        (self.repo / "consumer/src/main.rs").write_text(
+            'fn main() { println!("edited-{}", ext::version()); }\n',
+            encoding="utf-8",
+        )
+        (self.repo / "Cargo.lock").write_text(lock_010, encoding="utf-8")
+        self._run(["git", "commit", "-am", "Edit consumer and revert Cargo.lock for #1330", "-m", COAUTHOR])
+        revert_output = self._build("--workspace", "--locked")
+        self.assertIn("Fresh unchanged", revert_output)
+        self.assertIn("Fresh ext v0.1.0", revert_output)
+        self.assertIn("Compiling consumer", revert_output)
+        self.assertIn("Compiling lock-reader", revert_output)
+        self.assertEqual(self._run([str(self.profile_dir / "consumer")]).stdout.strip(), "edited-0.1.0")
+        self.assertEqual(self._run([str(self.profile_dir / "lock-reader")]).stdout.strip(), "false")
+
+        # Remove ext 0.1.0 from the registry and switch back to 0.1.1: restore drops 0.1.0 units cleanly.
+        shutil.rmtree(registry / "ext-0.1.0")
+        (self.repo / "Cargo.lock").write_text(lock_011, encoding="utf-8")
+        self._run(["git", "commit", "-am", "Return to ext 0.1.1 without 0.1.0 sources for #1330", "-m", COAUTHOR])
+        missing_output = self._build("--workspace", "--locked")
+        self.assertIn("Fresh unchanged", missing_output)
+        self.assertIn("Fresh ext v0.1.1", missing_output)
+        self.assertEqual(self._run([str(self.profile_dir / "consumer")]).stdout.strip(), "edited-0.1.1")
+
+    def test_undeclared_cargo_lock_read_fails_the_contract_check(self) -> None:
+        sibling = self.repo / "sibling"
+        (sibling / "src").mkdir(parents=True)
+        (sibling / "Cargo.toml").write_text(
+            '[package]\nname = "sibling"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        (sibling / "src/lib.rs").write_text("pub fn noop() {}\n", encoding="utf-8")
+        (self.repo / "Cargo.toml").write_text(
+            '[package]\nname = "cache-audit"\nversion = "0.1.0"\nedition = "2021"\n'
+            f'\n[workspace]\nmembers = ["sibling"]\n\n[profile.{self.profile}]\ninherits = "dev"\n',
+            encoding="utf-8",
+        )
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        (self.repo / "build.rs").write_text(
+            'fn main() {\n'
+            '    println!("cargo:rerun-if-changed=build.rs");\n'
+            '    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());\n'
+            '    let lock = std::fs::read_to_string("Cargo.lock").unwrap();\n'
+            '    std::fs::write(out.join("lock.txt"), lock).unwrap();\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        self._commit(Version.A)
+        with self.assertRaisesRegex(cargo_inputs.InputError, "Undeclared input.*Cargo\\.lock"):
+            self._build("--locked")
+
+        (self.repo / "build.rs").write_text(
+            'fn main() {\n'
+            '    println!("cargo:rerun-if-changed=build.rs");\n'
+            '    println!("cargo:rerun-if-changed=Cargo.lock");\n'
+            '    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());\n'
+            '    let lock = std::fs::read_to_string("Cargo.lock").unwrap();\n'
+            '    std::fs::write(out.join("lock.txt"), lock).unwrap();\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "src/main.rs").write_text(
+            'fn main() { println!("{}", include_str!(concat!(env!("OUT_DIR"), "/lock.txt")).contains("0.2.0")); }\n',
+            encoding="utf-8",
+        )
+        self._run(["git", "commit", "-am", "Declare Cargo.lock in build script for #1330", "-m", COAUTHOR])
+        self._build("--locked")
+        self.assertEqual(self._binary(), "false")
+
+        (sibling / "Cargo.toml").write_text(
+            '[package]\nname = "sibling"\nversion = "0.2.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        self._run(["git", "commit", "-am", "Update sibling version in Cargo.lock for #1330", "-m", COAUTHOR])
+        output = self._build("--locked")
+        self.assertIn("Compiling cache-audit", output)
+        self.assertEqual(self._binary(), "true")
 
 
 if __name__ == "__main__":

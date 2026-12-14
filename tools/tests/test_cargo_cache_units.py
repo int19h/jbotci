@@ -2537,6 +2537,25 @@ class CargoUnitTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assert_unfinished_dependency_drops_its_consumer(mode)
 
+    def test_restore_evicts_previous_record_version(self) -> None:
+        target = self.root / "old-record-version"
+        profile = target / "debug"
+        layout = c.Layout(self.workspace, target)
+        stale_dir = profile / f"build/old/{'a' * 16}/fingerprint"
+        current_dir = profile / f"build/new/{'b' * 16}/fingerprint"
+        self.write_record(layout, stale_dir, "lib-old")
+        self.write_record(layout, current_dir, "lib-new")
+        stale_unit = c.read_unit(layout, stale_dir)
+        assert stale_unit is not None
+        stale_data = c.load_record(stale_unit)
+        stale_data["version"] = c.VERSION - 1
+        c.atomic_json(stale_dir / c.RECORD, {"data": stale_data, "sha256": c.record_signature(stale_data)})
+
+        stats = c.restore(layout, normalize=False)
+        self.assertEqual(stats, {"retained": 1, "invalidated": 1})
+        self.assertFalse(stale_dir.exists())
+        self.assertTrue(current_dir.is_dir())
+
     def assert_unfinished_dependency_drops_its_consumer(self, mode: str) -> None:
         library = "a" * 16
         consumer = "b" * 16
