@@ -2674,6 +2674,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tree macro recovered test visitor stores traversal events",
     ),
     (
+        "crates/jbotci-tree/tests/recovered_fields.rs:BreakAtEvent",
+        "The test records each event kind and stops at the selected one.",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:RecoveryConversionError",
         "first recovery error encountered in walk order pairs a validated TreePath with a typed recovery item",
     ),
