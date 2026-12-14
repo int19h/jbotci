@@ -1794,6 +1794,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "elision state derives spans and handles from the raw document and generated schemas",
     ),
     (
+        "crates/jbotci-tree/src/pretty_debug.rs:CompactDebug",
+        "the compact writer borrows a value that implements PrettyDebug",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:IoCompactDebug",
+        "the I/O adapter borrows a valid CompactDebug writer",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
         "the test visitor starts with zero atom visits and counts each atom event",
     ),
