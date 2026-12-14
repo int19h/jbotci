@@ -425,6 +425,45 @@ impl JsonDocument {
         Some(self.push(JsonNode::Object(vec![(constructor.clone(), child)])))
     }
 
+    #[requires(self.root.0 < self.nodes.len() && expected.root.0 < expected.nodes.len())]
+    #[ensures(true)]
+    pub(crate) fn assert_json_equal(&self, expected: &Self) {
+        let mut pending = vec![(self.root(), expected.root(), "$".to_owned())];
+        while let Some((actual, expected_handle, path)) = pending.pop() {
+            match (self.node(actual), expected.node(expected_handle)) {
+                (JsonNode::Null, JsonNode::Null) => {}
+                (JsonNode::Bool(actual), JsonNode::Bool(expected)) => {
+                    assert_eq!(actual, expected, "JSON mismatch at {path}")
+                }
+                (JsonNode::Number(actual), JsonNode::Number(expected)) => {
+                    assert_eq!(actual, expected, "JSON mismatch at {path}")
+                }
+                (JsonNode::String(actual), JsonNode::String(expected)) => {
+                    assert_eq!(actual, expected, "JSON mismatch at {path}")
+                }
+                (JsonNode::Array(actual), JsonNode::Array(expected)) => {
+                    assert_eq!(actual.len(), expected.len(), "array length at {path}");
+                    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate().rev()
+                    {
+                        pending.push((*actual, *expected, format!("{path}[{index}]")));
+                    }
+                }
+                (JsonNode::Object(actual), JsonNode::Object(expected)) => {
+                    assert_eq!(actual.len(), expected.len(), "object field count at {path}");
+                    for ((actual_name, actual), (expected_name, expected)) in
+                        actual.iter().zip(expected).rev()
+                    {
+                        assert_eq!(actual_name, expected_name, "object field order at {path}");
+                        pending.push((*actual, *expected, format!("{path}.{actual_name}")));
+                    }
+                }
+                (actual, expected) => panic!(
+                    "JSON node kind mismatch at {path}: actual {actual:?}, expected {expected:?}"
+                ),
+            }
+        }
+    }
+
     #[requires(handle.0 < self.nodes.len())]
     #[ensures(true)]
     fn is_omitted(&self, handle: JsonHandle) -> bool {

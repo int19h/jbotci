@@ -1734,6 +1734,58 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "builder validity is governed by traversal enter/exit sequencing",
     ),
     (
+        "crates/jbotci-output/src/json_builder.rs:FlatJsonBuilder",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:GeneratedJsonBuilder",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonEntry",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:MorphologyJsonBuilder",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:MorphologyJsonSequenceBuilder",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:ProjectionChargeWriter",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:RecoveredJsonBuilder",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonDocument",
+        "document nodes are built in postorder and every root or handle is checked on access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonHandle",
+        "each handle indexes the node appended by the same document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:ElidedSpec",
+        "elision state derives spans and handles from the raw document and generated schemas",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:ElisionActions",
+        "elision state derives spans and handles from the raw document and generated schemas",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:SpanSummary",
+        "elision state derives spans and handles from the raw document and generated schemas",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
+        "the test visitor starts with zero atom visits and counts each atom event",
+    ),
+    (
         "crates/jbotci-output/src/tree.rs:TreeEntry",
         "tree entry delegates label and value meaning to traversal metadata",
     ),

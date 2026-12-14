@@ -18,6 +18,7 @@ pub mod budget;
 mod diagnostics;
 mod indentation;
 mod json;
+mod json_builder;
 mod json_document;
 mod json_elision;
 mod json_writer;
@@ -448,7 +449,7 @@ pub fn compact_generated_model_json_string_with_limits(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let document = json_document::JsonDocument::from_bounded_serde(tree, projection_limit)?;
+    let document = json_builder::generated_json_document(tree, projection_limit)?;
     render_generated_json_document(document, options, text_limit)
 }
 
@@ -503,11 +504,12 @@ pub fn compact_morphology_json_string_with_options(
     words: &[WordLike],
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
-    Ok(format_compact_json_value(
-        &json::morphology_json_value(words, options.phonemes),
-        0,
+    compact_morphology_json_string_with_limits(
+        words,
         options,
-    ))
+        budget::ByteLimit::new(usize::MAX).expect("positive unlimited text limit"),
+        budget::ByteLimit::new(usize::MAX).expect("positive unlimited projection limit"),
+    )
 }
 
 #[requires(true)]
@@ -528,9 +530,10 @@ pub fn compact_morphology_json_string_with_limits(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value = json::morphology_projection_with_limit(words, projection_limit)?;
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    render_compact_json_value_with_limit(&value, options, text_limit)
+    let mut document =
+        json_builder::morphology_json_document(words, projection_limit)?.compact(false);
+    json_elision::render_phoneme_fields(&mut document, options.phonemes);
+    json_writer::render_document(&document, 0, options, true, text_limit)
 }
 
 #[requires(true)]
@@ -546,7 +549,7 @@ pub fn compact_generated_model_json_value(
     tree: &jbotci_syntax::generated_model::TextSyntax,
 ) -> Result<Value, OutputError> {
     let unlimited = budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit");
-    let document = json_document::JsonDocument::from_bounded_serde(tree, unlimited)?;
+    let document = json_builder::generated_json_document(tree, unlimited)?;
     Ok(document.compact(false).into_value())
 }
 

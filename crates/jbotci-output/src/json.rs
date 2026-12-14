@@ -44,8 +44,10 @@ enum JsonFrame<N> {
 }
 
 /// Borrow the parser model until the bounded serializer accepts its projection.
+#[cfg(test)]
 #[invariant(true)]
 struct MorphologyProjection<'a>(&'a [WordLike]);
+#[cfg(test)]
 impl serde::Serialize for MorphologyProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
@@ -61,6 +63,7 @@ impl serde::Serialize for MorphologyProjection<'_> {
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_projection_with_limit(
@@ -91,6 +94,7 @@ pub(crate) fn projection_visits() -> usize {
     PROJECTION_VISITS.with(|count| count.get())
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_json_value(words: &[WordLike], phonemes: PhonemeRenderOptions) -> Value {
@@ -488,6 +492,12 @@ fn generated_model_schema_index() -> &'static GeneratedModelSchemaIndex {
         }
         new!(GeneratedModelSchemaIndex { structs, variants })
     })
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+pub(crate) fn generated_schema_name(constructor: &str) -> &str {
+    constructor.strip_suffix("Syntax").unwrap_or(constructor)
 }
 
 #[requires(!constructor.is_empty())]

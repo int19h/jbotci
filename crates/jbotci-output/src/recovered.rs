@@ -1028,7 +1028,7 @@ pub fn compact_recovered_syntax_json_string_with_limits(
     limit: ByteLimit,
     projection_limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let document = crate::json_document::JsonDocument::from_bounded_serde(
+    let document = crate::json_builder::recovered_json_document(
         recovered.parse_tree.as_ref(),
         projection_limit,
     )?;

@@ -206,6 +206,138 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies a refused output allocation.",
     ),
     (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Chain",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Field",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Node",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Sequence",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:Frame::Array",
+        "iterative frames own valid JSON values and handles created in postorder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:Frame::Object",
+        "iterative frames own valid JSON values and handles created in postorder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:Frame::Value",
+        "iterative frames own valid JSON values and handles created in postorder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Array",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Bool",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Null",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Number",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Object",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::String",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::Advance",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::CleanField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::MissingField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::RecoveredField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::SchemaFields",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::SingleElement",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::TupleMissingField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::Value",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::ArrayItems",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::CloseArray",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::CloseConstructor",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::CloseObject",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::ObjectFields",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::Value",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::ArrayItems",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseArray",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseConstructor",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseObject",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::ObjectFields",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::Value",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
         "crates/jbotci-phonetic/src/lib.rs:PhoneticError::OutputLimit",
         "The error carries an already validated byte limit.",
     ),

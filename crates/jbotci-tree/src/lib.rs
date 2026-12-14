@@ -235,11 +235,39 @@ pub trait RecoveredFieldState {
     }
 }
 
+/// Visitor for the JSON representation of a recovery item payload.
+#[contract_trait]
+pub trait RecoveryItemJsonVisitor {
+    type Handle;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<T: Serialize>(&mut self, value: &T) -> Option<Self::Handle>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn array(&mut self, items: Vec<Self::Handle>) -> Self::Handle;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn object(&mut self, fields: Vec<(String, Self::Handle)>) -> Self::Handle;
+}
+
 #[contract_trait]
 pub trait RecoveryItemState {
     #[requires(true)]
     #[ensures(true)]
     fn recovery_item_kind(&self) -> RecoveryItemKind;
+
+    /// Visit the payload that needs a non-recursive JSON encoder.
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_json_payload<V: RecoveryItemJsonVisitor>(
+        &self,
+        _visitor: &mut V,
+    ) -> Option<V::Handle> {
+        None
+    }
 
     #[requires(true)]
     #[ensures(true)]

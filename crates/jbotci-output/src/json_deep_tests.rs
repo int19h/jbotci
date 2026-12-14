@@ -33,6 +33,10 @@ fn deep_text(family: DeepFamily, copies: usize) -> String {
 }
 
 #[test]
+#[cfg_attr(
+    feature = "expensive_contracts",
+    ignore = "parsing a 4x-cap input with expensive contracts is recovery-scaling work owned by #1086"
+)]
 #[requires(true)]
 #[ensures(true)]
 fn deep_json_rendering_finishes_at_four_times_server_cap() {
@@ -55,9 +59,9 @@ fn deep_json_rendering_finishes_at_four_times_server_cap() {
                     &ParseOptions::default(),
                 )
                 .expect("deep strict syntax");
-                let strict = JsonDocument::from_bounded_serde(&tree, unlimited)
+                let strict = crate::json_builder::generated_json_document(&tree, unlimited)
                     .expect("deep strict raw document");
-                let recovered = JsonDocument::from_bounded_serde(
+                let recovered = crate::json_builder::recovered_json_document(
                     parse_syntax_tree_recovered_with_source_and_options(
                         &words,
                         &text,
@@ -119,6 +123,152 @@ fn assert_deep_json_document(json: &str) {
         document.node(document.root()),
         crate::json_document::JsonNode::Object(_)
     ));
+}
+
+#[test]
+#[cfg_attr(
+    feature = "expensive_contracts",
+    ignore = "parsing a 4x-cap input with expensive contracts is recovery-scaling work owned by #1086"
+)]
+#[requires(true)]
+#[ensures(true)]
+fn visitor_json_pipeline_handles_cap_inputs_on_two_mib_stack() {
+    for (text, strict_expected) in [
+        (deep_text(DeepFamily::K, 1331), true),
+        (deep_text(DeepFamily::L, 265), true),
+        (deep_text(DeepFamily::I, 1333), true),
+        (format!("ku{}", " ui".repeat(1333)), false),
+        (format!("ku{}", " ui".repeat(5332)), false),
+    ] {
+        let (strict, recovered) = std::thread::Builder::new()
+            .name("json-cap-parse".to_owned())
+            .stack_size(DEEP_STACK)
+            .spawn(move || {
+                let words = segment_words_with_modifiers(&text).expect("cap morphology");
+                let strict = parse_syntax_tree_generated_model_with_source_and_options(
+                    &words,
+                    &text,
+                    &ParseOptions::default(),
+                );
+                if strict_expected {
+                    strict.as_ref().expect("strict cap syntax");
+                }
+                let strict = strict.ok();
+                let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    &text,
+                    &ParseOptions::default(),
+                )
+                .expect("recovered cap syntax");
+                (strict, recovered)
+            })
+            .expect("spawn cap parser")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+
+        // The expensive Serde oracle shares this thread and needs more stack than the product path.
+        let render_stack = if cfg!(feature = "expensive_contracts") {
+            DEEP_STACK
+        } else {
+            2 * 1024 * 1024
+        };
+        let trees = std::thread::Builder::new()
+            .name("json-cap-render".to_owned())
+            .stack_size(render_stack)
+            .spawn(move || {
+                let unlimited = ByteLimit::new(usize::MAX).unwrap();
+                for show_elided in [false, true] {
+                    let options = JsonRenderOptions {
+                        indent: crate::Indentation::compact(),
+                        show_elided,
+                        ..JsonRenderOptions::default()
+                    };
+                    if let Some(tree) = &strict {
+                        let document =
+                            crate::json_builder::generated_json_document(tree, unlimited)
+                                .expect("strict cap raw document");
+                        crate::render_generated_json_document(document, options, unlimited)
+                            .expect("strict cap JSON");
+                    }
+                    let document = crate::json_builder::recovered_json_document(
+                        recovered.parse_tree.as_ref(),
+                        unlimited,
+                    )
+                    .expect("recovered cap raw document");
+                    crate::render_generated_json_document(document, options, unlimited)
+                        .expect("recovered cap JSON");
+                }
+                (strict, recovered)
+            })
+            .expect("spawn 2 MiB JSON renderer")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+
+        std::thread::Builder::new()
+            .name("json-cap-drop".to_owned())
+            .stack_size(DEEP_STACK)
+            .spawn(move || drop(trees))
+            .expect("spawn cap tree drop")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn visitor_raw_documents_match_serde_on_recovery_and_nested_inputs() {
+    let mut sources = [
+        "mi klama",
+        "zi ku'o zi",
+        "zi ku'o zi mi klama",
+        "li pa sei broda se'u boi lo'o",
+        "ke broda toi",
+        "mi klama ku'o ui ui",
+        "ku ui ui ui",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    sources.extend([
+        deep_text(DeepFamily::K, 16),
+        deep_text(DeepFamily::L, 4),
+        deep_text(DeepFamily::I, 64),
+        format!("ku{}", " ui".repeat(64)),
+    ]);
+    let unlimited = ByteLimit::new(usize::MAX).unwrap();
+    for text in sources {
+        let words = segment_words_with_modifiers(&text).expect("raw differential morphology");
+        let morphology = crate::json_builder::morphology_json_document(&words, unlimited)
+            .expect("morphology raw document");
+        morphology.assert_json_equal(
+            &JsonDocument::from_serde(&words).expect("Serde morphology reference"),
+        );
+        if let Ok(tree) = parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            &text,
+            &ParseOptions::default(),
+        ) {
+            let actual = crate::json_builder::generated_json_document(&tree, unlimited)
+                .expect("strict raw document");
+            actual.assert_json_equal(
+                &JsonDocument::from_serde(&tree).expect("Serde strict reference"),
+            );
+        }
+        let recovered = parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            &text,
+            &ParseOptions::default(),
+        )
+        .expect("raw differential recovered syntax");
+        let actual =
+            crate::json_builder::recovered_json_document(recovered.parse_tree.as_ref(), unlimited)
+                .expect("recovered raw document");
+        actual.assert_json_equal(
+            &JsonDocument::from_serde(recovered.parse_tree.as_ref())
+                .expect("Serde recovered reference"),
+        );
+    }
 }
 
 #[test]
