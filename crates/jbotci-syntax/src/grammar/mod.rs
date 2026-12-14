@@ -53,6 +53,7 @@ mod location;
 mod parse_error;
 mod parser_core;
 mod peho_forethought;
+mod rank;
 pub(crate) mod replacement;
 mod sumti_operand_tier;
 pub(crate) mod tokens;
@@ -60,8 +61,8 @@ pub(crate) mod tokens;
 use location::FailureSite;
 use location::{CompletionCut, RuleInstance, TokenLocation};
 use parse_error::{
-    RulePath, RulePathData, SharedStack, SyntaxFound, SyntaxFoundData, SyntaxParseCustomKind,
-    SyntaxParseError,
+    MovedRulePath, RulePath, RulePathData, SharedStack, SharedStackNode, SyntaxFound,
+    SyntaxFoundData, SyntaxParseCustomKind, SyntaxParseError,
 };
 use parser_core::{Boxed, Checkpoint, Cursor, Inspector, MappedInput, SimpleSpan, Spanned};
 
@@ -2294,6 +2295,83 @@ pub(super) struct SyntaxDiagnosticCheckpoint {
     frame: Option<SyntaxDiagnosticFrameMark>,
 }
 
+/// An owned observation run whose last owner disposes of its descendants iteratively.
+#[invariant(true)]
+struct SyntaxDiagnosticObservationRun<'tokens> {
+    observations: Box<[SyntaxDiagnosticObservation<'tokens>]>,
+}
+
+impl<'tokens> SyntaxDiagnosticObservationRun<'tokens> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from_vec(observations: Vec<SyntaxDiagnosticObservation<'tokens>>) -> Self {
+        Self {
+            observations: observations.into_boxed_slice(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.observations.is_empty())]
+    fn take(&mut self) -> Vec<SyntaxDiagnosticObservation<'tokens>> {
+        std::mem::take(&mut self.observations).into_vec()
+    }
+}
+
+impl<'tokens> std::ops::Deref for SyntaxDiagnosticObservationRun<'tokens> {
+    type Target = [SyntaxDiagnosticObservation<'tokens>];
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deref(&self) -> &Self::Target {
+        &self.observations
+    }
+}
+
+impl<'tokens> fmt::Debug for SyntaxDiagnosticObservationRun<'tokens> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SyntaxDiagnosticObservationRun")
+            .field("len", &self.observations.len())
+            .finish()
+    }
+}
+
+impl<'tokens> Drop for SyntaxDiagnosticObservationRun<'tokens> {
+    #[requires(true)]
+    #[ensures(self.observations.is_empty())]
+    fn drop(&mut self) {
+        if self.observations.is_empty() {
+            return;
+        }
+        let mut pending = vec![self.take()];
+        while let Some(run) = pending.pop() {
+            for observation in run {
+                match observation.into_data() {
+                    data!(SyntaxDiagnosticObservation::Nested(replay)) => {
+                        let data!(SyntaxDiagnosticReplay { observations, .. }) = replay.into_data();
+                        if let Some(node) = Rc::into_inner(observations) {
+                            let data!(SyntaxDiagnosticObservations {
+                                observations: mut run,
+                                ..
+                            }) = node.into_data();
+                            pending.push(run.take());
+                        }
+                    }
+                    data!(SyntaxDiagnosticObservation::Restricted { observations, .. }) => {
+                        if let Some(mut run) = Rc::into_inner(observations) {
+                            pending.push(run.take());
+                        }
+                    }
+                    data!(SyntaxDiagnosticObservation::Candidate(_))
+                    | data!(SyntaxDiagnosticObservation::Preserved(_)) => {}
+                }
+            }
+        }
+    }
+}
+
 /// The diagnostic candidates that one evaluation of a memoized rule recorded, with the
 /// nested rules that it called, in order.
 ///
@@ -2301,14 +2379,26 @@ pub(super) struct SyntaxDiagnosticCheckpoint {
 /// evaluation, which has `caller_rule_len` frames. The frames above it belong to the rule,
 /// and they are the same for every caller.
 #[invariant(!observations.is_empty())]
-#[derive(Debug)]
 struct SyntaxDiagnosticObservations<'tokens> {
     id: SyntaxDiagnosticObservationId,
     caller_rule_len: usize,
-    observations: Rc<[SyntaxDiagnosticObservation<'tokens>]>,
+    observations: SyntaxDiagnosticObservationRun<'tokens>,
     /// No candidate in these observations starts after this position (see
     /// [`furthest_candidate_start`]). Computed when first needed.
     furthest_start: std::cell::OnceCell<Option<TokenLocation>>,
+}
+
+impl<'tokens> fmt::Debug for SyntaxDiagnosticObservations<'tokens> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SyntaxDiagnosticObservations")
+            .field("id", &self.id)
+            .field("caller_rule_len", &self.caller_rule_len)
+            .field("observations", &self.observations.len())
+            .finish()
+    }
 }
 
 /// Observations of a nested rule, with the rule stack at the point where the enclosing
@@ -2336,7 +2426,7 @@ enum SyntaxDiagnosticObservation<'tokens> {
     /// one more path to a candidate at `start` when the region has one.
     Restricted {
         start: TokenLocation,
-        observations: Rc<[SyntaxDiagnosticObservation<'tokens>]>,
+        observations: Rc<SyntaxDiagnosticObservationRun<'tokens>>,
         restored_at: SharedStack<SyntaxRuleFrame>,
     },
     /// A candidate that a restore kept and recorded again for the report. A memo replay
@@ -2420,11 +2510,86 @@ struct RecoveryCheckpointObservationRange {
     end: usize,
 }
 
+#[invariant(true)]
+struct SyntaxRecoveryCheckpointObservationChildren {
+    children: Box<[Rc<SyntaxRecoveryCheckpointObservations>]>,
+}
+
+impl SyntaxRecoveryCheckpointObservationChildren {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from_vec(children: Vec<Rc<SyntaxRecoveryCheckpointObservations>>) -> Self {
+        Self {
+            children: children.into_boxed_slice(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.children.is_empty())]
+    fn take(&mut self) -> Vec<Rc<SyntaxRecoveryCheckpointObservations>> {
+        std::mem::take(&mut self.children).into_vec()
+    }
+}
+
+impl std::ops::Deref for SyntaxRecoveryCheckpointObservationChildren {
+    type Target = [Rc<SyntaxRecoveryCheckpointObservations>];
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deref(&self) -> &Self::Target {
+        &self.children
+    }
+}
+
+impl fmt::Debug for SyntaxRecoveryCheckpointObservationChildren {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SyntaxRecoveryCheckpointObservationChildren")
+            .field("len", &self.children.len())
+            .finish()
+    }
+}
+
+impl Drop for SyntaxRecoveryCheckpointObservationChildren {
+    #[requires(true)]
+    #[ensures(self.children.is_empty())]
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        let mut pending = vec![self.take()];
+        while let Some(children) = pending.pop() {
+            for child in children {
+                if let Some(node) = Rc::into_inner(child) {
+                    let data!(SyntaxRecoveryCheckpointObservations {
+                        children: mut descendants,
+                        ..
+                    }) = node.into_data();
+                    pending.push(descendants.take());
+                }
+            }
+        }
+    }
+}
+
 #[invariant(!checkpoints.is_empty() || !children.is_empty())]
-#[derive(Debug, Clone)]
 struct SyntaxRecoveryCheckpointObservations {
     checkpoints: Rc<[RecoveryCheckpoint]>,
-    children: Rc<[Rc<SyntaxRecoveryCheckpointObservations>]>,
+    children: SyntaxRecoveryCheckpointObservationChildren,
+}
+
+impl fmt::Debug for SyntaxRecoveryCheckpointObservations {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SyntaxRecoveryCheckpointObservations")
+            .field("checkpoints", &self.checkpoints.len())
+            .field("children", &self.children.len())
+            .finish()
+    }
 }
 
 #[invariant(true)]
@@ -3446,21 +3611,67 @@ impl<'tokens> ParserState<'tokens> {
             return *cached;
         }
 
-        let observation = &store.rule_observation_nodes[node].observation;
-        let mut latest = trial.rule_target_last_indices.get(observation).copied();
-        for child_index in 0..store.rule_observation_nodes[node].children.len() {
-            let child = store.rule_observation_nodes[node].children[child_index];
-            if let Some(child_latest) =
-                self.syntax_rule_observation_latest_recovery_target_index(store, child)
+        let mut computed = FxHashMap::<usize, Option<usize>>::default();
+        let mut pending = vec![(node, 0usize)];
+        while let Some((current, next_child)) = pending.pop() {
+            let cache_key = (
+                store as *const SyntaxRecoveryMemoStore<'tokens> as usize,
+                current,
+            );
+            if computed.contains_key(&current)
+                || trial
+                    .rule_observation_latest_target_indices
+                    .borrow()
+                    .contains_key(&cache_key)
             {
-                latest = Some(latest.map_or(child_latest, |index| index.max(child_latest)));
+                continue;
             }
+            let children = &store.rule_observation_nodes[current].children;
+            if next_child < children.len() {
+                pending.push((current, next_child + 1));
+                let child = children[next_child];
+                let child_key = (
+                    store as *const SyntaxRecoveryMemoStore<'tokens> as usize,
+                    child,
+                );
+                if !computed.contains_key(&child)
+                    && !trial
+                        .rule_observation_latest_target_indices
+                        .borrow()
+                        .contains_key(&child_key)
+                {
+                    pending.push((child, 0));
+                }
+                continue;
+            }
+            let observation = &store.rule_observation_nodes[current].observation;
+            let mut latest = trial.rule_target_last_indices.get(observation).copied();
+            for child in children {
+                let child_latest = computed.get(child).copied().unwrap_or_else(|| {
+                    let child_key = (
+                        store as *const SyntaxRecoveryMemoStore<'tokens> as usize,
+                        *child,
+                    );
+                    *trial
+                        .rule_observation_latest_target_indices
+                        .borrow()
+                        .get(&child_key)
+                        .expect("observation children finish before their parent")
+                });
+                if let Some(child_latest) = child_latest {
+                    latest = Some(latest.map_or(child_latest, |index| index.max(child_latest)));
+                }
+            }
+            computed.insert(current, latest);
+            trial
+                .rule_observation_latest_target_indices
+                .borrow_mut()
+                .insert(cache_key, latest);
         }
-        trial
-            .rule_observation_latest_target_indices
-            .borrow_mut()
-            .insert(cache_key, latest);
-        latest
+        computed
+            .get(&node)
+            .copied()
+            .expect("the root observation finishes")
     }
 
     #[requires(start_location <= end_location)]
@@ -3583,7 +3794,7 @@ impl<'tokens> ParserState<'tokens> {
         let mut pending = observations.observations.iter().rev().collect::<Vec<_>>();
         while let Some(observation) = pending.pop() {
             #[cfg(any(test, feature = "parser_work_counters"))]
-            note_recovery_observation_edge_visit();
+            note_recovery_observation_replay_visit();
             match observation.as_data() {
                 data!(SyntaxDiagnosticObservation::Candidate(error))
                 | data!(SyntaxDiagnosticObservation::Preserved(error)) => {
@@ -3654,7 +3865,9 @@ impl<'tokens> ParserState<'tokens> {
             observations: Rc::new(new!(SyntaxDiagnosticObservations {
                 id: frame.diagnostic_observation_id,
                 caller_rule_len: frame.caller_rules.len(),
-                observations: Rc::from(std::mem::take(&mut frame.diagnostic_observations)),
+                observations: SyntaxDiagnosticObservationRun::from_vec(std::mem::take(
+                    &mut frame.diagnostic_observations,
+                )),
                 furthest_start: std::cell::OnceCell::new(),
             })),
             invoked_at: new!(RulePath::Chain(frame.caller_rules.clone())),
@@ -3755,12 +3968,13 @@ impl<'tokens> ParserState<'tokens> {
         } else {
             Some(Rc::new(new!(SyntaxRecoveryCheckpointObservations {
                 checkpoints: checkpoints.into(),
-                children: frame
-                    .child_recovery_checkpoint_observations
-                    .iter()
-                    .map(|child| Rc::clone(&child.observations))
-                    .collect::<Vec<_>>()
-                    .into(),
+                children: SyntaxRecoveryCheckpointObservationChildren::from_vec(
+                    frame
+                        .child_recovery_checkpoint_observations
+                        .iter()
+                        .map(|child| Rc::clone(&child.observations))
+                        .collect::<Vec<_>>(),
+                ),
             })))
         };
         frame.finalized_recovery_checkpoint_observations = observations.as_ref().map(Rc::clone);
@@ -4674,7 +4888,7 @@ impl<'tokens> ParserState<'tokens> {
         if !removed.is_empty() {
             let restricted = new!(SyntaxDiagnosticObservation::Restricted {
                 start,
-                observations: Rc::from(removed),
+                observations: Rc::new(SyntaxDiagnosticObservationRun::from_vec(removed)),
                 restored_at: self.active_syntax_rule_stack.clone(),
             });
             match self.syntax_memo_rule_frames.last_mut() {
@@ -6899,8 +7113,43 @@ fn note_recovery_observation_edges(nodes: usize, edges: usize) {
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
 #[ensures(true)]
-fn note_recovery_observation_edge_visit() {
-    update_recovery_work(|work| work.observation_edges_visited += 1);
+fn note_recovery_observation_replay_visit() {
+    update_recovery_work(|work| work.observation_replay_visits += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_rank_label() {
+    update_recovery_work(|work| work.rank_labels += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_rank_path_step() {
+    update_recovery_work(|work| work.rank_path_steps += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_rank_node_painted() {
+    update_recovery_work(|work| work.rank_nodes_painted += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_rank_jump_step() {
+    update_recovery_work(|work| work.rank_jump_steps += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_rank_short_label() {
+    update_recovery_work(|work| work.rank_short_labels += 1);
 }
 
 #[cfg(any(test, feature = "parser_work_counters"))]
@@ -8492,6 +8741,23 @@ fn should_attach_indicator(prev: &Token, indicator: &Word) -> bool {
         && modifier_word(prev).is_some_and(|prev| prev.is_selmaho(Selmaho::Pa)))
 }
 
+#[invariant(::Observations { .. } => true)]
+#[invariant(::Nested { .. } => true)]
+#[invariant(::Restricted { .. } => true)]
+enum FurthestCandidateFrame<'a, 'tokens> {
+    Observations {
+        observations: &'a [SyntaxDiagnosticObservation<'tokens>],
+        next: usize,
+        furthest: Option<TokenLocation>,
+    },
+    Nested {
+        observations: &'a SyntaxDiagnosticObservations<'tokens>,
+    },
+    Restricted {
+        start: TokenLocation,
+    },
+}
+
 /// The furthest candidate start in a run of observations. It is an upper bound: a restricted
 /// region counts its `start` when it has a candidate at or after it. It serves only to skip
 /// the observations that cannot have a candidate at a position.
@@ -8500,23 +8766,83 @@ fn should_attach_indicator(prev: &Token, indicator: &Word) -> bool {
 fn furthest_candidate_start(
     observations: &[SyntaxDiagnosticObservation<'_>],
 ) -> Option<TokenLocation> {
-    observations
-        .iter()
-        .filter_map(|observation| match observation.as_data() {
-            data!(SyntaxDiagnosticObservation::Candidate(error)) => Some(error.failure_location()),
-            data!(SyntaxDiagnosticObservation::Nested(nested)) => {
-                nested_furthest_candidate_start(&nested.observations)
-            }
-            data!(SyntaxDiagnosticObservation::Restricted {
-                start,
+    let mut frames = vec![FurthestCandidateFrame::Observations {
+        observations,
+        next: 0,
+        furthest: None,
+    }];
+    let mut returned = None::<Option<TokenLocation>>;
+    while !frames.is_empty() {
+        match frames
+            .last_mut()
+            .expect("a furthest-candidate frame is active")
+        {
+            FurthestCandidateFrame::Observations {
                 observations,
-                ..
-            }) => furthest_candidate_start(observations)
-                .filter(|furthest| furthest >= start)
-                .map(|_| *start),
-            data!(SyntaxDiagnosticObservation::Preserved(_)) => None,
-        })
-        .max()
+                next,
+                furthest,
+            } => {
+                if let Some(nested) = returned.take() {
+                    *furthest = (*furthest).max(nested);
+                }
+                let Some(observation) = observations.get(*next) else {
+                    let result = *furthest;
+                    frames.pop();
+                    returned = Some(result);
+                    continue;
+                };
+                *next += 1;
+                match observation.as_data() {
+                    data!(SyntaxDiagnosticObservation::Candidate(error)) => {
+                        *furthest = (*furthest).max(Some(error.failure_location()));
+                    }
+                    data!(SyntaxDiagnosticObservation::Nested(nested)) => {
+                        if let Some(cached) = nested.observations.furthest_start.get() {
+                            *furthest = (*furthest).max(*cached);
+                            continue;
+                        }
+                        frames.push(FurthestCandidateFrame::Nested {
+                            observations: &nested.observations,
+                        });
+                        frames.push(FurthestCandidateFrame::Observations {
+                            observations: &nested.observations.observations,
+                            next: 0,
+                            furthest: None,
+                        });
+                    }
+                    data!(SyntaxDiagnosticObservation::Restricted {
+                        start,
+                        observations,
+                        ..
+                    }) => {
+                        frames.push(FurthestCandidateFrame::Restricted { start: *start });
+                        frames.push(FurthestCandidateFrame::Observations {
+                            observations,
+                            next: 0,
+                            furthest: None,
+                        });
+                    }
+                    data!(SyntaxDiagnosticObservation::Preserved(_)) => {}
+                }
+            }
+            FurthestCandidateFrame::Nested { observations } => {
+                let result = returned.take().expect("the nested evaluation returned");
+                observations
+                    .furthest_start
+                    .set(result)
+                    .expect("an unevaluated observation caches its result once");
+                frames.pop();
+                returned = Some(result);
+            }
+            FurthestCandidateFrame::Restricted { start } => {
+                let result = returned.take().expect("the restricted evaluation returned");
+                let result = result.filter(|furthest| furthest >= start).map(|_| *start);
+                frames.pop();
+                returned = Some(result);
+            }
+        }
+    }
+    returned.expect("the root observation run returned")
 }
 
 /// [`furthest_candidate_start`] for the observations of a memoized evaluation, cached in them.
@@ -8530,11 +8856,44 @@ fn nested_furthest_candidate_start(
         .get_or_init(|| furthest_candidate_start(&observations.observations))
 }
 
+#[cfg(test)]
+thread_local! {
+    static RECOVERY_RANK_ORACLE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn with_recovery_rank_oracle<R>(run: impl FnOnce() -> R) -> R {
+    let previous = RECOVERY_RANK_ORACLE.with(|enabled| enabled.replace(true));
+    let result = run();
+    RECOVERY_RANK_ORACLE.with(|enabled| enabled.set(previous));
+    result
+}
+
 /// The recovery frame ranks at `position` over every path in the root observations of a
 /// parse, ordered by frame.
 #[requires(true)]
 #[expensive_ensures(ret.iter().enumerate().all(|(index, rank)| ret[..index].iter().all(|earlier| earlier.frame != rank.frame)))]
 fn recovery_frame_ranks_at(
+    observations: &[SyntaxDiagnosticObservation<'_>],
+    position: TokenLocation,
+) -> Vec<RecoveryFrameRank> {
+    let ranks = rank::recovery_frame_ranks_at(observations, position);
+    #[cfg(test)]
+    if RECOVERY_RANK_ORACLE.with(Cell::get) {
+        assert_eq!(
+            ranks,
+            recovery_frame_ranks_at_oracle(observations, position)
+        );
+    }
+    ranks
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn recovery_frame_ranks_at_oracle(
     observations: &[SyntaxDiagnosticObservation<'_>],
     position: TokenLocation,
 ) -> Vec<RecoveryFrameRank> {
@@ -8579,6 +8938,7 @@ fn recovery_frame_ranks_at(
 /// of those candidates among all expanded paths, and they stay below the number of
 /// observations. A count of the expanded occurrences would grow with the number of paths,
 /// which shared evaluations can make exponential in the number of observations.
+#[cfg(test)]
 #[invariant(true)]
 struct SyntaxFrameRankWalk<'tokens> {
     position: TokenLocation,
@@ -8590,6 +8950,7 @@ struct SyntaxFrameRankWalk<'tokens> {
     min_inner: HashMap<*const SyntaxDiagnosticObservations<'tokens>, Option<SyntaxFrameRank>>,
 }
 
+#[cfg(test)]
 #[expensive_invariant(self.ranks.values().all(|rank| rank.order < self.next_order))]
 impl<'tokens> SyntaxFrameRankWalk<'tokens> {
     #[requires(true)]
@@ -8614,8 +8975,6 @@ impl<'tokens> SyntaxFrameRankWalk<'tokens> {
     #[requires(rank.order < self.next_order)]
     #[ensures(self.ranks.get(frame).is_some_and(|kept| *kept <= rank))]
     fn offer(&mut self, frame: &SyntaxRuleFrame, rank: SyntaxFrameRank) {
-        #[cfg(any(test, feature = "parser_work_counters"))]
-        note_recovery_observation_edge_visit();
         self.ranks
             .entry(frame.clone())
             .and_modify(|kept| *kept = (*kept).min(rank))
@@ -9333,7 +9692,7 @@ mod tests {
                     frame_id: NonZeroUsize::new(id).unwrap(),
                 },
                 caller_rule_len: 0,
-                observations: Rc::from(observations),
+                observations: SyntaxDiagnosticObservationRun::from_vec(observations),
                 furthest_start: std::cell::OnceCell::new(),
             }))
         };
@@ -9571,6 +9930,335 @@ mod tests {
             "mi pu su'i ba broda",
             "fa je fe ge broda gi brode",
         ]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_frame_ranks_match_old_walk_on_differential_inputs() {
+        let mut sources = [
+            "lo nu mi klama lo nu do citka lo kei kei ku ku cu",
+            "lo nu mi klama lo kei ku cu",
+            "lo nu mi klama lo kei cu",
+            "lo nu lo kei cu",
+            "lo nu broda lo kei ku cu",
+            "lo nu broda lo kei ku cu broda",
+            "lo nu mi klama lo nu do citka lo kei kei ku ku cu broda",
+            "mi djuno lo du'u lo nu do klama lo kei cu",
+            "lo nu mi klama lo vau kei ku cu",
+            "lo broda be lo be'o ku cu",
+            "lo nu lo nu lo nu mi klama lo kei kei kei cu",
+            "lo nu mi klama lo kei ku ku cu",
+            "le nu do citka le kei cu xamgu mi le",
+            "mi nelci lo nu lo kei .i lo nu do citka lo kei cu",
+            "mi klama lo nu do citka lo nu ku ku vau lo",
+            "mi viska lo nu lo nu lo nu broda kei ku kei ku kei lo be",
+            "ko'a .e lo nu mi klama be lo nu lo zarci bei kei",
+            "mi klama lo nu lo nu mi ku kei do noi lo nu ku",
+            "lo nu lo nu lo nu lo nu mi ku ku ku ku ku ku ku ku",
+            "mi ku i do ku i mi klama",
+            "le ku do",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        for family in ["L", "U", "K"] {
+            for size in [8, 16, 32] {
+                sources.push(match family {
+                    "L" => "lo ".repeat(size),
+                    "U" => "lo nu ".repeat(size),
+                    "K" => format!("mi klama {}mi ku", "lo nu ".repeat(size)),
+                    _ => unreachable!(),
+                });
+            }
+        }
+        run_on_fixture_worker_stack(move || {
+            with_recovery_rank_oracle(|| {
+                for source in sources {
+                    let words = segment_words_with_modifiers(&source).expect("valid morphology");
+                    let tokens = syntax_tokens(&words);
+                    let attempt = generated::generated_model::parse_entry_detailed_tracked_attempt(
+                        SyntaxParseEntry::Text,
+                        &tokens,
+                        &ParseOptions::default(),
+                    );
+                    let data!(
+                        generated::generated_model::GeneratedParsedTextDetailedAttempt {
+                            result,
+                            ..
+                        }
+                    ) = attempt.into_data();
+                    assert!(result.is_err(), "expected a syntax error: {source}");
+                }
+            });
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn run_on_256_kib_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(test)
+            .expect("256 KiB test thread should spawn")
+            .join()
+            .expect("256 KiB test thread should finish");
+    }
+
+    #[requires(id > 0)]
+    #[ensures(!ret.observations.observations.is_empty())]
+    fn deep_observations(
+        id: usize,
+        observations: Vec<SyntaxDiagnosticObservation<'static>>,
+    ) -> Rc<SyntaxDiagnosticObservations<'static>> {
+        Rc::new(new!(SyntaxDiagnosticObservations {
+            id: SyntaxDiagnosticObservationId::Strict {
+                frame_id: NonZeroUsize::new(id).unwrap(),
+            },
+            caller_rule_len: 0,
+            observations: SyntaxDiagnosticObservationRun::from_vec(observations),
+            furthest_start: std::cell::OnceCell::new(),
+        }))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_candidate() -> SyntaxDiagnosticObservation<'static> {
+        new!(SyntaxDiagnosticObservation::Candidate(synthetic_failure(
+            (8..8).into(),
+            "deep",
+            synthetic_location(8),
+        )))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_nested(
+        observations: Rc<SyntaxDiagnosticObservations<'static>>,
+    ) -> SyntaxDiagnosticObservation<'static> {
+        new!(SyntaxDiagnosticObservation::Nested(new!(
+            SyntaxDiagnosticReplay {
+                observations,
+                invoked_at: RulePath::empty(),
+            }
+        )))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_restricted(
+        observations: SyntaxDiagnosticObservation<'static>,
+    ) -> SyntaxDiagnosticObservation<'static> {
+        new!(SyntaxDiagnosticObservation::Restricted {
+            start: synthetic_location(8),
+            observations: Rc::new(SyntaxDiagnosticObservationRun::from_vec(vec![observations])),
+            restored_at: SharedStack::empty(),
+        })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_observation_drop_supports_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let mut level = deep_observations(1, vec![deep_candidate()]);
+            for id in 2..=100_000 {
+                level = deep_observations(id, vec![deep_nested(level)]);
+            }
+            let root = [deep_nested(level)];
+            assert!(recovery_frame_ranks_at(&root, synthetic_location(8)).is_empty());
+            assert!(format!("{:?}", root[0]).contains("SyntaxDiagnosticReplay"));
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn restricted_observation_drop_supports_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let mut observation = deep_candidate();
+            for _ in 0..100_000 {
+                observation = deep_restricted(observation);
+            }
+            let root = [observation];
+            assert!(recovery_frame_ranks_at(&root, synthetic_location(8)).is_empty());
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn alternating_observation_drop_supports_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let mut observation = deep_candidate();
+            for id in 1..=100_000 {
+                observation = if id % 2 == 0 {
+                    deep_restricted(observation)
+                } else {
+                    deep_nested(deep_observations(id, vec![observation]))
+                };
+            }
+            let root = [observation];
+            assert!(recovery_frame_ranks_at(&root, synthetic_location(8)).is_empty());
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_observation_drop_defers_to_the_last_owner() {
+        run_on_256_kib_stack(|| {
+            let mut level = deep_observations(1, vec![deep_candidate()]);
+            for id in 2..=100_000 {
+                level = deep_observations(id, vec![deep_nested(level)]);
+            }
+            let shared = deep_nested(level);
+            let first = [shared.clone()];
+            let second = [shared];
+            drop(first);
+            assert!(recovery_frame_ranks_at(&second, synthetic_location(8)).is_empty());
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn checkpoint_drop_supports_100_000_registered_levels() {
+        run_on_256_kib_stack(|| {
+            let checkpoint = RecoveryCheckpoint::new(
+                RuleInstance::new("deep", synthetic_location(0)),
+                synthetic_location(0),
+                0,
+                RecoveryCheckpointKind::FieldStart,
+            );
+            let bottom = Rc::new(new!(SyntaxRecoveryCheckpointObservations {
+                checkpoints: Rc::from(vec![checkpoint]),
+                children: SyntaxRecoveryCheckpointObservationChildren::from_vec(vec![]),
+            }));
+            let mut nodes = vec![bottom];
+            for _ in 1..100_000 {
+                let parent = Rc::new(new!(SyntaxRecoveryCheckpointObservations {
+                    checkpoints: Rc::from(Vec::new()),
+                    children: SyntaxRecoveryCheckpointObservationChildren::from_vec(vec![
+                        Rc::clone(nodes.last().unwrap()),
+                    ]),
+                }));
+                nodes.push(parent);
+            }
+            let mut collection = RecoveryCheckpointCollection::new();
+            for node in &nodes {
+                collection.register_observation_node(node);
+            }
+            assert!(
+                format!("{:?}", nodes.last().unwrap())
+                    .contains("SyntaxRecoveryCheckpointObservations")
+            );
+            drop(nodes);
+            drop(collection);
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn latest_target_lookup_supports_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let (state, store) = boundary_recovery_test_state();
+            for index in 0..100_000 {
+                store
+                    .borrow_mut()
+                    .rule_observation_nodes
+                    .push(SyntaxRuleObservationNode {
+                        observation: RuleInstance::new("deep", synthetic_location(0)),
+                        children: (index > 0).then_some(index - 1).into_iter().collect(),
+                    });
+            }
+            assert_eq!(
+                state
+                    .syntax_rule_observation_latest_recovery_target_index(&store.borrow(), 99_999,),
+                None
+            );
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_stack_drop_supports_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let mut stack = SharedStack::empty();
+            for _ in 0..100_000 {
+                stack = stack.pushed(SyntaxRuleFrame::new(
+                    RuleInstance::new("deep", synthetic_location(0)),
+                    false,
+                ));
+            }
+            assert_eq!(stack.len(), 100_000);
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn moved_rule_path_drop_and_debug_support_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let frame =
+                SyntaxRuleFrame::new(RuleInstance::new("deep", synthetic_location(0)), false);
+            let mut path = new!(RulePath::Chain(SharedStack::empty().pushed(frame)));
+            for _ in 0..100_000 {
+                path = path.moved(0, &SharedStack::empty());
+            }
+            assert!(format!("{path:?}").contains("Moved"));
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn warning_history_drop_supports_100_000_levels() {
+        run_on_256_kib_stack(|| {
+            let words = segment_words_with_modifiers("mi").expect("valid morphology");
+            let warning = SyntaxWarning::experimental_construct(
+                ExperimentalConstruct::ExperimentalSplitNumberLerfu,
+                0,
+                Token::bare(words[0].clone()),
+            );
+            let mut history = WarningHistory::empty();
+            for _ in 0..100_000 {
+                history.push(warning.clone());
+            }
+            assert_eq!(history.len(), 100_000);
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovering_parse_of_k512_fits_a_small_native_stack() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let source = format!("mi klama {}mi ku", "lo nu ".repeat(512));
+                let words = segment_words_with_modifiers(&source).expect("valid morphology");
+                let tokens = syntax_tokens(&words);
+                let measured = with_recovery_work(|| {
+                    crate::parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
+                        &tokens,
+                        &source,
+                        &ParseOptions::default(),
+                    )
+                });
+                let data!(SyntaxRecoveryParse::Recovered { parse }) =
+                    measured.result.result.into_data()
+                else {
+                    panic!("K(512) should return its recovered diagnostic");
+                };
+                assert_eq!(parse.errors.len(), 1);
+                assert_eq!(measured.work.rank_short_labels, 0);
+            })
+            .expect("small-stack rank test thread should spawn")
+            .join()
+            .expect("K(512) rank computation should fit a 256 KiB stack");
     }
 
     #[test]
@@ -14436,6 +15124,7 @@ mod recovery_lifetime_tests {
                 assert_eq!(work.candidate_bucket_rebuilds, 0);
                 assert_eq!(work.stack_elements_copied, 0);
                 assert_eq!(work.target_by_node_rows, 0);
+                assert_eq!(work.rank_short_labels, 0, "{family}({size})");
                 if let Some((_, previous_work)) =
                     previous.as_ref().filter(|(name, _)| *name == family)
                 {
@@ -14452,6 +15141,31 @@ mod recovery_lifetime_tests {
                         previous_work.distinct_grammar_keys,
                         work.distinct_grammar_keys,
                     );
+                    if size > 32 {
+                        for (name, before, after) in [
+                            ("rank labels", previous_work.rank_labels, work.rank_labels),
+                            (
+                                "rank path steps",
+                                previous_work.rank_path_steps,
+                                work.rank_path_steps,
+                            ),
+                            (
+                                "rank nodes painted",
+                                previous_work.rank_nodes_painted,
+                                work.rank_nodes_painted,
+                            ),
+                            (
+                                "rank jump steps",
+                                previous_work.rank_jump_steps,
+                                work.rank_jump_steps,
+                            ),
+                        ] {
+                            assert!(
+                                after * 100 <= before * 225,
+                                "{family}({size}) {name} grew superlinearly: {before} -> {after}"
+                            );
+                        }
+                    }
                 }
                 previous = Some((family, work));
             }

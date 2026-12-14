@@ -3714,6 +3714,38 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a pure shared stack is a complete rule path without a moved caller",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:FurthestCandidateFrame::Observations",
+        "a borrowed observation run, cursor, and optional furthest location form a valid evaluation frame",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:FurthestCandidateFrame::Nested",
+        "a live memoized observation is a valid pending nested evaluation",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:FurthestCandidateFrame::Restricted",
+        "a restricted start location is a valid pending filter",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankLabelPath::Path",
+        "a reference to a valid rule path is a complete label path",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankLabelPath::Chain",
+        "a reference to a valid pure caller chain is a complete label path",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankCollectionFrame::Observations",
+        "a borrowed observation run, cursor, base length, and optional minimum form a valid traversal frame",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankCollectionFrame::Nested",
+        "a live observation pointer, nested replay, and caller base identify a pending nested evaluation",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankCollectionFrame::Restricted",
+        "a borrowed restore chain and caller base identify a pending restricted evaluation",
+    ),
+    (
         "apps/jbotci/tests/support/lsp_stdin.rs:WriterState::Open",
         "The open variant owns the job sender and the writer thread together. Those two values have no further constraint.",
     ),

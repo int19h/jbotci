@@ -544,8 +544,8 @@ fn issue_1180_complete_before_boundary_relocates_a_failure_on_the_later_sibling(
     use super::parser_core::{Input, Parser, custom};
 
     let (tokens, options) = prepare(&CASES[0]);
-    let mut state = ParserState::new(&tokens, &options);
     let spanned = tokens::spanned_tokens(&tokens);
+    let mut state = ParserState::new(&tokens, &options);
     let guard = complete_before_selmaho(
         tokens::cmavo(Cmavo::Lo).ignore_then(tokens::cmavo(Cmavo::Kei)),
         Selmaho::Ku,

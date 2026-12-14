@@ -118,11 +118,31 @@ pub(super) struct SharedStack<T> {
 
 #[invariant(*height > 0)]
 #[invariant(parent.as_ref().is_none_or(|parent| parent.height + 1 == *height))]
-struct SharedStackNode<T> {
+pub(super) struct SharedStackNode<T> {
     value: T,
     parent: Option<Rc<SharedStackNode<T>>>,
     parent_hash: u64,
     height: usize,
+}
+
+impl<T> SharedStackNode<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn value(&self) -> &T {
+        &self.value
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn parent(&self) -> Option<&Rc<SharedStackNode<T>>> {
+        self.parent.as_ref()
+    }
+
+    #[requires(true)]
+    #[ensures(ret > 0)]
+    pub(super) fn height(&self) -> usize {
+        self.height
+    }
 }
 
 #[invariant(true)]
@@ -210,11 +230,18 @@ impl<T> SharedStack<T> {
 
     #[requires(true)]
     #[ensures(true)]
+    pub(super) fn head(&self) -> Option<&Rc<SharedStackNode<T>>> {
+        self.head.as_ref()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     pub(super) fn len(&self) -> usize {
         self.len
     }
 
     /// The values from the innermost to the outermost.
+    #[cfg(any(test, feature = "expensive_contracts"))]
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn inner_to_outer(&self) -> impl Iterator<Item = &T> {
@@ -347,10 +374,10 @@ pub(super) enum RulePath {
 
 #[invariant(true)]
 pub(super) struct MovedRulePath {
-    inner: RulePath,
-    inner_frames: usize,
-    caller: SharedStack<SyntaxRuleFrame>,
-    len: usize,
+    pub(super) inner: RulePath,
+    pub(super) inner_frames: usize,
+    pub(super) caller: SharedStack<SyntaxRuleFrame>,
+    pub(super) len: usize,
 }
 
 #[invariant(::Path(path, reach) => *reach <= path.len())]
@@ -457,10 +484,18 @@ impl fmt::Debug for RulePath {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_list()
-            .entries(self.inner_to_outer())
-            .finish()
+        let mut debug = formatter.debug_struct("RulePath");
+        match self.as_data() {
+            data!(RulePath::Chain(_)) => {
+                debug.field("kind", &"Chain");
+            }
+            data!(RulePath::Moved(path)) => {
+                debug
+                    .field("kind", &"Moved")
+                    .field("inner_frames", &path.inner_frames);
+            }
+        }
+        debug.field("len", &self.len()).finish()
     }
 }
 
@@ -928,6 +963,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
             self.active_rule_contexts = new!(RulePath::Chain(contexts));
         }
         self
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn active_rule_stack(&self) -> &RulePath {
+        &self.active_rule_contexts
     }
 
     /// The active rule stack, from the innermost frame to the outermost.

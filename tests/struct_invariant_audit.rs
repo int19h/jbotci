@@ -3589,6 +3589,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "crates/jbotci-syntax/src/grammar/parse_error.rs:RulePathIter",
         "pending path segments and an optional current chain segment form any valid point of the test iterator",
     ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticObservationRun",
+        "an owned observation run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryCheckpointObservationChildren",
+        "an owned checkpoint-child run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankLabelCollector",
+        "a position, emitted labels, next order, and live observation cache form a valid collection state",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankChainPainter",
+        "jump links between live chain nodes and a partial rank map form a valid painting state",
+    ),
 ];
 
 #[test]

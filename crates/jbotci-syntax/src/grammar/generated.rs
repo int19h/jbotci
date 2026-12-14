@@ -12,8 +12,8 @@ use super::tokens::{
 };
 use super::{
     BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
-    RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxFrameRank, SyntaxParseError,
-    SyntaxRecoveryMemoSession, SyntaxRuleFrame,
+    RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxParseError,
+    SyntaxRecoveryMemoSession,
 };
 use crate::{
     ParseOptions, SyntaxParseEntry, SyntaxWarning, SyntaxWordCategory, Token, TraceReport,
@@ -7171,32 +7171,25 @@ pub mod generated_model {
             .map(SyntaxParseError::failure_location)
             .max()
             .expect("a failed parser supplies an error");
-        let mut ranks = std::collections::HashMap::<SyntaxRuleFrame, SyntaxFrameRank>::new();
-        for (order, error) in errors
+        let labels = errors
             .iter()
             .filter(|error| error.failure_location() == furthest)
             .enumerate()
-        {
-            for (rank, frame) in error.active_rule_frames_inner_to_outer().enumerate() {
-                let rank = SyntaxFrameRank { rank, order };
-                ranks
-                    .entry(frame.clone())
-                    .and_modify(|existing| *existing = (*existing).min(rank))
-                    .or_insert(rank);
-            }
-        }
-        let mut ranks = ranks
-            .into_iter()
-            .map(|(frame, rank)| RecoveryFrameRank { frame, rank })
-            .collect::<Vec<_>>();
-        ranks.sort_by(|left, right| {
-            (left.frame.instance.start, left.frame.rule(), left.rank).cmp(&(
-                right.frame.instance.start,
-                right.frame.rule(),
-                right.rank,
-            ))
-        });
-        (furthest, ranks)
+            .map(|(order, error)| {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                super::super::note_recovery_rank_label();
+                super::super::rank::RankLabel::new(
+                    super::super::rank::RankLabelPath::path(error.active_rule_stack()),
+                    0,
+                    order,
+                    error.active_rule_frame_count(),
+                )
+            })
+            .collect();
+        (
+            furthest,
+            super::super::rank::paint_recovery_rank_labels(labels),
+        )
     }
 
     #[bityzba::requires(true)]
