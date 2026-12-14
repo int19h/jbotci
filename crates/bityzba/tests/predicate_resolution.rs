@@ -278,6 +278,39 @@ fn enum_implicit_arms_keep_their_field_bindings() {
     );
 }
 
+macro_rules! projection_field {
+    ($who:ident : $field:ident) => {
+        $who.$field > 0
+    };
+    ($who:ident , $field:ident) => {
+        $who.$field > 0
+    };
+}
+
+#[invariant(projection_field!(self: gate))]
+struct ColonMacroProjection {
+    gate: u8,
+}
+
+#[invariant(projection_field!(self, other))]
+struct CommaMacroProjection {
+    other: u8,
+}
+
+#[test]
+fn macro_separators_preserve_projection_form() {
+    assert!(try_new!(ColonMacroProjection { gate: 1 }).is_ok());
+    assert_eq!(
+        try_new!(ColonMacroProjection { gate: 0 }).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+    assert!(try_new!(CommaMacroProjection { other: 1 }).is_ok());
+    assert_eq!(
+        try_new!(CommaMacroProjection { other: 0 }).is_err(),
+        !cfg!(feature = "disable_contracts")
+    );
+}
+
 mod enum_constant_pattern {
     #![allow(non_upper_case_globals)]
 

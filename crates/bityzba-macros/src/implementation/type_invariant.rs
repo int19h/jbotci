@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bityzba_contract_syntax::{StandardDerive, path_is_ident, standard_derive, unraw};
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
     Attribute, Expr, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Generics, Ident, ItemEnum,
@@ -820,15 +820,19 @@ fn invariant_expression(contracts: &[Contract], extra_check: TokenStream) -> Tok
 
 fn predicate_is_projection(expr: &Expr) -> bool {
     fn contains_self(tokens: TokenStream) -> bool {
-        let mut tokens = tokens.into_iter().peekable();
+        let mut tokens = tokens.into_iter();
         while let Some(token) = tokens.next() {
             match token {
                 TokenTree::Ident(ident) if ident == "self" => {
-                    let followed_by_colon = match tokens.peek() {
-                        Some(TokenTree::Punct(punct)) => punct.as_char() == ':',
-                        _ => false,
-                    };
-                    if !followed_by_colon {
+                    let mut remaining = tokens.clone();
+                    let followed_by_path_separator = matches!(
+                        (remaining.next(), remaining.next()),
+                        (Some(TokenTree::Punct(first)), Some(TokenTree::Punct(second)))
+                            if first.as_char() == ':'
+                                && first.spacing() == Spacing::Joint
+                                && second.as_char() == ':'
+                    );
+                    if !followed_by_path_separator {
                         return true;
                     }
                 }
@@ -1529,6 +1533,12 @@ mod tests {
         ))));
         assert!(!predicate_is_projection(&parse_quote!(Self)));
         assert!(!predicate_is_projection(&parse_quote!(myself)));
+        assert!(predicate_is_projection(&parse_quote!(
+            positive!(self: gate)
+        )));
+        assert!(predicate_is_projection(&parse_quote!(positive!(
+            self, gate
+        ))));
         assert!(!predicate_is_projection(&parse_quote!(self::MAX)));
         assert!(!predicate_is_projection(&parse_quote!("self")));
     }
