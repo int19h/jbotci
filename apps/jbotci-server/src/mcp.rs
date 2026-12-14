@@ -1432,4 +1432,38 @@ mod budget_integration_tests {
         }
         drop(occupied);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn gentufa_cap_inputs_render_all_tool_formats() {
+        let texts = [
+            format!("{}broda", "ke ".repeat(1331)),
+            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+            format!("a{}", " ui".repeat(1333)),
+        ];
+        let tools = services(crate::ServerPolicy::default());
+        for text in texts {
+            assert!((3986..=4000).contains(&text.len()));
+            for format in ["json", "tree", "brackets", "plain", "raw", "svg", "png"] {
+                let arguments = if matches!(format, "json" | "tree" | "raw") {
+                    json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
+                } else {
+                    json!({ "text": &text, "format": format, "show-defs": false })
+                };
+                let result = call_tool(params("gentufa", arguments), tools.clone()).await;
+                match result.payload {
+                    ToolPayload::Output(output) => {
+                        assert!(!output.stdout.is_empty(), "{format}");
+                        assert!(output.stderr.is_empty(), "{format}: {}", output.stderr);
+                    }
+                    ToolPayload::Error {
+                        code: Some(ServerErrorCode::OutputLimit),
+                        ..
+                    } if matches!(format, "svg" | "png") => {}
+                    _ => panic!("{format} returned a tool error"),
+                }
+            }
+        }
+    }
 }

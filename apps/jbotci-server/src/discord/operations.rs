@@ -1664,8 +1664,8 @@ fn run_gimfihi(
 mod tests {
     use super::*;
     use crate::discord::request::{
-        CuktaOptions, CuktaResultKindSet, GentufaOptions, GimfihiOptions, GimfihiScorer,
-        JvozbaOptions, VlackuOptions, VlaseiOptions, VlataiOptions,
+        CuktaOptions, CuktaResultKindSet, GentufaOptions, GentufaTextView, GimfihiOptions,
+        GimfihiScorer, JvozbaOptions, VlackuOptions, VlaseiOptions, VlataiOptions,
     };
     use jbotci_cll::format_section_display_title;
     use std::time::Duration;
@@ -2434,5 +2434,45 @@ mod tests {
         };
         assert_eq!(sources.len(), 2);
         assert!(!results.items.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn gentufa_cap_inputs_compute_all_discord_results() {
+        let texts = [
+            format!("{}broda", "ke ".repeat(1331)),
+            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+            format!("a{}", " ui".repeat(1333)),
+        ];
+        for source in texts {
+            assert!((3986..=4000).contains(&source.len()));
+            for view in [GentufaTextView::Brackets, GentufaTextView::Tree] {
+                for include_diagram in [false, true] {
+                    let result = run(DiscordRequest::Gentufa(GentufaRequest {
+                        text: text(&source),
+                        dialect: None,
+                        options: GentufaOptions {
+                            view,
+                            include_diagram,
+                            ..GentufaOptions::default()
+                        },
+                    }))
+                    .await;
+                    match result {
+                        Ok(ToolOutcome::Gentufa(outcome)) => {
+                            assert!(
+                                matches!(outcome.result, GentufaWebResult::Success(_)),
+                                "cap parse succeeds"
+                            );
+                            assert_eq!(outcome.diagram.is_some(), include_diagram);
+                        }
+                        Err(OperationError::Work(WorkError::OutputLimit)) => {}
+                        Err(OperationError::Diagram(_)) if include_diagram => {}
+                        other => panic!("unexpected Discord outcome: {other:?}"),
+                    }
+                }
+            }
+        }
     }
 }

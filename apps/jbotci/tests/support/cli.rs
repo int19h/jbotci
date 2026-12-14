@@ -5737,6 +5737,48 @@ fn run_on_normal_stack(test: impl FnOnce()) {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_cap_inputs_render_every_text_format_and_svg() {
+    run_on_normal_stack(|| {
+        let texts = [
+            format!("{}broda", "ke ".repeat(1331)),
+            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+            format!("a{}", " ui".repeat(1333)),
+        ];
+        for text in texts {
+            assert!((3986..=4000).contains(&text.len()));
+            for format in ["json", "tree", "brackets", "plain", "raw"] {
+                let mut args = vec!["jbotci", "gentufa", "--turtai", format];
+                if matches!(format, "json" | "tree" | "raw") {
+                    args.extend(["--indent", "0"]);
+                }
+                args.push(&text);
+                let run = run_cli_capture(&args, false);
+                assert_eq!(run.status, CliStatus::Success, "{format}");
+                assert!(!run.stdout.is_empty(), "{format}");
+                assert!(run.stderr.is_empty(), "{format}: {}", run.stderr);
+            }
+            let run = run_cli_capture(
+                &[
+                    "jbotci",
+                    "gentufa",
+                    "--turtai",
+                    "blocks",
+                    "--output-type",
+                    "svg",
+                    &text,
+                ],
+                false,
+            );
+            assert_eq!(run.status, CliStatus::Success);
+            assert!(run.stdout.starts_with("<svg"));
+            assert!(run.stderr.is_empty());
+        }
+    });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn vlacku_min_votes_keeps_missing_words_and_exact_word_groups() {
     for (mode, query) in [("--valsi", "brodax"), ("--lujvo", "klabajra")] {
         let run = run_cli_capture(

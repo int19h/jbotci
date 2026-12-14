@@ -6223,6 +6223,53 @@ mod tests {
 
         std::fs::remove_dir_all(public_dir).unwrap();
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn gentufa_api_cap_inputs_compute_both_view_modes() {
+        use jbotci_web_core::{GentufaWebOptions, GentufaWebViewMode};
+
+        let public_dir = test_static_dir();
+        let state = Arc::new(AppState::new(
+            test_config(public_dir.clone()),
+            production_page_meta_builder,
+            ServerPolicy::default(),
+        ));
+        let texts = [
+            format!("{}broda", "ke ".repeat(1331)),
+            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+            format!("a{}", " ui".repeat(1333)),
+        ];
+        for text in texts {
+            assert!((3986..=4000).contains(&text.len()));
+            for view_mode in [GentufaWebViewMode::Blocks, GentufaWebViewMode::Tree] {
+                let response = gentufa(
+                    Extension(state.clone()),
+                    Extension(delivery::OperationDeadline(
+                        Instant::now() + Duration::from_secs(60),
+                    )),
+                    Json(GentufaWebRequest {
+                        text: text.clone(),
+                        options: GentufaWebOptions {
+                            view_mode,
+                            ..GentufaWebOptions::default()
+                        },
+                    }),
+                )
+                .await;
+                assert!(matches!(
+                    response.status(),
+                    StatusCode::OK | StatusCode::UNPROCESSABLE_ENTITY
+                ));
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("API response body");
+                assert!(!body.is_empty());
+            }
+        }
+        std::fs::remove_dir_all(public_dir).unwrap();
+    }
 }
 
 #[cfg(test)]
