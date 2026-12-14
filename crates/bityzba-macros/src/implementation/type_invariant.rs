@@ -1511,6 +1511,7 @@ impl TypeShape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syn::parse_quote;
 
     #[test]
     fn self_search_accepts_only_projection_tokens() {
@@ -1534,8 +1535,8 @@ mod tests {
 
     #[test]
     fn projection_predicates_emit_no_field_aliases() {
+        let initial = quote!(self.values.iter().all(|value| *value > self.gate));
         let item = parse_quote! {
-            #[invariant(self.values.iter().all(|value| *value > self.gate))]
             #[invariant({ let value = 1; self.gate > value })]
             #[invariant(match self.state { value => value > 0 })]
             #[invariant(if let Some(value) = self.optional { value > 0 } else { false })]
@@ -1556,8 +1557,7 @@ mod tests {
             }
         };
 
-        let generated =
-            invariant_struct(ContractMode::Always, TokenStream::new(), item).to_string();
-        assert!(!generated.contains("@ _"));
+        let generated = invariant_struct(ContractMode::Always, initial, item).to_string();
+        assert!(!generated.contains("@ _"), "{generated}");
     }
 }
