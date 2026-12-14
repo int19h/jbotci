@@ -141,6 +141,17 @@ fn split_attributes(attrs: &[syn::Attribute]) -> syn::Result<AttributeShares> {
     Ok(shares)
 }
 
+fn reject_removed_options(attrs: &TokenStream) -> syn::Result<()> {
+    if attrs.is_empty() {
+        Ok(())
+    } else {
+        Err(syn::Error::new_spanned(
+            attrs,
+            "`dispatch = ...` was removed; #[contract_trait] takes no arguments",
+        ))
+    }
+}
+
 fn private_trait_alias(item: &ItemTrait) -> syn::Result<TokenStream> {
     let trait_ident = &item.ident;
     let alias = format_ident!(
@@ -172,7 +183,9 @@ pub(crate) fn contract_trait_item_trait(attrs: TokenStream, trait_: ItemTrait) -
     expand_trait(attrs, trait_).unwrap_or_else(|error| error.to_compile_error())
 }
 
-fn expand_trait(_attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
+fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
+    reject_removed_options(&attrs)?;
+
     /// Just rename the method to have an internal, generated name.
     fn create_method_rename(
         method: &TraitItemFn,
@@ -366,7 +379,11 @@ fn expand_trait(_attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<Token
 }
 
 /// Route each override to the hidden declaration for that method.
-pub(crate) fn contract_trait_item_impl(_attrs: TokenStream, mut impl_: ItemImpl) -> TokenStream {
+pub(crate) fn contract_trait_item_impl(attrs: TokenStream, mut impl_: ItemImpl) -> TokenStream {
+    if let Err(error) = reject_removed_options(&attrs) {
+        return error.to_compile_error();
+    }
+
     for item in &mut impl_.items {
         match item {
             ImplItem::Fn(method) => {

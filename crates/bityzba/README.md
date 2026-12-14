@@ -131,6 +131,11 @@ struct S {
 Use `#[invariant(x > 0)]` for the second predicate, or put `#[valid(x > 0)]` before
 `#[invariant(x < 100)]`.
 
+Do not rename a contract attribute to a Rust built-in attribute name or to another bityzba attribute
+name. The first form can move the contract to a hidden default method, where an override removes it.
+The second form applies the mode of the name instead of the imported attribute. A cheap or expensive
+check can then disappear or run in the wrong configuration.
+
 On structs and data-less enums, `#[invariant(true)]` and
 `#[expensive_invariant(true)]` are explicit "audited no data invariant" markers
 and leave the type unchanged: no wrapper, no `TypeData`, no `new!`, and no
