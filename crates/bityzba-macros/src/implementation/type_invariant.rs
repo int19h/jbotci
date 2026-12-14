@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bityzba_contract_syntax::{StandardDerive, path_is_ident, standard_derive, unraw};
+use bityzba_contract_syntax::{
+    GenericArgumentStyle, StandardDerive, generic_arguments, path_is_ident, standard_derive, unraw,
+};
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
@@ -128,7 +130,7 @@ fn generate_struct(
         .iter()
         .map(|_| names.take("__BityzbaState"))
         .collect::<Vec<_>>();
-    let type_args = generic_arguments(generics);
+    let type_args = generic_arguments(generics, GenericArgumentStyle::TypePath);
     let all_unset_states = field_idents
         .iter()
         .map(|_| quote! { #builder_unset_ident })
@@ -236,7 +238,8 @@ fn generate_struct(
     let default_impl = shape.default_impl();
     let invariant_expr = struct_invariant_expression(&contracts, &data_ident, &field_idents);
     let invariant_docs = invariant_docs(&contracts);
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let ty_generics = type_generic_arguments(generics);
 
     // The wrapper represents the source type for the unused-item lint.
     let wrapper = quote_spanned! { item.span() =>
@@ -440,7 +443,8 @@ fn generate_tuple_newtype_struct(
     let default_impl = shape.default_impl();
     let invariant_expr = invariant_expression(&contracts, quote! { true });
     let invariant_docs = invariant_docs(&contracts);
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let ty_generics = type_generic_arguments(generics);
 
     // The wrapper represents the source type for the unused-item lint.
     let wrapper = quote_spanned! { item.span() =>
@@ -587,7 +591,8 @@ fn generate_enum(
     let invariant_expr = invariant_expression(&contracts.type_contracts, variant_invariant_expr);
     let invariant_docs = enum_invariant_docs(&contracts);
     let generics = &item.generics;
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let ty_generics = type_generic_arguments(generics);
 
     // The wrapper represents the source type for the unused-item lint.
     let wrapper = quote_spanned! { source_span =>
@@ -1111,16 +1116,13 @@ struct EnumVariantInvariant {
     display: TokenStream,
 }
 
-fn generic_arguments(generics: &Generics) -> Vec<TokenStream> {
-    generics
-        .params
-        .iter()
-        .map(|param| match param {
-            GenericParam::Lifetime(param) => param.lifetime.to_token_stream(),
-            GenericParam::Type(param) => param.ident.to_token_stream(),
-            GenericParam::Const(param) => param.ident.to_token_stream(),
-        })
-        .collect()
+fn type_generic_arguments(generics: &Generics) -> TokenStream {
+    let arguments = generic_arguments(generics, GenericArgumentStyle::TypePath);
+    if arguments.is_empty() {
+        TokenStream::new()
+    } else {
+        quote!(<#(#arguments),*>)
+    }
 }
 
 fn generics_with_state_params(generics: &Generics, state_idents: &[Ident]) -> Generics {
@@ -1281,7 +1283,7 @@ impl TypeShape {
         let name = unraw(wrapper_ident).to_string();
         let field_names = field_idents.iter().map(|ident| unraw(ident).to_string());
         let mut generics = self.generics.clone();
-        let (_, ty_generics, _) = self.generics.split_for_impl();
+        let ty_generics = type_generic_arguments(&self.generics);
         let where_clause = generics.make_where_clause();
         for field_type in self.generic_debug_bounds(field_types.iter()) {
             where_clause
@@ -1310,7 +1312,7 @@ impl TypeShape {
         let wrapper_ident = &self.wrapper_ident;
         let name = unraw(wrapper_ident).to_string();
         let mut generics = self.generics.clone();
-        let (_, ty_generics, _) = self.generics.split_for_impl();
+        let ty_generics = type_generic_arguments(&self.generics);
         let where_clause = generics.make_where_clause();
         for field_type in self.generic_debug_bounds(std::iter::once(field_type)) {
             where_clause
@@ -1340,7 +1342,7 @@ impl TypeShape {
         let wrapper_ident = &self.wrapper_ident;
         let data_ident = &self.data_ident;
         let mut generics = self.generics.clone();
-        let (_, ty_generics, _) = self.generics.split_for_impl();
+        let ty_generics = type_generic_arguments(&self.generics);
         let formatter = Ident::new("__bityzba_formatter", proc_macro2::Span::mixed_site());
         let debug = Ident::new("__bityzba_debug", proc_macro2::Span::mixed_site());
         let mut arms = Vec::new();
@@ -1433,7 +1435,7 @@ impl TypeShape {
         let wrapper_ident = &self.wrapper_ident;
         let data_ident = &self.data_ident;
         let mut generics = self.generics.clone();
-        let (_, ty_generics, _) = self.generics.split_for_impl();
+        let ty_generics = type_generic_arguments(&self.generics);
         generics
             .make_where_clause()
             .predicates
@@ -1467,7 +1469,7 @@ impl TypeShape {
         impl_generics_source
             .params
             .insert(0, syn::parse_quote!(#lifetime));
-        let (_, ty_generics, _) = self.generics.split_for_impl();
+        let ty_generics = type_generic_arguments(&self.generics);
         impl_generics_source
             .make_where_clause()
             .predicates
@@ -1494,7 +1496,7 @@ impl TypeShape {
         let wrapper_ident = &self.wrapper_ident;
         let data_ident = &self.data_ident;
         let mut generics = self.generics.clone();
-        let (_, ty_generics, _) = self.generics.split_for_impl();
+        let ty_generics = type_generic_arguments(&self.generics);
         generics
             .make_where_clause()
             .predicates

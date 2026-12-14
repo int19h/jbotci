@@ -457,6 +457,40 @@ fn defaulted_generic_struct_builds_with_typestate_builder() {
     assert_eq!(value.label, "cmavo");
 }
 
+#[test]
+fn const_generic_arguments_keep_their_kind_with_a_local_type_alias() {
+    #[allow(dead_code)]
+    type N = u8;
+
+    #[invariant(!bytes.is_empty())]
+    #[derive(Clone, PartialEq, Eq)]
+    struct ConstNamed<const N: usize> {
+        bytes: [u8; N],
+    }
+
+    #[invariant(!self.is_empty())]
+    #[derive(Clone, PartialEq, Eq)]
+    struct ConstNewtype<const N: usize>([u8; N]);
+
+    #[invariant(::Bytes { bytes } => !bytes.is_empty())]
+    #[derive(Clone, PartialEq, Eq)]
+    enum ConstEnum<const N: usize> {
+        Bytes { bytes: [u8; N] },
+    }
+
+    let named = new!(ConstNamed { bytes: [1, 2] });
+    assert_eq!(named.bytes, [1, 2]);
+
+    let newtype = new!(ConstNewtype([3, 4]));
+    assert_eq!(newtype.as_data().0, [3, 4]);
+
+    let enumeration = new!(ConstEnum::Bytes { bytes: [5, 6] });
+    let data!(ConstEnum::Bytes { bytes }) = enumeration.as_data();
+    assert_eq!(bytes.len(), 2);
+    assert_eq!(bytes[0], 5);
+    assert_eq!(bytes[1], 6);
+}
+
 extern crate self as outer;
 
 #[allow(non_snake_case, non_camel_case_types)]

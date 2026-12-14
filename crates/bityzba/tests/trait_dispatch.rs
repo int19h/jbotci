@@ -343,3 +343,44 @@ mod alias_scopes {
     #[test]
     fn a_cfg_disabled_trait_leaves_no_live_alias() {}
 }
+
+mod imported_type_n {
+    #[allow(dead_code)]
+    pub(crate) type N = u8;
+}
+
+mod const_trait_parameter {
+    #[allow(unused_imports)]
+    use super::imported_type_n::N;
+
+    #[bityzba::contract_trait]
+    pub(crate) trait Values<const N: usize> {
+        fn value(&self) -> usize {
+            N
+        }
+    }
+
+    #[bityzba::contract_trait]
+    impl Values<3> for () {}
+}
+
+mod const_method_parameter {
+    #[allow(dead_code)]
+    type N = u8;
+
+    #[bityzba::contract_trait]
+    pub(crate) trait Read {
+        fn read<const N: usize>(&self) -> usize {
+            N
+        }
+    }
+
+    #[bityzba::contract_trait]
+    impl Read for () {}
+}
+
+#[test]
+fn const_arguments_keep_their_kind_when_a_type_shares_their_name() {
+    assert_eq!(<() as const_trait_parameter::Values<3>>::value(&()), 3);
+    assert_eq!(<() as const_method_parameter::Read>::read::<4>(&()), 4);
+}

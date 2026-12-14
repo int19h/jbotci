@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
-use bityzba_contract_syntax::{path_is_ident, unraw};
+use bityzba_contract_syntax::{GenericArgumentStyle, generic_arguments, path_is_ident, unraw};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, Generics, Ident, Index, Item, Variant, parse_quote};
@@ -172,7 +172,9 @@ fn implementation(name: &Ident, generics: &Generics, body: TokenStream) -> Token
             .bounds
             .push(parse_quote!(::jbotci_tree::pretty_debug::PrettyDebug));
     }
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let ty_generics = generic_arguments(&generics, GenericArgumentStyle::TypePath);
+    let ty_generics = (!ty_generics.is_empty()).then(|| quote!(<#(#ty_generics),*>));
     quote! {
         #[::bityzba::contract_trait]
         impl #impl_generics ::jbotci_tree::pretty_debug::PrettyDebug

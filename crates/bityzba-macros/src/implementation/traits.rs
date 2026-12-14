@@ -2,12 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use bityzba_contract_syntax::{path_is_ident, unraw};
+use bityzba_contract_syntax::{GenericArgumentStyle, generic_arguments, path_is_ident, unraw};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-    FnArg, GenericParam, ImplItem, ItemImpl, ItemTrait, Meta, Pat, Path, Token, TraitItem,
-    TraitItemFn, parse::Parser, punctuated::Punctuated, spanned::Spanned,
+    FnArg, ImplItem, ItemImpl, ItemTrait, Meta, Pat, Path, Token, TraitItem, TraitItemFn,
+    parse::Parser, punctuated::Punctuated, spanned::Spanned,
 };
 
 const BUILTIN_ATTRIBUTES: &[&str] = &[
@@ -292,17 +292,7 @@ fn expand_trait(_attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<Token
         };
 
         let body: TokenStream = {
-            let generics = m
-                .sig
-                .generics
-                .params
-                .iter()
-                .filter_map(|param| match param {
-                    GenericParam::Type(p) => Some(&p.ident),
-                    GenericParam::Const(p) => Some(&p.ident),
-                    GenericParam::Lifetime(_) => None,
-                })
-                .collect::<Vec<_>>();
+            let generics = generic_arguments(&m.sig.generics, GenericArgumentStyle::MethodCall);
             let turbofish = (!generics.is_empty()).then(|| quote!(::<#(#generics),*>));
             let mut call = quote!(<Self as #trait_path>::#slot #turbofish (#arguments));
             if matches!(m.sig.safety, syn::Safety::Unsafe(_)) {
@@ -343,7 +333,8 @@ fn expand_trait(_attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<Token
         unraw(trait_ident),
         span = trait_ident.span()
     );
-    let (_, generics, _) = trait_.generics.split_for_impl();
+    let generics = generic_arguments(&trait_.generics, GenericArgumentStyle::TypePath);
+    let generics = (!generics.is_empty()).then(|| quote!(<#(#generics),*>));
     let trait_path = quote!(#alias #generics);
     let methods = trait_.items.iter().filter_map(|item| match item {
         TraitItem::Fn(method) => Some(method),

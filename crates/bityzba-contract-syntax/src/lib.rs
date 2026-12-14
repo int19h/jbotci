@@ -3,9 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
+use quote::{ToTokens, quote};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
-use syn::{Expr, ExprLit, Ident, Lit};
+use syn::{Expr, ExprLit, GenericParam, Generics, Ident, Lit};
 
 /// Get the name for comparison, display, or use as part of a generated name.
 pub fn unraw(ident: &Ident) -> Ident {
@@ -73,6 +74,34 @@ pub fn standard_derive(path: &syn::Path) -> Option<StandardDerive> {
         }
         _ => None,
     }
+}
+
+/// Select the generic arguments that a generated path needs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenericArgumentStyle {
+    /// Keep every declared lifetime on a type path.
+    TypePath,
+    /// Let a function or method call infer its declared lifetimes.
+    MethodCall,
+}
+
+/// Emit generic arguments without changing their parameter kinds.
+pub fn generic_arguments(generics: &Generics, style: GenericArgumentStyle) -> Vec<TokenStream> {
+    generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            GenericParam::Lifetime(param) if style == GenericArgumentStyle::TypePath => {
+                Some(param.lifetime.to_token_stream())
+            }
+            GenericParam::Lifetime(_) => None,
+            GenericParam::Type(param) => Some(param.ident.to_token_stream()),
+            GenericParam::Const(param) => {
+                let ident = &param.ident;
+                Some(quote!({ #ident }))
+            }
+        })
+        .collect()
 }
 
 /// Get the name of a bare attribute or an attribute qualified by `bityzba`.
@@ -429,6 +458,25 @@ mod tests {
             let path = syn::parse2(path).unwrap();
             assert!(bityzba_attribute_name(&path).is_none());
         }
+    }
+
+    #[test]
+    fn generic_arguments_keep_parameter_kinds() {
+        let generics: Generics = syn::parse_quote!(<'a, T, const N: usize>);
+        let type_arguments = generic_arguments(&generics, GenericArgumentStyle::TypePath);
+        assert_eq!(
+            quote!(<#(#type_arguments),*>).to_string(),
+            quote!(<'a, T, { N }>).to_string()
+        );
+
+        let method_arguments = generic_arguments(&generics, GenericArgumentStyle::MethodCall);
+        assert_eq!(
+            quote!(::<#(#method_arguments),*>).to_string(),
+            quote!(::<T, { N }>).to_string()
+        );
+
+        let lifetimes: Generics = syn::parse_quote!(<'a>);
+        assert!(generic_arguments(&lifetimes, GenericArgumentStyle::MethodCall).is_empty());
     }
 
     #[test]

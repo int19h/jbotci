@@ -146,3 +146,19 @@ fn raw_checked_enum_uses_original_fields_and_constructor() {
     assert!(matches!(tuple.as_data(), data!(r#Match::Plain(15))));
     assert!(try_new!(r#Match::r#loop { r#type: 0 }).is_err());
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn const_generic_arguments_keep_their_kind_with_a_local_type_alias() {
+    #[allow(dead_code)]
+    type N = u8;
+
+    #[invariant(true)]
+    #[derive(Debug, StreamDebug)]
+    struct ConstValue<const N: usize> {
+        value: usize,
+    }
+
+    assert_native(&ConstValue::<2> { value: 7 });
+}
