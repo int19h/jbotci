@@ -6,52 +6,6 @@
 
 use bityzba::contract_trait;
 
-#[contract_trait(dispatch = route_sample)]
-trait Sample {
-    fn f(&self, _: u8) -> u8;
-
-    fn __contracts_impl_f(&self) -> u8 {
-        3
-    }
-
-    fn tuple(&self, (_, (middle, _), last): (u8, (u8, u8), u8)) -> (u8, u8) {
-        (middle, last)
-    }
-}
-
-#[contract_trait(dispatch = route_sample)]
-impl Sample for () {
-    fn f(&self, _: u8) -> u8 {
-        9
-    }
-}
-
-#[allow(non_upper_case_globals)]
-#[contract_trait(dispatch = route_constant)]
-trait AssociatedConstant {
-    const __bityzba_contract_slot_0: u8 = 4;
-    const __contracts_impl_make: u8 = 5;
-
-    fn make<T: Default, const N: usize>() -> ([T; N], u8) {
-        (
-            std::array::from_fn(|_| T::default()),
-            Self::__bityzba_contract_slot_0 + Self::__contracts_impl_make,
-        )
-    }
-}
-
-#[contract_trait(dispatch = route_constant)]
-impl AssociatedConstant for () {}
-
-#[test]
-fn declaration_owns_slots_for_defaults_and_overrides() {
-    let sample: &dyn Sample = &();
-    assert_eq!(sample.f(1), 9);
-    assert_eq!(sample.__contracts_impl_f(), 3);
-    assert_eq!(sample.tuple((1, (2, 3), 4)), (2, 4));
-    assert_eq!(<() as AssociatedConstant>::make::<u8, 2>(), ([0, 0], 9));
-}
-
 #[contract_trait]
 trait Mapper {
     fn map<Mapper>(&self, item: Mapper) -> Mapper {
@@ -68,7 +22,7 @@ fn a_method_type_parameter_can_share_its_traits_name() {
 }
 
 mod api {
-    #[bityzba::contract_trait(dispatch = api_routes)]
+    #[bityzba::contract_trait]
     pub(crate) trait Scaled {
         #[bityzba::requires(factor > 0)]
         #[bityzba::ensures(ret >= factor)]
@@ -80,7 +34,7 @@ mod api {
     }
 
     pub(crate) mod nested {
-        #[bityzba::contract_trait(dispatch = super::api_routes)]
+        #[bityzba::contract_trait]
         impl super::Scaled for u8 {
             fn scale(&self, factor: u8) -> u8 {
                 self * factor
@@ -90,7 +44,7 @@ mod api {
 }
 
 mod elsewhere {
-    #[bityzba::contract_trait(dispatch = crate::api::api_routes)]
+    #[bityzba::contract_trait]
     impl crate::api::Scaled for u16 {
         fn scale(&self, factor: u8) -> u8 {
             factor + 1
@@ -103,7 +57,7 @@ mod elsewhere {
 }
 
 #[test]
-fn impls_in_other_modules_name_the_dispatcher_by_path() {
+fn impls_in_other_modules_use_the_legacy_path() {
     use api::Scaled;
 
     assert_eq!(3u8.scale(2), 6);
@@ -117,13 +71,13 @@ fn impls_in_other_modules_name_the_dispatcher_by_path() {
 struct DispatchFirst(u8);
 struct InvariantFirst(u8);
 
-#[contract_trait(dispatch = invariant_step_routes)]
+#[contract_trait]
 trait InvariantStep {
     #[bityzba::requires(x > 0)]
     fn step(&mut self, x: u8);
 }
 
-#[contract_trait(dispatch = invariant_step_routes)]
+#[contract_trait]
 #[bityzba::invariant(self.0 < 5)]
 #[bityzba::expensive_invariant(self.0 < 6)]
 impl InvariantStep for DispatchFirst {
@@ -134,7 +88,7 @@ impl InvariantStep for DispatchFirst {
 
 #[bityzba::expensive_invariant(self.0 < 4)]
 #[bityzba::invariant(self.0 < 5)]
-#[contract_trait(dispatch = invariant_step_routes)]
+#[contract_trait]
 impl InvariantStep for InvariantFirst {
     fn step(&mut self, x: u8) {
         self.0 = x;
@@ -174,48 +128,11 @@ fn impl_invariants_survive_both_attribute_orders() {
     check_impl_invariants(|| InvariantFirst(0), 4, false, true);
 }
 
-#[contract_trait(dispatch = prior_routes)]
-trait Prior {
-    fn before(&self) -> u8 {
-        3
-    }
-}
-
-#[contract_trait(dispatch = dispatched_mapper_routes)]
-trait DispatchedMapper<T>: Prior {
-    fn map<DispatchedMapper>(&self, item: DispatchedMapper) -> DispatchedMapper {
-        item
-    }
-
-    fn convert(&self, item: T) -> T;
-}
-
-#[contract_trait(dispatch = prior_routes)]
-impl Prior for () {}
-
-pub(crate) use DispatchedMapper as RenamedMapper;
-pub(crate) use dispatched_mapper_routes as separately_imported_routes;
-
-#[contract_trait(dispatch = separately_imported_routes)]
-impl RenamedMapper<u8> for () {
-    fn convert(&self, item: u8) -> u8 {
-        item + 1
-    }
-}
-
-#[test]
-fn slots_stay_with_their_declaration_and_unshadowed_trait() {
-    assert_eq!(().before(), 3);
-    assert_eq!(<() as DispatchedMapper<u8>>::map(&(), 7u16), 7);
-    assert_eq!(<() as RenamedMapper<u8>>::convert(&(), 8), 9);
-}
-
 mod renamed_api {
     pub(crate) use crate::api::Scaled as RenamedScaled;
-    pub(crate) use crate::api::api_routes as separate_routes;
 }
 
-#[contract_trait(dispatch = crate::renamed_api::separate_routes)]
+#[contract_trait]
 impl crate::renamed_api::RenamedScaled for u32 {
     fn scale(&self, factor: u8) -> u8 {
         u8::try_from(*self * u32::from(factor)).unwrap()
@@ -223,7 +140,7 @@ impl crate::renamed_api::RenamedScaled for u32 {
 }
 
 #[test]
-fn a_renamed_trait_uses_a_separately_imported_dispatcher() {
+fn a_renamed_trait_still_uses_the_legacy_path() {
     use renamed_api::RenamedScaled;
 
     assert_eq!(3u32.scale(4), 12);
@@ -235,43 +152,6 @@ fn a_renamed_trait_uses_a_separately_imported_dispatcher() {
 
 mod aliases {
     use bityzba::{contract_trait, ensures as post, requires as pre};
-
-    #[contract_trait(dispatch = aliased_routes)]
-    trait AliasedDispatch {
-        #[pre(x > 0)]
-        fn required(&self, x: i32);
-
-        #[post(ret > 0)]
-        fn overridden(&self, x: i32) -> i32 {
-            x
-        }
-
-        #[bityzba::requires(x > 0)]
-        fn defaulted(&self, x: i32) -> i32 {
-            x
-        }
-
-        #[cfg_attr(all(), pre(x > 0))]
-        fn active(&self, x: i32) -> i32 {
-            x
-        }
-
-        #[cfg_attr(any(), pre(x > 0))]
-        fn inactive(&self, x: i32) -> i32 {
-            x
-        }
-    }
-
-    #[contract_trait(dispatch = aliased_routes)]
-    impl AliasedDispatch for () {
-        fn required(&self, x: i32) {
-            let _ = x;
-        }
-
-        fn overridden(&self, _x: i32) -> i32 {
-            0
-        }
-    }
 
     #[contract_trait]
     trait AliasedLegacy {
@@ -335,7 +215,6 @@ mod aliases {
 
     #[test]
     fn imported_contracts_stay_on_public_wrappers() {
-        check!(AliasedDispatch);
         check!(AliasedLegacy);
     }
 
@@ -377,14 +256,14 @@ mod alias_scopes {
         assert_eq!(<() as Mapper>::map(&(), 6), 6);
 
         {
-            #[contract_trait(dispatch = nested_routes)]
+            #[contract_trait]
             trait Nested {
                 #[bityzba::requires(x > 0)]
                 fn map<Nested: core::cmp::PartialOrd<i32>>(&self, x: Nested) -> Nested {
                     x
                 }
             }
-            #[contract_trait(dispatch = nested_routes)]
+            #[contract_trait]
             impl Nested for () {}
 
             assert_eq!(<() as Nested>::map(&(), 7), 7);
@@ -458,13 +337,6 @@ mod alias_scopes {
     #[contract_trait]
     #[cfg(any())]
     trait Gone {
-        fn f(&self);
-    }
-
-    #[allow(dead_code)]
-    #[contract_trait(dispatch = gone_routes)]
-    #[cfg(any())]
-    trait AlsoGone {
         fn f(&self);
     }
 

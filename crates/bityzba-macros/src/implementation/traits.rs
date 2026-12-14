@@ -2,20 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use std::collections::BTreeMap;
-
 use bityzba_contract_syntax::{path_is_ident, unraw};
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-    FnArg, GenericParam, ImplItem, ImplItemFn, ItemImpl, ItemTrait, Meta, Pat, Path, Token,
-    TraitItem, TraitItemFn, Visibility,
-    parse::{Parse, ParseStream, Parser},
-    punctuated::Punctuated,
-    spanned::Spanned,
+    FnArg, GenericParam, ImplItem, ItemImpl, ItemTrait, Meta, Pat, Path, Token, TraitItem,
+    TraitItemFn, parse::Parser, punctuated::Punctuated, spanned::Spanned,
 };
-
-use crate::implementation::{invariant::apply_impl_invariants, names::FreshNames};
 
 const BUILTIN_ATTRIBUTES: &[&str] = &[
     "cfg",
@@ -174,139 +167,12 @@ fn contract_method_impl_ident(name: &Ident) -> Ident {
     format_ident!("__contracts_impl_{}", unraw(name))
 }
 
-#[derive(Default)]
-struct ContractTraitArgs {
-    dispatch: Option<Path>,
-}
-
-impl Parse for ContractTraitArgs {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Self::default());
-        }
-
-        let name = input.parse::<Ident>()?;
-        if name != "dispatch" {
-            return Err(syn::Error::new(name.span(), "expected `dispatch = path`"));
-        }
-        input.parse::<Token![=]>()?;
-        Ok(Self {
-            dispatch: Some(input.parse()?),
-        })
-    }
-}
-
-/// The declaration owns the mapping used by both the wrappers and impls.
-struct TraitRoutes {
-    slots: BTreeMap<String, Ident>,
-}
-
-impl TraitRoutes {
-    fn new(item: &ItemTrait, export: &Ident) -> syn::Result<Self> {
-        let mut names = FreshNames::new(item.to_token_stream());
-        let slot_prefix = format!("__bityzba_contract_slot_{}_", unraw(export));
-        let mut slots = BTreeMap::new();
-        for member in &item.items {
-            match member {
-                TraitItem::Fn(method) => {
-                    slots
-                        .entry(unraw(&method.sig.ident).to_string())
-                        .or_insert_with(|| names.take(&slot_prefix));
-                }
-                TraitItem::Const(_) | TraitItem::Type(_) => {}
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        member,
-                        "contract trait dispatch requires explicit trait members",
-                    ));
-                }
-            }
-        }
-        Ok(Self { slots })
-    }
-
-    fn slot(&self, method: &Ident) -> Ident {
-        self.slots[&unraw(method).to_string()].clone()
-    }
-
-    /// Emit the dispatcher. The exported macro has a hidden name at the crate
-    /// root. A `use` with the trait's visibility gives it the requested name
-    /// next to the trait. Rust rejects a path to a macro-expanded
-    /// `#[macro_export]` macro from its own crate, but it accepts this `use`.
-    fn dispatcher(&self, export: &Ident, vis: &Visibility) -> TokenStream {
-        let hidden = format_ident!("__bityzba_dispatch_{}", unraw(export));
-        let arms = self.slots.iter().map(|(method, slot)| {
-            let key = Ident::new(method, slot.span());
-            quote! {
-                (#key, $name:ident, ($($head:tt)*), ($($tail:tt)*)) => {
-                    $($head)* #slot $($tail)*
-                };
-            }
-        });
-        quote! {
-            #[doc(hidden)]
-            #[macro_export]
-            macro_rules! #hidden {
-                #(#arms)*
-                ($key:ident, $name:ident, ($($head:tt)*), ($($tail:tt)*)) => {
-                    #[::bityzba::__private::__bityzba_contract_trait_unknown_method]
-                    $($head)* $name $($tail)*
-                };
-            }
-            // An impl with no overrides does not invoke the dispatcher.
-            #[doc(hidden)]
-            #[allow(unused_imports)]
-            #vis use #hidden as #export;
-        }
-    }
-}
-
-fn dispatch_override(dispatch: &Path, method: &ImplItemFn) -> ImplItem {
-    // The printed signature starts with the method keyword after the
-    // attributes and modifiers. These cannot contain a bare `fn` token.
-    let mut tokens = method.to_token_stream().into_iter();
-    let mut head = TokenStream::new();
-    for token in tokens.by_ref() {
-        let keyword = matches!(&token, TokenTree::Ident(ident) if ident == "fn");
-        head.extend([token]);
-        if keyword {
-            break;
-        }
-    }
-    let name = tokens.next().expect("printed method name");
-    let key = unraw(&method.sig.ident);
-    debug_assert!(matches!(&name, TokenTree::Ident(ident) if unraw(ident) == key));
-    let tail = tokens.collect::<TokenStream>();
-    ImplItem::Verbatim(quote!(#dispatch!(#key, #name, (#head), (#tail));))
-}
-
 /// Modifies a trait item in a way that it includes contracts.
 pub(crate) fn contract_trait_item_trait(attrs: TokenStream, trait_: ItemTrait) -> TokenStream {
     expand_trait(attrs, trait_).unwrap_or_else(|error| error.to_compile_error())
 }
 
-fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
-    let ContractTraitArgs { dispatch } = syn::parse2(attrs)?;
-    let routes = if let Some(export) = &dispatch {
-        let Some(ident) = export.get_ident() else {
-            return Err(syn::Error::new_spanned(
-                export,
-                "the trait must declare an unqualified dispatcher name",
-            ));
-        };
-        Some(TraitRoutes::new(&trait_, ident)?)
-    } else {
-        None
-    };
-    let dispatcher = if let (Some(export), Some(routes)) = (&dispatch, &routes) {
-        routes.dispatcher(
-            export.get_ident().expect("checked dispatcher name"),
-            &trait_.vis,
-        )
-    } else {
-        TokenStream::new()
-    };
-
+fn expand_trait(_attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
     /// Just rename the method to have an internal, generated name.
     fn create_method_rename(
         method: &TraitItemFn,
@@ -485,10 +351,7 @@ fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenS
     });
     let mut wrappers = Vec::new();
     for method in methods {
-        let slot = routes.as_ref().map_or_else(
-            || contract_method_impl_ident(&method.sig.ident),
-            |routes| routes.slot(&method.sig.ident),
-        );
+        let slot = contract_method_impl_ident(&method.sig.ident);
         let shares = split_attributes(&method.attrs)?;
         wrappers.push(TraitItem::Fn(create_method_rename(
             method,
@@ -508,25 +371,15 @@ fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenS
         .retain(|item| !matches!(item, TraitItem::Fn(_)));
     trait_.items.extend(wrappers);
 
-    Ok(quote!(#trait_ #private_alias #dispatcher))
+    Ok(quote!(#trait_ #private_alias))
 }
 
 /// Route each override to the hidden declaration for that method.
-pub(crate) fn contract_trait_item_impl(attrs: TokenStream, mut impl_: ItemImpl) -> TokenStream {
-    let ContractTraitArgs { dispatch } = match syn::parse2(attrs) {
-        Ok(args) => args,
-        Err(error) => return error.to_compile_error(),
-    };
-
-    apply_impl_invariants(&mut impl_);
+pub(crate) fn contract_trait_item_impl(_attrs: TokenStream, mut impl_: ItemImpl) -> TokenStream {
     for item in &mut impl_.items {
         match item {
             ImplItem::Fn(method) => {
-                if let Some(dispatch) = &dispatch {
-                    *item = dispatch_override(dispatch, method);
-                } else {
-                    method.sig.ident = contract_method_impl_ident(&method.sig.ident);
-                }
+                method.sig.ident = contract_method_impl_ident(&method.sig.ident);
             }
             ImplItem::Const(_) | ImplItem::Type(_) => {}
             other => {
@@ -684,6 +537,33 @@ mod tests {
 
         let generated = super::contract_trait_item_trait(Default::default(), code);
         assert_eq!(generated.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn impl_invariants_have_the_same_expansion_in_either_order() {
+        let source = quote::quote! {
+            impl Step for A {
+                fn step(&mut self, x: u8) {
+                    self.0 = x;
+                }
+            }
+        };
+
+        let dispatch_first = super::contract_trait_item_impl(
+            Default::default(),
+            crate::implementation::invariant::invariant(
+                crate::implementation::ContractMode::Always,
+                quote::quote!(self.0 < 5),
+                source.clone(),
+            ),
+        );
+        let dispatch_last = crate::implementation::invariant::invariant(
+            crate::implementation::ContractMode::Always,
+            quote::quote!(self.0 < 5),
+            super::contract_trait_item_impl(Default::default(), source),
+        );
+
+        assert_eq!(dispatch_first.to_string(), dispatch_last.to_string());
     }
 
     #[test]

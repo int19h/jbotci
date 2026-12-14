@@ -47,20 +47,6 @@ fn invariant_impl(
     impl_def.into_token_stream()
 }
 
-pub(crate) fn apply_impl_invariants(impl_def: &mut ItemImpl) {
-    let mut retained = Vec::new();
-    for attr in std::mem::take(&mut impl_def.attrs) {
-        if let Some((ContractType::Invariant, mode)) = ContractType::from_attribute(&attr)
-            && let syn::Meta::List(list) = &attr.meta
-        {
-            apply_impl_invariant(mode, list.tokens.clone(), impl_def);
-        } else {
-            retained.push(attr);
-        }
-    }
-    impl_def.attrs = retained;
-}
-
 fn apply_impl_invariant(mode: ContractMode, invariant: TokenStream, impl_def: &mut ItemImpl) {
     let name = mode.name().to_string() + "invariant";
     let invariant_ident = syn::Ident::new(&name, proc_macro2::Span::call_site());

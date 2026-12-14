@@ -21,8 +21,6 @@ pub use bityzba_macros::{
 /// Implementation interfaces shared by expansions in downstream crates.
 #[doc(hidden)]
 pub mod __private {
-    pub use bityzba_macros::__bityzba_contract_trait_unknown_method;
-
     // Every method name starts with `__bityzba_`, so that rustc does not
     // suggest these traits for a misspelled field or method of user code.
     pub trait Invariant {
