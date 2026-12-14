@@ -3184,9 +3184,7 @@ pub(super) fn native_embedding_remove_json_result(model_key: String) -> Result<S
     };
     let model_root = jbotci_embeddings::default_model_root().map_err(|error| error.to_string())?;
     let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
-    jbotci_embeddings::remove_cached_embedding_index(&index_root, &spec)
-        .map_err(|error| error.to_string())?;
-    jbotci_embeddings::remove_cached_embedding_model(&model_root, &spec)
+    jbotci_embeddings::remove_cached_embedding_setup(&index_root, Some(&model_root), &spec)
         .map_err(|error| error.to_string())?;
     native_embedding_status_json_result()
 }

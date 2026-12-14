@@ -281,6 +281,7 @@ Reuse flags conflict with `--skip-build` on both publish commands.
 Without a reuse flag, no completed source pack supplies rows, but compatible partial work still resumes.
 To start fresh, remove the matching `<pack-id>.tmp` directory under `--index-dir`.
 Reuse flags do not grant permission to replace an output. The existing `--overwrite` rule still applies.
+The export owns its output directory, and nothing else writes into it.
 
 With local model artifacts and previous native indexes available, build all packs without publishing:
 

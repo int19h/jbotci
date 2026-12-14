@@ -18,9 +18,9 @@ use crate::{
     SetupProgress, SetupProgressCallback, SetupProgressPhase, SetupReport, UsePrecomputed,
     build_native_pack, default_index_root, default_model_root, download_precomputed_native_pack,
     ensure_model_file_with_progress, model_file_path, model_spec, native_corpus_identity,
-    native_pack_id, normalize_vector, read_current_pack_destination,
-    reuse_existing_embedding_pack_with_progress, semantic_cukta_output, semantic_vlacku_hits,
-    validate_model_file_with_progress, validate_native_reuse_source_with_adoption,
+    normalize_vector, preflight_native_setup, reuse_existing_embedding_pack_with_progress,
+    semantic_cukta_output, semantic_vlacku_hits, validate_model_file_with_progress,
+    validate_native_reuse_source_with_adoption,
 };
 
 const N_BATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
@@ -353,16 +353,22 @@ fn setup_embeddings_with_progress_inner(
     let cll_chunks = jbotci_cll::cll_search_all_chunks(cll_site);
     let rebuild = source.is_some();
 
-    if rebuild {
-        let identity = native_corpus_identity(dictionary, cll_chunks);
-        read_current_pack_destination(
-            &index_root,
-            &spec,
-            &identity,
-            &native_pack_id(&spec, &identity),
-            options.force,
-        )?;
-    } else if !options.force
+    let identity = native_corpus_identity(dictionary, cll_chunks);
+    let mut inputs = crate::PackFileInventory::default();
+    if let Some(source) = &source {
+        source.protect_if_separate(&index_root, &mut inputs)?;
+    }
+    preflight_native_setup(
+        &index_root,
+        &model_root,
+        &spec,
+        &identity,
+        options,
+        &inputs,
+        source.as_ref(),
+    )?;
+    if !rebuild
+        && !options.force
         && let Some(mut report) = reuse_existing_embedding_pack_with_progress(
             dictionary,
             cll_chunks,

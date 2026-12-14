@@ -1587,7 +1587,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Outdated",
-        "This variant carries two decoded identifiers for comparison with the catalog.",
+        "This variant records the identifiers and file names of a decoded historical manifest.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::Backend",
@@ -1628,6 +1628,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SkipValidationRequiresPrecomputed",
         "this unit variant reports a setup option conflict",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SymlinkCopySource",
+        "This variant records the path where the copy found a symbolic link.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Temporary",
+        "This unit variant selects the temporary file suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Brotli",
+        "This unit variant selects the Brotli file suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Download",
+        "This unit variant selects the partial download suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Primary",
+        "This unit variant selects the primary pack directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Alternate",
+        "This unit variant selects the alternate pack directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Reuse",
+        "This unit variant selects an existing pack without building it.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Rebuild",
+        "This unit variant selects a local build even when the candidate is ready.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Build",
+        "This unit variant selects the builder work directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Download",
+        "This unit variant selects work for a download or seed copy.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::UnsupportedModel",

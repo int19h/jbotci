@@ -1,0 +1,305 @@
+//! File dependencies of a native pack and paths an operation can change.
+
+use super::*;
+use std::path::Component;
+
+#[invariant(true)]
+#[derive(Clone, Debug, Default)]
+pub struct PackFileInventory {
+    protected: BTreeSet<PathBuf>,
+}
+
+impl PackFileInventory {
+    /// Include the actual file and each link needed to reach it.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn protect(&mut self, path: &Path) -> Result<(), EmbeddingError> {
+        let mut links = BTreeSet::new();
+        let resolved = resolve_path(path, &mut links, &mut BTreeSet::new())?;
+        self.protected.extend(links);
+        self.protected.insert(resolved);
+        Ok(())
+    }
+
+    /// Include the files selected by a native index, independent of corpus identity.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn protect_index(
+        &mut self,
+        root: &Path,
+        model_root: Option<&Path>,
+    ) -> Result<(), EmbeddingError> {
+        let catalog = read_index_catalog(root)?;
+        self.protect(&catalog_path(root)?)?;
+        for entry in &catalog.models {
+            self.protect_manifest(&catalog_manifest_path(root, entry)?)?;
+            if let Some(model_root) = model_root
+                && let Some(spec) = model_spec(&entry.model_key)
+            {
+                self.protect(&model_file_path(model_root, &spec))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[requires(!except.model_key.is_empty())]
+    #[ensures(true)]
+    pub(super) fn protect_other_models(
+        &mut self,
+        root: &Path,
+        except: &EmbeddingModelSpec,
+    ) -> Result<(), EmbeddingError> {
+        for model in NATIVE_F2LLM_MODELS {
+            if model.model_key != except.model_key {
+                self.protect(&model_file_path(root, &native_f2llm_model_spec(model)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Include the selected files of a published native export.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn protect_export(&mut self, root: &Path) -> Result<(), EmbeddingError> {
+        let path = root.join("catalog.json");
+        let catalog: EmbeddingCatalog = read_json_file(&path)?;
+        self.protect(&path)?;
+        for entry in catalog.models {
+            self.protect_manifest(&root.join(safe_pack_relative_path(&entry.manifest_url)?))?;
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn protect_manifest(&mut self, path: &Path) -> Result<(), EmbeddingError> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => self.protect(path)?,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => return Err(path_io(path, source)),
+        }
+        let pack = match read_cached_pack_manifest(path) {
+            Ok(pack) => pack,
+            // The reader cannot obtain data paths from an unreadable manifest.
+            Err(EmbeddingError::Json { .. } | EmbeddingError::Io { .. }) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let corpora = match &pack {
+            CachedPackManifest::Current { manifest } => &manifest.corpora,
+            CachedPackManifest::Outdated { corpora, .. } => corpora,
+        };
+        let root = path.parent().expect("manifest has a parent");
+        self.protect(&sibling_path_with_suffix(path, FileSuffix::Brotli)?)?;
+        for corpus in corpora {
+            for url in std::iter::once(corpus.items_url.as_str())
+                .chain(corpus.shards.iter().map(|shard| shard.url.as_str()))
+            {
+                let Ok(relative) = safe_pack_data_relative_path(url) else {
+                    // The reader rejects this path before opening the file.
+                    continue;
+                };
+                let file = root.join(relative);
+                self.protect(&file)?;
+                self.protect(&sibling_path_with_suffix(&file, FileSuffix::Brotli)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn extend(&mut self, other: &Self) {
+        self.protected.extend(other.protected.iter().cloned());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn overlap(&self, target: &Path) -> Result<Option<&Path>, EmbeddingError> {
+        self.overlap_with_work_links(target, false)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn overlap_with_work_links(
+        &self,
+        target: &Path,
+        follow_work_directories: bool,
+    ) -> Result<Option<&Path>, EmbeddingError> {
+        let mut links = BTreeSet::new();
+        let resolved = resolve_path(target, &mut links, &mut BTreeSet::new())?;
+        let leaf = if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+            let parent = resolve_path(parent, &mut BTreeSet::new(), &mut BTreeSet::new())?;
+            parent.join(name)
+        } else {
+            resolved.clone()
+        };
+        if let Some(overlap) = self
+            .overlap_resolved(&resolved)
+            .or_else(|| self.overlap_resolved(&leaf))
+        {
+            return Ok(Some(overlap));
+        }
+        let mut visited = BTreeSet::new();
+        let mut pending = vec![target.to_owned()];
+        while let Some(path) = pending.pop() {
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => {
+                    if follow_work_directories {
+                        let real =
+                            fs::canonicalize(&path).map_err(|source| path_io(&path, source))?;
+                        if !visited.insert(real) {
+                            continue;
+                        }
+                    }
+                    for entry in fs::read_dir(&path).map_err(|source| path_io(&path, source))? {
+                        pending.push(entry.map_err(|source| path_io(&path, source))?.path());
+                    }
+                }
+                Ok(metadata) if metadata.is_symlink() => {
+                    let linked = resolve_path(&path, &mut BTreeSet::new(), &mut BTreeSet::new())?;
+                    if let Some(overlap) = self.overlap_resolved(&linked) {
+                        return Ok(Some(overlap));
+                    }
+                    if follow_work_directories {
+                        pending.push(linked);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(path_io(&path, source)),
+            }
+        }
+        Ok(None)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn overlap_resolved(&self, path: &Path) -> Option<&Path> {
+        self.protected
+            .iter()
+            .find(|file| file.starts_with(path) || path.starts_with(file))
+            .map(PathBuf::as_path)
+    }
+
+    /// Refuse an overlap with a catalog write or its temporary files.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn refuse_catalog_write(&self, path: &Path) -> Result<(), EmbeddingError> {
+        for target in catalog_write_paths(path)? {
+            self.refuse_overlap(&target)?;
+        }
+        Ok(())
+    }
+
+    /// A resumed build can write through directory links below its work root.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn refuse_resume_overlap(&self, target: &Path) -> Result<(), EmbeddingError> {
+        if let Some(file) = self.overlap_with_work_links(target, true)? {
+            return Err(overlap_error(file, target));
+        }
+        Ok(())
+    }
+
+    /// Refuse a write or removal that can change a protected file.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn refuse_overlap(&self, target: &Path) -> Result<(), EmbeddingError> {
+        if let Some(file) = self.overlap(target)? {
+            return Err(overlap_error(file, target));
+        }
+        Ok(())
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|path| path.is_absolute()) || ret.is_err())]
+fn resolve_path(
+    path: &Path,
+    links: &mut BTreeSet<PathBuf>,
+    active: &mut BTreeSet<PathBuf>,
+) -> Result<PathBuf, EmbeddingError> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let absolute = std::path::absolute(path).map_err(|source| EmbeddingError::Io {
+        context: format!("failed to resolve `{}`", path.display()),
+        source,
+    })?;
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                let entry = resolved.join(name);
+                match fs::symlink_metadata(&entry) {
+                    Ok(metadata) if metadata.is_symlink() => {
+                        if !active.insert(entry.clone()) {
+                            return Err(EmbeddingError::InvalidIndex {
+                                message: format!("symbolic link cycle at `{}`", entry.display()),
+                            });
+                        }
+                        let target =
+                            fs::read_link(&entry).map_err(|source| EmbeddingError::Io {
+                                context: format!("failed to read link `{}`", entry.display()),
+                                source,
+                            })?;
+                        links.insert(entry.clone());
+                        resolved = resolve_path(&resolved.join(target), links, active)?;
+                        active.remove(&entry);
+                    }
+                    Ok(_) => {
+                        resolved =
+                            fs::canonicalize(&entry).map_err(|source| EmbeddingError::Io {
+                                context: format!("failed to resolve `{}`", entry.display()),
+                                source,
+                            })?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => resolved = entry,
+                    Err(source) => {
+                        return Err(EmbeddingError::Io {
+                            context: format!("failed to inspect `{}`", entry.display()),
+                            source,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn same_root(left: &Path, right: &Path) -> Result<bool, EmbeddingError> {
+    let left = resolve_path(left, &mut BTreeSet::new(), &mut BTreeSet::new())?;
+    let right = resolve_path(right, &mut BTreeSet::new(), &mut BTreeSet::new())?;
+    Ok(left == right)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn path_io(path: &Path, source: std::io::Error) -> EmbeddingError {
+    EmbeddingError::Io {
+        context: format!("failed to inspect `{}`", path.display()),
+        source,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn overlap_error(file: &Path, target: &Path) -> EmbeddingError {
+    EmbeddingError::InvalidIndex {
+        message: format!(
+            "embedding input or cache `{}` must not overlap `{}`",
+            file.display(),
+            target.display()
+        ),
+    }
+}
