@@ -343,7 +343,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-budget/src/text.rs:TextBuffer",
-        "An optional validated text buffer and a shared failure flag allow every state combination.",
+        "An optional text piece and its scope allow every buffer state, including a closed buffer.",
     ),
     (
         "apps/jbotci/src/tool.rs:ToolExecutionLimits",
@@ -400,6 +400,54 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-budget/src/bytes.rs:OutputLimitError",
         "The error carries an already validated byte limit.",
+    ),
+    (
+        "crates/jbotci-budget/src/bytes.rs:ChargeGuard",
+        "Each guard belongs to one account, and its operations maintain the byte count.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacityReservation",
+        "The reservation owns one capacity root and the byte count from its reservation.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacityReservationError",
+        "The unit error reports capacity accounting overflow.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacityRoot",
+        "The root tracks the current and peak atomic capacity counts.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacitySnapshot",
+        "The snapshot records the current and peak counters read at one instant.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:JsonOutput",
+        "The body and text guard retain their own charges with no additional field relation.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:TextDisplay",
+        "The borrowed value and budget have no further data constraint.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:Writer",
+        "The formatter and budget borrows have no further data constraint.",
+    ),
+    (
+        "crates/jbotci-budget/src/request.rs:RequestOutput",
+        "The text, projection, response, and capacity owners form one request.",
+    ),
+    (
+        "crates/jbotci-budget/src/text.rs:PanicDisplay",
+        "The test value has no state and always panics when formatted.",
+    ),
+    (
+        "crates/jbotci-output/src/styled.rs:StyledSerializer",
+        "The writer, color flag, and current style describe any serialization position.",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceRenderer",
+        "The source, scope, buffer, and previous word describe any renderer position.",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
