@@ -222,6 +222,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the unit variant selects a private failure report",
     ),
     (
+        "apps/jbotci-server/src/execution.rs:FinalSample::Finished",
+        "the usage payload needs no extra invariant",
+    ),
+    (
         "apps/jbotci-server/src/execution.rs:FinalSample::WriterActive",
         "the unit variant reports a counter writer at the admission boundary",
     ),
