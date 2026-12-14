@@ -263,7 +263,7 @@ fn write_document(
 
 #[requires(true)]
 #[ensures(true)]
-fn has_text(expr: &SExpr) -> bool {
+pub(crate) fn has_text(expr: &SExpr) -> bool {
     match expr {
         SExpr::Leaf { text, role, .. } => !text.is_empty() || *role == LeafRole::Error,
         SExpr::Node { children, .. } => children.iter().any(has_text),
@@ -292,7 +292,7 @@ fn starts_with_line_break(expr: &SExpr) -> bool {
 /// checked with the same rule. Plain rendering keeps [`starts_with_line_break`].
 #[requires(true)]
 #[ensures(true)]
-fn bracketed_starts_with_line_break(expr: &SExpr) -> bool {
+pub(crate) fn bracketed_starts_with_line_break(expr: &SExpr) -> bool {
     match expr {
         SExpr::Node { children, .. } => {
             let mut with_text = children.iter().filter(|child| has_text(child));
@@ -652,7 +652,7 @@ pub(crate) fn expr_range(expr: &SExpr) -> Option<BracketSourceRange> {
 
 #[requires(true)]
 #[ensures(!ret.0.is_empty() && !ret.1.is_empty())]
-fn bracket_pair(depth: usize, insert_hair_space: bool) -> (&'static str, &'static str) {
+pub(crate) fn bracket_pair(depth: usize, insert_hair_space: bool) -> (&'static str, &'static str) {
     match (depth % 3, insert_hair_space) {
         (0, false) => ("(", ")"),
         (1, false) => ("[", "]"),

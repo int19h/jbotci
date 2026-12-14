@@ -130,52 +130,89 @@ pub(crate) fn render_word_brackets<T>(
     };
     let mut output = crate::budget::OutputBudget::new(limit).writer();
     let mut serializer = crate::styled::StyledSerializer::new(&mut output, options.color);
-    let mut words = words.into_iter().peekable();
+    let mut words = words.into_iter();
     let result: Result<(), OutputError> = (|| {
-        if words.peek().is_none() {
-            serializer
-                .finish()
-                .map_err(|error| OutputError::from_render_io(error, limit))?;
-            return Ok(());
-        }
-        let first_word = words.next().expect("a peeked word exists");
-        let single = words.peek().is_none();
-        let child_depth = if single { 0 } else { 1 };
-        if !single {
-            serializer
-                .write_text("(", crate::styled::TextStyle::for_depth(0))
-                .map_err(|error| OutputError::from_render_io(error, limit))?;
-        }
-        let mut first = true;
-        {
-            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-                "output.word-loop",
-            ));
-            for word in std::iter::once(first_word).chain(words) {
-                cancellation.check().map_err(|_| OutputError::Interrupted)?;
-                if !first {
-                    serializer
-                        .write_text(" ", crate::styled::TextStyle::default())
-                        .map_err(|error| OutputError::from_render_io(error, limit))?;
-                }
-                first = false;
-                let expr = render_word(word, &context)?;
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.word-loop",
+        ));
+        let first = loop {
+            let Some(word) = words.next() else {
+                serializer
+                    .finish()
+                    .map_err(|error| OutputError::from_render_io(error, limit))?;
+                return Ok(());
+            };
+            cancellation.check().map_err(|_| OutputError::Interrupted)?;
+            let expr = sexpr::flatten(render_word(word, &context)?);
+            if sexpr::has_text(&expr) {
+                break expr;
+            }
+        };
+        let second = loop {
+            let Some(word) = words.next() else {
                 sexpr::write_text_at_depth_into(
-                    &sexpr::flatten(expr),
-                    child_depth,
+                    &first,
+                    0,
                     TextLayout::Groups,
                     options,
                     &mut serializer,
                     cancellation,
                 )
                 .map_err(|error| OutputError::from_render_io(error, limit))?;
+                serializer
+                    .finish()
+                    .map_err(|error| OutputError::from_render_io(error, limit))?;
+                return Ok(());
+            };
+            cancellation.check().map_err(|_| OutputError::Interrupted)?;
+            let expr = sexpr::flatten(render_word(word, &context)?);
+            if sexpr::has_text(&expr) {
+                break expr;
             }
+        };
+        let (open, close) = sexpr::bracket_pair(0, options.insert_hair_space);
+        serializer
+            .write_text(open, crate::styled::TextStyle::for_depth(0))
+            .map_err(|error| OutputError::from_render_io(error, limit))?;
+        sexpr::write_text_at_depth_into(
+            &first,
+            1,
+            TextLayout::Groups,
+            options,
+            &mut serializer,
+            cancellation,
+        )
+        .map_err(|error| OutputError::from_render_io(error, limit))?;
+        let mut current = second;
+        'remaining: loop {
+            if !sexpr::bracketed_starts_with_line_break(&current) {
+                serializer
+                    .write_text(" ", crate::styled::TextStyle::default())
+                    .map_err(|error| OutputError::from_render_io(error, limit))?;
+            }
+            sexpr::write_text_at_depth_into(
+                &current,
+                1,
+                TextLayout::Groups,
+                options,
+                &mut serializer,
+                cancellation,
+            )
+            .map_err(|error| OutputError::from_render_io(error, limit))?;
+            current = loop {
+                let Some(word) = words.next() else {
+                    break 'remaining;
+                };
+                cancellation.check().map_err(|_| OutputError::Interrupted)?;
+                let expr = sexpr::flatten(render_word(word, &context)?);
+                if sexpr::has_text(&expr) {
+                    break expr;
+                }
+            };
         }
-        if !single {
-            serializer
-                .write_text(")", crate::styled::TextStyle::for_depth(0))
-                .map_err(|error| OutputError::from_render_io(error, limit))?;
-        }
+        serializer
+            .write_text(close, crate::styled::TextStyle::for_depth(0))
+            .map_err(|error| OutputError::from_render_io(error, limit))?;
         serializer
             .finish()
             .map_err(|error| OutputError::from_render_io(error, limit))?;
@@ -786,6 +823,7 @@ fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOpti
 #[cfg(test)]
 mod streaming_tests {
     use super::*;
+    use crate::pretty_recovered_morphology_brackets_with_limit;
 
     #[test]
     #[requires(true)]
@@ -819,12 +857,20 @@ mod streaming_tests {
                 sexpr::leaf("mi".to_owned()),
                 sexpr::leaf("klama".to_owned()),
             ],
+            vec![sexpr::leaf(String::new())],
+            vec![sexpr::leaf(String::new()), sexpr::leaf("mi".to_owned())],
+            vec![sexpr::leaf("mi".to_owned()), sexpr::leaf(String::new())],
+            vec![sexpr::leaf("mi".to_owned()), sexpr::leaf("\nklama".to_owned())],
+            vec![sexpr::leaf("mi".to_owned()), sexpr::leaf("\rklama".to_owned())],
+            vec![sexpr::node(vec![]), sexpr::leaf("mi".to_owned())],
         ] {
             for color in [false, true] {
-                let options = BracketRenderOptions {
-                    color,
-                    ..BracketRenderOptions::default()
-                };
+                for insert_hair_space in [false, true] {
+                    let options = BracketRenderOptions {
+                        color,
+                        insert_hair_space,
+                        ..BracketRenderOptions::default()
+                    };
                 let expected = sexpr::render_text_with_limit(
                     &sexpr::flatten(sexpr::node(items.clone())),
                     TextLayout::Groups,
@@ -856,7 +902,59 @@ mod streaming_tests {
                         Err(OutputError::Limit { .. })
                     ));
                 }
+                }
             }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn public_word_renderers_preserve_hair_space_root_layouts() {
+        let options = BracketRenderOptions {
+            insert_hair_space: true,
+            ..BracketRenderOptions::default()
+        };
+        for (source, expected) in [("", ""), ("broda", "bróda"), ("broda brode", "(\u{200a}bróda bróde\u{200a})")] {
+            let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
+            assert_eq!(
+                pretty_morphology_brackets_with_limit(
+                    &words,
+                    source,
+                    options,
+                    ByteLimit::new(usize::MAX).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .unwrap(),
+                expected
+            );
+            let result = jbotci_morphology::analyze_valsi(source)
+                .into_data()
+                .result
+                .into_data();
+            let units = result.word.into_iter().chain(result.words).collect::<Vec<_>>();
+            assert_eq!(
+                pretty_valsi_brackets_with_limit(
+                    &units,
+                    options,
+                    ByteLimit::new(usize::MAX).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .unwrap(),
+                expected
+            );
+            let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(source);
+            assert_eq!(
+                pretty_recovered_morphology_brackets_with_limit(
+                    &recovered,
+                    source,
+                    options,
+                    ByteLimit::new(usize::MAX).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .unwrap(),
+                expected
+            );
         }
     }
 

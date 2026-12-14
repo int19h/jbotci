@@ -304,8 +304,7 @@ impl BudgetedWriter {
     #[requires(true)]
     #[ensures(ret.len() <= old(self.account.limit().get()))]
     pub fn into_bytes(self) -> Vec<u8> {
-        let data = self.into_output().into_data();
-        data.bytes
+        self.into_output().into_bytes()
     }
     #[requires(true)]
     #[ensures(true)]
@@ -565,6 +564,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn legacy_writer_extraction_commits_the_charge() {
+        let budget = OutputBudget::new(ByteLimit::new(4).unwrap());
+        let mut writer = budget.writer();
+        writer.write_all(b"ab").unwrap();
+        assert_eq!(writer.into_bytes(), b"ab");
+        assert_eq!(budget.used(), 2);
+        assert!(budget.writer().write_all(b"cde").is_err());
     }
 
     #[test]

@@ -189,7 +189,9 @@ pub fn check_json_text_budget_with_budget<T: Serialize + ?Sized>(
         .serialize(&mut serializer),
         &budget,
     );
-    budget.charge.into_inner().commit();
+    if result.is_ok() {
+        budget.charge.into_inner().commit();
+    }
     result
 }
 
@@ -652,12 +654,12 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn check_with_budget_commits_the_exact_text_charge() {
+    fn check_with_budget_commits_success_and_releases_failure() {
         let budget = OutputBudget::new(ByteLimit::new(6).unwrap());
         check_json_text_budget_with_budget("😀", budget.clone()).unwrap();
         assert_eq!(budget.used(), 4);
         assert!(check_json_text_budget_with_budget("😀", budget.clone()).is_err());
-        assert_eq!(budget.used(), 4);
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]
