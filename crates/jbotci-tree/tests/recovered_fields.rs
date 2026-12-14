@@ -1,10 +1,10 @@
 //! Synthetic tree-model tests for `RecoveredField`, `RecoveryError`, `NodeTrailing`,
 //! borrowed `FieldView` / `TrailingSlice` projections, conversions, paths, and Serde.
 
+use crate::recovered::TreeNode as _;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use crate::recovered::TreeNode as _;
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, invariant, requires};
@@ -448,22 +448,24 @@ fn break_test_quote() -> recovered::TextQuote {
             vec1![RecoveryError::new(skipped("pre-lu"))],
             recovered_wf_word("lu", &[]),
         ),
-        text: RecoveredField::clean(Box::new(recovered::Recovered::valid(recovered::QuoteBody {
-            words: RecoveredField::clean(vec![
-                Arc::new(recovered::Recovered::valid(recovered::TermNode {
-                    word: RecoveredField::clean(recovered::Recovered::valid(Word::parse("mi"))),
-                    trailing: NodeTrailing::empty(),
-                })),
-                Arc::new(recovered::Recovered::error(missing("middle-term"))),
-            ]),
-            pair: RecoveredField::clean((
-                None,
-                recovered::Recovered::valid(Word::parse("pair-tail")),
-            )),
-            shared_left: RecoveredField::clean(Arc::clone(&shared)),
-            shared_right: RecoveredField::clean(shared),
-            trailing: NodeTrailing::empty(),
-        }))),
+        text: RecoveredField::clean(Box::new(recovered::Recovered::valid(
+            recovered::QuoteBody {
+                words: RecoveredField::clean(vec![
+                    Arc::new(recovered::Recovered::valid(recovered::TermNode {
+                        word: RecoveredField::clean(recovered::Recovered::valid(Word::parse("mi"))),
+                        trailing: NodeTrailing::empty(),
+                    })),
+                    Arc::new(recovered::Recovered::error(missing("middle-term"))),
+                ]),
+                pair: RecoveredField::clean((
+                    None,
+                    recovered::Recovered::valid(Word::parse("pair-tail")),
+                )),
+                shared_left: RecoveredField::clean(Arc::clone(&shared)),
+                shared_right: RecoveredField::clean(shared),
+                trailing: NodeTrailing::empty(),
+            },
+        ))),
         lihu: RecoveredField::clean(None),
         trailing: NodeTrailing::from_errors(vec1![RecoveryError::new(skipped("tail"))]),
     }
@@ -509,7 +511,12 @@ fn break_at_each_generated_event_kind_makes_that_event_last() {
             "{stop}: {:?}",
             visitor.events
         );
-        assert_eq!(visitor.events.last(), Some(&stop), "{stop}: {:?}", visitor.events);
+        assert_eq!(
+            visitor.events.last(),
+            Some(&stop),
+            "{stop}: {:?}",
+            visitor.events
+        );
     }
 }
 
