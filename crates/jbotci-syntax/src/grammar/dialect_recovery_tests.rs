@@ -510,7 +510,7 @@ fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
         None,
         &options,
         &directives,
-        session.begin_trial(),
+        session.begin_trial(SyntaxMemoGrade::Full),
         None,
         None,
     );
@@ -519,16 +519,9 @@ fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
     state.begin_syntax_memo_rule_frame();
     state.observe_syntax_rule(earlier);
     let (node, _) = state.current_syntax_memo_observations();
-    let memo = state
-        .recovery_trial
-        .as_ref()
-        .unwrap()
-        .memo_trial
-        .store
-        .borrow();
     let node = node.expect("an insensitive observation has a memo node");
     assert_eq!(
-        state.syntax_rule_observation_latest_recovery_target_index(&memo, node),
+        state.syntax_rule_observation_latest_recovery_target_index(&node),
         None
     );
     let trial = state.recovery_trial.as_ref().unwrap();
@@ -926,7 +919,7 @@ fn issue_1180_natural_stop_can_follow_a_rule_start_at_the_same_byte() {
         Some(&IndexedSource::borrowed(case.source)),
         &options,
         &directives,
-        session.begin_trial(),
+        session.begin_trial(SyntaxMemoGrade::Full),
         None,
         None,
     );

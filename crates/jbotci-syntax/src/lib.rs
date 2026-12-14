@@ -187,6 +187,8 @@ pub struct RecoveryWork {
     pub maximum_trial_memo_entries: u64,
     pub maximum_trial_observation_nodes: u64,
     pub maximum_base_memo_entries: u64,
+    pub maximum_shared_full_memo_entries: u64,
+    pub maximum_shared_recognition_memo_entries: u64,
     pub observation_nodes: u64,
     pub observation_edges: u64,
     pub observation_replay_visits: u64,
@@ -223,13 +225,15 @@ pub use grammar::with_recovery_work;
 
 #[cfg(feature = "parser_work_counters")]
 #[doc(hidden)]
-#[requires(matches!(family, "L" | "U" | "K") && size > 0)]
+#[requires(matches!(family, "L" | "U" | "K" | "E" | "S") && size > 0)]
 #[ensures(true)]
 pub fn measure_recovery_work(family: &str, size: usize) -> RecoveryWork {
     let source = match family {
         "L" => "lo ".repeat(size),
         "U" => "lo nu ".repeat(size),
         "K" => format!("mi klama {}mi ku", "lo nu ".repeat(size)),
+        "E" => "mi ku .i ".repeat(size) + "mukti lo nu",
+        "S" => "mi klama lo zarci .i mi ku .i ".repeat(size) + "mi klama",
         _ => unreachable!(),
     };
     let words = jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
@@ -243,7 +247,15 @@ pub fn measure_recovery_work(family: &str, size: usize) -> RecoveryWork {
         let SyntaxRecoveryParseData::Recovered { parse } = attempt.result.into_data() else {
             panic!("{family}({size}) did not return a recovered parse");
         };
-        assert_eq!(parse.errors.len(), 1, "{family}({size})");
+        let expected_errors = match family {
+            "E" => size + 1,
+            "S" => size,
+            _ => 1,
+        };
+        assert_eq!(parse.errors.len(), expected_errors, "{family}({size})");
+        if matches!(family, "E" | "S") {
+            return;
+        }
         let (expected_kind, expected_start, expected_end) = match family {
             "L" => (SyntaxErrorKind::IncompleteSumti, size * 3 - 1, size * 3 - 1),
             "U" => (

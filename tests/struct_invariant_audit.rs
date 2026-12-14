@@ -2323,15 +2323,15 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryMemoSession",
-        "private trial allocation methods maintain monotonic identities and one active trial, freeze the first recognition base, and drop later local stores",
+        "private trial allocation methods maintain monotonic identities and one active trial, promote full and recognition entries at finish, and drop local sensitive stores",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryMemoStore",
-        "private memo APIs maintain memo keys, topological observation-node indices, and base-to-local import mappings without target-by-node caches",
+        "private memo APIs maintain exact memo keys and shared observation-node identities without target-by-node caches",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryMemoTrial",
-        "a nonzero trial identity and shared memo store are independently valid components",
+        "a nonzero trial identity, shared view, local memo store, and session-unique observation-node allocator are independently valid components",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryTrialState",
@@ -3596,6 +3596,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryCheckpointObservationChildren",
         "an owned checkpoint-child run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationChildren",
+        "an owned rule-observation child run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxSharedMemoTable",
+        "insensitive success and failure maps keyed by rule instance share entries without trial or target coordinates",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationNodeId",
+        "a nonzero session-unique rule-observation node identity",
     ),
     (
         "crates/jbotci-syntax/src/grammar/rank.rs:RankLabelCollector",

@@ -12,7 +12,7 @@ use super::tokens::{
 };
 use super::{
     BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
-    RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxParseError,
+    RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxMemoGrade, SyntaxParseError,
     SyntaxRecoveryMemoSession,
 };
 use crate::{
@@ -6858,8 +6858,8 @@ pub mod generated_model {
     ) -> GeneratedParsedTextRecognitionAttempt {
         let tokens = spanned_tokens(words);
         let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
-        let mut state = ParserState::new(words, options);
-        state.set_failure_reporting(FailureReporting::Recognition);
+        let mut state =
+            ParserState::new_with_failure_reporting(words, options, FailureReporting::Recognition);
         let result = strict_generated_entry_parser_with_eof(entry)
             .parse_with_state(
                 tokens
@@ -6997,7 +6997,9 @@ pub mod generated_model {
         reporting: FailureReporting,
     ) -> GeneratedRecoveredTextRecognitionAttempt {
         let eoi_offset = parser_tokens.last().map_or(0, |token| token.span.end);
-        let memo_trial = recovery_session.memo_session.begin_trial();
+        let memo_trial = recovery_session
+            .memo_session
+            .begin_trial(SyntaxMemoGrade::from_reporting(reporting));
         let trial_id = memo_trial.trial_id.get();
         let shared_tokens = recovery_session
             .shared_tokens
@@ -7014,7 +7016,6 @@ pub mod generated_model {
             recovery_session.continuation_cut,
             recovery_session.continuation_time_limit,
         );
-        state.set_failure_reporting(reporting);
         let parser = recovery_session.parser.clone();
         let result = parser
             .parse_with_state(
@@ -7062,7 +7063,9 @@ pub mod generated_model {
         recovery_session: &mut GeneratedRecoveryParseSession<'tokens>,
     ) -> GeneratedRecoveredParsedTextAttempt {
         let eoi_offset = parser_tokens.last().map_or(0, |token| token.span.end);
-        let memo_trial = recovery_session.memo_session.begin_trial();
+        let memo_trial = recovery_session
+            .memo_session
+            .begin_trial(SyntaxMemoGrade::Full);
         let trial_id = memo_trial.trial_id.get();
         let shared_tokens = recovery_session
             .shared_tokens

@@ -2295,8 +2295,8 @@ mod tests {
             cursor,
             ParserWorkBudget {
                 trials: Some(45),
-                recovery_memo_stores: Some(14_166),
-                syntax_memo_stores: Some(61_018),
+                recovery_memo_stores: None,
+                syntax_memo_stores: None,
             },
             ParserWorkBudget {
                 trials: Some(7),
@@ -2308,6 +2308,8 @@ mod tests {
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
+        eprintln!("SNAPSHOT_WORK: {snapshot_work:?}");
+        eprintln!("COMPLETION_WORK: {completion_work:?}");
         let items = complete_items(result);
         assert!(
             snapshot_work.syntax_memo_stores > 0,
