@@ -268,7 +268,7 @@ impl<'a, W: Write> StyledSerializer<'a, W> {
                     self.current = TextStyle::default();
                 }
             }
-            if self.color && self.current.is_styled() {
+            if self.color && line.ending.is_some() && self.current.is_styled() {
                 self.writer.write_all(RESET_BYTES)?;
                 self.current = TextStyle::default();
             }

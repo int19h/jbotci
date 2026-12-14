@@ -130,16 +130,28 @@ pub(crate) fn render_word_brackets<T>(
     };
     let mut output = crate::budget::OutputBudget::new(limit).writer();
     let mut serializer = crate::styled::StyledSerializer::new(&mut output, options.color);
+    let mut words = words.into_iter().peekable();
     let result: Result<(), OutputError> = (|| {
-        serializer
-            .write_text("(", crate::styled::TextStyle::for_depth(0))
-            .map_err(|error| OutputError::from_render_io(error, limit))?;
+        if words.peek().is_none() {
+            serializer
+                .finish()
+                .map_err(|error| OutputError::from_render_io(error, limit))?;
+            return Ok(());
+        }
+        let first_word = words.next().expect("a peeked word exists");
+        let single = words.peek().is_none();
+        let child_depth = if single { 0 } else { 1 };
+        if !single {
+            serializer
+                .write_text("(", crate::styled::TextStyle::for_depth(0))
+                .map_err(|error| OutputError::from_render_io(error, limit))?;
+        }
         let mut first = true;
         {
             let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
                 "output.word-loop",
             ));
-            for word in words {
+            for word in std::iter::once(first_word).chain(words) {
                 cancellation.check().map_err(|_| OutputError::Interrupted)?;
                 if !first {
                     serializer
@@ -150,7 +162,7 @@ pub(crate) fn render_word_brackets<T>(
                 let expr = render_word(word, &context)?;
                 sexpr::write_text_at_depth_into(
                     &sexpr::flatten(expr),
-                    1,
+                    child_depth,
                     TextLayout::Groups,
                     options,
                     &mut serializer,
@@ -159,9 +171,11 @@ pub(crate) fn render_word_brackets<T>(
                 .map_err(|error| OutputError::from_render_io(error, limit))?;
             }
         }
-        serializer
-            .write_text(")", crate::styled::TextStyle::for_depth(0))
-            .map_err(|error| OutputError::from_render_io(error, limit))?;
+        if !single {
+            serializer
+                .write_text(")", crate::styled::TextStyle::for_depth(0))
+                .map_err(|error| OutputError::from_render_io(error, limit))?;
+        }
         serializer
             .finish()
             .map_err(|error| OutputError::from_render_io(error, limit))?;
@@ -791,6 +805,90 @@ mod streaming_tests {
             });
             assert!(matches!(result, Err(OutputError::Limit { .. })));
             assert_eq!(visits, 3, "n={n}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn streaming_word_brackets_match_the_buffered_renderer() {
+        for items in [
+            vec![],
+            vec![sexpr::leaf("mi".to_owned())],
+            vec![
+                sexpr::leaf("mi".to_owned()),
+                sexpr::leaf("klama".to_owned()),
+            ],
+        ] {
+            for color in [false, true] {
+                let options = BracketRenderOptions {
+                    color,
+                    ..BracketRenderOptions::default()
+                };
+                let expected = sexpr::render_text_with_limit(
+                    &sexpr::flatten(sexpr::node(items.clone())),
+                    TextLayout::Groups,
+                    options,
+                    ByteLimit::new(usize::MAX).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .unwrap();
+                let render = |limit| {
+                    render_word_brackets(
+                        items.clone(),
+                        options,
+                        limit,
+                        &jbotci_interrupt::CancellationToken::never(),
+                        |item, _context| Ok(item),
+                    )
+                };
+                assert_eq!(
+                    render(ByteLimit::new(usize::MAX).unwrap()).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    render(ByteLimit::new(expected.len().max(1)).unwrap()).unwrap(),
+                    expected
+                );
+                if expected.len() > 1 {
+                    assert!(matches!(
+                        render(ByteLimit::new(expected.len() - 1).unwrap()),
+                        Err(OutputError::Limit { .. })
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_brackets_preserve_empty_single_and_multiple_root_layouts() {
+        for (source, expected) in [("", ""), ("mi", "mi"), ("mi klama", "(mi kláma)")] {
+            let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
+            let render = |limit| {
+                pretty_morphology_brackets_with_limit(
+                    &words,
+                    source,
+                    BracketRenderOptions::default(),
+                    limit,
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+            };
+            assert_eq!(
+                render(ByteLimit::new(usize::MAX).unwrap()).unwrap(),
+                expected
+            );
+            assert_eq!(
+                render(ByteLimit::new(expected.len().max(1)).unwrap()).unwrap(),
+                expected
+            );
+            if expected.len() > 1 {
+                assert!(matches!(
+                    render(ByteLimit::new(expected.len() - 1).unwrap()),
+                    Err(OutputError::Limit { .. })
+                ));
+            }
         }
     }
 

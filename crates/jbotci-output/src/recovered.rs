@@ -3101,8 +3101,27 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn recovered_morphology_single_error_has_no_root_brackets() {
+        let source = "@@@";
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(source);
+        assert_eq!(
+            pretty_recovered_morphology_brackets_with_options(
+                &recovered,
+                source,
+                BracketRenderOptions::default(),
+            )
+            .unwrap(),
+            "‼@@@‼"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn valid_recovered_renderers_are_byte_identical_to_strict_renderers() {
         for source in [
+            "",
+            "mi",
             "mi klama",
             "lo nu mi klama",
             "to coi",
