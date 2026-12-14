@@ -860,8 +860,14 @@ mod streaming_tests {
             vec![sexpr::leaf(String::new())],
             vec![sexpr::leaf(String::new()), sexpr::leaf("mi".to_owned())],
             vec![sexpr::leaf("mi".to_owned()), sexpr::leaf(String::new())],
-            vec![sexpr::leaf("mi".to_owned()), sexpr::leaf("\nklama".to_owned())],
-            vec![sexpr::leaf("mi".to_owned()), sexpr::leaf("\rklama".to_owned())],
+            vec![
+                sexpr::leaf("mi".to_owned()),
+                sexpr::leaf("\nklama".to_owned()),
+            ],
+            vec![
+                sexpr::leaf("mi".to_owned()),
+                sexpr::leaf("\rklama".to_owned()),
+            ],
             vec![sexpr::node(vec![]), sexpr::leaf("mi".to_owned())],
         ] {
             for color in [false, true] {
@@ -871,37 +877,37 @@ mod streaming_tests {
                         insert_hair_space,
                         ..BracketRenderOptions::default()
                     };
-                let expected = sexpr::render_text_with_limit(
-                    &sexpr::flatten(sexpr::node(items.clone())),
-                    TextLayout::Groups,
-                    options,
-                    ByteLimit::new(usize::MAX).unwrap(),
-                    &jbotci_interrupt::CancellationToken::never(),
-                )
-                .unwrap();
-                let render = |limit| {
-                    render_word_brackets(
-                        items.clone(),
+                    let expected = sexpr::render_text_with_limit(
+                        &sexpr::flatten(sexpr::node(items.clone())),
+                        TextLayout::Groups,
                         options,
-                        limit,
+                        ByteLimit::new(usize::MAX).unwrap(),
                         &jbotci_interrupt::CancellationToken::never(),
-                        |item, _context| Ok(item),
                     )
-                };
-                assert_eq!(
-                    render(ByteLimit::new(usize::MAX).unwrap()).unwrap(),
-                    expected
-                );
-                assert_eq!(
-                    render(ByteLimit::new(expected.len().max(1)).unwrap()).unwrap(),
-                    expected
-                );
-                if expected.len() > 1 {
-                    assert!(matches!(
-                        render(ByteLimit::new(expected.len() - 1).unwrap()),
-                        Err(OutputError::Limit { .. })
-                    ));
-                }
+                    .unwrap();
+                    let render = |limit| {
+                        render_word_brackets(
+                            items.clone(),
+                            options,
+                            limit,
+                            &jbotci_interrupt::CancellationToken::never(),
+                            |item, _context| Ok(item),
+                        )
+                    };
+                    assert_eq!(
+                        render(ByteLimit::new(usize::MAX).unwrap()).unwrap(),
+                        expected
+                    );
+                    assert_eq!(
+                        render(ByteLimit::new(expected.len().max(1)).unwrap()).unwrap(),
+                        expected
+                    );
+                    if expected.len() > 1 {
+                        assert!(matches!(
+                            render(ByteLimit::new(expected.len() - 1).unwrap()),
+                            Err(OutputError::Limit { .. })
+                        ));
+                    }
                 }
             }
         }
@@ -915,7 +921,11 @@ mod streaming_tests {
             insert_hair_space: true,
             ..BracketRenderOptions::default()
         };
-        for (source, expected) in [("", ""), ("broda", "bróda"), ("broda brode", "(\u{200a}bróda bróde\u{200a})")] {
+        for (source, expected) in [
+            ("", ""),
+            ("broda", "bróda"),
+            ("broda brode", "(\u{200a}bróda bróde\u{200a})"),
+        ] {
             let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
             assert_eq!(
                 pretty_morphology_brackets_with_limit(
@@ -932,7 +942,11 @@ mod streaming_tests {
                 .into_data()
                 .result
                 .into_data();
-            let units = result.word.into_iter().chain(result.words).collect::<Vec<_>>();
+            let units = result
+                .word
+                .into_iter()
+                .chain(result.words)
+                .collect::<Vec<_>>();
             assert_eq!(
                 pretty_valsi_brackets_with_limit(
                     &units,
