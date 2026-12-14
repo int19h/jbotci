@@ -111,6 +111,26 @@ reference in its own block. A token search includes closures, blocks, and macro 
 `self::MAX` names a module rather than the value. For example, `#[invariant(self.gate > 0)]`
 works even when an enclosing constant is named `gate`.
 
+Attribute aliases work on functions, methods, trait methods, and impl blocks. A type invariant must
+use the standard attribute names, or the aliased attribute must be the first attribute on the type.
+The contract scanner counts only the standard spellings as markers.
+
+For example, after `use bityzba::invariant as valid;`, this struct is rejected because `valid`
+follows another invariant:
+
+```rust,ignore
+use bityzba::invariant as valid;
+
+#[invariant(x < 100)]
+#[valid(x > 0)]
+struct S {
+    x: u8,
+}
+```
+
+Use `#[invariant(x > 0)]` for the second predicate, or put `#[valid(x > 0)]` before
+`#[invariant(x < 100)]`.
+
 On structs and data-less enums, `#[invariant(true)]` and
 `#[expensive_invariant(true)]` are explicit "audited no data invariant" markers
 and leave the type unchanged: no wrapper, no `TypeData`, no `new!`, and no

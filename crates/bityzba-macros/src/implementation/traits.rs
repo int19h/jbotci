@@ -549,7 +549,7 @@ mod tests {
             }
         };
 
-        let dispatch_first = super::contract_trait_item_impl(
+        let invariant_first = super::contract_trait_item_impl(
             Default::default(),
             syn::parse2(crate::implementation::invariant::invariant(
                 crate::implementation::ContractMode::Always,
@@ -558,7 +558,7 @@ mod tests {
             ))
             .expect("impl after invariant expansion"),
         );
-        let dispatch_last = crate::implementation::invariant::invariant(
+        let contract_trait_first = crate::implementation::invariant::invariant(
             crate::implementation::ContractMode::Always,
             quote::quote!(self.0 < 5),
             super::contract_trait_item_impl(
@@ -567,7 +567,10 @@ mod tests {
             ),
         );
 
-        assert_eq!(dispatch_first.to_string(), dispatch_last.to_string());
+        assert_eq!(
+            invariant_first.to_string(),
+            contract_trait_first.to_string()
+        );
     }
 
     #[test]
