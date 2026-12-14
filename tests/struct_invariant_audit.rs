@@ -278,8 +278,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The owner pointer is null for uncharged blocks or references a live BudgetAccount.",
     ),
     (
-        "apps/jbotci-server/src/memory.rs:AccountCounters",
-        "Live charged bytes never exceed the peak charged bytes.",
+        "apps/jbotci-server/src/memory.rs:ReservePause",
+        "Each barrier belongs to one test account and has a fixed party count.",
     ),
     (
         "apps/jbotci-server/src/memory.rs:BudgetAccount",
@@ -292,10 +292,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/memory.rs:CountingAllocator",
         "The stateless allocator delegates storage to System and charges the current account.",
-    ),
-    (
-        "apps/jbotci-server/src/discord/interaction.rs:PrivateNoteError",
-        "Private-note text refusal and delivery encoding failure stay distinct.",
     ),
     (
         "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",
