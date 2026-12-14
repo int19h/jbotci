@@ -38,18 +38,35 @@ impl PackFileInventory {
     #[ensures(true)]
     pub fn protect_setup_indexes(
         &mut self,
-        destination: &Path,
+        destination: Option<&Path>,
         roots: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<(), EmbeddingError> {
+        let is_destination = |path: &Path| match destination {
+            Some(destination) => same_root(path, destination),
+            None => Ok(false),
+        };
         for root in roots {
             let root = root.as_ref();
-            if !same_root(root, destination)? {
+            if !is_destination(root)? {
                 self.protect_index(root)?;
             }
-            for model in NATIVE_F2LLM_MODELS {
-                let index = root.join(model.model_key);
-                if !same_root(&index, destination)? {
-                    self.protect_index(&index)?;
+            let entries = match fs::read_dir(root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(path_io(root, error)),
+            };
+            for entry in entries {
+                let index = entry.map_err(|error| path_io(root, error))?.path();
+                let catalog = catalog_path(&index)?;
+                match fs::symlink_metadata(&catalog) {
+                    Ok(_) if !is_destination(&index)? => self.protect_index(&index)?,
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(error) => return Err(path_io(&catalog, error)),
                 }
             }
         }

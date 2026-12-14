@@ -3058,14 +3058,13 @@ fn build_gguf_embeddings_with_inputs(
     let all_models = selected_gguf_model_keys(&[])?;
     let mut protected = additional_inputs.clone();
     protected.protect(&index_dir)?;
-    protected.protect_index(&index_dir)?;
+    protected.protect_setup_indexes(None, [&index_dir])?;
     protected.protect(&model_cache)?;
     protected.protect_models(&model_cache)?;
     for model in &all_models {
         let index = index_dir.join(model);
         protected.protect(&index)?;
         protected.protect(&index.join(jbotci_embeddings::INDEX_BASE_VERSION))?;
-        protected.protect_index(&index)?;
     }
     let reuse_root = args
         .reuse_index_dir
@@ -3082,14 +3081,9 @@ fn build_gguf_embeddings_with_inputs(
     let mut validated_sources = BTreeMap::new();
     if let Some(source) = &reuse_root {
         protected.protect(source)?;
-        protected.protect_index(source)?;
+        protected.protect_setup_indexes(None, [source])?;
         reuse_inputs.protect(source)?;
-        reuse_inputs.protect_index(source)?;
-        for model in &all_models {
-            let index = source.join(model);
-            protected.protect_index(&index)?;
-            reuse_inputs.protect_index(&index)?;
-        }
+        reuse_inputs.protect_setup_indexes(None, [source])?;
         reuse_inputs.refuse_overlap(&index_dir)?;
     }
     let mut export_inputs = reuse_inputs;
@@ -3115,7 +3109,7 @@ fn build_gguf_embeddings_with_inputs(
         let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
         let mut external = export_inputs.clone();
         let model_index_dir = index_dir.join(model);
-        external.protect_setup_indexes(&model_index_dir, &index_roots)?;
+        external.protect_setup_indexes(Some(&model_index_dir), &index_roots)?;
         external.extend(&projected);
         let target = jbotci_embeddings::preflight_native_export_setup(
             &model_index_dir,
@@ -3144,7 +3138,7 @@ fn build_gguf_embeddings_with_inputs(
         if let Some(source) = validated_sources.remove(model) {
             let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
             let mut external = export_inputs.clone();
-            external.protect_setup_indexes(&model_index_dir, &index_roots)?;
+            external.protect_setup_indexes(Some(&model_index_dir), &index_roots)?;
             external.protect_models(&model_cache)?;
             jbotci_embeddings::seed_native_reuse_index_with_inventory(
                 &source,
@@ -3274,12 +3268,7 @@ fn preflight_gguf_publication_paths(
         if let Some(reuse) = &reuse {
             inputs.protect(reuse)?;
         }
-        for model in selected_gguf_model_keys(&[])? {
-            inputs.protect_index(&index.join(&model))?;
-            if let Some(reuse) = &reuse {
-                inputs.protect_index(&reuse.join(&model))?;
-            }
-        }
+        inputs.protect_setup_indexes(None, std::iter::once(&index).chain(reuse.as_ref()))?;
     }
     inputs.refuse_catalog_write(&merged_catalog_dir.join("catalog.json"))?;
     Ok(())
@@ -16763,6 +16752,7 @@ elif 'build-vector-pack.py' in args[0]:
             copy_dir_recursive(&seed_pack, opposite, "opposite slot fixture").unwrap();
             let (other_pack, other_manifest) =
                 embeddings::read_latest_pack_manifest(&sibling, other).unwrap();
+            let other_pack_relative = other_pack.strip_prefix(&sibling).unwrap();
             for (corpus, seed_corpus) in other_manifest.corpora.iter().zip(&seed_manifest.corpora) {
                 let items = other_pack.join(&corpus.items_url);
                 fs::remove_file(&items).unwrap();
@@ -16831,11 +16821,41 @@ elif 'build-vector-pack.py' in args[0]:
             for placement in ["extra", "destination", "reuse"] {
                 match placement {
                     "destination" => {
-                        fs::rename(&sibling, destination.join(other)).unwrap();
+                        let retired_model = "retired-model";
+                        let retired_index = destination.join(retired_model);
+                        fs::rename(&sibling, &retired_index).unwrap();
+                        let mut manifest = other_manifest.clone();
+                        manifest.model_key = retired_model.to_owned();
+                        embeddings::write_json_file(
+                            &retired_index
+                                .join(other_pack_relative)
+                                .join("manifest.json"),
+                            &manifest,
+                        )
+                        .unwrap();
+                        embeddings::write_native_export_catalog(
+                            &retired_index.join("v1"),
+                            &embeddings::EmbeddingCatalog {
+                                schema_version: embeddings::INDEX_SCHEMA_VERSION,
+                                models: vec![embeddings::EmbeddingCatalogModel {
+                                    model_key: retired_model.to_owned(),
+                                    latest_pack_id: manifest.pack_id.clone(),
+                                    manifest_url: format!(
+                                        "models/{other}/packs/{}/manifest.json",
+                                        manifest.pack_id
+                                    ),
+                                }],
+                            },
+                        )
+                        .unwrap();
                         options.protected_index_dirs.clear();
                     }
                     "reuse" => {
-                        fs::rename(destination.join(other), source.join(other)).unwrap();
+                        fs::rename(
+                            destination.join("retired-model"),
+                            source.join("retired-model"),
+                        )
+                        .unwrap();
                         options.reuse_index_dir = Some(source.clone());
                     }
                     _ => {}

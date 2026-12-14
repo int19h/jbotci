@@ -3872,7 +3872,7 @@ fn setup_index_inputs(
 ) -> Result<PackFileInventory, EmbeddingError> {
     let mut inputs = PackFileInventory::default();
     inputs.protect_setup_indexes(
-        index,
+        Some(index),
         std::iter::once(index)
             .chain(options.reuse_index_dir.as_deref())
             .chain(options.protected_index_dirs.iter().map(PathBuf::as_path)),
