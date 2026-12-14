@@ -365,7 +365,10 @@ fn setup_embeddings_with_progress_inner(
         &identity,
         options,
         &inputs,
-        source.as_ref(),
+        super::InstallPackReader::Current {
+            identity: Some(&identity),
+            row_source: source.as_ref(),
+        },
     )?;
     if !rebuild
         && !options.force

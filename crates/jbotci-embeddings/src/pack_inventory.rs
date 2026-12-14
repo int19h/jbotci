@@ -24,22 +24,20 @@ impl PackFileInventory {
     /// Include the files selected by a native index, independent of corpus identity.
     #[requires(true)]
     #[ensures(true)]
-    pub fn protect_index(
-        &mut self,
-        root: &Path,
-        model_root: Option<&Path>,
-    ) -> Result<(), EmbeddingError> {
+    pub fn protect_index(&mut self, root: &Path) -> Result<(), EmbeddingError> {
         let catalog = read_index_catalog(root)?;
         self.protect(&catalog_path(root)?)?;
         for entry in &catalog.models {
             self.protect_manifest(&catalog_manifest_path(root, entry)?)?;
-            if let Some(model_root) = model_root
-                && let Some(spec) = model_spec(&entry.model_key)
-            {
-                self.protect(&model_file_path(model_root, &spec))?;
-            }
         }
         Ok(())
+    }
+
+    /// Include each known model file, even before setup creates its index.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn protect_models(&mut self, root: &Path) -> Result<(), EmbeddingError> {
+        self.protect_models_except(root, None)
     }
 
     #[requires(!except.model_key.is_empty())]
@@ -49,23 +47,20 @@ impl PackFileInventory {
         root: &Path,
         except: &EmbeddingModelSpec,
     ) -> Result<(), EmbeddingError> {
-        for model in NATIVE_F2LLM_MODELS {
-            if model.model_key != except.model_key {
-                self.protect(&model_file_path(root, &native_f2llm_model_spec(model)))?;
-            }
-        }
-        Ok(())
+        self.protect_models_except(root, Some(&except.model_key))
     }
 
-    /// Include the selected files of a published native export.
     #[requires(true)]
     #[ensures(true)]
-    pub fn protect_export(&mut self, root: &Path) -> Result<(), EmbeddingError> {
-        let path = root.join("catalog.json");
-        let catalog: EmbeddingCatalog = read_json_file(&path)?;
-        self.protect(&path)?;
-        for entry in catalog.models {
-            self.protect_manifest(&root.join(safe_pack_relative_path(&entry.manifest_url)?))?;
+    fn protect_models_except(
+        &mut self,
+        root: &Path,
+        except: Option<&str>,
+    ) -> Result<(), EmbeddingError> {
+        for model in NATIVE_F2LLM_MODELS {
+            if Some(model.model_key) != except {
+                self.protect(&model_file_path(root, &native_f2llm_model_spec(model)))?;
+            }
         }
         Ok(())
     }
@@ -88,6 +83,16 @@ impl PackFileInventory {
             CachedPackManifest::Current { manifest } => &manifest.corpora,
             CachedPackManifest::Outdated { corpora, .. } => corpora,
         };
+        self.protect_pack_data(path, corpora)
+    }
+
+    #[requires(path.parent().is_some())]
+    #[ensures(true)]
+    pub(super) fn protect_pack_data(
+        &mut self,
+        path: &Path,
+        corpora: &[CorpusManifest],
+    ) -> Result<(), EmbeddingError> {
         let root = path.parent().expect("manifest has a parent");
         self.protect(&sibling_path_with_suffix(path, FileSuffix::Brotli)?)?;
         for corpus in corpora {

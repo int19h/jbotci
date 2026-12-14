@@ -1670,6 +1670,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This unit variant selects work for a download or seed copy.",
     ),
     (
+        "crates/jbotci-embeddings/src/pack_install.rs:InstallPackReader::Current",
+        "The current reader can use a corpus identity, a row source, or both.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:InstallPackReader::Seed",
+        "The seed reader accepts both values of the adoption flag.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::UnsupportedModel",
         "embedding error variant carries the unsupported model key for rendering",
     ),

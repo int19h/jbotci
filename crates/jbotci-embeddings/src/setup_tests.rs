@@ -2360,6 +2360,9 @@ fn stop_matrix_keeps_a_selected_pack_readable() {
         ],
         &["setup", "force", "download", "seed", "remove"],
     );
+    for legacy in [false, true] {
+        assert_seed_restart_after_placement(legacy, "before-switch");
+    }
 }
 
 #[test]
@@ -2863,5 +2866,277 @@ fn seed_replaces_a_selected_pack_with_the_same_id() {
             .unwrap();
             load_model_pack_for_search(index.path(), &spec).unwrap();
         }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn seed_restarts_in_either_slot_with_or_without_a_catalog_entry() {
+    for legacy in [false, true] {
+        for state in ["no-catalog", "other-model", "after-switch"] {
+            assert_seed_restart_after_placement(legacy, state);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn seed_protects_its_named_source_after_the_source_catalog_changes() {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let source = setup_test_dir();
+    let index = setup_test_dir();
+    build_embedding_pack(
+        &mut tests::FakeBackend {
+            dimensions: 4,
+            calls: 0,
+        },
+        &dictionary,
+        chunks,
+        source.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let reuse = validate_native_reuse_source(source.path(), &spec).unwrap();
+    write_catalog_file(
+        &catalog_path(source.path()).unwrap(),
+        &EmbeddingCatalog {
+            schema_version: INDEX_SCHEMA_VERSION,
+            models: vec![],
+        },
+    )
+    .unwrap();
+    let work = pack_root(index.path(), &spec.model_key, &reuse.manifest.pack_id)
+        .with_file_name(format!("{}.downloadInProgress", reuse.manifest.pack_id));
+    ensure_parent_dir(&work).unwrap();
+    std::os::unix::fs::symlink(&reuse.pack_dir, &work).unwrap();
+    let before = tests::snapshot_pack_files(source.path());
+
+    let error = seed_native_reuse_index(&reuse, index.path(), &spec, false, false).unwrap_err();
+    assert!(error.to_string().contains("must not overlap"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(source.path()), before);
+    assert_eq!(fs::read_link(&work).unwrap(), reuse.pack_dir);
+    assert!(!catalog_path(index.path()).unwrap().exists());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn export_preflight_accepts_an_unselected_seed_with_the_current_pack_id() {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let input = setup_test_dir();
+    build_embedding_pack(
+        &mut tests::FakeBackend {
+            dimensions: 4,
+            calls: 0,
+        },
+        &dictionary,
+        chunks,
+        input.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (root, mut manifest) = read_latest_pack_manifest(input.path(), &spec.model_key).unwrap();
+    manifest.pack_id = native_pack_id(&spec, current_native_corpus_identity().unwrap());
+    switch_pack_catalog(
+        input.path(),
+        read_index_catalog(input.path()).unwrap(),
+        &spec,
+        &manifest.pack_id,
+        &root,
+    )
+    .unwrap();
+    manifest.input_format_version.push_str("-old");
+    for corpus in &mut manifest.corpora {
+        corpus.input_format_version = manifest.input_format_version.clone();
+    }
+    write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+    let reuse = validate_native_reuse_source(input.path(), &spec).unwrap();
+    let dest = setup_test_dir();
+    let stage = dest.path().join("stage");
+    for (relative, bytes) in tests::snapshot_pack_files(&root) {
+        let path = stage.join(relative);
+        ensure_parent_dir(&path).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let placed = pack_root(dest.path(), &spec.model_key, &manifest.pack_id);
+    place_staged_pack(&stage, &placed).unwrap();
+    let before = tests::snapshot_pack_files(dest.path());
+    let models = setup_test_dir();
+    preflight_native_export_setup(
+        dest.path(),
+        models.path(),
+        &spec,
+        Some(&reuse),
+        false,
+        false,
+        &PackFileInventory::default(),
+    )
+    .unwrap();
+    assert_eq!(tests::snapshot_pack_files(dest.path()), before);
+    assert!(!catalog_path(dest.path()).unwrap().exists());
+}
+
+#[expensive_requires(["no-catalog", "other-model", "before-switch", "after-switch"].contains(&state))]
+#[ensures(true)]
+fn assert_seed_restart_after_placement(legacy: bool, state: &str) {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let other = EmbeddingModelSpec {
+        dimensions: 4,
+        ..model_spec("f2llm-v2-80m-q4-k-m-320").unwrap()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: 4,
+        calls: 0,
+    };
+    let input = setup_test_dir();
+    build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        input.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (input_pack, mut manifest) =
+        read_latest_pack_manifest(input.path(), &spec.model_key).unwrap();
+    if legacy {
+        manifest.model_sha256 = None;
+    } else {
+        manifest.input_format_version.push_str("-old");
+        for corpus in &mut manifest.corpora {
+            corpus.input_format_version = manifest.input_format_version.clone();
+        }
+    }
+    write_json_file(&input_pack.join("manifest.json"), &manifest).unwrap();
+    let seed = validate_native_reuse_source_with_adoption(input.path(), &spec, legacy).unwrap();
+    let seed_bytes = tests::snapshot_pack_files(&input_pack);
+    let source_bytes = tests::snapshot_pack_files(input.path());
+
+    for alternate in [false, true] {
+        let index = setup_test_dir();
+        let index = index.path();
+        let other_pack = if state != "no-catalog" {
+            build_embedding_pack(&mut backend, &dictionary, chunks, index, &other, false).unwrap();
+            let (path, _) = load_model_pack_for_search(index, &other).unwrap();
+            Some(path)
+        } else {
+            None
+        };
+        let other_bytes = other_pack.as_deref().map(tests::snapshot_pack_files);
+        let primary = pack_root(index, &spec.model_key, &manifest.pack_id);
+        let alternate_path = primary.with_file_name(format!("{}.alt", manifest.pack_id));
+        let (placed, opposite) = if alternate {
+            (&alternate_path, &primary)
+        } else {
+            (&primary, &alternate_path)
+        };
+        if state == "before-switch" {
+            build_embedding_pack(&mut backend, &dictionary, chunks, index, &spec, false).unwrap();
+            if opposite != &primary {
+                fs::rename(&primary, opposite).unwrap();
+                switch_pack_catalog(
+                    index,
+                    read_index_catalog(index).unwrap(),
+                    &spec,
+                    &manifest.pack_id,
+                    opposite,
+                )
+                .unwrap();
+            }
+        }
+
+        let catalog_before = fs::read(catalog_path(index).unwrap()).ok();
+        let selected_before =
+            (state == "before-switch").then(|| tests::snapshot_pack_files(opposite));
+        let stage = primary.with_file_name(format!("{}.downloadInProgress", manifest.pack_id));
+        for (relative, bytes) in &seed_bytes {
+            let path = stage.join(relative);
+            ensure_parent_dir(&path).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        InstallPackReader::Seed {
+            adopt_legacy_pack: legacy,
+        }
+        .require_staged_pack(index, &stage, &spec, &manifest.pack_id)
+        .unwrap();
+        place_staged_pack(&stage, placed).unwrap();
+        assert_eq!(fs::read(catalog_path(index).unwrap()).ok(), catalog_before);
+        if let Some(bytes) = selected_before {
+            assert_eq!(tests::snapshot_pack_files(opposite), bytes);
+            let (path, pack) = load_model_pack_for_search(index, &spec).unwrap();
+            assert_eq!(&path, opposite);
+            validate_pack_files(&path, &pack).unwrap();
+        }
+        if state == "after-switch" {
+            switch_pack_catalog(
+                index,
+                read_index_catalog(index).unwrap(),
+                &spec,
+                &manifest.pack_id,
+                placed,
+            )
+            .unwrap();
+        }
+        if legacy {
+            let before = tests::snapshot_pack_files(index);
+            let error = seed_native_reuse_index(&seed, index, &spec, false, false).unwrap_err();
+            assert!(error.to_string().contains("--adopt-legacy-pack"), "{error}");
+            assert_eq!(tests::snapshot_pack_files(index), before);
+        }
+
+        seed_native_reuse_index(&seed, index, &spec, false, legacy).unwrap();
+        let installed = validate_native_reuse_source_with_adoption(index, &spec, legacy).unwrap();
+        assert_eq!(installed.manifest, manifest);
+        if state == "after-switch" {
+            assert_eq!(&installed.pack_dir, opposite);
+            assert!(!placed.exists());
+        }
+        assert!(load_model_pack_for_search(index, &spec).is_err());
+        assert_eq!(
+            other_pack.as_deref().map(tests::snapshot_pack_files),
+            other_bytes
+        );
+        assert_eq!(tests::snapshot_pack_files(input.path()), source_bytes);
+        backend.calls = 0;
+        build_native_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index,
+            &spec,
+            false,
+            Some(installed),
+            true,
+            &mut |_| {},
+        )
+        .unwrap();
+        let (path, pack) = load_model_pack_for_search(index, &spec).unwrap();
+        validate_pack_files(&path, &pack).unwrap();
+        assert_eq!(backend.calls, 0);
+        assert_eq!(
+            other_pack.as_deref().map(tests::snapshot_pack_files),
+            other_bytes
+        );
     }
 }

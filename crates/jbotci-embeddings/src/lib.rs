@@ -5,8 +5,8 @@ mod pack_install;
 mod pack_inventory;
 
 use pack_install::{
-    PackWork, place_staged_pack, plan_install, plan_install_with_source, retire_pack_slot,
-    switch_pack_catalog,
+    InstallPackReader, PackWork, place_staged_pack, plan_install, plan_install_with_reader,
+    retire_pack_slot, switch_pack_catalog,
 };
 pub use pack_install::{
     copy_native_pack_for_export, refuse_pack_copy_links, seed_native_reuse_index,
@@ -2329,11 +2329,7 @@ fn build_native_pack<B: EmbeddingBackend>(
         let manifest = &source.manifest;
         let dictionary = manifest_corpus(manifest, VLACKU_CORPUS_ID)?;
         let cll = manifest_corpus(manifest, CUKTA_CORPUS_ID)?;
-        let purpose = if manifest.model_sha256.is_none() || manifest.vector_parameters.is_none() {
-            NativePackValidation::LegacyRows
-        } else {
-            NativePackValidation::ReusableRows
-        };
+        let purpose = native_reuse_validation(manifest, true)?;
         validate_native_pack_manifest(
             manifest,
             spec,
@@ -2368,15 +2364,12 @@ fn build_native_pack<B: EmbeddingBackend>(
     } else {
         PackWork::Build
     };
-    let destination = plan_install_with_source(
-        index_root,
-        spec,
-        &pack_id,
-        Some(&identity),
-        force,
-        workspace,
-        &inputs,
-        reusable_source.as_ref(),
+    let reader = InstallPackReader::Current {
+        identity: Some(&identity),
+        row_source: reusable_source.as_ref(),
+    };
+    let destination = plan_install_with_reader(
+        index_root, spec, &pack_id, force, workspace, &inputs, reader,
     )?
     .into_data();
     retire_pack_slot(destination.stale.as_deref())?;
@@ -2542,17 +2535,16 @@ fn build_native_pack<B: EmbeddingBackend>(
         corpora: vec![dictionary_corpus, cll_corpus],
     };
     write_json_file(&work_pack_root.join("manifest.json"), &manifest)?;
-    require_current_staged_pack(&work_pack_root, spec, &pack_id, Some(&identity))?;
+    reader.require_staged_pack(index_root, &work_pack_root, spec, &pack_id)?;
     publish_native_pack(
         &work_pack_root,
         index_root,
         spec,
-        Some(&identity),
         &pack_id,
         force,
         workspace,
         &inputs,
-        reusable_source.as_ref(),
+        reader,
     )?;
     let _ = fs::remove_dir_all(&work_root);
     progress(SetupProgress::determinate(
@@ -3007,17 +2999,20 @@ fn download_precomputed_native_pack(
         "Validating embedding index",
         "Checking downloaded embedding vector pack.",
     ));
-    require_current_staged_pack(&work_pack_root, spec, &manifest.pack_id, Some(&identity))?;
+    let reader = InstallPackReader::Current {
+        identity: Some(&identity),
+        row_source: None,
+    };
+    reader.require_staged_pack(index_root, &work_pack_root, spec, &manifest.pack_id)?;
     publish_native_pack(
         &work_pack_root,
         index_root,
         spec,
-        Some(&identity),
         &manifest.pack_id,
         force,
         PackWork::Download,
         &inputs,
-        None,
+        reader,
     )?;
     let total_rows = (dictionary.entries().len() + cll_chunks.len()) as u64;
     progress(SetupProgress::determinate(
@@ -3522,9 +3517,10 @@ fn download_url_to_file_with_progress(
     Ok(())
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
-pub fn write_catalog(
+fn write_catalog(
     index_root: &Path,
     spec: &EmbeddingModelSpec,
     pack_id: &str,
@@ -3706,25 +3702,23 @@ fn publish_native_pack(
     work_pack_root: &Path,
     index_root: &Path,
     spec: &EmbeddingModelSpec,
-    identity: Option<&NativeCorpusIdentity>,
     pack_id: &str,
     force: bool,
     workspace: PackWork,
     inputs: &PackFileInventory,
-    source: Option<&NativeReuseSource>,
+    reader: InstallPackReader<'_>,
 ) -> Result<(), EmbeddingError> {
     let operation = if workspace == PackWork::Build {
         PackWork::Rebuild
     } else {
         workspace
     };
-    let plan = plan_install_with_source(
-        index_root, spec, pack_id, identity, force, operation, inputs, source,
-    )?
-    .into_data();
+    let plan =
+        plan_install_with_reader(index_root, spec, pack_id, force, operation, inputs, reader)?
+            .into_data();
     place_staged_pack(work_pack_root, &plan.target)?;
     if workspace != PackWork::Download {
-        require_current_staged_pack(&plan.target, spec, pack_id, identity)?;
+        reader.require_staged_pack(index_root, &plan.target, spec, pack_id)?;
         let mut installed = PackFileInventory::default();
         installed.protect_manifest(&plan.target.join("manifest.json"))?;
         installed.refuse_overlap(&plan.work)?;
@@ -3745,23 +3739,22 @@ fn preflight_native_setup(
     identity: &NativeCorpusIdentity,
     options: &SetupOptions,
     inputs: &PackFileInventory,
-    source: Option<&NativeReuseSource>,
+    build_reader: InstallPackReader<'_>,
 ) -> Result<(), EmbeddingError> {
     let pack_id = native_pack_id(spec, identity);
     let path = model_file_path(model_root, spec);
     let write_model = !path.is_file() || (options.force && options.reuse_index_dir.is_none());
     let mut protected = inputs.clone();
     if write_model {
-        protected.protect_index(index, None)?;
+        protected.protect_index(index)?;
         protected.protect_other_models(model_root, spec)?;
         protected.refuse_overlap(&path)?;
         protected.protect(&path)?;
         protected.refuse_overlap(&sibling_path_with_suffix(&path, FileSuffix::Download)?)?;
     }
     let mut pack_inputs = inputs.clone();
-    for spec in NATIVE_F2LLM_MODELS {
-        pack_inputs.protect(&model_file_path(model_root, &native_f2llm_model_spec(spec)))?;
-    }
+    pack_inputs.protect_models(model_root)?;
+    pack_inputs.protect(&path)?;
     if !options.force
         && options.reuse_index_dir.is_none()
         && plan_install(
@@ -3780,15 +3773,14 @@ fn preflight_native_setup(
         return Ok(());
     }
     if options.use_precomputed != UsePrecomputed::Always || options.reuse_index_dir.is_some() {
-        plan_install_with_source(
+        plan_install_with_reader(
             index,
             spec,
             &pack_id,
-            Some(identity),
             options.force,
             PackWork::Rebuild,
             &pack_inputs,
-            source,
+            build_reader,
         )?;
     }
     if options.use_precomputed != UsePrecomputed::Never && options.reuse_index_dir.is_none() {
@@ -3803,37 +3795,6 @@ fn preflight_native_setup(
         )?;
     }
     Ok(())
-}
-
-// A previous seed can have selected a legacy pack before the build started.
-#[requires(spec.dimensions > 0)]
-#[ensures(true)]
-fn load_adopted_destination(
-    index: &Path,
-    spec: &EmbeddingModelSpec,
-    adopt_legacy_pack: bool,
-    force: bool,
-) -> Result<Option<NativeReuseSource>, EmbeddingError> {
-    if !adopt_legacy_pack || force {
-        return Ok(None);
-    }
-    let catalog = read_index_catalog(index)?;
-    let Some(entry) = catalog
-        .models
-        .iter()
-        .find(|entry| entry.model_key == spec.model_key)
-    else {
-        return Ok(None);
-    };
-    let path = catalog_manifest_path(index, entry)?;
-    let manifest = read_cached_manifest_if_present(&path, &spec.model_key, &entry.latest_pack_id)?;
-    manifest
-        .filter(|pack| pack.model_sha256.is_none() || pack.vector_parameters.is_none())
-        .map(|pack| {
-            let pack_dir = path.parent().expect("manifest has a parent").to_owned();
-            validate_native_reuse_pack(index, pack_dir, pack, spec, true)
-        })
-        .transpose()
 }
 
 /// Check all cache paths used by the local setup subprocess before export starts.
@@ -3856,7 +3817,9 @@ pub fn preflight_native_export_setup(
         ..SetupOptions::default()
     };
     let mut protected = external.clone();
-    protected.protect_index(index, Some(model_root))?;
+    protected.protect_index(index)?;
+    protected.protect_models(model_root)?;
+    protected.protect(&model_file_path(model_root, spec))?;
     for suffix in [
         "setup-report.json",
         "setup-report.json.br",
@@ -3865,7 +3828,17 @@ pub fn preflight_native_export_setup(
         protected.refuse_overlap(&index.join(suffix))?;
     }
     let identity = current_native_corpus_identity()?;
-    let adopted = load_adopted_destination(index, spec, adopt_legacy_pack, force)?;
+    let pack_id = native_pack_id(spec, identity);
+    let seed_reader = InstallPackReader::Seed { adopt_legacy_pack };
+    let build_reader = if reuse.is_some_and(|source| source.manifest.pack_id == pack_id) {
+        // Setup will rebuild from the rows that the seed accepts for this ID.
+        seed_reader
+    } else {
+        InstallPackReader::Current {
+            identity: Some(identity),
+            row_source: None,
+        }
+    };
     preflight_native_setup(
         index,
         model_root,
@@ -3873,10 +3846,9 @@ pub fn preflight_native_export_setup(
         identity,
         &options,
         external,
-        adopted.as_ref(),
+        build_reader,
     )?;
     if reuse.is_none() && !force {
-        let pack_id = native_pack_id(spec, identity);
         if let Some(root) = plan_install(
             index,
             spec,
@@ -3893,21 +3865,20 @@ pub fn preflight_native_export_setup(
         }
     }
     if let Some(reuse) = reuse {
+        native_reuse_validation(&reuse.manifest, adopt_legacy_pack)?;
         refuse_pack_copy_links(&reuse.pack_dir)?;
         let mut protected = external.clone();
-        protected.protect_index(&reuse.index_root, Some(model_root))?;
-        for spec in NATIVE_F2LLM_MODELS {
-            protected.protect(&model_file_path(model_root, &native_f2llm_model_spec(spec)))?;
-        }
-        plan_install_with_source(
+        reuse.protect_inputs(&mut protected)?;
+        protected.protect_models(model_root)?;
+        protected.protect(&model_file_path(model_root, spec))?;
+        plan_install_with_reader(
             index,
             spec,
             &reuse.manifest.pack_id,
-            None,
             force,
             PackWork::Download,
             &protected,
-            adopted.as_ref(),
+            seed_reader,
         )?;
     }
     Ok(())
@@ -4220,21 +4191,6 @@ fn read_validated_cached_pack(
     Ok(Some(manifest))
 }
 
-#[requires(spec.dimensions > 0)]
-#[ensures(true)]
-fn require_current_staged_pack(
-    directory: &Path,
-    spec: &EmbeddingModelSpec,
-    pack_id: &str,
-    identity: Option<&NativeCorpusIdentity>,
-) -> Result<(), EmbeddingError> {
-    read_validated_cached_pack(&directory.join("manifest.json"), spec, pack_id, identity)?
-        .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
-            model_key: spec.model_key.clone(),
-        })?;
-    Ok(())
-}
-
 #[cfg(test)]
 #[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
 #[ensures(true)]
@@ -4336,13 +4292,22 @@ pub struct NativeReuseSource {
 impl NativeReuseSource {
     #[requires(true)]
     #[ensures(true)]
+    fn protect_inputs(&self, inventory: &mut PackFileInventory) -> Result<(), EmbeddingError> {
+        inventory.protect_index(&self.index_root)?;
+        let path = self.pack_dir.join("manifest.json");
+        inventory.protect(&path)?;
+        inventory.protect_pack_data(&path, &self.manifest.corpora)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn protect_if_separate(
         &self,
         destination: &Path,
         inventory: &mut PackFileInventory,
     ) -> Result<(), EmbeddingError> {
         if !pack_inventory::same_root(destination, &self.index_root)? {
-            inventory.protect_index(&self.index_root, None)?;
+            self.protect_inputs(inventory)?;
         }
         Ok(())
     }
@@ -4371,6 +4336,23 @@ pub fn validate_native_reuse_source_with_adoption(
     validate_native_reuse_pack(index_root, pack_dir, manifest, spec, adopt_legacy_pack)
 }
 
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|purpose| *purpose != NativePackValidation::CurrentCorpus) || ret.is_err())]
+fn native_reuse_validation(
+    manifest: &EmbeddingPackManifest,
+    adopt_legacy_pack: bool,
+) -> Result<NativePackValidation, EmbeddingError> {
+    if manifest.model_sha256.is_some() && manifest.vector_parameters.is_some() {
+        Ok(NativePackValidation::ReusableRows)
+    } else if adopt_legacy_pack {
+        Ok(NativePackValidation::LegacyRows)
+    } else {
+        Err(EmbeddingError::InvalidIndex {
+            message: "legacy pack requires --adopt-legacy-pack".to_owned(),
+        })
+    }
+}
+
 #[requires(!pack_dir.as_os_str().is_empty())]
 #[requires(spec.dimensions > 0)]
 #[ensures(ret.as_ref().is_ok_and(|source| source.manifest.dimensions == spec.dimensions) || ret.is_err())]
@@ -4395,19 +4377,8 @@ fn validate_native_reuse_pack(
     }
     let dictionary = manifest_corpus(&manifest, VLACKU_CORPUS_ID)?;
     let cll = manifest_corpus(&manifest, CUKTA_CORPUS_ID)?;
-    if (manifest.model_sha256.is_none() || manifest.vector_parameters.is_none())
-        && !adopt_legacy_pack
-    {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "legacy pack requires --adopt-legacy-pack".to_owned(),
-        });
-    }
     // Exact row hashes identify inputs independently of export format versions.
-    let purpose = if manifest.model_sha256.is_some() && manifest.vector_parameters.is_some() {
-        NativePackValidation::ReusableRows
-    } else {
-        NativePackValidation::LegacyRows
-    };
+    let purpose = native_reuse_validation(&manifest, adopt_legacy_pack)?;
     validate_native_pack_manifest(
         &manifest,
         spec,
@@ -4467,11 +4438,23 @@ fn load_reusable_native_source(
         return Ok(None);
     };
     let path = catalog_manifest_path(index_root, model)?;
-    let manifest = read_cached_manifest_if_present(&path, &spec.model_key, &model.latest_pack_id)?;
+    read_cached_native_reuse_pack(index_root, &path, spec, &model.latest_pack_id, false)
+}
+
+#[requires(path.parent().is_some() && spec.dimensions > 0)]
+#[ensures(true)]
+fn read_cached_native_reuse_pack(
+    index_root: &Path,
+    path: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    adopt_legacy_pack: bool,
+) -> Result<Option<NativeReuseSource>, EmbeddingError> {
+    let manifest = read_cached_manifest_if_present(path, &spec.model_key, pack_id)?;
     manifest
         .map(|manifest| {
             let pack_dir = path.parent().expect("manifest has a parent").to_owned();
-            validate_native_reuse_pack(index_root, pack_dir, manifest, spec, false)
+            validate_native_reuse_pack(index_root, pack_dir, manifest, spec, adopt_legacy_pack)
         })
         .transpose()
 }
