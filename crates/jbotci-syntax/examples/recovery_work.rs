@@ -5,6 +5,34 @@ use bityzba::{ensures, requires};
 #[requires(true)]
 #[ensures(true)]
 fn main() {
+    let mut arguments = std::env::args().skip(1);
+    if let Some(family) = arguments.next() {
+        let size = arguments
+            .next()
+            .expect("a probe names a size")
+            .parse()
+            .expect("a probe size is a positive integer");
+        let probe = match arguments.next().as_deref() {
+            Some("normal") => jbotci_syntax::RecoveryMemoProbe::Normal,
+            Some("force-sensitive") => jbotci_syntax::RecoveryMemoProbe::ForceSensitiveSuccesses,
+            Some("shared-cold") => jbotci_syntax::RecoveryMemoProbe::SharedLookupsOff,
+            _ => panic!("a probe is normal, force-sensitive, or shared-cold"),
+        };
+        assert!(arguments.next().is_none());
+        let measured = jbotci_syntax::with_parser_work_budget(
+            jbotci_syntax::ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: None,
+                syntax_memo_stores: None,
+            },
+            || jbotci_syntax::measure_recovery_work_with_probe(&family, size, probe),
+        );
+        println!(
+            "{probe:?},{family},{size},{:?},{:?}",
+            measured.result, measured.work
+        );
+        return;
+    }
     println!(
         "source,32,{:?}",
         jbotci_syntax::measure_recovery_work_source_entry()

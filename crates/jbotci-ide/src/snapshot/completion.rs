@@ -2267,25 +2267,17 @@ mod tests {
     }
 
     #[cfg(not(feature = "expensive_contracts"))]
-    #[test]
-    #[requires(true)]
+    #[requires(size > 0)]
     #[ensures(true)]
-    fn statement_local_error_heavy_completion_stays_within_work_budget() {
-        let marked = format!("{}mukti l|o nu", "mi ku .i ".repeat(14));
+    fn assert_statement_local_error_heavy_completion_within_work_budget(
+        size: usize,
+        snapshot_trial_cap: u64,
+        snapshot_recovery_cap: u64,
+        snapshot_syntax_cap: u64,
+    ) {
+        let marked = format!("{}mukti l|o nu", "mi ku .i ".repeat(size));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
-        // The snapshot and the completion step have separate budgets.
-        // The snapshot records 15 trials, 9,670 recovery stores, and 30,509 syntax stores.
-        // Forcing every syntax success into the sensitive table (#1191) records
-        // 18,663 recovery stores and 39,502 syntax stores. The trial count stays 15.
-        // The trial cap is 3 times 15, which is 45. It stops a memo-answered trial loop.
-        // The recovery cap is the midpoint, 14,166. That is the #1191 guard.
-        // Syntax moves from 30,509 to 39,502. Recovery already separates that edit.
-        // The syntax cap is 2 times 30,509, which is 61,018. It stops a hang.
-        // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
-        // Parsing the whole preceding word list (Ref #467) records 14 trials,
-        // 18,105 recovery stores, and 19,644 syntax stores.
-        // The completion caps are the integer midpoints of those counts.
         let SeparateBudgetCompletion {
             result,
             snapshot_work,
@@ -2294,9 +2286,9 @@ mod tests {
             marked.replacen('|', "", 1),
             cursor,
             ParserWorkBudget {
-                trials: Some(45),
-                recovery_memo_stores: None,
-                syntax_memo_stores: None,
+                trials: Some(snapshot_trial_cap),
+                recovery_memo_stores: Some(snapshot_recovery_cap),
+                syntax_memo_stores: Some(snapshot_syntax_cap),
             },
             ParserWorkBudget {
                 trials: Some(7),
@@ -2320,6 +2312,39 @@ mod tests {
             "the completion syntax memo counter recorded no stores"
         );
         assert!(items.iter().any(|item| item.label == "lo"));
+    }
+
+    #[cfg(not(feature = "expensive_contracts"))]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn statement_local_error_heavy_completion_stays_within_work_budget() {
+        // The snapshot and the completion step have separate budgets.
+        // The snapshot records 15 trials, 19,216 recovery stores, and 40,520 syntax stores.
+        // Forcing recovered successes into the sensitive table (#1191) records
+        // 36,113 recovery stores. Disabling shared lookups records 154,414.
+        // The trial cap is 3 times 15, which is 45. It stops a memo-answered trial loop.
+        // The recovery cap is the midpoint of the normal and smaller defect counts.
+        // The syntax cap is 2 times 40,520, which is 81,040. It stops a hang.
+        // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
+        // Parsing the whole preceding word list (Ref #467) records 14 trials,
+        // 18,105 recovery stores, and 19,644 syntax stores.
+        // The completion caps are the integer midpoints of those counts.
+        assert_statement_local_error_heavy_completion_within_work_budget(14, 45, 27_664, 81_040);
+    }
+
+    #[cfg(not(feature = "expensive_contracts"))]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn larger_statement_local_error_heavy_completion_stays_within_work_budget() {
+        // The snapshot records 57 trials, 70,708 recovery stores, and 151,820 syntax stores.
+        // Forcing recovered successes into the sensitive table records 317,429.
+        // Disabling shared lookups records 2,038,114.
+        // The trial cap is 3 times 57, which is 171.
+        // The recovery cap is the midpoint of the normal and smaller defect counts.
+        // The syntax cap is 2 times 151,820, which is 303,640.
+        assert_statement_local_error_heavy_completion_within_work_budget(56, 171, 194_068, 303_640);
     }
 
     #[cfg(not(feature = "expensive_contracts"))]

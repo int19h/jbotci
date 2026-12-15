@@ -239,13 +239,18 @@ fn syntax_memo_lookups_disabled() -> bool {
     }
     #[cfg(not(test))]
     {
-        std::env::var_os("JBOTCI_TEST_SHARED_COLD").is_some()
+        false
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parser_work_counters"))]
 thread_local! {
     static SYNTAX_SHARED_MEMO_LOOKUPS_DISABLED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(feature = "parser_work_counters")]
+thread_local! {
+    static FORCE_RECOVERED_SUCCESSES_SENSITIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -264,14 +269,62 @@ fn without_shared_memo_lookups<T>(operation: impl FnOnce() -> T) -> T {
 #[requires(true)]
 #[ensures(true)]
 fn shared_memo_lookups_disabled() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "parser_work_counters"))]
     {
         SYNTAX_SHARED_MEMO_LOOKUPS_DISABLED.with(Cell::get)
-            || std::env::var_os("JBOTCI_TEST_SHARED_COLD").is_some()
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "parser_work_counters")))]
     {
         false
+    }
+}
+
+#[cfg(feature = "parser_work_counters")]
+#[invariant(true)]
+#[derive(Debug)]
+pub(super) struct RecoveryMemoProbeScope {
+    previous_shared_lookups_disabled: bool,
+    previous_force_sensitive: bool,
+}
+
+#[cfg(feature = "parser_work_counters")]
+impl RecoveryMemoProbeScope {
+    #[requires(true)]
+    #[ensures(SYNTAX_SHARED_MEMO_LOOKUPS_DISABLED.with(Cell::get) == matches!(control, crate::RecoveryMemoProbe::SharedLookupsOff))]
+    #[ensures(FORCE_RECOVERED_SUCCESSES_SENSITIVE.with(Cell::get) == matches!(control, crate::RecoveryMemoProbe::ForceSensitiveSuccesses))]
+    pub(super) fn new(control: crate::RecoveryMemoProbe) -> Self {
+        let previous_shared_lookups_disabled =
+            SYNTAX_SHARED_MEMO_LOOKUPS_DISABLED.with(|disabled| {
+                disabled.replace(matches!(
+                    control,
+                    crate::RecoveryMemoProbe::SharedLookupsOff
+                ))
+            });
+        let previous_force_sensitive = FORCE_RECOVERED_SUCCESSES_SENSITIVE.with(|forced| {
+            forced.replace(matches!(
+                control,
+                crate::RecoveryMemoProbe::ForceSensitiveSuccesses
+            ))
+        });
+        Self {
+            previous_shared_lookups_disabled,
+            previous_force_sensitive,
+        }
+    }
+}
+
+#[cfg(feature = "parser_work_counters")]
+impl Drop for RecoveryMemoProbeScope {
+    #[requires(true)]
+    #[ensures(SYNTAX_SHARED_MEMO_LOOKUPS_DISABLED.with(Cell::get) == self.previous_shared_lookups_disabled)]
+    #[ensures(FORCE_RECOVERED_SUCCESSES_SENSITIVE.with(Cell::get) == self.previous_force_sensitive)]
+    fn drop(&mut self) {
+        SYNTAX_SHARED_MEMO_LOOKUPS_DISABLED.with(|disabled| {
+            disabled.set(self.previous_shared_lookups_disabled);
+        });
+        FORCE_RECOVERED_SUCCESSES_SENSITIVE.with(|forced| {
+            forced.set(self.previous_force_sensitive);
+        });
     }
 }
 
@@ -3728,11 +3781,7 @@ impl<'tokens> ParserState<'tokens> {
             None => SyntaxDiagnosticObservationId::Strict { frame_id },
         };
         self.syntax_memo_rule_frames.push(SyntaxMemoRuleFrame {
-            sensitivity: if std::env::var_os("JBOTCI_TEST_FORCE_SENSITIVE").is_some() {
-                SyntaxMemoSensitivity::RecoveryDirective
-            } else {
-                SyntaxMemoSensitivity::Insensitive
-            },
+            sensitivity: SyntaxMemoSensitivity::Insensitive,
             rule_observation: None,
             observed_failure_upper_bound: TokenLocation::eof(0),
             child_rule_observation_nodes: Vec::new(),
@@ -4673,6 +4722,10 @@ impl<'tokens> ParserState<'tokens> {
             .map_or(end_location, |frame| {
                 frame.observed_failure_upper_bound.max(end_location)
             });
+        #[cfg(feature = "parser_work_counters")]
+        let sensitive = sensitive
+            || (self.recovery_trial.is_some()
+                && FORCE_RECOVERED_SUCCESSES_SENSITIVE.with(Cell::get));
         let success = new!(SyntaxMemoSuccess {
             start_location,
             end_location,

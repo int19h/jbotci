@@ -228,9 +228,35 @@ pub use grammar::with_recovery_work;
 
 #[cfg(feature = "parser_work_counters")]
 #[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryMemoProbe {
+    Normal,
+    ForceSensitiveSuccesses,
+    SharedLookupsOff,
+}
+
+#[cfg(feature = "parser_work_counters")]
+#[doc(hidden)]
 #[requires(matches!(family, "L" | "U" | "K" | "E" | "S") && size > 0)]
 #[ensures(true)]
 pub fn measure_recovery_work(family: &str, size: usize) -> RecoveryWork {
+    measure_recovery_work_with_probe(family, size, RecoveryMemoProbe::Normal)
+}
+
+#[cfg(feature = "parser_work_counters")]
+#[doc(hidden)]
+#[requires(matches!(family, "L" | "U" | "K" | "E" | "S") && size > 0)]
+#[ensures(true)]
+pub fn measure_recovery_work_with_probe(
+    family: &str,
+    size: usize,
+    probe: RecoveryMemoProbe,
+) -> RecoveryWork {
+    let _scope = match probe {
+        RecoveryMemoProbe::Normal => None,
+        _ => Some(grammar::RecoveryMemoProbeScope::new(probe)),
+    };
     let source = match family {
         "L" => "lo ".repeat(size),
         "U" => "lo nu ".repeat(size),
