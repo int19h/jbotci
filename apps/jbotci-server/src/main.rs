@@ -1081,10 +1081,14 @@ mod memory_tests {
             .with_request_memory_bytes_for_probe(NonZeroUsize::new(4 * 1024 * 1024).unwrap());
         // Initialize shared grammar caches outside admissions so the 4 MiB
         // probe measures per-request work rather than one-time registration.
-        let warm = jbotci_web_core::parse_gentufa_for_web(&jbotci_web_core::GentufaWebRequest {
+        let request = jbotci_web_core::GentufaWebRequest {
             text: "coi".to_owned(),
             options: Default::default(),
-        });
+        };
+        let warm = jbotci_web_core::parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         drop(warm);
         let app = jbotci_server::router_with_policy(test_config(), policy);
         for (count, suffix, units) in [
