@@ -2513,12 +2513,13 @@ pub(super) fn gentufa_async_error_state(
     // other pages have no such result: their descriptions come from search or
     // generation output that a failed run never produced, so their error states
     // leave the route's own metadata standing.
+    let source = IndexedSource::owned(request.text.into());
     let meta = Some(build_gentufa_page_meta_from_result(
-        base_path, &state, &result,
+        base_path, &state, &result, &source,
     ));
     GentufaAsyncPageState {
         state: Some(state),
-        request: Some(request),
+        source: Some(source),
         result,
         meta,
         loading: false,

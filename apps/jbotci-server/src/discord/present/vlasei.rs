@@ -331,7 +331,7 @@ pub(crate) fn render(analysis: &VlaseiAnalysis, request: &VlaseiRequest) -> Rend
 mod tests {
     use super::*;
     use crate::discord::request::{SourceText, VlaseiOptions};
-    use jbotci_web_core::analyze_vlasei;
+    use jbotci_web_core::analyze_vlasei_indexed;
 
     #[requires(true)]
     #[ensures(true)]
@@ -351,8 +351,8 @@ mod tests {
     #[ensures(true)]
     fn words_view_uses_morphology_boundaries_and_marks_skipped_input() {
         let request = request("coiro'ido 'x klama", VlaseiView::Words, false);
-        let analysis = analyze_vlasei(
-            request.text.as_str(),
+        let analysis = analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(request.text.as_str()),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -380,8 +380,8 @@ mod tests {
     fn other_views_render_the_shared_renderers_in_code_blocks() {
         for view in [VlaseiView::Brackets, VlaseiView::Tree, VlaseiView::Ipa] {
             let request = request("mi klama", view, false);
-            let analysis = analyze_vlasei(
-                request.text.as_str(),
+            let analysis = analyze_vlasei_indexed(
+                &jbotci_source::IndexedSource::borrowed(request.text.as_str()),
                 None,
                 None,
                 &jbotci_interrupt::CancellationToken::never(),
@@ -401,8 +401,8 @@ mod tests {
             );
         }
         let ipa = request("mi klama", VlaseiView::Ipa, false);
-        let analysis = analyze_vlasei(
-            ipa.text.as_str(),
+        let analysis = analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(ipa.text.as_str()),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -418,8 +418,8 @@ mod tests {
             rendered.full_text
         );
         let decomposed = request("klabajra", VlaseiView::Words, true);
-        let analysis = analyze_vlasei(
-            decomposed.text.as_str(),
+        let analysis = analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(decomposed.text.as_str()),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),

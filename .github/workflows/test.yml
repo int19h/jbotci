@@ -171,6 +171,7 @@ jobs:
           key: jbotci-test-target-v5-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: |
             jbotci-test-target-v5-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-
+            jbotci-test-target-v5-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-
 
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore

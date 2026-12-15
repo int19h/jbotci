@@ -32,6 +32,7 @@ struct WriteJob {
 }
 
 /// `Open` owns the job sender and the writer thread together.
+/// `Closing` transfers the handle to the join in progress.
 /// `Closed` means the sender is gone and the thread was joined.
 #[invariant(::Open { .. } => true)]
 enum WriterState {
@@ -39,6 +40,7 @@ enum WriterState {
         jobs: Sender<WriteJob>,
         thread: JoinHandle<()>,
     },
+    Closing,
     Closed,
 }
 
@@ -130,31 +132,36 @@ impl StdinWriter {
     /// A second panic during unwind hides the first failure, so the join does not panic.
     /// When the join limit passes, the process exits.
     #[requires(true)]
-    #[ensures(matches!(self.state, WriterState::Closed))]
+    #[ensures(!matches!(self.state, WriterState::Open { .. }))]
     fn shutdown(&mut self, kill: bool) {
-        if matches!(self.state, WriterState::Closed) {
+        if !matches!(self.state, WriterState::Open { .. }) {
             return;
         }
-        if kill {
-            self.stop_server();
-        }
+        let stop_error = if kill { self.stop_server() } else { None };
         let WriterState::Open { jobs, thread } =
-            std::mem::replace(&mut self.state, WriterState::Closed)
+            std::mem::replace(&mut self.state, WriterState::Closing)
         else {
             return;
         };
         drop(jobs);
-        join_writer(thread, !kill);
+        let joined = join_writer(thread);
+        self.state = WriterState::Closed;
+        if !kill {
+            joined.expect("LSP stdin writer finishes");
+        }
+        if let Some(error) = stop_error {
+            xtask_common::stub_io::report_child_cleanup_failure("LSP stdin cleanup failed", &error);
+        }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn stop_server(&self) {
+    fn stop_server(&self) -> Option<String> {
         let mut process = self
             .process
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = process.stop_once();
+        process.stop_and_wait()
     }
 }
 
@@ -186,15 +193,11 @@ fn write_frame(stdin: &mut impl Write, frame: &[u8]) -> io::Result<()> {
 
 #[requires(true)]
 #[ensures(true)]
-fn join_writer(thread: JoinHandle<()>, strict: bool) {
+fn join_writer(thread: JoinHandle<()>) -> thread::Result<()> {
     let deadline = Instant::now() + WRITER_JOIN_TIMEOUT;
     loop {
         if thread.is_finished() {
-            let joined = thread.join();
-            if strict {
-                joined.expect("LSP stdin writer finishes");
-            }
-            return;
+            return thread.join();
         }
         if Instant::now() >= deadline {
             eprintln!(

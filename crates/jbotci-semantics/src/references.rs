@@ -8426,22 +8426,20 @@ mod tests {
             match jbotci_interrupt::wait_step(poll, now, deadline).into_data() {
                 jbotci_interrupt::WaitStepData::Finished(status) => break status,
                 jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
-                jbotci_interrupt::WaitStepData::TimedOut => {
-                    match probe.stop_once().and_then(|reap| reap.failure_text()) {
-                        Some(error) => panic!(
-                            "The place-boundary probe did not finish within 30 seconds. The stop failed: {error}"
-                        ),
-                        None => {
-                            panic!("The place-boundary probe did not finish within 30 seconds.")
-                        }
+                jbotci_interrupt::WaitStepData::TimedOut => match probe.stop_and_wait() {
+                    Some(error) => panic!(
+                        "The place-boundary probe did not finish within 30 seconds. The stop failed: {error}"
+                    ),
+                    None => {
+                        panic!("The place-boundary probe did not finish within 30 seconds.")
                     }
-                }
+                },
                 jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
-                    // The late poll already reaped the child and marked `probe` settled.
+                    // The late poll already collected the child.
                     panic!("The place-boundary probe did not finish within 30 seconds.")
                 }
                 jbotci_interrupt::WaitStepData::Failed(poll_error) => {
-                    // The failed poll already marked `probe` settled so Drop will not kill a possibly reused pid.
+                    // Drop waits without signaling a possibly reused PID.
                     panic!("the place-boundary probe status failed: {poll_error}")
                 }
             }

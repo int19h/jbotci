@@ -34,7 +34,7 @@ use crate::grammar::{replacement, with_captured_parse_construction_trace};
 use crate::tree::SyntaxRecoveryItemData;
 use crate::{
     ParseOptions, SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData, TextSyntax,
-    Token, parse_syntax_tree_with_recovery_with_source_and_options_attempt,
+    Token, parse_syntax_entry_with_recovery_indexed,
 };
 
 /// Slot kind of an error owner in the recovered syntax AST.
@@ -1372,8 +1372,13 @@ pub fn parse_syntax_tree_with_recovery_and_captured_trace(
         .map_err(|err| format!("prepare morphology syntax_tokens failed: {err}"))?;
     let (parse_result, captured_tokens, captured_trace) =
         with_captured_parse_construction_trace(|| {
-            parse_syntax_tree_with_recovery_with_source_and_options_attempt(words, source, options)
-                .result
+            parse_syntax_entry_with_recovery_indexed(
+                crate::SyntaxParseEntry::Text,
+                words,
+                &jbotci_source::IndexedSource::borrowed(source),
+                options,
+            )
+            .result
         });
     if captured_tokens != independent_tokens {
         return Err(format!(
@@ -1462,9 +1467,8 @@ mod occurrence_oracle_tests {
     use super::{
         AcceptedParserRecoveryEmission, ExactRecoveryItemCollector, IndependentTokenEvent,
         ParserRecoveryEmissionSite, RecoveredOracleVisitor, SyntaxRecoveryItemData,
-        parse_syntax_tree_with_recovery_with_source_and_options_attempt,
-        verify_events_partition_prepared_tokens, verify_recovered_tree_against_independent_sources,
-        with_captured_parse_construction_trace,
+        parse_syntax_entry_with_recovery_indexed, verify_events_partition_prepared_tokens,
+        verify_recovered_tree_against_independent_sources, with_captured_parse_construction_trace,
     };
     use crate::generated_model::recovered;
     use crate::{ParseOptions, SyntaxRecoveryItem, syntax_tokens};
@@ -1500,9 +1504,10 @@ mod occurrence_oracle_tests {
         let prepared = syntax_tokens(&words).expect("prepared tokens");
         let (parse_result, captured_tokens, mut trace) =
             with_captured_parse_construction_trace(|| {
-                parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                parse_syntax_entry_with_recovery_indexed(
+                    crate::SyntaxParseEntry::Text,
                     &words,
-                    source,
+                    &jbotci_source::IndexedSource::borrowed(source),
                     &ParseOptions::default(),
                 )
                 .result
@@ -1580,9 +1585,10 @@ mod occurrence_oracle_tests {
         let prepared = syntax_tokens(&words).expect("prepared tokens");
         let (parse_result, captured_tokens, mut trace) =
             with_captured_parse_construction_trace(|| {
-                parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                parse_syntax_entry_with_recovery_indexed(
+                    crate::SyntaxParseEntry::Text,
                     &words,
-                    source,
+                    &jbotci_source::IndexedSource::borrowed(source),
                     &ParseOptions::default(),
                 )
                 .result

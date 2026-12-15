@@ -620,6 +620,47 @@ mod tests {
         }
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn clipped_multiline_diagnostic_keeps_the_complete_result_attachment() {
+        let text = format!("zoi gy. {}\ntwo\nthree", "a".repeat(120));
+        let indexed = jbotci_source::IndexedSource::borrowed(&text);
+        let cancellation = jbotci_interrupt::CancellationToken::never();
+        let analysis =
+            jbotci_web_core::analyze_vlasei_indexed(&indexed, None, None, &cancellation).unwrap();
+        let published = published_vlasei(&text);
+        let DiscordRequest::Vlasei(request) = &published.request else {
+            unreachable!();
+        };
+        let scope = jbotci_output::budget::TextScope::new(
+            jbotci_output::budget::ByteLimit::new(16_384).unwrap(),
+        );
+        let rendered = vlasei::render_in_scope(&analysis, &indexed, request, &scope, &cancellation);
+        assert!(rendered.diagnostics.as_ref().unwrap().is_excerpt);
+
+        let message = assemble_in_scope(&rendered, &published, 16_384, &scope).unwrap();
+        assert!(!scope.is_exceeded());
+        assert!(message.payload.text_units() <= MESSAGE_TEXT_BUDGET_UNITS);
+        assert!(
+            text_displays(&message)
+                .iter()
+                .any(|text| text.contains("The message shows an excerpt"))
+        );
+
+        let complete = upload_bytes(&message, RESULT_ATTACHMENT_FILENAME);
+        let complete = String::from_utf8(complete).unwrap();
+        let primary = format!(
+            "{0}\n        {1}\ntwo\n^^^\nthree\n^^^^^ expected closing delimiter `gy`",
+            &text[..128],
+            "^".repeat(120)
+        );
+        let context = format!("{0}\n   ^^^^^ while parsing ZOI quote", &text[..128]);
+        assert!(complete.ends_with(&format!(
+            "Diagnostics\n\nerror morphology.unterminated-zoi-quote: unterminated ZOI quote\n{primary}\n{context}",
+        )));
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn rendered(body: Vec<String>) -> RenderedResult {
@@ -975,8 +1016,8 @@ mod tests {
             dialect: None,
             options: VlaseiOptions::default(),
         };
-        let analysis = jbotci_web_core::analyze_vlasei(
-            &source,
+        let analysis = jbotci_web_core::analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(&source),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -1075,8 +1116,8 @@ mod tests {
     #[ensures(true)]
     fn diagnostics_beyond_the_shown_few_travel_complete() {
         let source = "'a 'b 'c 'd 'e 'zukte";
-        let analysis = jbotci_web_core::analyze_vlasei(
-            source,
+        let analysis = jbotci_web_core::analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(source),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -1088,7 +1129,10 @@ mod tests {
             analysis.diagnostics.len()
         );
         let mut result = rendered(vec!["**Recovered.**".to_owned()]);
-        result.set_diagnostics(render_diagnostics(source, &analysis.diagnostics));
+        result.set_diagnostics(render_diagnostics(
+            &jbotci_source::IndexedSource::borrowed(source),
+            &analysis.diagnostics,
+        ));
         assert!(
             result.shows_excerpt,
             "more diagnostics than the message shows"
