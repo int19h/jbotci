@@ -11,8 +11,9 @@ use std::sync::{
 use thiserror::Error;
 
 #[cfg(test)]
-static COPY_ACCOUNTED_ENTRY_BARRIER: std::sync::Mutex<Option<std::sync::Arc<std::sync::Barrier>>> =
-    std::sync::Mutex::new(None);
+static COPY_ACCOUNTED_ENTRY_BARRIER: std::sync::Mutex<
+    Option<(std::thread::ThreadId, std::sync::Arc<std::sync::Barrier>)>,
+> = std::sync::Mutex::new(None);
 
 #[invariant(*bytes > 0)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,11 +181,15 @@ impl OutputBudget {
     #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text) || ret.is_err())]
     pub fn copy_accounted(&self, text: &str, bytes: usize) -> Result<String, OutputLimitError> {
         #[cfg(test)]
-        if let Some(barrier) = COPY_ACCOUNTED_ENTRY_BARRIER
+        let barrier = COPY_ACCOUNTED_ENTRY_BARRIER
             .lock()
             .expect("copy barrier lock")
-            .clone()
-        {
+            .as_ref()
+            .and_then(|(thread, barrier)| {
+                (*thread == std::thread::current().id()).then(|| std::sync::Arc::clone(barrier))
+            });
+        #[cfg(test)]
+        if let Some(barrier) = barrier {
             barrier.wait();
             barrier.wait();
         }
@@ -544,13 +549,16 @@ mod tests {
     fn concurrent_release_does_not_invalidate_copy_admission() {
         let budget = OutputBudget::new(ByteLimit::new(1).unwrap());
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        *COPY_ACCOUNTED_ENTRY_BARRIER
-            .lock()
-            .expect("copy barrier lock") = Some(std::sync::Arc::clone(&barrier));
         let mut writer = budget.writer();
         writer.write_all(b"x").unwrap();
         std::thread::scope(|scope| {
-            let copy = scope.spawn(|| budget.copy_accounted("x", 1));
+            let copy = scope.spawn(|| {
+                *COPY_ACCOUNTED_ENTRY_BARRIER
+                    .lock()
+                    .expect("copy barrier lock") =
+                    Some((std::thread::current().id(), std::sync::Arc::clone(&barrier)));
+                budget.copy_accounted("x", 1)
+            });
             barrier.wait();
             drop(writer);
             barrier.wait();
