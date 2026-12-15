@@ -508,6 +508,18 @@ fn render_recovered_generated_model_tree_with_limit(
     options: TreeRenderOptions,
     limit: crate::budget::ByteLimit,
 ) -> Result<String, OutputError> {
+    if options.show_refs
+        && recovered.errors.is_empty()
+        && let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid()
+    {
+        return pretty_generated_model_tree_with_limit(
+            &valid,
+            source,
+            options,
+            limit,
+            &jbotci_interrupt::CancellationToken::never(),
+        );
+    }
     let value = projected_recovered_generated_model_tree_value(
         recovered,
         source,
@@ -1900,12 +1912,6 @@ where
         if self.render_error.is_some() {
             return;
         }
-        if let TreeValue::Word { phonemes, .. } = &value
-            && let Err(error) = self.leaf_budget.charge(phonemes.len())
-        {
-            self.render_error = Some(OutputError::Limit { limit: error.limit });
-            return;
-        }
         let slot = self.current_provenance_slot(false);
         let item = self.allocate_item_for_slot(slot);
         self.push_value_with_item(value, item);
@@ -2464,10 +2470,14 @@ where
             None
         };
         let prov_item = self.allocate_item_for_slot(slot);
-        self.push_value_with_item(
-            elided_cmavo_tree_value_with_leaf(cmavo, span, self.options, leaf_id),
-            prov_item,
-        );
+        let value = elided_cmavo_tree_value_with_leaf(cmavo, span, self.options, leaf_id);
+        if let TreeValue::Word { phonemes, .. } = &value
+            && let Err(error) = self.leaf_budget.charge(phonemes.len())
+        {
+            self.render_error = Some(OutputError::Limit { limit: error.limit });
+            return;
+        }
+        self.push_value_with_item(value, prov_item);
     }
 
     #[requires(true)]
@@ -3859,59 +3869,56 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
             _ => None,
         };
         let enclosing_slot = self.current_enclosing_slot(seq_idx);
-        let value = match morphology_node_value(constructor, &entries, self.options) {
-            Some(mut leaf_val) => {
-                let charge = match &leaf_val {
-                    TreeValue::Word { phonemes, .. } => self.leaf_budget.charge(phonemes.len()),
-                    _ => Ok(()),
-                };
-                if let Err(error) = charge {
-                    self.limit_error = Some(OutputError::Limit { limit: error.limit });
+        let value =
+            match morphology_node_value(constructor, &entries, self.options, &self.leaf_budget) {
+                Ok(Some(mut leaf_val)) => {
+                    if let (Some((table, _)), Some(slot)) = (&mut self.provenance, enclosing_slot) {
+                        match &mut leaf_val {
+                            TreeValue::Word {
+                                constructor,
+                                phonemes,
+                                span,
+                                provenance_leaf,
+                                ..
+                            } => {
+                                *provenance_leaf = Some(table.push_leaf(
+                                    slot,
+                                    new!(provenance::ProvenanceLeafKind::Word {
+                                        constructor: *constructor,
+                                        phonemes: phonemes.clone(),
+                                        intrinsic_span: *span,
+                                    }),
+                                ));
+                            }
+                            TreeValue::Verbatim {
+                                text,
+                                span,
+                                provenance_leaf,
+                            } => {
+                                *provenance_leaf = Some(table.push_leaf(
+                                    slot,
+                                    new!(provenance::ProvenanceLeafKind::Verbatim {
+                                        text: text.clone(),
+                                        intrinsic_span: *span,
+                                    }),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    leaf_val
+                }
+                Ok(None) => TreeValue::Node(TreeNode {
+                    constructor,
+                    provenance_node,
+                    entries,
+                }),
+                Err(error) => {
+                    self.limit_error = Some(error);
                     self.push_value(TreeValue::Text(String::new()));
                     return;
                 }
-                if let (Some((table, _)), Some(slot)) = (&mut self.provenance, enclosing_slot) {
-                    match &mut leaf_val {
-                        TreeValue::Word {
-                            constructor,
-                            phonemes,
-                            span,
-                            provenance_leaf,
-                            ..
-                        } => {
-                            *provenance_leaf = Some(table.push_leaf(
-                                slot,
-                                new!(provenance::ProvenanceLeafKind::Word {
-                                    constructor: *constructor,
-                                    phonemes: phonemes.clone(),
-                                    intrinsic_span: *span,
-                                }),
-                            ));
-                        }
-                        TreeValue::Verbatim {
-                            text,
-                            span,
-                            provenance_leaf,
-                        } => {
-                            *provenance_leaf = Some(table.push_leaf(
-                                slot,
-                                new!(provenance::ProvenanceLeafKind::Verbatim {
-                                    text: text.clone(),
-                                    intrinsic_span: *span,
-                                }),
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-                leaf_val
-            }
-            None => TreeValue::Node(TreeNode {
-                constructor,
-                provenance_node,
-                entries,
-            }),
-        };
+            };
         if let Some(MorphologyFrame::Field { contents, .. }) = self.stack.last_mut() {
             use jbotci_morphology::NodeRef;
 
@@ -4080,10 +4087,13 @@ fn morphology_node_value(
     constructor: &'static str,
     entries: &[TreeEntry],
     options: TreeRenderOptions,
-) -> Option<TreeValue> {
-    word_node_value(constructor, entries, options)
-        .or_else(|| jvopau_node_value(constructor, entries, options))
-        .or_else(|| verbatim_node_value(constructor, entries))
+    leaf_budget: &crate::budget::OutputBudget,
+) -> Result<Option<TreeValue>, OutputError> {
+    if let Some(value) = word_node_value(constructor, entries, options, leaf_budget)? {
+        return Ok(Some(value));
+    }
+    Ok(jvopau_node_value(constructor, entries, options)
+        .or_else(|| verbatim_node_value(constructor, entries)))
 }
 
 #[requires(true)]
@@ -4092,22 +4102,31 @@ fn word_node_value(
     constructor: &'static str,
     entries: &[TreeEntry],
     options: TreeRenderOptions,
-) -> Option<TreeValue> {
-    let kind = word_kind_from_constructor(constructor)?;
-    let phonemes = if kind == WordKind::Lujvo && options.decompose_lujvo {
-        lujvo_phoneme_text_from_entries(entries, true, options.glyphs)?
-    } else if kind == WordKind::Lujvo {
-        lujvo_phoneme_text_from_entries(entries, false, options.glyphs)?
-    } else {
-        phonemes_from_labelled_entries(entries)?.render(options.phonemes)
+    leaf_budget: &crate::budget::OutputBudget,
+) -> Result<Option<TreeValue>, OutputError> {
+    let Some(kind) = word_kind_from_constructor(constructor) else {
+        return Ok(None);
     };
-    Some(TreeValue::Word {
+    let phonemes = if kind == WordKind::Lujvo && options.decompose_lujvo {
+        lujvo_phoneme_text_from_entries(entries, true, options.glyphs)
+    } else if kind == WordKind::Lujvo {
+        lujvo_phoneme_text_from_entries(entries, false, options.glyphs)
+    } else {
+        phonemes_from_labelled_entries(entries).map(|text| text.render(options.phonemes))
+    };
+    let Some(phonemes) = phonemes else {
+        return Ok(None);
+    };
+    leaf_budget
+        .charge(phonemes.len())
+        .map_err(|error| OutputError::Limit { limit: error.limit })?;
+    Ok(Some(TreeValue::Word {
         constructor,
         phonemes,
         span: span_from_labelled_entries(entries),
         elided: false,
         provenance_leaf: None,
-    })
+    }))
 }
 
 #[requires(true)]
@@ -4914,6 +4933,52 @@ mod tests {
                 );
                 assert_eq!(refused, Err(OutputError::Limit { limit: short }));
             });
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn clean_recovered_trees_keep_reference_labels_at_both_public_boundaries() {
+        for source in ["mi klama", "mi klama do i do klama mi"] {
+            let words = segment_words_with_modifiers(source).expect("morphology");
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .expect("recovered syntax");
+            assert!(recovered.errors.is_empty());
+            let strict = recovered
+                .parse_tree
+                .as_ref()
+                .clone()
+                .try_into_valid()
+                .expect("clean recovered tree");
+            let options = TreeRenderOptions {
+                show_refs: true,
+                ..TreeRenderOptions::default()
+            };
+            let expected =
+                crate::pretty_generated_model_tree_with_options(&strict, source, options)
+                    .expect("strict tree");
+            assert!(expected.contains('→'));
+            assert_eq!(
+                crate::pretty_recovered_syntax_tree_with_options(&recovered, source, options)
+                    .expect("recovered tree"),
+                expected
+            );
+            let exact = ByteLimit::new(expected.len()).expect("positive exact limit");
+            assert_eq!(
+                crate::pretty_recovered_syntax_tree_with_limit(&recovered, source, options, exact,)
+                    .expect("exact fit"),
+                expected
+            );
+            let short = ByteLimit::new(expected.len() - 1).expect("positive short limit");
+            assert_eq!(
+                crate::pretty_recovered_syntax_tree_with_limit(&recovered, source, options, short,),
+                Err(OutputError::Limit { limit: short })
+            );
         }
     }
 

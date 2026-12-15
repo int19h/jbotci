@@ -419,7 +419,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-budget/src/capacity.rs:CapacitySnapshot",
-        "The snapshot records the current and peak counters read at one instant.",
+        "The snapshot samples the current counter and then the peak counter. Concurrent updates can occur between the loads.",
     ),
     (
         "crates/jbotci-budget/src/json_text.rs:JsonOutput",
@@ -430,20 +430,36 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The borrowed value and budget have no further data constraint.",
     ),
     (
+        "crates/jbotci-budget/src/json_text.rs:ThreeWrites",
+        "The test display borrows one write counter.",
+    ),
+    (
         "crates/jbotci-budget/src/json_text.rs:Writer",
         "The formatter and budget borrows have no further data constraint.",
     ),
     (
         "crates/jbotci-budget/src/request.rs:RequestOutput",
-        "The text, projection, response, and capacity owners form one request.",
+        "The accounts, capacity root, and text failure state form one request.",
     ),
     (
         "crates/jbotci-budget/src/text.rs:PanicDisplay",
         "The test value has no state and always panics when formatted.",
     ),
     (
+        "crates/jbotci-budget/src/text.rs:ThreeChunks",
+        "The test display has no state and writes two chunks.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics.rs:VisibleSegmentWidth",
+        "The counter holds the display width measured so far.",
+    ),
+    (
+        "crates/jbotci-output/src/styled.rs:EscapedWidth",
+        "The counter holds the escaped display width measured so far.",
+    ),
+    (
         "crates/jbotci-output/src/styled.rs:StyledSerializer",
-        "The writer, color flag, and current style describe any serialization position.",
+        "The writer, color flag, cancellation token, and current style describe any serialization position.",
     ),
     (
         "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceRenderer",

@@ -347,22 +347,19 @@ pub fn pretty_recovered_morphology_brackets_with_limit(
             cancellation,
         );
     }
+    let leaves = crate::budget::OutputBudget::new(limit);
     brackets::render_word_brackets(
-        recovered_morphology_sequence(
-            recovered,
-            source,
-            &crate::budget::OutputBudget::new(limit),
-            LeafEncoding::Terminal,
-        ),
+        recovered_morphology_sequence(recovered, source, &leaves, LeafEncoding::Terminal),
         options,
         limit,
         cancellation,
+        leaves,
         |item, context| match item?.into_data() {
             data!(RecoveredMorphologySequenceItem::Valid { word }) => {
                 brackets::word_like_brackets(word, context)
             }
             data!(RecoveredMorphologySequenceItem::Error { item }) => {
-                Ok(recovery_error_sexpr(&item))
+                recovery_error_sexpr(&item, context)
             }
         },
     )
@@ -625,14 +622,18 @@ pub fn pretty_recovered_morphology_raw(
 
 #[requires(true)]
 #[ensures(true)]
-fn recovery_error_sexpr(item: &RecoveryRenderItem) -> sexpr::SExpr {
-    sexpr::error_leaf_with_range(
+fn recovery_error_sexpr(
+    item: &RecoveryRenderItem,
+    context: &brackets::BracketContext,
+) -> Result<sexpr::SExpr, OutputError> {
+    context.admit_copied_leaf(&item.text)?;
+    Ok(sexpr::error_leaf_with_range(
         item.text.clone(),
         Some(new!(BracketSourceRange {
             byte_start: item.span.byte_start,
             byte_end: item.span.byte_end,
         })),
-    )
+    ))
 }
 
 #[requires(true)]
@@ -704,6 +705,7 @@ struct RecoveredBracketBuilder<'source, 'errors> {
     last_byte_end: Option<usize>,
     render_error: Option<OutputError>,
     recovery_projection: RecoveryProjection,
+    cancellation: jbotci_interrupt::CancellationToken,
 }
 
 impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
@@ -716,12 +718,10 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
         errors: &'errors [SyntaxError],
         options: BracketRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
+        cancellation: &jbotci_interrupt::CancellationToken,
     ) -> Self {
         Self {
-            context: brackets::BracketContext {
-                options,
-                leaf_budget: leaf_budget.clone(),
-            },
+            context: brackets::BracketContext::new(options, leaf_budget.clone()),
             source,
             errors,
             stack: Vec::new(),
@@ -729,6 +729,7 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
             last_byte_end: None,
             render_error: None,
             recovery_projection: RecoveryProjection::default(),
+            cancellation: cancellation.clone(),
         }
     }
 
@@ -772,7 +773,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
-        if self.render_error.is_some() {
+        if self.render_error.is_some() || self.cancellation.is_cancelled() {
             std::ops::ControlFlow::Break(())
         } else {
             std::ops::ControlFlow::Continue(())
@@ -850,11 +851,11 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
             return;
         };
         self.recovery_projection.separate();
-        self.push(brackets::elided_terminator_leaf_at_byte_end(
-            cmavo,
-            self.last_byte_end,
-            &self.context,
-        ));
+        match brackets::elided_terminator_leaf_at_byte_end(cmavo, self.last_byte_end, &self.context)
+        {
+            Ok(value) => self.push(value),
+            Err(error) => self.render_error = Some(error),
+        }
     }
 
     #[requires(true)]
@@ -872,7 +873,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
         ) {
             Ok(item) => {
                 self.last_byte_end = self.last_byte_end.max(Some(item.span.byte_end));
-                self.push(recovery_error_sexpr(&item));
+                match recovery_error_sexpr(&item, &self.context) {
+                    Ok(value) => self.push(value),
+                    Err(error) => self.render_error = Some(error),
+                }
             }
             Err(error) => self.render_error = Some(error),
         }
@@ -915,7 +919,8 @@ pub fn pretty_recovered_syntax_text_with_limit(
         return Err(OutputError::Interrupted);
     }
     let leaves = crate::budget::OutputBudget::new(limit);
-    let mut visitor = RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves);
+    let mut visitor =
+        RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves, cancellation);
     let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
         recovered.parse_tree.as_ref(),
         &mut visitor,
@@ -924,6 +929,7 @@ pub fn pretty_recovered_syntax_text_with_limit(
         return Err(OutputError::Interrupted);
     }
     let value = sexpr::flatten(visitor.finish()?);
+    sexpr::charge_projection_shape(&value, 0, layout, options, &leaves)?;
     sexpr::render_text_with_limit(&value, layout, options, limit, cancellation)
 }
 
@@ -991,7 +997,13 @@ fn recovered_flat_bracket_sexpr(
     options: BracketRenderOptions,
 ) -> Result<sexpr::SExpr, OutputError> {
     let leaves = crate::budget::OutputBudget::unlimited();
-    let mut visitor = RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves);
+    let mut visitor = RecoveredBracketBuilder::new(
+        source,
+        &recovered.errors,
+        options,
+        &leaves,
+        &jbotci_interrupt::CancellationToken::never(),
+    );
     let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
         recovered.parse_tree.as_ref(),
         &mut visitor,
@@ -1540,6 +1552,7 @@ mod tests {
             &recovered.errors,
             BracketRenderOptions::default(),
             &leaves,
+            &jbotci_interrupt::CancellationToken::never(),
         );
         let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
             recovered.parse_tree.as_ref(),

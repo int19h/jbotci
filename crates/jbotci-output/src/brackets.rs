@@ -26,14 +26,87 @@ use sexpr::TextLayout;
 #[invariant(true)]
 pub(crate) struct BracketContext {
     pub(crate) options: BracketRenderOptions,
-    /// Shared byte budget for every quote in this rendering.
+    /// One projection account for every copied leaf and mandatory separator.
     pub(crate) leaf_budget: crate::budget::OutputBudget,
+    has_projection_text: std::cell::Cell<bool>,
+    projection_line_empty: std::cell::Cell<bool>,
+}
+
+impl BracketContext {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new(
+        options: BracketRenderOptions,
+        leaf_budget: crate::budget::OutputBudget,
+    ) -> Self {
+        Self {
+            options,
+            leaf_budget,
+            has_projection_text: std::cell::Cell::new(false),
+            projection_line_empty: std::cell::Cell::new(true),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn admit_separator(&self, text: &str) -> Result<(), OutputError> {
+        if self.has_projection_text.get()
+            && !self.projection_line_empty.get()
+            && !text.starts_with(['\n', '\r'])
+        {
+            self.leaf_budget
+                .charge(1)
+                .map_err(|error| OutputError::Limit { limit: error.limit })?;
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn complete_admitted_leaf(&self, text: &str) {
+        self.projection_line_empty.set(text.ends_with(['\n', '\r']));
+        self.has_projection_text.set(true);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn admit_copied_leaf(&self, text: &str) -> Result<(), OutputError> {
+        self.admit_separator(text)?;
+        self.leaf_budget
+            .charge(2 * "‼".len())
+            .map_err(|error| OutputError::Limit { limit: error.limit })?;
+        self.complete_admitted_leaf(text);
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn admit_leaf(&self, text: &str) -> Result<(), OutputError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.admit_separator(text)?;
+        let Some(bytes) =
+            crate::styled::escaped_byte_len_within(text, self.leaf_budget.remaining())
+        else {
+            return Err(OutputError::Limit {
+                limit: self.leaf_budget.limit(),
+            });
+        };
+        self.leaf_budget
+            .charge(bytes)
+            .map_err(|error| OutputError::Limit { limit: error.limit })?;
+        self.complete_admitted_leaf(text);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 thread_local! {
     static WORD_VISITS: jbotci_budget::WorkCounter =
         const { jbotci_budget::WorkCounter::new("bracket word formatting") };
+    static QUOTE_BODY_COPIES: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("bracket quote body copies") };
 }
 
 #[cfg(test)]
@@ -41,6 +114,13 @@ thread_local! {
 #[ensures(ret.1 <= limit)]
 fn with_word_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
     jbotci_budget::WorkCounter::with_usize_budget(&WORD_VISITS, limit, run)
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn quote_body_copy_count<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    jbotci_budget::WorkCounter::with_usize_budget(&QUOTE_BODY_COPIES, usize::MAX, run)
 }
 
 #[requires(true)]
@@ -74,6 +154,7 @@ pub fn pretty_morphology_brackets_with_limit(
         options,
         limit,
         cancellation,
+        crate::budget::OutputBudget::new(limit),
         word_like_brackets,
     )
 }
@@ -91,6 +172,7 @@ pub fn pretty_valsi_brackets_with_limit(
         options,
         limit,
         cancellation,
+        crate::budget::OutputBudget::new(limit),
         valsi_unit_brackets,
     )
 }
@@ -102,16 +184,17 @@ fn valsi_unit_brackets(
     context: &BracketContext,
 ) -> Result<sexpr::SExpr, OutputError> {
     Ok(match unit.as_data() {
-        data!(ValsiUnit::PlainWord(word)) => word_leaf(word, context),
+        data!(ValsiUnit::PlainWord(word)) => return word_leaf(word, context),
         data!(ValsiUnit::YLetterWord { word, .. }) => return word_like_brackets(word, context),
-        data!(ValsiUnit::Hesitation { phonemes, .. }) => sexpr::leaf_with_range(
-            format!(
+        data!(ValsiUnit::Hesitation { phonemes, .. }) => {
+            let text = format!(
                 "[{} {}]",
                 unit.category().name(),
                 phonemes.render(context.options.phonemes)
-            ),
-            None,
-        ),
+            );
+            context.admit_leaf(&text)?;
+            sexpr::leaf_with_range(text, None)
+        }
     })
 }
 
@@ -122,14 +205,16 @@ pub(crate) fn render_word_brackets<T>(
     options: BracketRenderOptions,
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
+    leaf_budget: crate::budget::OutputBudget,
     render_word: impl Fn(T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
 ) -> Result<String, OutputError> {
-    let context = BracketContext {
-        options,
-        leaf_budget: crate::budget::OutputBudget::new(limit),
-    };
+    cancellation
+        .check_entry()
+        .map_err(|_| OutputError::Interrupted)?;
+    let context = BracketContext::new(options, leaf_budget);
     let mut output = crate::budget::OutputBudget::new(limit).writer();
-    let mut serializer = crate::styled::StyledSerializer::new(&mut output, options.color);
+    let mut serializer =
+        crate::styled::StyledSerializer::new(&mut output, options.color, cancellation);
     let mut words = words.into_iter();
     let result: Result<(), OutputError> = (|| {
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
@@ -157,6 +242,7 @@ pub(crate) fn render_word_brackets<T>(
                     options,
                     &mut serializer,
                     cancellation,
+                    &context.leaf_budget,
                 )
                 .map_err(|error| OutputError::from_render_io(error, limit))?;
                 serializer
@@ -171,6 +257,10 @@ pub(crate) fn render_word_brackets<T>(
             }
         };
         let (open, close) = sexpr::bracket_pair(0, options.insert_hair_space);
+        context
+            .leaf_budget
+            .charge(open.len() + close.len())
+            .map_err(|error| OutputError::Limit { limit: error.limit })?;
         serializer
             .write_text(open, crate::styled::TextStyle::for_depth(0))
             .map_err(|error| OutputError::from_render_io(error, limit))?;
@@ -181,6 +271,7 @@ pub(crate) fn render_word_brackets<T>(
             options,
             &mut serializer,
             cancellation,
+            &context.leaf_budget,
         )
         .map_err(|error| OutputError::from_render_io(error, limit))?;
         let mut current = second;
@@ -197,6 +288,7 @@ pub(crate) fn render_word_brackets<T>(
                 options,
                 &mut serializer,
                 cancellation,
+                &context.leaf_budget,
             )
             .map_err(|error| OutputError::from_render_io(error, limit))?;
             current = loop {
@@ -252,7 +344,9 @@ pub fn pretty_generated_model_text_with_limit(
 ) -> Result<String, OutputError> {
     let leaves = crate::budget::OutputBudget::new(limit);
     let sexpr = generated_model_bracket_sexpr(tree, source, options, &leaves, cancellation)?;
-    sexpr::render_text_with_limit(&sexpr::flatten(sexpr), layout, options, limit, cancellation)
+    let flat = sexpr::flatten(sexpr);
+    sexpr::charge_projection_shape(&flat, 0, layout, options, &leaves)?;
+    sexpr::render_text_with_limit(&flat, layout, options, limit, cancellation)
 }
 
 #[requires(true)]
@@ -354,10 +448,7 @@ pub(crate) fn generated_model_bracket_sexpr(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<sexpr::SExpr, OutputError> {
     let _ = source;
-    let context = BracketContext {
-        options,
-        leaf_budget: leaf_budget.clone(),
-    };
+    let context = BracketContext::new(options, leaf_budget.clone());
     let mut visitor = GeneratedBracketVisitor::with_cancellation(&context, cancellation);
     {
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
@@ -388,8 +479,6 @@ struct GeneratedBracketVisitor<'source> {
     last_byte_end: Option<usize>,
     cancellation: jbotci_interrupt::CancellationToken,
     cancelled: bool,
-    /// Frames skipped after the flag was set. Exits only unwind this count.
-    skipped: usize,
     limit_error: Option<OutputError>,
 }
 
@@ -407,13 +496,11 @@ impl<'source> GeneratedBracketVisitor<'source> {
             last_byte_end: None,
             cancellation: cancellation.clone(),
             cancelled: false,
-            skipped: 0,
             limit_error: None,
         }
     }
 
-    /// One acquire load. After the flag is set, later events keep the frame
-    /// stack balanced and record nothing.
+    /// One acquire load. The walk stops before another event after the flag is set.
     #[requires(true)]
     #[ensures(true)]
     fn stop_requested(&mut self) -> bool {
@@ -486,8 +573,7 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn enter_node(&mut self, node: Self::Node) {
-        if self.skipped > 0 || self.stop_requested() {
-            self.skipped += 1;
+        if self.stop_requested() {
             return;
         }
         self.push_frame(
@@ -500,18 +586,13 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn exit_node(&mut self, _node: Self::Node) {
-        if self.skipped > 0 {
-            self.skipped -= 1;
-            return;
-        }
         self.pop_frame();
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn enter_field(&mut self, _field: FieldRef) {
-        if self.skipped > 0 || self.stop_requested() {
-            self.skipped += 1;
+        if self.stop_requested() {
             return;
         }
         self.push_frame(Vec::new());
@@ -520,18 +601,13 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn exit_field(&mut self, _field: FieldRef) {
-        if self.skipped > 0 {
-            self.skipped -= 1;
-            return;
-        }
         self.pop_frame();
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn enter_sequence(&mut self) {
-        if self.skipped > 0 || self.stop_requested() {
-            self.skipped += 1;
+        if self.stop_requested() {
             return;
         }
         self.push_frame(Vec::new());
@@ -540,17 +616,13 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn exit_sequence(&mut self) {
-        if self.skipped > 0 {
-            self.skipped -= 1;
-            return;
-        }
         self.pop_frame();
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn visit_absent_optional_field(&mut self, field: FieldRef) {
-        if self.skipped > 0 || self.cancelled {
+        if self.stop_requested() {
             return;
         }
         if !self.source.options.show_elided {
@@ -562,17 +634,16 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
         let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        frame.children.push(elided_terminator_leaf_at_byte_end(
-            cmavo,
-            self.last_byte_end,
-            self.source,
-        ));
+        match elided_terminator_leaf_at_byte_end(cmavo, self.last_byte_end, self.source) {
+            Ok(leaf) => frame.children.push(leaf),
+            Err(error) => self.limit_error = Some(error),
+        }
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn visit_atom(&mut self, atom: Self::Atom) {
-        if self.skipped > 0 || self.stop_requested() {
+        if self.stop_requested() {
             return;
         }
         match atom {
@@ -622,8 +693,10 @@ fn with_indicators_brackets(
             extra_bahe,
             word_like,
         }) => {
-            let mut children = vec![word_leaf(bahe, source)];
-            children.extend(extra_bahe.iter().map(|bahe| word_leaf(bahe, source)));
+            let mut children = vec![word_leaf(bahe, source)?];
+            for bahe in extra_bahe {
+                children.push(word_leaf(bahe, source)?);
+            }
             children.push(word_like_brackets(word_like, source)?);
             Ok(sexpr::node(children))
         }
@@ -635,11 +708,15 @@ fn with_indicators_brackets(
             nai,
         }) => {
             let mut children = vec![with_indicators_brackets(base, source)?];
-            children.extend(indicator_bahe.iter().map(|bahe| word_leaf(bahe, source)));
-            children.push(word_leaf(indicator, source));
+            for bahe in indicator_bahe {
+                children.push(word_leaf(bahe, source)?);
+            }
+            children.push(word_leaf(indicator, source)?);
             if let Some(nai) = nai {
-                children.extend(nai_bahe.iter().map(|bahe| word_leaf(bahe, source)));
-                children.push(word_leaf(nai, source));
+                for bahe in nai_bahe {
+                    children.push(word_leaf(bahe, source)?);
+                }
+                children.push(word_leaf(nai, source)?);
             }
             Ok(sexpr::node(children))
         }
@@ -665,14 +742,14 @@ fn word_like_brackets_in_context(
     #[cfg(test)]
     WORD_VISITS.with(jbotci_budget::WorkCounter::charge);
     match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => Ok(word_leaf_in_context(word, source, context)),
+        data!(WordLike::PlainWord(word)) => word_leaf_in_context(word, source, context),
         data!(WordLike::QuotedWord { zo, word }) => Ok(sexpr::node(vec![
-            word_leaf(zo, source),
-            word_leaf(word, source),
+            word_leaf(zo, source)?,
+            word_leaf(word, source)?,
         ])),
         data!(WordLike::SelmahoQuotedWord { mahoi, word }) => Ok(sexpr::node(vec![
-            word_leaf(mahoi, source),
-            word_leaf(word, source),
+            word_leaf(mahoi, source)?,
+            word_leaf(word, source)?,
         ])),
         data!(WordLike::DelimitedNonLojbanQuote {
             zoi,
@@ -680,54 +757,56 @@ fn word_like_brackets_in_context(
             quoted_text,
             closing_delimiter,
         }) => Ok(sexpr::node(vec![
-            word_leaf(zoi, source),
-            word_leaf(opening_delimiter, source),
-            quoted_text_leaf(quoted_text, &source.leaf_budget)?,
-            word_leaf(closing_delimiter, source),
+            word_leaf(zoi, source)?,
+            word_leaf(opening_delimiter, source)?,
+            quoted_text_leaf(quoted_text, source)?,
+            word_leaf(closing_delimiter, source)?,
         ])),
         data!(WordLike::QuotedWords {
             lohu,
             quoted_words,
             lehu,
         }) => {
-            let mut children = vec![word_leaf(lohu, source)];
-            children.extend(quoted_words.iter().map(|word| word_leaf(word, source)));
-            children.push(word_leaf(lehu, source));
+            let mut children = vec![word_leaf(lohu, source)?];
+            for word in quoted_words {
+                children.push(word_leaf(word, source)?);
+            }
+            children.push(word_leaf(lehu, source)?);
             Ok(sexpr::node(children))
         }
         data!(WordLike::DelimitedWordQuote {
             marker,
             quoted_text,
         }) => Ok(sexpr::node(vec![
-            word_leaf(marker, source),
-            quoted_text_leaf(quoted_text, &source.leaf_budget)?,
+            word_leaf(marker, source)?,
+            quoted_text_leaf(quoted_text, source)?,
         ])),
         data!(WordLike::ReplacementQuote { runs, lehai }) => {
             let mut children = Vec::new();
             for run in runs {
-                children.push(word_leaf(&run.marker, source));
+                children.push(word_leaf(&run.marker, source)?);
                 for word in &run.words {
                     children.push(word_like_brackets(&word.word, source)?);
                 }
             }
-            children.push(word_leaf(lehai, source));
+            children.push(word_leaf(lehai, source)?);
             Ok(sexpr::node(children))
         }
         data!(WordLike::LerfuWord { base, bu }) => Ok(sexpr::node(vec![
             word_like_brackets_in_context(base, source, LeadingPauseContext::BuLetterBase)?,
-            word_leaf(bu, source),
+            word_leaf(bu, source)?,
         ])),
         data!(WordLike::ZeiCompound { left, zei, right }) => Ok(sexpr::node(vec![
             word_like_brackets(left, source)?,
-            word_leaf(zei, source),
-            word_leaf(right, source),
+            word_leaf(zei, source)?,
+            word_leaf(right, source)?,
         ])),
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn word_leaf(word: &Word, source: &BracketContext) -> sexpr::SExpr {
+fn word_leaf(word: &Word, source: &BracketContext) -> Result<sexpr::SExpr, OutputError> {
     word_leaf_in_context(word, source, LeadingPauseContext::IndependentWord)
 }
 
@@ -737,7 +816,7 @@ fn word_leaf_in_context(
     word: &Word,
     source: &BracketContext,
     context: LeadingPauseContext,
-) -> sexpr::SExpr {
+) -> Result<sexpr::SExpr, OutputError> {
     let latin = if source.options.decompose_lujvo
         && let Some(parts) = word.lujvo_parts()
     {
@@ -749,29 +828,37 @@ fn word_leaf_in_context(
     } else {
         surface::format_word_with_options_in_context(word, source.options.phonemes, context)
     };
-    sexpr::leaf_with_range(
-        render_latin_word_surface_for_script(source.options.script, word.kind(), &latin),
+    let text = render_latin_word_surface_for_script(source.options.script, word.kind(), &latin);
+    source.admit_leaf(&text)?;
+    Ok(sexpr::leaf_with_range(
+        text,
         Some(word_bracket_source_range(word)),
-    )
+    ))
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn quoted_text_leaf(
     verbatim: &jbotci_morphology::Verbatim,
-    leaf_budget: &crate::budget::OutputBudget,
+    source: &BracketContext,
 ) -> Result<sexpr::SExpr, OutputError> {
     // A tab stays a tab. The charge is the terminal escaped length.
     let trimmed = verbatim.text.trim();
-    let Some(bytes) = crate::styled::escaped_byte_len_within(trimmed, leaf_budget.remaining())
+    source.admit_separator(trimmed)?;
+    let Some(bytes) =
+        crate::styled::escaped_byte_len_within(trimmed, source.leaf_budget.remaining())
     else {
         return Err(OutputError::Limit {
-            limit: leaf_budget.limit(),
+            limit: source.leaf_budget.limit(),
         });
     };
-    let text = leaf_budget
+    #[cfg(test)]
+    QUOTE_BODY_COPIES.with(jbotci_budget::WorkCounter::charge);
+    let text = source
+        .leaf_budget
         .copy_accounted(trimmed, bytes)
         .map_err(|error| OutputError::Limit { limit: error.limit })?;
+    source.complete_admitted_leaf(trimmed);
     Ok(sexpr::leaf_with_range(
         text,
         Some(new!(BracketSourceRange {
@@ -796,20 +883,22 @@ pub(crate) fn elided_terminator_leaf_at_byte_end(
     cmavo: Cmavo,
     byte_end: Option<usize>,
     source: &BracketContext,
-) -> sexpr::SExpr {
-    sexpr::elided_leaf_with_range(
-        render_latin_word_surface_for_script(
-            source.options.script,
-            jbotci_morphology::WordKind::Cmavo,
-            &elided_cmavo_text(cmavo, source.options.phonemes),
-        ),
+) -> Result<sexpr::SExpr, OutputError> {
+    let text = render_latin_word_surface_for_script(
+        source.options.script,
+        jbotci_morphology::WordKind::Cmavo,
+        &elided_cmavo_text(cmavo, source.options.phonemes),
+    );
+    source.admit_leaf(&text)?;
+    Ok(sexpr::elided_leaf_with_range(
+        text,
         byte_end.map(|end| {
             new!(BracketSourceRange {
                 byte_start: end,
                 byte_end: end,
             })
         }),
-    )
+    ))
 }
 
 #[requires(true)]
@@ -891,6 +980,7 @@ mod streaming_tests {
                             options,
                             limit,
                             &jbotci_interrupt::CancellationToken::never(),
+                            crate::budget::OutputBudget::unlimited(),
                             |item, _context| Ok(item),
                         )
                     };
@@ -1023,5 +1113,122 @@ mod streaming_tests {
             assert_eq!(result.unwrap().len(), 3 * n + 1);
             assert_eq!(visits, n);
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn syntax_producers_stop_visiting_words_after_mandatory_text_is_refused() {
+        for recovered in [false, true] {
+            for n in [2, 16, 64] {
+                let source = vec!["zo mi"; n].join(" .i ");
+                let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+                let options = jbotci_syntax::ParseOptions::default();
+                let valid =
+                    jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                        &words, &source, &options,
+                    )
+                    .unwrap();
+                let damaged = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words, &source, &options,
+                )
+                .unwrap();
+                let (result, visits) = with_word_visit_budget(2, || {
+                    if recovered {
+                        crate::pretty_recovered_syntax_text_with_limit(
+                            &damaged,
+                            &source,
+                            TextLayout::Plain,
+                            BracketRenderOptions::default(),
+                            ByteLimit::new(5).unwrap(),
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    } else {
+                        pretty_generated_model_text_with_limit(
+                            &valid,
+                            &source,
+                            TextLayout::Plain,
+                            BracketRenderOptions::default(),
+                            ByteLimit::new(5).unwrap(),
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    }
+                });
+                assert!(matches!(result, Err(OutputError::Limit { .. })));
+                assert_eq!(visits, 2, "recovered={recovered} n={n}");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn syntax_producers_copy_no_quote_body_after_the_next_separator_is_refused() {
+        for recovered in [false, true] {
+            for n in [2, 3, 16, 64] {
+                let source = vec!["zoi gy. x .gy."; n].join(" .i ");
+                let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+                let options = jbotci_syntax::ParseOptions::default();
+                let valid =
+                    jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                        &words, &source, &options,
+                    )
+                    .unwrap();
+                let damaged = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words, &source, &options,
+                )
+                .unwrap();
+                let (result, copies) = quote_body_copy_count(|| {
+                    if recovered {
+                        crate::pretty_recovered_syntax_text_with_limit(
+                            &damaged,
+                            &source,
+                            TextLayout::Plain,
+                            BracketRenderOptions::default(),
+                            ByteLimit::new(28).unwrap(),
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    } else {
+                        pretty_generated_model_text_with_limit(
+                            &valid,
+                            &source,
+                            TextLayout::Plain,
+                            BracketRenderOptions::default(),
+                            ByteLimit::new(28).unwrap(),
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    }
+                });
+                assert_eq!(copies, 2, "recovered={recovered} n={n}");
+                if n == 2 {
+                    assert_eq!(
+                        result.unwrap(),
+                        "zoĭ gy x gy .i zoĭ gy x gy",
+                        "recovered={recovered}"
+                    );
+                } else {
+                    assert!(matches!(result, Err(OutputError::Limit { .. })));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn mixed_recovery_shares_one_projection_account_before_a_quote_copy() {
+        let source = format!("@ zoi gy. {} .gy.", "x".repeat(73));
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(&source);
+        let (result, copies) = quote_body_copy_count(|| {
+            crate::pretty_recovered_morphology_brackets_with_limit(
+                &recovered,
+                &source,
+                BracketRenderOptions::default(),
+                ByteLimit::new(73).unwrap(),
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        assert!(matches!(result, Err(OutputError::Limit { .. })));
+        assert_eq!(copies, 0);
     }
 }

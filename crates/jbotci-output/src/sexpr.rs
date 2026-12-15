@@ -243,7 +243,11 @@ pub(crate) fn render_text_with_limit(
                 crate::OutputError::from_render_io(error, limit)
             }
         })?;
-    write_document(&document, options.color, limit, cancellation)
+    let rendered = write_document(&document, options.color, limit, cancellation)?;
+    cancellation
+        .check_exit()
+        .map_err(|_| crate::OutputError::Interrupted)?;
+    Ok(rendered)
 }
 
 #[requires(true)]
@@ -394,7 +398,10 @@ pub(crate) fn write_text_at_depth_into(
     options: BracketRenderOptions,
     serializer: &mut styled::StyledSerializer<crate::budget::BudgetedWriter>,
     cancellation: &jbotci_interrupt::CancellationToken,
+    projection: &crate::budget::OutputBudget,
 ) -> std::io::Result<()> {
+    charge_projection_shape(expr, depth, layout, options, projection)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::FileTooLarge, error))?;
     let remaining = serializer.remaining();
     let limit = ByteLimit::new(remaining).ok_or_else(|| {
         std::io::Error::new(
@@ -648,6 +655,34 @@ pub(crate) fn expr_range(expr: &SExpr) -> Option<BracketSourceRange> {
     match expr {
         SExpr::Leaf { range, .. } | SExpr::Node { range, .. } => *range,
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn charge_projection_shape(
+    expr: &SExpr,
+    depth: usize,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    budget: &crate::budget::OutputBudget,
+) -> Result<(), crate::OutputError> {
+    let SExpr::Node { children, .. } = expr else {
+        return Ok(());
+    };
+    let visible_count = children.iter().filter(|child| has_text(child)).count();
+    if visible_count == 0 {
+        return Ok(());
+    }
+    if visible_count > 1 && layout == TextLayout::Groups {
+        let (open, close) = bracket_pair(depth, options.insert_hair_space);
+        budget
+            .charge(open.len() + close.len())
+            .map_err(|error| crate::OutputError::Limit { limit: error.limit })?;
+    }
+    for child in children.iter().filter(|child| has_text(child)) {
+        charge_projection_shape(child, depth + 1, layout, options, budget)?;
+    }
+    Ok(())
 }
 
 #[requires(true)]

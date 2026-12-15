@@ -441,6 +441,18 @@ fn push_soft_run(
     color: bool,
     wrap_width: usize,
 ) -> std::io::Result<()> {
+    let whitespace = text.chars().all(char::is_whitespace);
+    let run_width = visible_segment_width(role, text, color);
+    if whitespace && *line_width > 0 && *line_width + run_width > wrap_width {
+        return push_auto_break(rendered, line_width, line_text);
+    }
+    if !whitespace
+        && *line_width > 0
+        && *line_width + run_width > wrap_width
+        && !can_trail_previous_run(role, text)
+    {
+        push_auto_break(rendered, line_width, line_text)?;
+    }
     let visible_text = visible_segment_text(role, text, color, rendered.remaining())?;
     let blank = visible_text.chars().all(char::is_whitespace);
     if crate::styled::escaped_byte_len_within(visible_text.as_ref(), rendered.remaining()).is_none()
@@ -448,30 +460,7 @@ fn push_soft_run(
         return Err(note_byte_limit());
     }
     let escaped = crate::styled::escape_terminal_controls(visible_text.as_ref());
-    let run_width = UnicodeWidthStr::width(escaped.as_ref());
-    if text.chars().all(char::is_whitespace) {
-        if *line_width == 0 || *line_width + run_width <= wrap_width {
-            push_visible_run(
-                rendered,
-                line_width,
-                line_text,
-                role,
-                escaped.as_ref(),
-                color,
-                run_width,
-                blank,
-            )?;
-        } else {
-            push_auto_break(rendered, line_width, line_text)?;
-        }
-        return Ok(());
-    }
-    if *line_width > 0
-        && *line_width + run_width > wrap_width
-        && !can_trail_previous_run(role, text)
-    {
-        push_auto_break(rendered, line_width, line_text)?;
-    }
+    debug_assert_eq!(run_width, UnicodeWidthStr::width(escaped.as_ref()));
     push_visible_run(
         rendered,
         line_width,
@@ -556,6 +545,37 @@ fn push_auto_break(
     *line_width = UnicodeWidthStr::width(indent.as_str());
     *line_text = indent;
     Ok(())
+}
+
+#[invariant(true)]
+#[derive(Default)]
+struct VisibleSegmentWidth {
+    width: usize,
+}
+
+impl Write for VisibleSegmentWidth {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|written| *written == buf.len()) || ret.is_err())]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let text = std::str::from_utf8(buf).expect("visible segment chunks are UTF-8");
+        self.width += crate::styled::escaped_display_width(text);
+        Ok(buf.len())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok())]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn visible_segment_width(role: DiagnosticTextRole, text: &str, color: bool) -> usize {
+    let mut measurement = VisibleSegmentWidth::default();
+    write_visible_segment(&mut measurement, role, text, color)
+        .expect("width measurement cannot fail");
+    measurement.width
 }
 
 #[requires(!text.is_empty())]
@@ -968,6 +988,48 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn discarded_wrap_spaces_do_not_consume_the_output_budget() {
+        for spaces in [127, 128] {
+            let note = DiagnosticStyledNote::new(
+                DiagnosticNoteMode::Always,
+                vec![DiagnosticTextSegment::new(
+                    DiagnosticTextRole::Plain,
+                    format!("x{}y", " ".repeat(spaces)),
+                )],
+            );
+            let diagnostic = Diagnostic::new(
+                DiagnosticSeverity::Error,
+                DiagnosticPhase::Syntax,
+                "c".to_owned(),
+                "msg".to_owned(),
+                vec![DiagnosticLabel::new(
+                    source_span_from_byte_offsets(None, "x", 0, 1).unwrap(),
+                    "label".to_owned(),
+                    true,
+                )],
+                vec![],
+                None,
+            )
+            .with_styled_notes(vec![note]);
+            let render = |limit| {
+                render_diagnostics_with_limit(
+                    "src",
+                    "x",
+                    std::slice::from_ref(&diagnostic),
+                    DiagnosticRenderOptions::default(),
+                    ByteLimit::new(limit).unwrap(),
+                )
+            };
+            let expected = render(usize::MAX).unwrap();
+            assert_eq!(expected.len(), 95);
+            assert_eq!(render(128).unwrap(), expected);
+            assert!(render(94).is_err());
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn styled_notes_color_specific_words_without_plain_braces() {
         let source = "mi klama fi'oi broda";
         let diagnostic =
@@ -1036,6 +1098,25 @@ mod tests {
             visible_segment_text(DiagnosticTextRole::Selmaho, "GAhO", true, usize::MAX).unwrap(),
             "GAhO"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn visible_segment_width_matches_every_transformed_representation() {
+        for (role, color, text) in [
+            (DiagnosticTextRole::SpecificWord, false, "lo"),
+            (DiagnosticTextRole::WordCategory, true, "KOhA SUMTI"),
+            (DiagnosticTextRole::Construct, true, "a\u{1b}b"),
+            (DiagnosticTextRole::Plain, false, "x  y"),
+        ] {
+            let visible = visible_segment_text(role, text, color, usize::MAX).unwrap();
+            let escaped = crate::styled::escape_terminal_controls(visible.as_ref());
+            assert_eq!(
+                visible_segment_width(role, text, color),
+                UnicodeWidthStr::width(escaped.as_ref())
+            );
+        }
     }
 
     #[test]

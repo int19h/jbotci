@@ -111,6 +111,46 @@ fn cancellation_stops_bracket_tree_and_morphology_rendering() {
     assert!(matches!(stopped, Err(OutputError::Interrupted)));
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn pre_cancelled_empty_renderers_return_interrupted() {
+    let source = CancellationSource::new();
+    source.cancel();
+    let token = source.token();
+    let recovered = jbotci_morphology::segment_words_with_modifiers_recovered("");
+    assert!(recovered.errors.is_empty());
+    assert_eq!(
+        pretty_morphology_brackets_with_limit(
+            &[],
+            "",
+            BracketRenderOptions::default(),
+            ByteLimit::new(8).unwrap(),
+            &token,
+        ),
+        Err(OutputError::Interrupted)
+    );
+    assert_eq!(
+        pretty_valsi_brackets_with_limit(
+            &[],
+            BracketRenderOptions::default(),
+            ByteLimit::new(8).unwrap(),
+            &token,
+        ),
+        Err(OutputError::Interrupted)
+    );
+    assert_eq!(
+        pretty_recovered_morphology_brackets_with_limit(
+            &recovered,
+            "",
+            BracketRenderOptions::default(),
+            ByteLimit::new(8).unwrap(),
+            &token,
+        ),
+        Err(OutputError::Interrupted)
+    );
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn is_interrupted(error: &OutputError) -> bool {

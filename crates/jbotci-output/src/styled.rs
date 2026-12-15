@@ -4,6 +4,7 @@
 //! Line breaks separate lines. They never sit inside a segment.
 
 use std::io::{self, Write};
+use unicode_width::UnicodeWidthStr;
 
 #[cfg(test)]
 thread_local! {
@@ -241,16 +242,22 @@ const RESET_BYTES: &[u8] = b"\x1b[0m";
 pub(crate) struct StyledSerializer<'a, W> {
     writer: &'a mut W,
     color: bool,
+    cancellation: &'a jbotci_interrupt::CancellationToken,
     current: TextStyle,
 }
 
 impl<'a, W: Write> StyledSerializer<'a, W> {
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn new(writer: &'a mut W, color: bool) -> Self {
+    pub(crate) fn new(
+        writer: &'a mut W,
+        color: bool,
+        cancellation: &'a jbotci_interrupt::CancellationToken,
+    ) -> Self {
         Self {
             writer,
             color,
+            cancellation,
             current: TextStyle::default(),
         }
     }
@@ -259,11 +266,15 @@ impl<'a, W: Write> StyledSerializer<'a, W> {
     #[ensures(true)]
     pub(crate) fn write_document(&mut self, document: &StyledText) -> io::Result<()> {
         for line in &document.lines {
+            if line.segments.is_empty() {
+                poll(Some(self.cancellation))?;
+            }
             for segment in &line.segments {
+                poll(Some(self.cancellation))?;
                 if self.color {
                     self.write_transition(segment.style)?;
                 }
-                write_escaped(self.writer, &segment.text, None)?;
+                write_escaped(self.writer, &segment.text, Some(self.cancellation))?;
                 if !self.color {
                     self.current = TextStyle::default();
                 }
@@ -282,10 +293,11 @@ impl<'a, W: Write> StyledSerializer<'a, W> {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn write_text(&mut self, text: &str, style: TextStyle) -> io::Result<()> {
+        poll(Some(self.cancellation))?;
         if self.color {
             self.write_transition(style)?;
         }
-        write_escaped(self.writer, text, None)
+        write_escaped(self.writer, text, Some(self.cancellation))
     }
 
     #[requires(true)]
@@ -305,7 +317,9 @@ impl<'a, W: Write> StyledSerializer<'a, W> {
             self.writer.write_all(RESET_BYTES)?;
             self.current = TextStyle::default();
         }
-        Ok(())
+        self.cancellation
+            .check_exit()
+            .map_err(|error| io::Error::new(io::ErrorKind::Interrupted, error))
     }
 }
 
@@ -894,6 +908,38 @@ fn write_control_escape(output: &mut (impl Write + ?Sized), character: char) -> 
     output.write_all(&bytes[..len])
 }
 
+#[invariant(true)]
+#[derive(Default)]
+pub(crate) struct EscapedWidth {
+    width: usize,
+}
+
+impl Write for EscapedWidth {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|written| *written == buf.len()) || ret.is_err())]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(buf).expect("escaped text chunks are UTF-8");
+        self.width += UnicodeWidthStr::width(text);
+        Ok(buf.len())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok())]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Measure the escaped terminal width without retaining the text.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn escaped_display_width(text: &str) -> usize {
+    let mut measurement = EscapedWidth::default();
+    write_escaped_with(&mut measurement, text, is_raw_terminal_control, None)
+        .expect("width measurement cannot fail");
+    measurement.width
+}
+
 /// Count escaped bytes until `room` is passed. `None` means the text is larger.
 #[requires(true)]
 #[ensures(ret.is_none_or(|len| len <= room))]
@@ -1230,6 +1276,26 @@ mod tests {
                 &source.token(),
             )
             .expect_err("a cancelled write stops");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn streaming_finish_checks_cancellation_after_the_last_form() {
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let document = document_from("last");
+        let mut output = crate::budget::OutputBudget::new(
+            crate::budget::ByteLimit::new(100).expect("positive limit"),
+        )
+        .writer();
+        let mut serializer = StyledSerializer::new(&mut output, false, &token);
+        serializer.write_document(&document).expect("last form");
+        source.cancel();
+        let error = serializer
+            .finish()
+            .expect_err("the exit check observes cancellation");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 }
