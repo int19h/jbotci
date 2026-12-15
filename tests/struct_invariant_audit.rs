@@ -166,6 +166,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The slot is a shared list of handler failure texts. Any list is valid.",
     ),
     (
+        "crates/jbotci-embeddings/src/pack_inventory.rs:PackFileInventory",
+        "The filesystem supplies the entries, and any set of protected paths is valid.",
+    ),
+    (
         "crates/jbotci-embeddings/src/client_corpus.rs:VerifiedCorpus",
         "LoadedCorpus enforces vector shape and item counts. The private constructor supplies identity and byte proofs, with no additional field relation.",
     ),

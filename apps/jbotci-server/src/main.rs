@@ -240,6 +240,6 @@ fn print_help() {
 #[ensures(true)]
 fn print_setup_help() {
     println!(
-        "Usage: jbotci-server setup [OPTIONS]\n\nOptions:\n      --embedding\n      --discord-commands                    Register the jbotci slash command\n      --guild <GUILD_ID>                     Register it in one guild only\n      --dry-run                              Print the registration without sending it\n      --force\n      --use-precomputed <auto|always|never>  [default: auto]\n      --skip-validation\n      --model <MODEL>                        [default: f2llm-v2-80m-q4-k-m-320]\n      --index-dir <INDEX_DIR>\n      --model-dir <MODEL_DIR>\n  -h, --help                                Print help"
+        "Usage: jbotci-server setup [OPTIONS]\n\nOptions:\n      --embedding\n      --discord-commands                    Register the jbotci slash command\n      --guild <GUILD_ID>                     Register it in one guild only\n      --dry-run                              Print the registration without sending it\n      --force\n      --use-precomputed <auto|always|never>  [default: auto]\n      --skip-validation                     Skip the model hash comparison for precomputed packs. Local builds always compare it.\n      --model <MODEL>                        [default: f2llm-v2-80m-q4-k-m-320]\n      --index-dir <INDEX_DIR>\n      --model-dir <MODEL_DIR>\n  -h, --help                                Print help"
     );
 }

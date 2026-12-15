@@ -16,10 +16,11 @@ use llama_cpp_4::model::{AddBos, LlamaModel};
 use crate::{
     EmbeddingBackend, EmbeddingError, EmbeddingModelSpec, QueryEmbedding, SetupOptions,
     SetupProgress, SetupProgressCallback, SetupProgressPhase, SetupReport, UsePrecomputed,
-    build_embedding_pack_with_reuse, default_index_root, default_model_root,
-    download_precomputed_embedding_pack_with_progress, ensure_model_file_with_progress,
-    model_file_path, model_spec, normalize_vector, reuse_existing_embedding_pack_with_progress,
-    semantic_cukta_output, semantic_vlacku_hits, validate_native_reuse_source_with_adoption,
+    build_native_pack, default_index_root, default_model_root, download_precomputed_native_pack,
+    ensure_model_file_with_progress, model_file_path, model_spec, native_corpus_identity,
+    normalize_vector, preflight_native_setup, read_index_catalog, reuse_existing_native_pack,
+    semantic_cukta_output, semantic_vlacku_hits, setup_index_inputs,
+    validate_model_file_with_progress, validate_native_reuse_source_with_adoption,
 };
 
 const N_BATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
@@ -312,6 +313,11 @@ fn setup_embeddings_with_progress_inner(
     options: &SetupOptions,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
+    if options.skip_validation
+        && (options.use_precomputed == UsePrecomputed::Never || options.reuse_index_dir.is_some())
+    {
+        return Err(EmbeddingError::SkipValidationRequiresPrecomputed);
+    }
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::ResolvingPaths,
         "setup",
@@ -331,11 +337,6 @@ fn setup_embeddings_with_progress_inner(
         .clone()
         .map(Ok)
         .unwrap_or_else(default_index_root)?;
-    if options.reuse_index_dir.is_some() && options.skip_validation {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "--reuse-index-dir conflicts with --skip-validation".to_owned(),
-        });
-    }
     let source = options
         .reuse_index_dir
         .as_ref()
@@ -350,14 +351,35 @@ fn setup_embeddings_with_progress_inner(
             message: error.to_string(),
         })?;
     let cll_chunks = jbotci_cll::cll_search_all_chunks(cll_site);
+    let rebuild = source.is_some();
 
-    if source.is_none()
+    let identity = native_corpus_identity(dictionary, cll_chunks);
+    let mut inputs = setup_index_inputs(&index_root, options)?;
+    if let Some(source) = &source {
+        source.protect_if_separate(&index_root, &mut inputs)?;
+    }
+    let _ = preflight_native_setup(
+        &index_root,
+        &model_root,
+        &spec,
+        &identity,
+        options,
+        &inputs,
+        super::InstallPackReader::Current {
+            identity: Some(&identity),
+            row_source: source.as_ref(),
+        },
+        None,
+    )?;
+    inputs.protect_models(&model_root)?;
+    if !rebuild
         && !options.force
-        && let Some(mut report) = reuse_existing_embedding_pack_with_progress(
+        && let Some(mut report) = reuse_existing_native_pack(
             dictionary,
             cll_chunks,
             &index_root,
             &spec,
+            &inputs,
             progress,
         )?
     {
@@ -379,30 +401,35 @@ fn setup_embeddings_with_progress_inner(
         options.skip_validation,
         progress,
     )?;
-    match if source.is_some() {
+    match if rebuild {
         UsePrecomputed::Never
     } else {
         options.use_precomputed
     } {
         UsePrecomputed::Always => {
-            let mut report = download_precomputed_embedding_pack_with_progress(
+            let mut report = download_precomputed_native_pack(
                 dictionary,
                 cll_chunks,
                 &index_root,
                 &spec,
                 &options.precomputed_base_url,
+                options.force,
+                &inputs,
                 progress,
             )?;
             report.model_path = Some(model_path);
             return Ok(report);
         }
         UsePrecomputed::Auto => {
-            match download_precomputed_embedding_pack_with_progress(
+            let before = read_index_catalog(&index_root)?;
+            match download_precomputed_native_pack(
                 dictionary,
                 cll_chunks,
                 &index_root,
                 &spec,
                 &options.precomputed_base_url,
+                options.force,
+                &inputs,
                 progress,
             ) {
                 Ok(mut report) => {
@@ -410,6 +437,10 @@ fn setup_embeddings_with_progress_inner(
                     return Ok(report);
                 }
                 Err(error) => {
+                    // A failure in catalog sidecar or slot cleanup can follow the switch.
+                    if read_index_catalog(&index_root)? != before {
+                        return Err(error);
+                    }
                     progress(SetupProgress::indeterminate(
                         SetupProgressPhase::Indexing,
                         "index",
@@ -421,6 +452,9 @@ fn setup_embeddings_with_progress_inner(
         }
         UsePrecomputed::Never => {}
     }
+    if options.skip_validation {
+        validate_model_file_with_progress(&spec, &model_path, false, progress)?;
+    }
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::LoadingModel,
         "load",
@@ -428,15 +462,16 @@ fn setup_embeddings_with_progress_inner(
         "Loading embedding model with llama.cpp.",
     ));
     let mut backend = NativeLlamaEmbeddingBackend::load(&spec, &model_path)?;
-    let mut report = build_embedding_pack_with_reuse(
+    let mut report = build_native_pack(
         &mut backend,
         dictionary,
         cll_chunks,
         &index_root,
         &spec,
-        options.force || source.is_some(),
+        options.force,
         source,
-        (!options.skip_validation).then(|| spec.native_sha256.clone()),
+        rebuild,
+        inputs,
         progress,
     )?;
     report.model_path = Some(model_path);
