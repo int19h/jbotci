@@ -2255,7 +2255,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointCollection",
-        "mutable checkpoint arena state uses impl invariants for arena, identity, observation, and replay-node relationships",
+        "mutable checkpoint arena state uses impl invariants for arena, identity, observation, replay-node, and deferred-root relationships",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointId",
@@ -3600,6 +3600,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationChildren",
         "an owned rule-observation child run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RuleObservationBounds",
+        "inclusive minimum and maximum observed rule starts are ordered",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxSharedMemoTable",

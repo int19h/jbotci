@@ -10,7 +10,9 @@ fn main() {
         jbotci_syntax::measure_recovery_work_source_entry()
     );
     for family in ["L", "U", "K", "E", "S"] {
-        for size in [5usize, 10, 14, 20, 28, 32, 40, 56, 64, 100, 112, 128, 200, 256, 400, 512] {
+        for size in [
+            5usize, 10, 14, 20, 28, 32, 40, 56, 64, 100, 112, 128, 200, 256, 400, 512,
+        ] {
             if family != "L" && matches!(size, 100 | 200 | 400) {
                 continue;
             }
