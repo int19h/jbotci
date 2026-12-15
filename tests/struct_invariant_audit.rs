@@ -2338,8 +2338,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the bundle is mutated in place on hot paths and bityzba wrappers have no DerefMut, so its relationships (consumption-stack length, consumed <= directives, abandoned-range order, construction-only target maps) are stated as impl invariants on ParserState",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationNode",
-        "observation child indices are finalized and checked by the enclosing memo store APIs",
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryTrialMeasurementScope",
+        "the scope restores the enclosing trial-measurement depth when it drops",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryMemoProbeScope",
+        "the guard saves both previous probe flags and restores them when it drops",
     ),
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedStack",
@@ -3600,10 +3604,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationChildren",
         "an owned rule-observation child run is valid in full form and while its iterative drop empties it",
-    ),
-    (
-        "crates/jbotci-syntax/src/grammar/mod.rs:RuleObservationBounds",
-        "inclusive minimum and maximum observed rule starts are ordered",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxSharedMemoTable",
