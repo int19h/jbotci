@@ -234,6 +234,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the unit variant keeps an admission in the wait list",
     ),
     (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission::Waiting",
+        "the receiver waits for a terminal sample",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission::Complete",
+        "the completed sample stays in the registry until a call returns it",
+    ),
+    (
         "apps/jbotci-server/src/discord/assemble.rs:AssembleError::OutputLimit",
         "The unit variant identifies a refused output allocation.",
     ),

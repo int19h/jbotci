@@ -56,6 +56,10 @@ pub struct DiscordMemoryProbe {
     pub usage: Option<crate::memory::MemoryUsage>,
     pub tool_status: String,
     pub requests: Vec<DiscordProbeRequest>,
+    pub before_encoding: Option<crate::memory::MemoryUsage>,
+    pub after_encoding: Option<crate::memory::MemoryUsage>,
+    pub clear_before_encoding: bool,
+    pub crossed_during_encoding: bool,
 }
 
 #[cfg(feature = "memory_probe")]
@@ -76,6 +80,10 @@ async fn finish_discord_probe(
         usage,
         tool_status,
         requests: Vec::new(),
+        before_encoding: None,
+        after_encoding: None,
+        clear_before_encoding: false,
+        crossed_during_encoding: false,
     }
 }
 
@@ -88,7 +96,7 @@ pub async fn measure_cukta_projection_for_probe(
     budget: std::num::NonZeroUsize,
 ) -> DiscordMemoryProbe {
     let policy = crate::ServerPolicy::default().with_request_memory_bytes_for_probe(budget);
-    let execution = crate::ServerExecution::new(policy);
+    let execution = crate::ServerExecution::new_with_probe(policy);
     let mut output = Some(output);
     let tools = crate::ToolServices::with_worker_and_execution(Arc::clone(&execution), move || {
         move |envelope| match envelope.job {
@@ -149,120 +157,22 @@ pub async fn measure_gentufa_publication_for_probe(
     include_diagram: bool,
     policy: crate::ServerPolicy,
 ) -> DiscordMemoryProbe {
-    let execution = crate::ServerExecution::new(policy);
-    let tools = crate::ToolServices::with_execution(Arc::clone(&execution));
-    let script = Arc::new(interaction::ProbeScript::default());
-    let config = new!(interaction::DiscordConfig {
-        public_key: "00".repeat(32),
-        api_base: "http://127.0.0.1:9".to_owned(),
-        public_base_url: "https://jbotci.app".to_owned(),
-    });
-    let api = transport::DiscordApi::with_limit(
-        "http://127.0.0.1:9",
-        jbotci_output::budget::ByteLimit::new(execution.policy.response_bytes)
-            .expect("validated response limit"),
-    )
-    .with_script(script.clone());
-    let service = interaction::DiscordService::new(config, tools.clone())
-        .with_data(data! { api: api.clone() });
-    let target = interaction::Target {
-        application_id: request::Snowflake::parse("1").unwrap(),
-        token: transport::InteractionToken::parse("probe-token").unwrap(),
-    };
-    let deadline = tokio::time::Instant::now() + execution.policy.deadline;
-    let request = request::DiscordRequest::Gentufa(request::GentufaRequest {
-        text: request::SourceText::new(&text).expect("probe text is within the source limit"),
-        dialect: dialect.as_ref().map(|dialect| {
-            request::SourceText::new(dialect).expect("fixture dialect is within the source limit")
-        }),
-        options: request::GentufaOptions {
-            include_diagram,
-            ..Default::default()
-        },
-    });
-    let published = request::PublishedRequest {
-        request: request.clone(),
-        revision: request::Revision::INITIAL,
-        initiator: request::Snowflake::parse("1").unwrap(),
-        build_tag: request::BuildTag::current(),
-    };
-    let completed = operations::run_request(
-        request,
-        operations::OperationContext {
-            tools: &tools,
-            deadline,
-            keepalive: None,
-            attachment_size_limit: Some(transport::MAX_REQUEST_BYTES as u64),
-        },
-    )
-    .await;
-    let completed = match completed {
-        Ok(completed) => completed,
-        Err(error) => {
-            return finish_discord_probe(execution, error.to_string()).await;
-        }
-    };
-    let context = completed.context.clone();
-    let cancellation = context.token();
-    let limits = context.execution.policy.tool_limits();
-    let admission = context.clone();
-    let result = context
-        .run_final_result(move || {
-            let outcome = completed.outcome.map_err(|error| error.to_string())?;
-            let rendered = present::render_with_limits(
-                &outcome,
-                &published.request,
-                limits.render,
-                &cancellation,
-            )
-            .map_err(|error| error.to_string())?;
-            let tool_status = rendered.status.text.clone();
-            let message = assemble::assemble_admitted(
-                &rendered,
-                &published,
-                transport::MAX_REQUEST_BYTES,
-                &api,
-                admission.clone(),
-            )
-            .map_err(|error| error.to_string())?;
-            Ok((tool_status, message))
-        })
-        .await;
-    let tool_status = match result {
-        Ok(Ok((status, message))) => {
-            service
-                .publish_first(
-                    &target,
-                    message
-                        .wire
-                        .as_ref()
-                        .expect("admitted message has prepared delivery"),
-                    message.delivery_deadline(deadline),
-                    Some(message.delivery_keepalive(None)),
-                )
-                .await;
-            status
-        }
-        Ok(Err(error)) => error,
-        Err(error) => {
-            service
-                .publish_refusal(
-                    &target,
-                    crate::error::ServerErrorCode::from(&error),
-                    deadline,
-                    None,
-                )
-                .await;
-            crate::error::ServerErrorCode::from(&error)
-                .as_str()
-                .to_owned()
-        }
-    };
-    drop(completed.context);
-    drop(context);
-    let mut probe = finish_discord_probe(execution, tool_status).await;
-    probe.requests = script.requests();
-    probe
+    DiscordService::measure_gentufa_publication_for_probe(text, dialect, include_diagram, policy)
+        .await
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub async fn measure_gentufa_preparation_for_probe(
+    text: String,
+    dialect: Option<String>,
+    include_diagram: bool,
+    policy: crate::ServerPolicy,
+) -> DiscordMemoryProbe {
+    DiscordService::measure_gentufa_preparation_for_probe(text, dialect, include_diagram, policy)
+        .await
 }
 
 const DISCORD_SIGNATURE_HEADER: &str = "x-signature-ed25519";

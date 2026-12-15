@@ -28,8 +28,8 @@ pub use discord::register_discord_commands_from_env;
 #[cfg(feature = "memory_probe")]
 #[doc(hidden)]
 pub use discord::{
-    DiscordMemoryProbe, measure_cukta_projection_for_probe, measure_gentufa_publication_for_probe,
-    measure_private_note_for_probe,
+    DiscordMemoryProbe, measure_cukta_projection_for_probe, measure_gentufa_preparation_for_probe,
+    measure_gentufa_publication_for_probe, measure_private_note_for_probe,
 };
 
 use std::future::Future;
@@ -1417,7 +1417,7 @@ pub fn router_with_policy_for_probe(
     config: ServerConfig,
     policy: ServerPolicy,
 ) -> (Router, MemoryProbe) {
-    let execution = ServerExecution::new(policy);
+    let execution = ServerExecution::new_with_probe(policy);
     let probe = MemoryProbe::new(Arc::clone(&execution));
     let state = AppState::with_execution(config, production_page_meta_builder, execution);
     (router_with_state(Arc::new(state)), probe)

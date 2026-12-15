@@ -310,20 +310,28 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The handle owns one account pause and clears that same pause on drop.",
     ),
     (
-        "apps/jbotci-server/src/execution.rs:ProbeAdmission",
-        "Each receiver waits for the terminal sample of one admission.",
+        "apps/jbotci-server/src/execution.rs:ProbeBatch",
+        "The guard owns the current receiver, queued receivers, and collected results until they are returned or restored.",
     ),
     (
         "apps/jbotci-server/src/execution.rs:ProbeRegistry",
-        "The registry retains receivers until their terminal samples are read.",
+        "The registry retains pending receivers and completed samples until a call returns them.",
     ),
     (
         "apps/jbotci-server/src/execution.rs:MemoryProbe",
         "The probe handle reads final samples from one execution.",
     ),
     (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedResult",
+        "The prepared message and its typed tool status come from the production preparation path.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/assemble.rs:PreparationProbe",
+        "The observation records the account immediately before and after body encoding.",
+    ),
+    (
         "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",
-        "A Discord sizing row carries an optional quiescent snapshot and its tool status.",
+        "A Discord sizing row carries an optional quiescent snapshot, its tool status, and encoding observations.",
     ),
     (
         "apps/jbotci-server/src/discord/mod.rs:DiscordProbeRequest",

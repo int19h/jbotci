@@ -44,6 +44,16 @@ const OVERFLOW_NOTICE_RESERVE_UNITS: usize = 300;
 const ATTACHMENT_CUT_NOTE: &str =
     "\n[cut here: the complete result exceeds this server's attachment size limit]";
 
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub(crate) struct PreparationProbe {
+    pub(crate) before_encoding: Option<crate::memory::MemoryUsage>,
+    pub(crate) after_encoding: Option<crate::memory::MemoryUsage>,
+    pub(crate) clear_before_encoding: bool,
+    pub(crate) crossed_during_encoding: bool,
+}
+
 /// A message ready to publish, with the transport decisions it embodies.
 #[invariant(header.store == *store)]
 #[invariant(admission.is_some() == wire.is_some())]
@@ -1244,11 +1254,27 @@ pub(crate) fn assemble_admitted(
     attachment_size_limit: usize,
     api: &DiscordApi,
     admission: crate::execution::AdmittedWorkContext,
+    #[cfg(feature = "memory_probe")] observation: Option<
+        std::sync::Arc<std::sync::Mutex<PreparationProbe>>,
+    >,
 ) -> Result<AssembledMessage, AssembleError> {
     let limit = jbotci_output::budget::ByteLimit::new(admission.execution.policy.text_bytes)
         .expect("validated text limit");
     let message = assemble_with_limit(rendered, published, attachment_size_limit, limit)?;
+    #[cfg(feature = "memory_probe")]
+    if let Some(observation) = observation.as_ref() {
+        let mut observation = observation.lock().unwrap();
+        observation.before_encoding = admission.memory_account().snapshot();
+        observation.clear_before_encoding = !admission.memory_account().memory_limit_exceeded();
+    }
     let wire = api.prepare_message(&message.payload);
+    #[cfg(feature = "memory_probe")]
+    if let Some(observation) = observation.as_ref() {
+        let mut observation = observation.lock().unwrap();
+        observation.after_encoding = admission.memory_account().snapshot();
+        observation.crossed_during_encoding =
+            observation.clear_before_encoding && admission.memory_account().memory_limit_exceeded();
+    }
     Ok(message.with_data(data! {
         admission: Some(admission),
         wire: Some(std::sync::Arc::new(wire)),

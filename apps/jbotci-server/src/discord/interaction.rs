@@ -20,6 +20,8 @@ use bityzba::{data, ensures, invariant, new, requires};
 use serde_json::Value;
 use tokio::time::{Duration, Instant};
 
+#[cfg(feature = "memory_probe")]
+use super::assemble::PreparationProbe;
 use super::assemble::{
     AssembleError, AssembleErrorData, AssembledMessage, assemble_admitted, retain_delivery,
 };
@@ -36,10 +38,12 @@ use super::links::{AppLinkTooLarge, app_link};
 use super::locks::{MessageGuard, MessageLocks};
 use super::modal::{Submission, SubmissionError, build as build_modal, parse_submission};
 use super::operations::{
-    CompletedOperation, OperationContext, OperationError, PreflightError, run_request,
+    self, CompletedOperation, OperationContext, OperationError, PreflightError, run_request,
 };
 use super::present::{markdown, render_failure, render_validation_error, render_with_limits};
 use super::request::{BuildTag, PublishedRequest, Revision, Snowflake};
+#[cfg(feature = "memory_probe")]
+use super::request::{DiscordRequest, GentufaOptions, GentufaRequest, SourceText};
 use super::schema::{CommandDecodeError, decode_command};
 use super::transport::{DiscordApi, InteractionToken, PreparedDelivery, TransportError};
 use crate::ToolServices;
@@ -84,6 +88,13 @@ pub(crate) struct DiscordService {
     locks: Arc<MessageLocks>,
     recent: Arc<RecentInteractions>,
     build_tag: BuildTag,
+}
+
+#[invariant(true)]
+#[derive(Debug)]
+struct PreparedResult {
+    message: AssembledMessage,
+    tool_status: String,
 }
 
 impl DiscordService {
@@ -373,6 +384,8 @@ impl DiscordService {
                     attachment_limit,
                     &api,
                     admission.clone(),
+                    #[cfg(feature = "memory_probe")]
+                    None,
                 ) {
                     Ok(message) => return new!(PreparedFailure::Message(message)),
                     Err(error) if matches!(error.as_data(), data!(AssembleError::OutputLimit)) => {
@@ -1033,8 +1046,19 @@ impl DiscordService {
             }
             Err(error) => return Err(ResultError::Preflight(error)),
         };
-        self.prepare_result(completed, published, attachment_limit, false, true)
-            .await
+        #[cfg(feature = "memory_probe")]
+        let observation = Arc::new(std::sync::Mutex::new(PreparationProbe::default()));
+        self.prepare_result(
+            completed,
+            published,
+            attachment_limit,
+            false,
+            true,
+            #[cfg(feature = "memory_probe")]
+            Arc::clone(&observation),
+        )
+        .await
+        .map(|prepared| prepared.message)
     }
 
     /// Run a request for an edit. A request that cannot run replaces nothing:
@@ -1056,18 +1080,23 @@ impl DiscordService {
             .run_tool(&published, deadline, keepalive, attachment_limit)
             .await
             .map_err(ResultError::Preflight)?;
+        #[cfg(feature = "memory_probe")]
+        let observation = Arc::new(std::sync::Mutex::new(PreparationProbe::default()));
         self.prepare_result(
             outcome,
             &published,
             attachment_limit,
             rebuilt_by_another_build,
             false,
+            #[cfg(feature = "memory_probe")]
+            Arc::clone(&observation),
         )
         .await
+        .map(|prepared| prepared.message)
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|message| message.wire.is_some()) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|prepared| prepared.message.wire.is_some()) || ret.is_err())]
     async fn prepare_result(
         &self,
         completed: CompletedOperation,
@@ -1075,7 +1104,8 @@ impl DiscordService {
         attachment_limit: Option<u64>,
         rebuilt: bool,
         editable_failure: bool,
-    ) -> Result<AssembledMessage, ResultError> {
+        #[cfg(feature = "memory_probe")] observation: Arc<std::sync::Mutex<PreparationProbe>>,
+    ) -> Result<PreparedResult, ResultError> {
         let context = completed.context;
         let admission = context.clone();
         let api = self.api.clone();
@@ -1116,10 +1146,20 @@ impl DiscordService {
                 };
                 rendered.notice = Some(scope.finish(notice).map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?);
             }
-            let message = assemble_admitted(&rendered, &published, attachment_limit, &api, admission.clone()).map_err(|error| ResultError::Assemble {error, context: admission.clone()})?;
+            let tool_status = rendered.status.text.clone();
+            let message = assemble_admitted(
+                &rendered,
+                &published,
+                attachment_limit,
+                &api,
+                admission.clone(),
+                #[cfg(feature = "memory_probe")]
+                Some(Arc::clone(&observation)),
+            )
+            .map_err(|error| ResultError::Assemble {error, context: admission.clone()})?;
             message.payload.check_encoded_size(jbotci_output::budget::ByteLimit::new(admission.execution.policy.response_bytes).expect("validated policy"))
                 .map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?;
-            Ok(message)
+            Ok(PreparedResult { message, tool_status })
         }).await.map_err(|error| ResultError::Operation { error: OperationError::Work(error), context })?
     }
 
@@ -1614,11 +1654,170 @@ impl DiscordService {
     #[cfg(feature = "memory_probe")]
     #[requires(true)]
     #[ensures(true)]
+    pub async fn measure_gentufa_publication_for_probe(
+        text: String,
+        dialect: Option<String>,
+        include_diagram: bool,
+        policy: crate::ServerPolicy,
+    ) -> super::DiscordMemoryProbe {
+        Self::measure_gentufa_preparation(text, dialect, include_diagram, policy, false).await
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub async fn measure_gentufa_preparation_for_probe(
+        text: String,
+        dialect: Option<String>,
+        include_diagram: bool,
+        policy: crate::ServerPolicy,
+    ) -> super::DiscordMemoryProbe {
+        Self::measure_gentufa_preparation(text, dialect, include_diagram, policy, true).await
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn measure_gentufa_preparation(
+        text: String,
+        dialect: Option<String>,
+        include_diagram: bool,
+        policy: crate::ServerPolicy,
+        operation_already_complete: bool,
+    ) -> super::DiscordMemoryProbe {
+        let execution = crate::execution::ServerExecution::new_with_probe(policy);
+        let tools = ToolServices::with_execution(Arc::clone(&execution));
+        let script = Arc::new(ProbeScript::default());
+        let config = new!(DiscordConfig {
+            public_key: "00".repeat(32),
+            api_base: "http://127.0.0.1:9".to_owned(),
+            public_base_url: "https://jbotci.app".to_owned(),
+        });
+        let api = DiscordApi::with_limit(
+            "http://127.0.0.1:9",
+            jbotci_output::budget::ByteLimit::new(execution.policy.response_bytes)
+                .expect("validated response limit"),
+        )
+        .with_script(script.clone());
+        let service = DiscordService::new(config, tools.clone()).with_data(data! { api: api });
+        let target = Target {
+            application_id: Snowflake::parse("1").unwrap(),
+            token: InteractionToken::parse("probe-token").unwrap(),
+        };
+        let deadline = Instant::now() + execution.policy.deadline;
+        let request = DiscordRequest::Gentufa(GentufaRequest {
+            text: SourceText::new(&text).expect("probe text is within the source limit"),
+            dialect: dialect.as_ref().map(|dialect| {
+                SourceText::new(dialect).expect("fixture dialect is within the source limit")
+            }),
+            options: GentufaOptions {
+                include_diagram,
+                ..Default::default()
+            },
+        });
+        let published = Arc::new(PublishedRequest {
+            request: request.clone(),
+            revision: Revision::INITIAL,
+            initiator: Snowflake::parse("1").unwrap(),
+            build_tag: BuildTag::current(),
+        });
+        let completed = if operation_already_complete {
+            let warm = ToolServices::with_execution(crate::execution::ServerExecution::new(
+                crate::ServerPolicy::default(),
+            ));
+            let completed = operations::run_request(
+                request,
+                operations::OperationContext {
+                    tools: &warm,
+                    deadline,
+                    keepalive: None,
+                    attachment_size_limit: Some(super::transport::MAX_REQUEST_BYTES as u64),
+                },
+            )
+            .await;
+            match completed {
+                Ok(completed) => {
+                    let outcome = completed.outcome;
+                    drop(completed.context);
+                    let context = execution.admit(Some(deadline)).await.unwrap();
+                    Ok(CompletedOperation { outcome, context })
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            operations::run_request(
+                request,
+                operations::OperationContext {
+                    tools: &tools,
+                    deadline,
+                    keepalive: None,
+                    attachment_size_limit: Some(super::transport::MAX_REQUEST_BYTES as u64),
+                },
+            )
+            .await
+        };
+        let completed = match completed {
+            Ok(completed) => completed,
+            Err(error) => return super::finish_discord_probe(execution, error.to_string()).await,
+        };
+        let observation = Arc::new(std::sync::Mutex::new(PreparationProbe::default()));
+        let result = service
+            .prepare_result(
+                completed,
+                &published,
+                Some(super::transport::MAX_REQUEST_BYTES as u64),
+                false,
+                true,
+                Arc::clone(&observation),
+            )
+            .await;
+        let tool_status = match result {
+            Ok(prepared) => {
+                let PreparedResult {
+                    message,
+                    tool_status,
+                } = prepared;
+                service
+                    .publish_first(
+                        &target,
+                        message
+                            .wire
+                            .as_ref()
+                            .expect("admitted message has prepared delivery"),
+                        message.delivery_deadline(deadline),
+                        Some(message.delivery_keepalive(None)),
+                    )
+                    .await;
+                tool_status
+            }
+            Err(error) => match result_error_code(&error) {
+                Some(code) => {
+                    service.publish_refusal(&target, code, deadline, None).await;
+                    code.as_str().to_owned()
+                }
+                None => error.to_string(),
+            },
+        };
+        let mut probe = super::finish_discord_probe(execution, tool_status).await;
+        probe.requests = script.requests();
+        let observation = observation.lock().unwrap();
+        probe.before_encoding = observation.before_encoding;
+        probe.after_encoding = observation.after_encoding;
+        probe.clear_before_encoding = observation.clear_before_encoding;
+        probe.crossed_during_encoding = observation.crossed_during_encoding;
+        probe
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
     pub async fn measure_private_note_for_probe(
         reason: String,
         policy: crate::ServerPolicy,
     ) -> super::DiscordMemoryProbe {
-        let execution = crate::execution::ServerExecution::new(policy);
+        let execution = crate::execution::ServerExecution::new_with_probe(policy);
         let script = Arc::new(ProbeScript::default());
         let tools = ToolServices::with_worker_and_execution(Arc::clone(&execution), || {
             |_job| panic!("the private-note probe dispatches no embedding job")
@@ -3125,6 +3324,8 @@ mod tests {
             let delivery = if ordinary {
                 let context = service.tools.execution.admit(None).await.unwrap();
                 let deadline = context.deadline;
+                #[cfg(feature = "memory_probe")]
+                let observation = Arc::new(std::sync::Mutex::new(PreparationProbe::default()));
                 let error = service
                     .prepare_result(
                         CompletedOperation {
@@ -3137,6 +3338,8 @@ mod tests {
                         None,
                         false,
                         true,
+                        #[cfg(feature = "memory_probe")]
+                        Arc::clone(&observation),
                     )
                     .await
                     .unwrap_err();
@@ -4349,6 +4552,8 @@ mod tests {
                     25 * 1024 * 1024,
                     &api,
                     admission.clone(),
+                    #[cfg(feature = "memory_probe")]
+                    None,
                 )?;
                 assert!(!message.payload.uploads().is_empty());
                 admission.memory_account().charge_for_test(2);
@@ -4653,6 +4858,8 @@ mod tests {
             25 * 1024 * 1024,
             &api,
             context.clone(),
+            #[cfg(feature = "memory_probe")]
+            None,
         )
         .expect("delivery preparation is infallible");
         let error = api
@@ -4668,8 +4875,16 @@ mod tests {
         let limited = execution.policy.clone().with_data(data! { text_bytes: 1 });
         let execution = crate::execution::ServerExecution::new(limited);
         let context = execution.admit(None).await.unwrap();
-        let error = assemble_admitted(&rendered, &published, 25 * 1024 * 1024, &api, context)
-            .expect_err("text limit");
+        let error = assemble_admitted(
+            &rendered,
+            &published,
+            25 * 1024 * 1024,
+            &api,
+            context,
+            #[cfg(feature = "memory_probe")]
+            None,
+        )
+        .expect_err("text limit");
         assert!(matches!(error.as_data(), data!(AssembleError::OutputLimit)));
     }
 

@@ -965,31 +965,37 @@ mod memory_tests {
     #[requires(true)]
     #[ensures(true)]
     async fn public_edit_body_preparation_is_the_final_stage_that_crosses() {
+        let text = "mi klama lo zarci ".repeat(200);
         let encoding_policy = jbotci_server::ServerPolicy::default()
-            .with_data(bityzba::data! { response_bytes: 128 })
             .with_request_memory_bytes_for_probe(
                 NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
                     .unwrap(),
             );
-        let encoded = jbotci_server::measure_gentufa_publication_for_probe(
-            "mi klama".to_owned(),
+        let encoded = jbotci_server::measure_gentufa_preparation_for_probe(
+            text.clone(),
             None,
             false,
             encoding_policy,
         )
         .await;
-        assert_ne!(encoded.tool_status, "memory_limit_exceeded");
-        let encoded_peak = encoded.usage.unwrap().peak;
-        let refused = jbotci_server::measure_gentufa_publication_for_probe(
-            "mi klama".to_owned(),
+        assert!(encoded.tool_status.starts_with("gentufa · brackets"));
+        assert!(encoded.clear_before_encoding);
+        let before = encoded.before_encoding.expect("before encoding");
+        let after = encoded.after_encoding.expect("after encoding");
+        assert!(before.peak < after.peak, "{before:?} {after:?}");
+        let budget = after.peak - 1;
+        let refused = jbotci_server::measure_gentufa_preparation_for_probe(
+            text,
             None,
             false,
-            jbotci_server::ServerPolicy::default().with_request_memory_bytes_for_probe(
-                NonZeroUsize::new(encoded_peak - 4096).unwrap(),
-            ),
+            jbotci_server::ServerPolicy::default()
+                .with_request_memory_bytes_for_probe(NonZeroUsize::new(budget).unwrap()),
         )
         .await;
         assert_eq!(refused.tool_status, "memory_limit_exceeded");
+        assert!(refused.clear_before_encoding);
+        assert!(refused.crossed_during_encoding);
+        assert!(refused.before_encoding.unwrap().peak < budget);
         let memory_requests = refused
             .requests
             .iter()
@@ -1066,7 +1072,7 @@ mod memory_tests {
         });
         assert!(
             crossed,
-            "the syntax stage must cross the morphology-only budget"
+            "the stage after morphology must cross the morphology-only budget"
         );
         assert_eq!(stage, "after morphology");
     }

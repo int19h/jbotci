@@ -63,10 +63,12 @@ pub enum FinalSample {
 type ProbeRegistry = ();
 
 #[cfg(feature = "memory_probe")]
-#[invariant(true)]
+#[invariant(::Waiting(_) => true)]
+#[invariant(::Complete(_) => true)]
 #[derive(Debug)]
-struct ProbeAdmission {
-    receiver: tokio::sync::oneshot::Receiver<FinalSample>,
+enum ProbeAdmission {
+    Waiting(tokio::sync::oneshot::Receiver<FinalSample>),
+    Complete(FinalSample),
 }
 
 #[cfg(feature = "memory_probe")]
@@ -74,17 +76,32 @@ struct ProbeAdmission {
 #[derive(Debug, Default)]
 struct ProbeRegistry {
     admissions: std::sync::Mutex<Vec<ProbeAdmission>>,
+    collecting: tokio::sync::Mutex<()>,
+    enabled: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "memory_probe")]
 impl ProbeRegistry {
     #[requires(true)]
     #[ensures(true)]
+    fn enable(&self) {
+        self.enabled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn add(&self, receiver: tokio::sync::oneshot::Receiver<FinalSample>) {
         self.admissions
             .lock()
             .unwrap()
-            .push(ProbeAdmission { receiver });
+            .push(ProbeAdmission::Waiting(receiver));
     }
 
     #[requires(true)]
@@ -95,10 +112,66 @@ impl ProbeRegistry {
 
     #[requires(true)]
     #[ensures(true)]
-    fn restore(&self, mut unfinished: Vec<ProbeAdmission>) {
-        let mut admissions = self.take();
-        unfinished.append(&mut admissions);
-        *self.admissions.lock().unwrap() = unfinished;
+    fn restore(&self, mut retained: Vec<ProbeAdmission>) {
+        let mut admissions = self.admissions.lock().unwrap();
+        retained.append(&mut admissions);
+        *admissions = retained;
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+struct ProbeBatch<'a> {
+    registry: &'a ProbeRegistry,
+    current: Option<ProbeAdmission>,
+    waiting: std::collections::VecDeque<ProbeAdmission>,
+    unfinished: Vec<ProbeAdmission>,
+    terminal: Vec<FinalSample>,
+    expired: Vec<FinalSample>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl<'a> ProbeBatch<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(registry: &'a ProbeRegistry) -> Self {
+        Self {
+            registry,
+            current: None,
+            waiting: registry.take().into(),
+            unfinished: Vec::new(),
+            terminal: Vec::new(),
+            expired: Vec::new(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn finish(mut self) -> Vec<FinalSample> {
+        let mut pending = Vec::new();
+        pending.extend(self.current.take());
+        pending.extend(self.waiting.drain(..));
+        pending.extend(self.unfinished.drain(..));
+        self.registry.restore(pending);
+        self.terminal.append(&mut self.expired);
+        let completed = std::mem::take(&mut self.terminal);
+        std::mem::forget(self);
+        completed
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+impl Drop for ProbeBatch<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let mut retained = Vec::new();
+        retained.extend(self.current.take());
+        retained.extend(self.waiting.drain(..));
+        retained.extend(self.unfinished.drain(..));
+        retained.extend(self.terminal.drain(..).map(ProbeAdmission::Complete));
+        self.registry.restore(retained);
     }
 }
 
@@ -115,6 +188,7 @@ impl MemoryProbe {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn new(execution: Arc<ServerExecution>) -> Self {
+        execution.probe.enable();
         Self { execution }
     }
 
@@ -123,21 +197,41 @@ impl MemoryProbe {
     #[requires(true)]
     #[ensures(true)]
     pub async fn finish(&self, wait: std::time::Duration) -> Vec<FinalSample> {
-        let pending = self.execution.probe.take();
-        let mut completed = Vec::new();
-        let mut unfinished = Vec::new();
-        for mut admission in pending {
-            match tokio::time::timeout(wait, &mut admission.receiver).await {
-                Ok(Ok(sample)) => completed.push(sample),
-                Ok(Err(_)) => completed.push(FinalSample::Unfinished),
-                Err(_) => {
-                    completed.push(FinalSample::Unfinished);
-                    unfinished.push(admission);
+        let _collecting = self.execution.probe.collecting.lock().await;
+        let mut batch = ProbeBatch::new(&self.execution.probe);
+        loop {
+            batch.current = batch.waiting.pop_front();
+            let Some(admission) = batch.current.as_mut() else {
+                break;
+            };
+            let receiver = match admission {
+                ProbeAdmission::Complete(sample) => {
+                    batch.terminal.push(*sample);
+                    batch.current = None;
+                    continue;
                 }
+                ProbeAdmission::Waiting(receiver) => receiver,
+            };
+            let expired = match tokio::time::timeout(wait, receiver).await {
+                Ok(Ok(sample)) => {
+                    batch.terminal.push(sample);
+                    false
+                }
+                Ok(Err(_)) => {
+                    batch.terminal.push(FinalSample::Unfinished);
+                    false
+                }
+                Err(_) => {
+                    batch.expired.push(FinalSample::Unfinished);
+                    true
+                }
+            };
+            let admission = batch.current.take().unwrap();
+            if expired {
+                batch.unfinished.push(admission);
             }
         }
-        self.execution.probe.restore(unfinished);
-        completed
+        batch.finish()
     }
 }
 
@@ -158,6 +252,16 @@ impl ServerExecution {
             probe: ProbeRegistry::default(),
         }))
     }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new_with_probe(policy: ServerPolicy) -> Arc<Self> {
+        let execution = Self::new(policy);
+        execution.probe.enable();
+        execution
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn deadline(&self, earlier: Option<Instant>) -> Result<Instant, WorkError> {
@@ -189,9 +293,13 @@ impl ServerExecution {
             source.clone(),
         ));
         #[cfg(feature = "memory_probe")]
-        let (final_sample, receiver) = tokio::sync::oneshot::channel();
-        #[cfg(feature = "memory_probe")]
-        self.probe.add(receiver);
+        let final_sample = if self.probe.enabled() {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            self.probe.add(receiver);
+            Some(sender)
+        } else {
+            None
+        };
         let sleeper_source = source.clone();
         let sleeper_stop = Arc::clone(&stop);
         let sleeper = tokio::spawn(async move {
@@ -210,7 +318,7 @@ impl ServerExecution {
                 stop,
                 account,
                 #[cfg(feature = "memory_probe")]
-                final_sample: Some(final_sample),
+                final_sample,
                 #[cfg(not(feature = "memory_probe"))]
                 final_sample: None,
             }),
@@ -965,6 +1073,92 @@ mod memory_admission_tests {
     }
 
     #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cancelling_collection_restores_ready_and_pending_samples() {
+        use std::{future::Future, task::Poll};
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let ready = execution.admit(None).await.unwrap();
+        drop(ready);
+        let pending = execution.admit(None).await.unwrap();
+        let mut collection = Box::pin(probe.finish(std::time::Duration::from_secs(10)));
+        std::future::poll_fn(|context| {
+            assert!(collection.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(collection);
+        let samples = probe.finish(std::time::Duration::ZERO).await;
+        assert_eq!(samples.len(), 2, "{samples:?}");
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Finished(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Unfinished))
+                .count(),
+            1
+        );
+        drop(pending);
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert!(matches!(samples[0], FinalSample::Finished(_)));
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn collection_merges_admissions_that_arrive_during_a_wait() {
+        use std::{future::Future, task::Poll};
+        let policy = ServerPolicy::default();
+        let work = policy.work.with_data(data! { compute_workers: 2 });
+        let execution = ServerExecution::new(policy.with_data(data! { work: work }));
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let ready = execution.admit(None).await.unwrap();
+        drop(ready);
+        let pending = execution.admit(None).await.unwrap();
+        let mut collection = Box::pin(probe.finish(std::time::Duration::from_secs(10)));
+        std::future::poll_fn(|context| {
+            assert!(collection.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let arriving = execution.admit(None).await.unwrap();
+        drop(arriving);
+        drop(collection);
+        let samples = probe.finish(std::time::Duration::ZERO).await;
+        assert_eq!(samples.len(), 3, "{samples:?}");
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Finished(_)))
+                .count(),
+            2
+        );
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Unfinished))
+                .count(),
+            1
+        );
+        drop(pending);
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert!(matches!(samples[0], FinalSample::Finished(_)));
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
     #[requires(true)]
     #[ensures(true)]
     async fn expect_one_finished(probe: &MemoryProbe) {
@@ -1040,6 +1234,17 @@ mod memory_admission_tests {
         );
         release.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_execution_without_a_probe_registers_no_receivers() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let context = execution.admit(None).await.unwrap();
+        drop(context);
+        assert!(execution.probe.take().is_empty());
     }
 
     #[cfg(feature = "memory_probe")]
