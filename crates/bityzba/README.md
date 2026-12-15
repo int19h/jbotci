@@ -80,7 +80,9 @@ Apply `#[contract_trait]` to the trait and each implementation. Trait methods
 can mix cheap and expensive contracts.
 
 An impl that omits `#[contract_trait]` can replace a default public method. Main has the same
-limit. Stable Rust has no way to forbid that override.
+limit. Stable Rust has no way to forbid that override. Bityzba does not support conditional generic
+parameters on contract traits, their methods, or invariant-bearing types, nor conditional value
+parameters on contract-trait methods.
 
 ## Function And Impl Invariants
 

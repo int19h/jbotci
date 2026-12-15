@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bityzba_contract_syntax::{
-    GenericArgumentStyle, StandardDerive, generic_arguments, path_is_ident, standard_derive, unraw,
+    GenericArgumentStyle, StandardDerive, generic_arguments, path_is_ident,
+    reject_conditional_generics, standard_derive, unraw,
 };
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -29,6 +30,10 @@ pub(crate) fn invariant_struct(
             #(#option_errors)*
             #item
         };
+    }
+
+    if let Err(error) = reject_conditional_generics(&item.generics) {
+        return error.to_compile_error();
     }
 
     match &item.fields {
@@ -80,6 +85,10 @@ pub(crate) fn invariant_enum(
             #(#variant_errors)*
             #item
         };
+    }
+
+    if let Err(error) = reject_conditional_generics(&item.generics) {
+        return error.to_compile_error();
     }
 
     generate_enum(contracts, option_errors, item)

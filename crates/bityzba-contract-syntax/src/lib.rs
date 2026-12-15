@@ -6,7 +6,7 @@ use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
-use syn::{Expr, ExprLit, GenericParam, Generics, Ident, Lit};
+use syn::{Attribute, Expr, ExprLit, FnArg, GenericParam, Generics, Ident, Lit, Signature};
 
 /// Get the name for comparison, display, or use as part of a generated name.
 pub fn unraw(ident: &Ident) -> Ident {
@@ -102,6 +102,58 @@ pub fn generic_arguments(generics: &Generics, style: GenericArgumentStyle) -> Ve
             }
         })
         .collect()
+}
+
+fn reject_conditional_parameter(
+    attrs: &[Attribute],
+    parameter: &impl ToTokens,
+    name: &str,
+) -> syn::Result<()> {
+    if attrs
+        .iter()
+        .any(|attr| path_is_ident(attr.path(), "cfg") || path_is_ident(attr.path(), "cfg_attr"))
+    {
+        return Err(syn::Error::new_spanned(
+            parameter,
+            format!("bityzba does not support conditional parameters on this item: `{name}`"),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject generic parameters whose conditions can change generated forwarding lists.
+pub fn reject_conditional_generics(generics: &Generics) -> syn::Result<()> {
+    for param in &generics.params {
+        let name = match param {
+            GenericParam::Lifetime(param) => param.lifetime.to_string(),
+            GenericParam::Type(param) => param.ident.to_string(),
+            GenericParam::Const(param) => param.ident.to_string(),
+        };
+        let attrs = match param {
+            GenericParam::Lifetime(param) => &param.attrs,
+            GenericParam::Type(param) => &param.attrs,
+            GenericParam::Const(param) => &param.attrs,
+        };
+        reject_conditional_parameter(attrs, param, &name)?;
+    }
+    Ok(())
+}
+
+/// Reject method parameters whose conditions can change generated forwarding lists.
+pub fn reject_conditional_signature(signature: &Signature) -> syn::Result<()> {
+    reject_conditional_generics(&signature.generics)?;
+    for input in &signature.inputs {
+        match input {
+            FnArg::Receiver(receiver) => {
+                reject_conditional_parameter(&receiver.attrs, receiver, "self")?;
+            }
+            FnArg::Typed(parameter) => {
+                let name = parameter.pat.to_token_stream().to_string();
+                reject_conditional_parameter(&parameter.attrs, parameter, &name)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Get the name of a bare attribute or an attribute qualified by `bityzba`.
@@ -477,6 +529,35 @@ mod tests {
 
         let lifetimes: Generics = syn::parse_quote!(<'a>);
         assert!(generic_arguments(&lifetimes, GenericArgumentStyle::MethodCall).is_empty());
+    }
+
+    #[test]
+    fn conditional_parameters_are_rejected_by_name() {
+        let generics: Generics = syn::parse_quote!(<T, #[cfg(any())] const N: usize>);
+        let error = reject_conditional_generics(&generics).expect_err("conditional const");
+        assert!(error.to_string().contains("`N`"));
+        assert!(
+            error
+                .to_string()
+                .contains("bityzba does not support conditional parameters on this item")
+        );
+
+        let signature: Signature = syn::parse_quote!(fn read(#[cfg(any())] value: u8));
+        let error = reject_conditional_signature(&signature).expect_err("conditional value");
+        assert!(error.to_string().contains("`value`"));
+
+        let signature: Signature =
+            syn::parse_quote!(fn read<#[cfg_attr(all(), cfg(any()))] T>(&self));
+        let error = reject_conditional_signature(&signature).expect_err("conditional type");
+        assert!(error.to_string().contains("`T`"));
+    }
+
+    #[test]
+    fn unconditional_parameters_are_accepted() {
+        let generics: Generics = syn::parse_quote!(<'a, T, const N: usize>);
+        assert!(reject_conditional_generics(&generics).is_ok());
+        let signature: Signature = syn::parse_quote!(fn read<'a, T>(&'a self, value: T));
+        assert!(reject_conditional_signature(&signature).is_ok());
     }
 
     #[test]

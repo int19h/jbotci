@@ -1,0 +1,17 @@
+error: bityzba does not support conditional parameters on this item: `'a`
+ --> tests/ui/fail/conditional_struct_parameters.rs:2:28
+  |
+2 | struct ConditionalLifetime<#[cfg(any())] 'a> {
+  |                            ^^^^^^^^^^^^^^^^
+
+error: bityzba does not support conditional parameters on this item: `T`
+ --> tests/ui/fail/conditional_struct_parameters.rs:7:24
+  |
+7 | struct ConditionalType<#[cfg(any())] T> {
+  |                        ^^^^^^^^^^^^^^^
+
+error: bityzba does not support conditional parameters on this item: `N`
+  --> tests/ui/fail/conditional_struct_parameters.rs:12:25
+   |
+12 | struct ConditionalConst<#[cfg(any())] const N: usize> {
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

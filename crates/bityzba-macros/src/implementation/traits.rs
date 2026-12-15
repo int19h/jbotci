@@ -2,7 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use bityzba_contract_syntax::{GenericArgumentStyle, generic_arguments, path_is_ident, unraw};
+use bityzba_contract_syntax::{
+    GenericArgumentStyle, generic_arguments, path_is_ident, reject_conditional_generics,
+    reject_conditional_signature, unraw,
+};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
@@ -185,6 +188,7 @@ pub(crate) fn contract_trait_item_trait(attrs: TokenStream, trait_: ItemTrait) -
 
 fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenStream> {
     reject_removed_options(&attrs)?;
+    reject_conditional_generics(&trait_.generics)?;
 
     /// Just rename the method to have an internal, generated name.
     fn create_method_rename(
@@ -355,6 +359,7 @@ fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenS
     });
     let mut wrappers = Vec::new();
     for method in methods {
+        reject_conditional_signature(&method.sig)?;
         let slot = contract_method_impl_ident(&method.sig.ident);
         let shares = split_attributes(&method.attrs)?;
         wrappers.push(TraitItem::Fn(create_method_rename(
