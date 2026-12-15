@@ -9,22 +9,6 @@ pub(super) const GIMFIHI_IPA_HELP_CLOSE_ID: &str = "gimfihi-ipa-help-close";
 pub(super) const GIMFIHI_IPA_HELP_DIALOG_ID: &str = "gimfihi-ipa-help-dialog";
 pub(super) const GIMFIHI_IPA_HELP_FINE_PRINT: &str = "Under the classic scorer, sounds are reduced to the nearest Lojban letter before comparison; the phonetic scorer (when available) compares sounds directly without this reduction.";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
-pub(super) struct GimfihiPageSnapshot {
-    pub(super) source_word_count: usize,
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gimfihi_page_snapshot(
-    gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
-) -> GimfihiPageSnapshot {
-    GimfihiPageSnapshot {
-        source_word_count: gimfihi_source_word_memory.read().len(),
-    }
-}
-
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
@@ -32,39 +16,9 @@ pub(super) fn gimfihi_page_snapshot(
 pub(super) fn GimfihiPage(
     gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
-    gimfihi_result: Signal<GimfihiAsyncResultState>,
     gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
-    base_path: String,
-    script: GentufaScript,
-    page_find: PageFindContext,
+    find: PageFindPresentation,
 ) -> Element {
-    let snapshot = use_memo(move || gimfihi_page_snapshot(gimfihi_source_word_memory));
-    let snapshot = snapshot.read().clone();
-    render_gimfihi_page(
-        gimfihi_draft_state,
-        gimfihi_committed_state,
-        gimfihi_result,
-        gimfihi_source_word_memory,
-        &snapshot,
-        &base_path,
-        script,
-        &page_find,
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_gimfihi_page(
-    gimfihi_draft_state: Signal<GimfihiWebState>,
-    gimfihi_committed_state: Signal<GimfihiWebState>,
-    gimfihi_result: Signal<GimfihiAsyncResultState>,
-    gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
-    snapshot: &GimfihiPageSnapshot,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let _ = snapshot.source_word_count;
     rsx! {
         section { class: "spa-page dictionary-page gimfihi-page",
             h1 { class: "sr-only", "jbotci gimfi'i" }
@@ -74,14 +28,7 @@ pub(super) fn render_gimfihi_page(
                     gimfihi_committed_state,
                     gimfihi_source_word_memory,
                 }
-                GimfihiResultPanel {
-                    gimfihi_draft_state,
-                    gimfihi_committed_state,
-                    gimfihi_result,
-                    base_path: base_path.to_owned(),
-                    script,
-                    page_find: page_find.clone(),
-                }
+                { render_page_find_presentation(&find) }
             }
         }
     }
@@ -105,58 +52,6 @@ pub(super) fn GimfihiControlsPanel(
         ipa_help_open,
         &draft_state,
     )
-}
-
-#[allow(non_snake_case)]
-#[requires(true)]
-#[ensures(true)]
-#[component]
-pub(super) fn GimfihiResultPanel(
-    gimfihi_draft_state: Signal<GimfihiWebState>,
-    gimfihi_committed_state: Signal<GimfihiWebState>,
-    gimfihi_result: Signal<GimfihiAsyncResultState>,
-    base_path: String,
-    script: GentufaScript,
-    page_find: PageFindContext,
-) -> Element {
-    let committed_state = gimfihi_committed_state.read().clone();
-    let result_state = gimfihi_result.read().clone();
-    let result_current = result_state.state.as_ref() == Some(&committed_state);
-    let result = if result_current {
-        result_state.result.clone()
-    } else {
-        gimfihi_empty_result(&committed_state)
-    };
-    let loading = gimfihi_result_panel_is_loading(&committed_state, &result_state);
-    let show_result_errors = gimfihi_state_has_any_source_word(&committed_state);
-    rsx! {
-        if loading {
-            p { class: "gimfihi-status",
-                { render_page_find_text(&page_find, "Loading gismu candidates.") }
-            }
-        }
-        if let Some(error) = &result_state.error {
-            div { class: "spa-error dictionary-error",
-                { render_page_find_text(&page_find, error) }
-            }
-        }
-        if show_result_errors {
-            for error in result.errors.iter() {
-                div { class: "spa-error dictionary-error",
-                    { render_page_find_text(&page_find, error) }
-                }
-            }
-        }
-        { render_gimfihi_results(
-            &result,
-            gimfihi_draft_state,
-            gimfihi_committed_state,
-            gimfihi_result,
-            &base_path,
-            script,
-            &page_find,
-        ) }
-    }
 }
 
 #[requires(true)]
@@ -783,147 +678,6 @@ pub(super) fn render_gimfihi_shape_toggle(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_gimfihi_results(
-    result: &GimfihiWebResult,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
-    mut gimfihi_committed_state: Signal<GimfihiWebState>,
-    gimfihi_result: Signal<GimfihiAsyncResultState>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let Some(output) = &result.output else {
-        return rsx! {};
-    };
-    if output.candidates.is_empty() {
-        return rsx! {
-            p { class: "dictionary-empty",
-                { render_page_find_text(page_find, "No candidates found.") }
-            }
-        };
-    }
-    let summary = gimfihi_result_summary(output);
-    let show_collisions = result.state.show_collisions;
-    let has_more =
-        result.state.count < output.filtered_count && result.state.count < GIMFIHI_MAX_COUNT;
-    rsx! {
-        div { class: "gimfihi-results",
-            div { class: "gimfihi-result-summary",
-                { render_page_find_text(page_find, &summary) }
-            }
-            div { class: "gimfihi-results-table-wrap",
-                table { class: "gimfihi-results-table",
-                    thead {
-                        tr {
-                            th { "Candidate" }
-                            th { "Score" }
-                            if show_collisions {
-                                th { "Existing" }
-                            }
-                            th { "possible rafsi" }
-                        }
-                    }
-                    tbody {
-                        for candidate in output.candidates.iter() {
-                            GimfihiCandidateRow {
-                                key: "{candidate.word}",
-                                candidate: candidate.clone(),
-                                show_collisions,
-                                gimfihi_draft_state,
-                                gimfihi_committed_state,
-                                gimfihi_result,
-                                base_path: base_path.to_owned(),
-                                script,
-                                page_find: page_find.clone(),
-                            }
-                        }
-                    }
-                }
-            }
-            if has_more {
-                div { class: "load-more-wrap",
-                    button {
-                        class: "btn-parse load-more-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            let next = gimfihi_load_more_state(&gimfihi_committed_state.read());
-                            gimfihi_draft_state.set(next.clone());
-                            gimfihi_committed_state.set(next);
-                        },
-                        { render_page_find_text(page_find, "Load more") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[allow(non_snake_case)]
-#[requires(true)]
-#[ensures(true)]
-#[component]
-pub(super) fn GimfihiCandidateRow(
-    candidate: GimfihiCandidate,
-    show_collisions: bool,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
-    mut gimfihi_committed_state: Signal<GimfihiWebState>,
-    mut gimfihi_result: Signal<GimfihiAsyncResultState>,
-    base_path: String,
-    script: GentufaScript,
-    page_find: PageFindContext,
-) -> Element {
-    let word = candidate.word.clone();
-    let score = format_gimfihi_score(candidate.score);
-    let existing = candidate
-        .collision
-        .as_ref()
-        .map(|collision| collision.existing_word.clone());
-    let row_class = class_names(
-        "gimfihi-candidate-row",
-        &[("is-highlighted", candidate.highlighted)],
-    );
-    let base_path_for_highlight = base_path.clone();
-    rsx! {
-        tr { class: "{row_class}",
-            td {
-                button {
-                    class: "gimfihi-candidate-button",
-                    r#type: "button",
-                    aria_pressed: pressed_attr(candidate.highlighted),
-                    onclick: move |_| {
-                        let next = gimfihi_state_with_highlight(
-                            &gimfihi_committed_state.read(),
-                            &word,
-                        );
-                        let current_result = gimfihi_result.read().clone();
-                        if let Some(highlighted_result) = gimfihi_result_state_with_highlight(
-                            &base_path_for_highlight,
-                            &next,
-                            &current_result,
-                        ) {
-                            gimfihi_result.set(highlighted_result);
-                        }
-                        gimfihi_draft_state.set(next.clone());
-                        gimfihi_committed_state.set(next);
-                    },
-                    { render_page_find_text(&page_find, &candidate.word) }
-                }
-            }
-            td { { render_page_find_text(&page_find, &score) } }
-            if show_collisions {
-                td {
-                    { render_gimfihi_dictionary_word_link(existing.as_deref(), &base_path, script, &page_find) }
-                }
-            }
-            td {
-                { render_gimfihi_rafsis(candidate.rafsi(), &base_path, script, &page_find) }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn gimfihi_preset_options_for_state(
     state: &GimfihiWebState,
 ) -> Vec<GimfihiPresetOption> {
@@ -1287,135 +1041,280 @@ pub(super) fn trim_gimfihi_float(value: &str) -> String {
     }
 }
 
+/// The result panel of gimfi'i, as one page view.
+///
+/// The view decides here what the panel shows: the loading notice, the
+/// worker error, the result errors, the summary, the rows and the paging
+/// button. Find indexes the same view, so it sees exactly those texts.
+#[allow(clippy::too_many_arguments)]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_gimfihi_rafsis(
+pub(super) fn gimfihi_results_view(
+    committed_state: &GimfihiWebState,
+    result_state: &GimfihiAsyncResultState,
+    gimfihi_draft_state: Signal<GimfihiWebState>,
+    gimfihi_committed_state: Signal<GimfihiWebState>,
+    gimfihi_result: Signal<GimfihiAsyncResultState>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindView {
+    let result_current = result_state.state.as_ref() == Some(committed_state);
+    let result = if result_current {
+        result_state.result.clone()
+    } else {
+        gimfihi_empty_result(committed_state)
+    };
+    let mut children = Vec::new();
+    if gimfihi_result_panel_is_loading(committed_state, result_state) {
+        children.push(page_find_wrap(
+            page_find_text("Loading gismu candidates."),
+            |children| rsx! { p { class: "gimfihi-status", {children} } },
+        ));
+    }
+    if let Some(error) = &result_state.error {
+        children.push(gimfihi_error_view(error));
+    }
+    if gimfihi_state_has_any_source_word(committed_state) {
+        children.extend(result.errors.iter().map(|error| gimfihi_error_view(error)));
+    }
+    children.push(gimfihi_output_view(
+        &result,
+        gimfihi_draft_state,
+        gimfihi_committed_state,
+        gimfihi_result,
+        base_path,
+        script,
+    ));
+    freeze_page_find_view(page_find_seq(children))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gimfihi_error_view(error: &str) -> PageFindNode {
+    page_find_wrap(page_find_text(error), |children| {
+        rsx! { div { class: "spa-error dictionary-error", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gimfihi_output_view(
+    result: &GimfihiWebResult,
+    mut gimfihi_draft_state: Signal<GimfihiWebState>,
+    mut gimfihi_committed_state: Signal<GimfihiWebState>,
+    gimfihi_result: Signal<GimfihiAsyncResultState>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let Some(output) = &result.output else {
+        return page_find_empty();
+    };
+    if output.candidates.is_empty() {
+        return page_find_wrap(page_find_text("No candidates found."), |children| {
+            rsx! { p { class: "dictionary-empty", {children} } }
+        });
+    }
+    let show_collisions = result.state.show_collisions;
+    let has_more =
+        result.state.count < output.filtered_count && result.state.count < GIMFIHI_MAX_COUNT;
+    let rows = output
+        .candidates
+        .iter()
+        .map(|candidate| {
+            page_find_keyed(
+                candidate.word.clone(),
+                gimfihi_candidate_row_view(
+                    candidate,
+                    show_collisions,
+                    gimfihi_draft_state,
+                    gimfihi_committed_state,
+                    gimfihi_result,
+                    base_path,
+                    script,
+                ),
+            )
+        })
+        .collect();
+    let mut children = vec![
+        page_find_wrap(
+            page_find_text(gimfihi_result_summary(output)),
+            |children| rsx! { div { class: "gimfihi-result-summary", {children} } },
+        ),
+        page_find_wrap(
+            page_find_seq(vec![
+                page_find_excluded(PageFindExclusion::Chrome, move || {
+                    rsx! {
+                        thead {
+                            tr {
+                                th { "Candidate" }
+                                th { "Score" }
+                                if show_collisions {
+                                    th { "Existing" }
+                                }
+                                th { "possible rafsi" }
+                            }
+                        }
+                    }
+                }),
+                page_find_wrap(
+                    page_find_seq(rows),
+                    |children| rsx! { tbody { {children} } },
+                ),
+            ]),
+            |children| {
+                rsx! {
+                    div { class: "gimfihi-results-table-wrap",
+                        table { class: "gimfihi-results-table", {children} }
+                    }
+                }
+            },
+        ),
+    ];
+    if has_more {
+        children.push(page_find_wrap(
+            page_find_text("Load more"),
+            move |children| {
+                rsx! {
+                    div { class: "load-more-wrap",
+                        button {
+                            class: "btn-parse load-more-link",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let next = gimfihi_load_more_state(&gimfihi_committed_state.read());
+                                gimfihi_draft_state.set(next.clone());
+                                gimfihi_committed_state.set(next);
+                            },
+                            {children}
+                        }
+                    }
+                }
+            },
+        ));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { div { class: "gimfihi-results", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gimfihi_candidate_row_view(
+    candidate: &GimfihiCandidate,
+    show_collisions: bool,
+    mut gimfihi_draft_state: Signal<GimfihiWebState>,
+    mut gimfihi_committed_state: Signal<GimfihiWebState>,
+    mut gimfihi_result: Signal<GimfihiAsyncResultState>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let word = candidate.word.clone();
+    let highlighted = candidate.highlighted;
+    let row_class = class_names("gimfihi-candidate-row", &[("is-highlighted", highlighted)]);
+    let base_path_for_highlight = base_path.to_owned();
+    let td = |child: PageFindNode| page_find_wrap(child, |children| rsx! { td { {children} } });
+    let mut cells = vec![
+        td(page_find_wrap(
+            page_find_text(candidate.word.as_str()),
+            move |children| {
+                let word = word.clone();
+                let base_path_for_highlight = base_path_for_highlight.clone();
+                rsx! {
+                    button {
+                        class: "gimfihi-candidate-button",
+                        r#type: "button",
+                        aria_pressed: pressed_attr(highlighted),
+                        onclick: move |_| {
+                            let next = gimfihi_state_with_highlight(
+                                &gimfihi_committed_state.read(),
+                                &word,
+                            );
+                            let current_result = gimfihi_result.read().clone();
+                            if let Some(highlighted_result) = gimfihi_result_state_with_highlight(
+                                &base_path_for_highlight,
+                                &next,
+                                &current_result,
+                            ) {
+                                gimfihi_result.set(highlighted_result);
+                            }
+                            gimfihi_draft_state.set(next.clone());
+                            gimfihi_committed_state.set(next);
+                        },
+                        {children}
+                    }
+                }
+            },
+        )),
+        td(page_find_text(format_gimfihi_score(candidate.score))),
+    ];
+    if show_collisions {
+        let existing = candidate
+            .collision
+            .as_ref()
+            .map(|collision| collision.existing_word.as_str())
+            .filter(|word| !word.is_empty());
+        cells.push(td(existing.map_or_else(page_find_empty, |word| {
+            dictionary_word_link_view("dictionary-tooltip-host", word, base_path, script)
+        })));
+    }
+    cells.push(td(gimfihi_rafsis_view(
+        candidate.rafsi(),
+        base_path,
+        script,
+    )));
+    page_find_wrap(page_find_seq(cells), move |children| {
+        rsx! { tr { class: "{row_class}", {children} } }
+    })
+}
+
+/// The rafsi cell of a candidate. A taken rafsi shows one pill for each
+/// word that claims it, and each pill repeats the rafsi.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gimfihi_rafsis_view(
     rafsis: &[RafsiCandidate],
     base_path: &str,
     script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
+) -> PageFindNode {
     if rafsis.is_empty() {
-        return rsx! {
-            span { class: "gimfihi-rafsi-empty",
-                { render_page_find_text(page_find, "none") }
-            }
-        };
+        return page_find_wrap(page_find_text("none"), |children| {
+            rsx! { span { class: "gimfihi-rafsi-empty", {children} } }
+        });
     }
-    rsx! {
-        div { class: "gimfihi-rafsi-list",
-            for rafsi in rafsis.iter() {
-                { render_gimfihi_rafsi_pill(rafsi, base_path, script, page_find) }
+    let mut pills = Vec::new();
+    for rafsi in rafsis {
+        match rafsi.availability.as_data() {
+            data!(RafsiAvailability::Free) => {
+                pills.push(page_find_wrap(page_find_text(rafsi.form.as_str()), |children| {
+                    rsx! { span { class: "chip rafsi-chip gimfihi-rafsi-pill is-free", {children} } }
+                }));
             }
-        }
-    }
-}
-
-#[requires(!rafsi.form.is_empty())]
-#[ensures(true)]
-pub(super) fn render_gimfihi_rafsi_pill(
-    rafsi: &RafsiCandidate,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    match rafsi.availability.as_data() {
-        data!(RafsiAvailability::Free) => {
-            rsx! {
-                span { class: "chip rafsi-chip gimfihi-rafsi-pill is-free",
-                    { render_page_find_text(page_find, &rafsi.form) }
-                }
-            }
-        }
-        data!(RafsiAvailability::Taken { kind, words }) => {
-            let tone_class = match kind {
-                RafsiClaimKind::Official => "is-official-taken",
-                RafsiClaimKind::Experimental => "is-experimental-taken",
-            };
-            rsx! {
+            data!(RafsiAvailability::Taken { kind, words }) => {
+                let tone_class = match kind {
+                    RafsiClaimKind::Official => "is-official-taken",
+                    RafsiClaimKind::Experimental => "is-experimental-taken",
+                };
                 for source in words.iter() {
-                    span { class: "rafsi-split-pill gimfihi-rafsi-pill {tone_class}",
-                        span { class: "rafsi-split-left",
-                            { render_page_find_text(page_find, &rafsi.form) }
-                        }
-                        { render_gimfihi_taken_rafsi_source(source, base_path, script, page_find) }
-                    }
+                    pills.push(page_find_wrap(
+                        page_find_seq(vec![
+                            page_find_wrap(page_find_text(rafsi.form.as_str()), |children| {
+                                rsx! { span { class: "rafsi-split-left", {children} } }
+                            }),
+                            dictionary_word_link_view(
+                                "rafsi-split-right dictionary-tooltip-host",
+                                source,
+                                base_path,
+                                script,
+                            ),
+                        ]),
+                        move |children| {
+                            rsx! { span { class: "rafsi-split-pill gimfihi-rafsi-pill {tone_class}", {children} } }
+                        },
+                    ));
                 }
             }
         }
     }
-}
-
-#[requires(!source.is_empty())]
-#[ensures(true)]
-pub(super) fn render_gimfihi_taken_rafsi_source(
-    source: &str,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    render_gimfihi_dictionary_word_link_with_host(
-        "rafsi-split-right dictionary-tooltip-host",
-        Some(source),
-        base_path,
-        script,
-        page_find,
-    )
-}
-
-#[requires(!host_class.is_empty())]
-#[ensures(true)]
-pub(super) fn render_gimfihi_dictionary_word_link_with_host(
-    host_class: &str,
-    word: Option<&str>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let Some(word) = word.filter(|word| !word.is_empty()) else {
-        return rsx! {};
-    };
-    let href = vlacku_word_href(base_path, word);
-    let display_word = display_lojban_text(script, word);
-    let tooltip = dictionary_tooltip_for_word(base_path, word);
-    rsx! {
-        span { class: "{host_class}",
-            { render_text_route_link_with_page_find("dictionary-word-link", &href, base_path, &display_word, page_find) }
-            if let Some(card) = &tooltip {
-                { render_dictionary_tooltip(card, TooltipHeadwordTrigger::for_link(base_path, &href, card), base_path, script) }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_gimfihi_dictionary_word_link(
-    word: Option<&str>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    render_gimfihi_dictionary_word_link_with_host(
-        "dictionary-tooltip-host",
-        word,
-        base_path,
-        script,
-        page_find,
-    )
-}
-
-#[requires(!word.is_empty())]
-#[ensures(ret.starts_with(base_path) || base_path.is_empty())]
-pub(super) fn vlacku_word_href(base_path: &str, word: &str) -> String {
-    vlacku_web_url(
-        base_path,
-        &VlackuWebState {
-            min_votes: Default::default(),
-            mode: VlackuWebMode::Word,
-            query: word.to_owned(),
-            count: VLACKU_WEB_DEFAULT_COUNT,
-            word_types: Vec::new(),
-        },
-    )
+    page_find_wrap(page_find_seq(pills), |children| {
+        rsx! { div { class: "gimfihi-rafsi-list", {children} } }
+    })
 }

@@ -1,196 +1,927 @@
 use super::*;
 
-#[derive(Debug, Clone, PartialEq)]
-#[invariant(true)]
-pub(super) struct SettingsPageSnapshot {
-    pub(super) current_settings: UserSettings,
-    pub(super) current_dialect_settings: DialectSettings,
-    pub(super) embedding_state: EmbeddingSettingsState,
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn settings_page_snapshot(
-    settings: Signal<UserSettings>,
-    dialect_settings: Signal<DialectSettings>,
-    embedding_settings: Signal<EmbeddingSettingsState>,
-) -> SettingsPageSnapshot {
-    SettingsPageSnapshot {
-        current_settings: *settings.read(),
-        current_dialect_settings: dialect_settings.read().clone(),
-        embedding_state: embedding_settings.read().clone(),
-    }
-}
-
+/// The settings page. Its view holds every searchable label in the order
+/// that the page draws it.
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
 #[component]
-pub(super) fn SettingsPage(
+pub(super) fn SettingsPage(find: PageFindPresentation) -> Element {
+    render_page_find_presentation(&find)
+}
+
+/// Build the settings page from the current settings.
+///
+/// The view resolves the dialect selection, with its fallback, and the
+/// remove confirmation here, so the page and its find index draw the same
+/// editor and the same dialog in the same place.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_page_view(
     settings: Signal<UserSettings>,
     dialect_settings: Signal<DialectSettings>,
     selected_dialect: Signal<String>,
     embedding_settings: Signal<EmbeddingSettingsState>,
     activity: Signal<AsyncActivityState>,
-    page_find: PageFindContext,
-) -> Element {
-    let snapshot =
-        use_memo(move || settings_page_snapshot(settings, dialect_settings, embedding_settings));
-    let snapshot = snapshot.read().clone();
-    render_settings(
-        settings,
-        &snapshot,
-        dialect_settings,
-        selected_dialect,
-        embedding_settings,
-        activity,
-        &page_find,
+) -> PageFindView {
+    let current = *settings.read();
+    let dialects = dialect_settings.read().clone();
+    let requested_dialect = selected_dialect.read().clone();
+    let embedding = embedding_settings.read().clone();
+    freeze_page_find_view(page_find_wrap(
+        page_find_seq(vec![
+            settings_header_view(),
+            embedding_settings_view(embedding_settings, &embedding, activity),
+            parsing_settings_view(settings, current),
+            output_settings_view(settings, current),
+            dialect_settings_view(
+                dialect_settings,
+                &dialects,
+                selected_dialect,
+                &requested_dialect,
+            ),
+        ]),
+        |children| {
+            rsx! {
+                section { class: "spa-page settings-page",
+                    div { class: "page-container settings-container", {children} }
+                }
+            }
+        },
+    ))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_header_view() -> PageFindNode {
+    let mut children = vec![page_find_wrap(page_find_text("Settings"), |children| {
+        rsx! { h1 { {children} } }
+    })];
+    children.extend(settings_commit_link_view());
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { div { class: "settings-page-header", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_section_heading_view(label: &'static str) -> PageFindNode {
+    page_find_wrap(page_find_text(label), |children| {
+        rsx! {
+            div { class: "settings-section-head",
+                h2 { {children} }
+            }
+        }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn parsing_settings_view(
+    mut settings: Signal<UserSettings>,
+    current: UserSettings,
+) -> PageFindNode {
+    let value = current.error_context_depth.to_string();
+    page_find_wrap(
+        page_find_seq(vec![
+            settings_section_heading_view("Parsing"),
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(page_find_text("Error context depth"), |children| {
+                        rsx! { span { class: "settings-field-label", {children} } }
+                    }),
+                    page_find_excluded(PageFindExclusion::Control, move || {
+                        rsx! {
+                            input {
+                                class: "settings-text-input settings-number-input",
+                                r#type: "number",
+                                min: "0",
+                                step: "1",
+                                value: "{value}",
+                                aria_label: "Error context depth",
+                                oninput: move |event| {
+                                    if let Some(depth) = parse_error_context_depth(&event.value()) {
+                                        set_error_context_depth(&mut settings, depth);
+                                    }
+                                },
+                            }
+                        }
+                    }),
+                ]),
+                |children| {
+                    rsx! { label { class: "settings-field settings-number-field", {children} } }
+                },
+            ),
+        ]),
+        |children| rsx! { section { class: "settings-section settings-parsing", {children} } },
     )
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_settings(
+pub(super) fn output_settings_view(
     settings: Signal<UserSettings>,
-    snapshot: &SettingsPageSnapshot,
+    current: UserSettings,
+) -> PageFindNode {
+    let stress_buttons = [
+        (StressMark::None, "none"),
+        (StressMark::Acute, "acute"),
+        (StressMark::Caps, "caps"),
+    ]
+    .into_iter()
+    .map(|(mark, label)| {
+        settings_output_toggle_view(label, current.stress == mark, move || {
+            let mut settings = settings;
+            set_stress_mark(&mut settings, mark);
+        })
+    })
+    .collect();
+    let glide_buttons = [(GlideMark::None, "none"), (GlideMark::Breve, "breve")]
+        .into_iter()
+        .map(|(mark, label)| {
+            settings_output_toggle_view(label, current.glides == mark, move || {
+                let mut settings = settings;
+                set_glide_mark(&mut settings, mark);
+            })
+        })
+        .collect();
+    page_find_wrap(
+        page_find_seq(vec![
+            settings_section_heading_view("Output"),
+            page_find_wrap(
+                page_find_seq(vec![
+                    settings_output_selector_view(
+                        "Stress",
+                        "Stress mark rendering",
+                        stress_buttons,
+                    ),
+                    settings_output_selector_view("Glides", "Glide mark rendering", glide_buttons),
+                ]),
+                |children| rsx! { div { class: "settings-output-grid", {children} } },
+            ),
+        ]),
+        |children| rsx! { section { class: "settings-section settings-output", {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_output_selector_view(
+    label: &'static str,
+    group_label: &'static str,
+    buttons: Vec<PageFindNode>,
+) -> PageFindNode {
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(page_find_text(label), |children| {
+                rsx! { p { class: "settings-output-label", {children} } }
+            }),
+            page_find_wrap(page_find_seq(buttons), move |children| {
+                rsx! {
+                    div {
+                        class: "settings-output-toggle-group",
+                        role: "group",
+                        aria_label: group_label,
+                        {children}
+                    }
+                }
+            }),
+        ]),
+        |children| rsx! { div { class: "settings-output-selector", {children} } },
+    )
+}
+
+#[requires(!label.is_empty())]
+#[ensures(true)]
+pub(super) fn settings_output_toggle_view(
+    label: &'static str,
+    active: bool,
+    select: impl Fn() + Clone + 'static,
+) -> PageFindNode {
+    page_find_wrap(page_find_text(label), move |children| {
+        let select = select.clone();
+        rsx! {
+            button {
+                class: settings_output_toggle_class(active),
+                r#type: "button",
+                aria_pressed: pressed_attr(active),
+                onclick: move |_| select(),
+                {children}
+            }
+        }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dialect_settings_view(
+    dialect_settings: Signal<DialectSettings>,
+    current: &DialectSettings,
+    selected_dialect: Signal<String>,
+    requested_dialect: &str,
+) -> PageFindNode {
+    let selected_name = selected_dialect_name(current, requested_dialect);
+    let builtin_items = builtin_dialect_names()
+        .into_iter()
+        .map(|name| {
+            let item_name = name.to_owned();
+            let selected = item_name == selected_name;
+            settings_dialect_list_item_view(
+                name.to_owned(),
+                item_name,
+                class_names("settings-dialect-list-item", &[("is-selected", selected)]),
+                selected,
+                selected_dialect,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut custom_items = current
+        .custom_dialects
+        .iter()
+        .map(|custom| {
+            let item_name = custom.name.trim().to_owned();
+            let label = if item_name.is_empty() {
+                "(unnamed)".to_owned()
+            } else {
+                item_name.clone()
+            };
+            let selected = item_name == selected_name;
+            let class_name = class_names(
+                "settings-dialect-list-item",
+                &[
+                    ("is-selected", selected),
+                    (
+                        "is-invalid",
+                        custom_dialect_is_valid(&current.custom_dialects, custom).is_err(),
+                    ),
+                ],
+            );
+            settings_dialect_list_item_view(
+                label,
+                item_name,
+                class_name,
+                selected,
+                selected_dialect,
+            )
+        })
+        .collect::<Vec<_>>();
+    custom_items.push(page_find_excluded(PageFindExclusion::Icon, move || {
+        rsx! {
+            button {
+                class: "settings-dialect-add",
+                r#type: "button",
+                aria_label: "Add custom dialect",
+                title: "Add custom dialect",
+                onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
+                span { class: "settings-dialect-add-icon", "⨁" }
+            }
+        }
+    }));
+    let editor = if let Some(builtin) = find_builtin_dialect(&selected_name) {
+        builtin_dialect_editor_view(
+            dialect_settings,
+            current,
+            &selected_name,
+            builtin.definition,
+        )
+    } else if let Some(custom) = current
+        .custom_dialects
+        .iter()
+        .find(|custom| custom.name.trim() == selected_name)
+    {
+        let validation = custom_dialect_is_valid(&current.custom_dialects, custom)
+            .err()
+            .map(|error| error.message().to_owned());
+        custom_dialect_editor_view(dialect_settings, selected_dialect, custom, validation)
+    } else {
+        page_find_wrap(page_find_text("Select a dialect to edit it."), |children| {
+            rsx! { p { class: "settings-help-text", {children} } }
+        })
+    };
+    page_find_wrap(
+        page_find_seq(vec![
+            settings_section_heading_view("Lojban dialects"),
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(
+                        page_find_seq(vec![
+                            settings_dialect_list_group_view("Builtins", builtin_items),
+                            settings_dialect_list_group_view("Custom", custom_items),
+                        ]),
+                        |children| {
+                            rsx! { nav { class: "settings-dialect-list", aria_label: "Dialects", {children} } }
+                        },
+                    ),
+                    page_find_wrap(editor, |children| {
+                        rsx! { div { class: "settings-dialect-editor", {children} } }
+                    }),
+                ]),
+                |children| rsx! { div { class: "settings-dialect-grid", {children} } },
+            ),
+        ]),
+        |children| rsx! { section { class: "settings-section settings-dialects", {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_dialect_list_group_view(
+    heading: &'static str,
+    items: Vec<PageFindNode>,
+) -> PageFindNode {
+    let mut children = vec![page_find_wrap(page_find_text(heading), |children| {
+        rsx! { p { class: "settings-dialect-list-heading", {children} } }
+    })];
+    children.extend(items);
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { div { class: "settings-dialect-list-group", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_dialect_list_item_view(
+    label: String,
+    item_name: String,
+    class_name: String,
+    selected: bool,
+    mut selected_dialect: Signal<String>,
+) -> PageFindNode {
+    page_find_wrap(page_find_text(label), move |children| {
+        let item_name = item_name.clone();
+        rsx! {
+            button {
+                class: "{class_name}",
+                r#type: "button",
+                aria_pressed: pressed_attr(selected),
+                onclick: move |_| selected_dialect.set(item_name.clone()),
+                {children}
+            }
+        }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_field_label_view(label: &'static str) -> PageFindNode {
+    page_find_wrap(page_find_text(label), |children| {
+        rsx! { span { class: "settings-field-label", {children} } }
+    })
+}
+
+/// The "Show in gentufa" toggle of the dialect editor. Its checkbox is a
+/// control; its label is searchable.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_dialect_gentufa_toggle_view(
+    dialect_name: &str,
+    checked: bool,
+    toggle: impl Fn() + Clone + 'static,
+) -> PageFindNode {
+    let disabled = !dialect_name_shows_in_gentufa_picker(dialect_name);
+    let class_name = settings_dialect_gentufa_toggle_class(checked, disabled);
+    let title = settings_dialect_gentufa_toggle_title(dialect_name);
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_excluded(PageFindExclusion::Control, move || {
+                let toggle = toggle.clone();
+                rsx! {
+                    input {
+                        r#type: "checkbox",
+                        checked: checked && !disabled,
+                        disabled,
+                        onchange: move |_| toggle(),
+                    }
+                }
+            }),
+            page_find_wrap(page_find_text("Show in gentufa"), |children| {
+                rsx! { span { {children} } }
+            }),
+        ]),
+        move |children| rsx! { label { class: "{class_name}", title, {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn builtin_dialect_editor_view(
+    dialect_settings: Signal<DialectSettings>,
+    current: &DialectSettings,
+    name: &str,
+    definition: &'static str,
+) -> PageFindNode {
+    let show_in_gentufa = builtin_dialect_shows_in_gentufa(current, name);
+    let name_value = name.to_owned();
+    let name_for_toggle = name.to_owned();
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(
+                        page_find_seq(vec![
+                            settings_field_label_view("Name"),
+                            page_find_excluded(PageFindExclusion::Control, move || {
+                                rsx! {
+                                    input {
+                                        class: "settings-text-input settings-dialect-name",
+                                        value: "{name_value}",
+                                        readonly: true,
+                                        spellcheck: "false",
+                                        title: "Builtin dialect names cannot be edited.",
+                                        aria_label: "Dialect name",
+                                    }
+                                }
+                            }),
+                        ]),
+                        |children| {
+                            rsx! { label { class: "settings-field settings-dialect-name-field", {children} } }
+                        },
+                    ),
+                    settings_dialect_gentufa_toggle_view(name, show_in_gentufa, move || {
+                        toggle_builtin_dialect_gentufa_visibility(
+                            dialect_settings,
+                            &name_for_toggle,
+                            show_in_gentufa,
+                        )
+                    }),
+                ]),
+                |children| {
+                    rsx! {
+                        div { class: "settings-dialect-name-row",
+                            div { class: "settings-dialect-name-stack", {children} }
+                        }
+                    }
+                },
+            ),
+            settings_dialect_definition_view(
+                "settings-dialect-definition-wrap is-readonly",
+                page_find_excluded(PageFindExclusion::Control, move || {
+                    rsx! {
+                        pre { class: "settings-dialect-definition-highlight", aria_hidden: "true",
+                            { render_dialect_highlight(definition) }
+                        }
+                        textarea {
+                            class: "settings-text-input settings-dialect-definition",
+                            value: "{definition}",
+                            readonly: true,
+                            spellcheck: "false",
+                            title: "Builtin dialect definitions cannot be edited.",
+                            aria_label: "Builtin dialect definition",
+                        }
+                    }
+                }),
+            ),
+            settings_dialect_validation_view(None),
+        ]),
+        |children| {
+            rsx! { div { class: "settings-dialect-form settings-dialect-readonly", {children} } }
+        },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn custom_dialect_editor_view(
     dialect_settings: Signal<DialectSettings>,
     selected_dialect: Signal<String>,
+    custom: &CustomDialect,
+    validation: Option<String>,
+) -> PageFindNode {
+    let previous_name = custom.name.trim().to_owned();
+    let name_for_rename = previous_name.clone();
+    let name_for_delete = previous_name.clone();
+    let name_for_show = previous_name.clone();
+    let name_for_definition = previous_name;
+    let custom_name = custom.name.clone();
+    let custom_definition = custom.definition.clone();
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(
+                        page_find_seq(vec![
+                            page_find_wrap(
+                                page_find_seq(vec![
+                                    settings_field_label_view("Name"),
+                                    page_find_excluded(PageFindExclusion::Control, move || {
+                                        let name_for_rename = name_for_rename.clone();
+                                        rsx! {
+                                            input {
+                                                class: "settings-text-input settings-dialect-name",
+                                                value: "{custom_name}",
+                                                spellcheck: "false",
+                                                aria_label: "Dialect name",
+                                                oninput: move |event| rename_custom_dialect(dialect_settings, selected_dialect, &name_for_rename, &event.value()),
+                                            }
+                                        }
+                                    }),
+                                ]),
+                                |children| {
+                                    rsx! { label { class: "settings-field settings-dialect-name-field", {children} } }
+                                },
+                            ),
+                            settings_dialect_gentufa_toggle_view(
+                                &custom.name,
+                                custom.show_in_gentufa,
+                                move || {
+                                    toggle_custom_dialect_gentufa_visibility(
+                                        dialect_settings,
+                                        &name_for_show,
+                                    )
+                                },
+                            ),
+                        ]),
+                        |children| rsx! { div { class: "settings-dialect-name-stack", {children} } },
+                    ),
+                    page_find_excluded(PageFindExclusion::Icon, move || {
+                        let name_for_delete = name_for_delete.clone();
+                        rsx! {
+                            div { class: "settings-dialect-name-actions",
+                                button {
+                                    class: "settings-dialect-icon-button settings-dialect-delete",
+                                    r#type: "button",
+                                    aria_label: "Delete custom dialect",
+                                    title: "Delete custom dialect",
+                                    onclick: move |_| delete_custom_dialect(dialect_settings, selected_dialect, &name_for_delete),
+                                    { render_delete_icon() }
+                                }
+                            }
+                        }
+                    }),
+                ]),
+                |children| rsx! { div { class: "settings-dialect-name-row", {children} } },
+            ),
+            settings_dialect_definition_view(
+                "settings-dialect-definition-wrap",
+                page_find_excluded(PageFindExclusion::Control, move || {
+                    let name_for_definition = name_for_definition.clone();
+                    rsx! {
+                        pre { class: "settings-dialect-definition-highlight", aria_hidden: "true",
+                            { render_dialect_highlight(&custom_definition) }
+                        }
+                        textarea {
+                            class: "settings-text-input settings-dialect-definition",
+                            value: "{custom_definition}",
+                            spellcheck: "false",
+                            aria_label: "Dialect definition",
+                            oninput: move |event| update_custom_dialect_definition(dialect_settings, &name_for_definition, &event.value()),
+                        }
+                    }
+                }),
+            ),
+            settings_dialect_validation_view(validation),
+        ]),
+        |children| rsx! { div { class: "settings-dialect-form", {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn settings_dialect_definition_view(
+    wrap_class: &'static str,
+    editor: PageFindNode,
+) -> PageFindNode {
+    page_find_wrap(
+        page_find_seq(vec![
+            settings_field_label_view("Definition"),
+            page_find_wrap(editor, move |children| {
+                rsx! { div { class: wrap_class, {children} } }
+            }),
+        ]),
+        |children| {
+            rsx! { label { class: "settings-field settings-dialect-definition-field", {children} } }
+        },
+    )
+}
+
+#[requires(validation.as_ref().is_none_or(|message| !message.is_empty()))]
+#[ensures(true)]
+pub(super) fn settings_dialect_validation_view(validation: Option<String>) -> PageFindNode {
+    match validation {
+        Some(message) => page_find_wrap(page_find_text(message), |children| {
+            rsx! { p { class: "settings-dialect-validation is-error", {children} } }
+        }),
+        None => page_find_wrap(page_find_text("Definition is valid."), |children| {
+            rsx! { p { class: "settings-dialect-validation is-ok", {children} } }
+        }),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn embedding_settings_view(
+    embedding_settings: Signal<EmbeddingSettingsState>,
+    state: &EmbeddingSettingsState,
+    activity: Signal<AsyncActivityState>,
+) -> PageFindNode {
+    let busy = state.busy;
+    let webgpu_unavailable = state.webgpu_available == Some(false);
+    let selected_model_key = state.selected_model_key.clone();
+    let kv = |label: &'static str, value: &str| {
+        page_find_seq(vec![
+            page_find_wrap(page_find_text(label), |children| {
+                rsx! { span { class: "settings-kv-label", {children} } }
+            }),
+            page_find_wrap(page_find_text(value), |children| {
+                rsx! { span { class: "settings-kv-value", {children} } }
+            }),
+        ])
+    };
+    let select_key = state.selected_model_key.clone();
+    let mut children = vec![
+        page_find_wrap(page_find_text("Semantic search"), |children| {
+            rsx! { h2 { {children} } }
+        }),
+        page_find_wrap(
+            page_find_seq(vec![
+                page_find_wrap(page_find_text("Embedding model"), |children| {
+                    rsx! { span { class: "settings-model-select-label", {children} } }
+                }),
+                page_find_excluded(PageFindExclusion::Control, move || {
+                    rsx! {
+                        select {
+                            class: "settings-select",
+                            value: "{select_key}",
+                            disabled: busy,
+                            onchange: move |event| {
+                                select_embedding_model(embedding_settings, activity, event.value());
+                            },
+                            for option in embedding_model_options().iter() {
+                                {
+                                    let disabled = webgpu_unavailable && option.key != F2LLM_80M_MODEL_KEY;
+                                    rsx! {
+                                        option {
+                                            value: "{option.key}",
+                                            disabled,
+                                            "{option.label}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+            ]),
+            |children| rsx! { label { class: "settings-model-select-row", {children} } },
+        ),
+        page_find_wrap(
+            page_find_seq(vec![
+                kv("Status", &state.status),
+                kv("Model", &state.model_size),
+                kv("Index", &state.index_size),
+            ]),
+            |children| rsx! { div { class: "settings-kv-grid", {children} } },
+        ),
+        page_find_wrap(page_find_text(state.detail.as_str()), |children| {
+            rsx! { p { class: "settings-help-text", {children} } }
+        }),
+        embedding_progress_view(state),
+        page_find_wrap(
+            page_find_seq(vec![
+                settings_action_button_view(
+                    "Download",
+                    "settings-action-button",
+                    busy,
+                    move || {
+                        start_embedding_setup(
+                            embedding_settings,
+                            activity,
+                            "Downloading model and preparing the embedding index.",
+                        )
+                    },
+                ),
+                settings_action_button_view("Update", "settings-action-button", busy, move || {
+                    start_embedding_setup(
+                        embedding_settings,
+                        activity,
+                        "Checking for a compatible vector pack.",
+                    )
+                }),
+                settings_action_button_view(
+                    "Remove",
+                    "settings-action-button danger",
+                    busy,
+                    move || {
+                        let mut embedding_settings = embedding_settings;
+                        let mut next = embedding_settings.read().clone();
+                        next.remove_confirmation_open = true;
+                        embedding_settings.set(next);
+                    },
+                ),
+            ]),
+            |children| rsx! { div { class: "settings-actions", {children} } },
+        ),
+    ];
+    if state.remove_confirmation_open {
+        children.push(embedding_remove_confirmation_view(
+            embedding_settings,
+            activity,
+            &state.selected_model_label,
+            selected_model_key,
+        ));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { section { class: "settings-section embeddings-settings", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn embedding_remove_confirmation_view(
     embedding_settings: Signal<EmbeddingSettingsState>,
     activity: Signal<AsyncActivityState>,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        section { class: "spa-page settings-page",
-            div { class: "page-container settings-container",
-                div { class: "settings-page-header",
-                    h1 { { render_page_find_text(page_find, "Settings") } }
-                    { render_settings_commit_link(page_find) }
+    selected_model_label: &str,
+    selected_model_key: String,
+) -> PageFindNode {
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(
+                page_find_text(format!("Remove {selected_model_label}")),
+                |children| rsx! { h3 { {children} } },
+            ),
+            page_find_wrap(
+                page_find_text(
+                    "This will remove the selected model files and vector index from this device.",
+                ),
+                |children| rsx! { p { {children} } },
+            ),
+            page_find_wrap(
+                page_find_seq(vec![
+                    settings_action_button_view(
+                        "Cancel",
+                        "settings-action-button",
+                        false,
+                        move || {
+                            let mut embedding_settings = embedding_settings;
+                            let mut next = embedding_settings.read().clone();
+                            next.remove_confirmation_open = false;
+                            embedding_settings.set(next);
+                        },
+                    ),
+                    settings_action_button_view(
+                        "Remove",
+                        "settings-action-button danger",
+                        false,
+                        move || {
+                            remove_selected_embedding_model(
+                                embedding_settings,
+                                activity,
+                                &selected_model_key,
+                            )
+                        },
+                    ),
+                ]),
+                |children| rsx! { div { class: "settings-actions", {children} } },
+            ),
+        ]),
+        |children| {
+            rsx! {
+                div {
+                    class: "settings-confirmation-popout",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Remove embedding model",
+                    div { class: "settings-confirmation-card", {children} }
                 }
-                { render_embedding_settings(embedding_settings, &snapshot.embedding_state, activity, page_find) }
-                { render_parsing_settings(settings, snapshot.current_settings, page_find) }
-                { render_output_settings(settings, snapshot.current_settings, page_find) }
-                { render_dialect_settings_section(dialect_settings, snapshot.current_dialect_settings.clone(), selected_dialect, page_find) }
+            }
+        },
+    )
+}
+
+#[requires(!label.is_empty() && !class_name.is_empty())]
+#[ensures(true)]
+pub(super) fn settings_action_button_view(
+    label: &'static str,
+    class_name: &'static str,
+    disabled: bool,
+    action: impl Fn() + Clone + 'static,
+) -> PageFindNode {
+    page_find_wrap(page_find_text(label), move |children| {
+        let action = action.clone();
+        rsx! {
+            button {
+                class: class_name,
+                r#type: "button",
+                disabled,
+                onclick: move |_| action(),
+                {children}
             }
         }
-    }
+    })
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_parsing_settings(
-    mut settings: Signal<UserSettings>,
-    current: UserSettings,
-    page_find: &PageFindContext,
-) -> Element {
-    let value = current.error_context_depth.to_string();
-    rsx! {
-        section { class: "settings-section settings-parsing",
-            div { class: "settings-section-head",
-                h2 { { render_page_find_text(page_find, "Parsing") } }
-            }
-            label { class: "settings-field settings-number-field",
-                span { class: "settings-field-label",
-                    { render_page_find_text(page_find, "Error context depth") }
-                }
-                input {
-                    class: "settings-text-input settings-number-input",
-                    r#type: "number",
-                    min: "0",
-                    step: "1",
-                    value: "{value}",
-                    aria_label: "Error context depth",
-                    oninput: move |event| {
-                        if let Some(depth) = parse_error_context_depth(&event.value()) {
-                            set_error_context_depth(&mut settings, depth);
-                        }
-                    },
-                }
-            }
-        }
+pub(super) fn select_embedding_model(
+    mut embedding_settings: Signal<EmbeddingSettingsState>,
+    activity: Signal<AsyncActivityState>,
+    next_key: String,
+) {
+    if !is_supported_embedding_model_key(&next_key) {
+        return;
     }
+    save_embedding_model_key(&next_key);
+    configure_embedding_model_key(&next_key);
+    let mut next = embedding_settings.read().clone();
+    next.selected_model_key = next_key.clone();
+    next.selected_model_label = embedding_model_label(&next_key).to_owned();
+    next.effective_model_key = next_key;
+    next.status = "unknown".to_owned();
+    next.detail = "Checking embedding storage.".to_owned();
+    next.model_size = "unknown".to_owned();
+    next.index_size = "unknown".to_owned();
+    next.progress_kind = None;
+    next.progress_label = None;
+    next.progress_loaded = None;
+    next.progress_total = None;
+    next.progress_percent = None;
+    next.remove_confirmation_open = false;
+    embedding_settings.set(next);
+    spawn_tracked(activity, AsyncTaskKind::Settings, async move {
+        refresh_embedding_settings(embedding_settings).await;
+    });
+}
+
+#[requires(!detail.is_empty())]
+#[ensures(true)]
+pub(super) fn start_embedding_setup(
+    mut embedding_settings: Signal<EmbeddingSettingsState>,
+    activity: Signal<AsyncActivityState>,
+    detail: &str,
+) {
+    let mut next = embedding_settings.read().clone();
+    next.busy = true;
+    next.detail = detail.to_owned();
+    next.progress_kind = Some("setup".to_owned());
+    next.progress_label = Some("Embedding setup".to_owned());
+    next.progress_loaded = None;
+    next.progress_total = None;
+    next.progress_percent = None;
+    embedding_settings.set(next);
+    spawn_tracked(activity, AsyncTaskKind::Settings, async move {
+        poll_embedding_settings_while_busy(embedding_settings).await;
+    });
+    spawn_tracked(activity, AsyncTaskKind::Settings, async move {
+        setup_embeddings(embedding_settings).await;
+    });
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_output_settings(
-    settings: Signal<UserSettings>,
-    current: UserSettings,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        section { class: "settings-section settings-output",
-            div { class: "settings-section-head",
-                h2 { { render_page_find_text(page_find, "Output") } }
-            }
-            div { class: "settings-output-grid",
-                div { class: "settings-output-selector",
-                    p { class: "settings-output-label",
-                        { render_page_find_text(page_find, "Stress") }
-                    }
-                    div {
-                        class: "settings-output-toggle-group",
-                        role: "group",
-                        aria_label: "Stress mark rendering",
-                        { render_stress_mark_button(settings, current.stress, StressMark::None, "none", page_find) }
-                        { render_stress_mark_button(settings, current.stress, StressMark::Acute, "acute", page_find) }
-                        { render_stress_mark_button(settings, current.stress, StressMark::Caps, "caps", page_find) }
-                    }
-                }
-                div { class: "settings-output-selector",
-                    p { class: "settings-output-label",
-                        { render_page_find_text(page_find, "Glides") }
-                    }
-                    div {
-                        class: "settings-output-toggle-group",
-                        role: "group",
-                        aria_label: "Glide mark rendering",
-                        { render_glide_mark_button(settings, current.glides, GlideMark::None, "none", page_find) }
-                        { render_glide_mark_button(settings, current.glides, GlideMark::Breve, "breve", page_find) }
-                    }
-                }
-            }
-        }
-    }
+pub(super) fn remove_selected_embedding_model(
+    mut embedding_settings: Signal<EmbeddingSettingsState>,
+    activity: Signal<AsyncActivityState>,
+    selected_model_key: &str,
+) {
+    configure_embedding_model_key(selected_model_key);
+    let mut next = embedding_settings.read().clone();
+    next.busy = true;
+    next.remove_confirmation_open = false;
+    next.detail = "Removing selected embedding model and index.".to_owned();
+    next.progress_kind = None;
+    next.progress_label = None;
+    next.progress_loaded = None;
+    next.progress_total = None;
+    next.progress_percent = None;
+    embedding_settings.set(next);
+    spawn_tracked(activity, AsyncTaskKind::Settings, async move {
+        remove_embeddings(embedding_settings).await;
+    });
 }
 
-#[requires(!label.is_empty())]
+#[requires(true)]
 #[ensures(true)]
-pub(super) fn render_stress_mark_button(
-    mut settings: Signal<UserSettings>,
-    current: StressMark,
-    mark: StressMark,
-    label: &'static str,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        button {
-            class: settings_output_toggle_class(current == mark),
-            r#type: "button",
-            aria_pressed: pressed_attr(current == mark),
-            onclick: move |_| set_stress_mark(&mut settings, mark),
-            { render_page_find_text(page_find, label) }
-        }
+pub(super) fn embedding_progress_view(state: &EmbeddingSettingsState) -> PageFindNode {
+    if !state.busy && state.progress_percent.is_none() {
+        return page_find_empty();
     }
-}
-
-#[requires(!label.is_empty())]
-#[ensures(true)]
-pub(super) fn render_glide_mark_button(
-    mut settings: Signal<UserSettings>,
-    current: GlideMark,
-    mark: GlideMark,
-    label: &'static str,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        button {
-            class: settings_output_toggle_class(current == mark),
-            r#type: "button",
-            aria_pressed: pressed_attr(current == mark),
-            onclick: move |_| set_glide_mark(&mut settings, mark),
-            { render_page_find_text(page_find, label) }
-        }
-    }
+    let label = embedding_progress_display_label(state);
+    let percent = state.progress_percent;
+    let aria_label = label.clone();
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_excluded(PageFindExclusion::Control, move || match percent {
+                Some(percent) => rsx! {
+                    progress {
+                        class: "settings-progress",
+                        max: "100",
+                        value: "{percent}",
+                        aria_label: "{aria_label}",
+                    }
+                },
+                None => rsx! {
+                    progress {
+                        class: "settings-progress",
+                        aria_label: "{aria_label}",
+                    }
+                },
+            }),
+            page_find_wrap(page_find_text(label), |children| {
+                rsx! { span { class: "settings-progress-label", {children} } }
+            }),
+        ]),
+        |children| rsx! { div { class: "settings-progress-row", {children} } },
+    )
 }
 
 #[requires(true)]
@@ -200,264 +931,6 @@ pub(super) fn settings_output_toggle_class(active: bool) -> &'static str {
         "settings-output-toggle active"
     } else {
         "settings-output-toggle"
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_dialect_settings_section(
-    dialect_settings: Signal<DialectSettings>,
-    current: DialectSettings,
-    mut selected_dialect: Signal<String>,
-    page_find: &PageFindContext,
-) -> Element {
-    let selected_name = selected_dialect_name(&current, &selected_dialect.read());
-    let builtin_names = builtin_dialect_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let custom_dialects = current.custom_dialects.clone();
-    let selected_custom = custom_dialects
-        .iter()
-        .find(|custom| custom.name.trim() == selected_name)
-        .cloned();
-    let selected_is_builtin = find_builtin_dialect(&selected_name).is_some();
-    let selected_definition = selected_dialect_definition_text(&current, &selected_name);
-    let selected_validation = selected_custom
-        .as_ref()
-        .and_then(|custom| custom_dialect_is_valid(&current.custom_dialects, custom).err())
-        .map(|error| error.message().to_owned());
-    rsx! {
-        section { class: "settings-section settings-dialects",
-            div { class: "settings-section-head",
-                h2 { { render_page_find_text(page_find, "Lojban dialects") } }
-            }
-            div { class: "settings-dialect-grid",
-                nav { class: "settings-dialect-list", aria_label: "Dialects",
-                    div { class: "settings-dialect-list-group",
-                        p { class: "settings-dialect-list-heading",
-                            { render_page_find_text(page_find, "Builtins") }
-                        }
-                        for name in builtin_names.iter() {
-                            {
-                                let item_name = name.clone();
-                                let selected = item_name == selected_name;
-                                let class_name = class_names("settings-dialect-list-item", &[("is-selected", selected)]);
-                                rsx! {
-                                    button {
-                                        class: "{class_name}",
-                                        r#type: "button",
-                                        aria_pressed: pressed_attr(selected),
-                                        onclick: move |_| selected_dialect.set(item_name.clone()),
-                                        { render_page_find_text(page_find, name) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    div { class: "settings-dialect-list-group",
-                        p { class: "settings-dialect-list-heading",
-                            { render_page_find_text(page_find, "Custom") }
-                        }
-                        for custom in custom_dialects.iter() {
-                            {
-                                let item_name = custom.name.trim().to_owned();
-                                let label = if item_name.is_empty() { "(unnamed)".to_owned() } else { item_name.clone() };
-                                let selected = item_name == selected_name;
-                                let class_name = class_names("settings-dialect-list-item", &[("is-selected", selected), ("is-invalid", custom_dialect_is_valid(&current.custom_dialects, custom).is_err())]);
-                                rsx! {
-                                    button {
-                                        class: "{class_name}",
-                                        r#type: "button",
-                                        aria_pressed: pressed_attr(selected),
-                                        onclick: move |_| selected_dialect.set(item_name.clone()),
-                                        { render_page_find_text(page_find, &label) }
-                                    }
-                                }
-                            }
-                        }
-                        button {
-                            class: "settings-dialect-add",
-                            r#type: "button",
-                            aria_label: "Add custom dialect",
-                            title: "Add custom dialect",
-                            onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
-                            span { class: "settings-dialect-add-icon", "⨁" }
-                        }
-                    }
-                }
-                div { class: "settings-dialect-editor",
-                    if selected_is_builtin {
-                        { render_builtin_dialect_editor(dialect_settings, &current, &selected_name, selected_definition.as_deref(), page_find) }
-                    } else if let Some(custom) = selected_custom {
-                        { render_custom_dialect_editor(dialect_settings, selected_dialect, &custom, selected_validation.as_deref(), page_find) }
-                    } else {
-                        p { class: "settings-help-text",
-                            { render_page_find_text(page_find, "Select a dialect to edit it.") }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_builtin_dialect_editor(
-    dialect_settings: Signal<DialectSettings>,
-    current: &DialectSettings,
-    name: &str,
-    definition: Option<&str>,
-    page_find: &PageFindContext,
-) -> Element {
-    let show_in_gentufa = builtin_dialect_shows_in_gentufa(current, name);
-    let definition = definition.unwrap_or_default();
-    let name_for_toggle = name.to_owned();
-    let gentufa_toggle_disabled = !dialect_name_shows_in_gentufa_picker(name);
-    let gentufa_toggle_class =
-        settings_dialect_gentufa_toggle_class(show_in_gentufa, gentufa_toggle_disabled);
-    rsx! {
-        div { class: "settings-dialect-form settings-dialect-readonly",
-            div { class: "settings-dialect-name-row",
-                div { class: "settings-dialect-name-stack",
-                    label { class: "settings-field settings-dialect-name-field",
-                        span { class: "settings-field-label",
-                            { render_page_find_text(page_find, "Name") }
-                        }
-                        input {
-                            class: "settings-text-input settings-dialect-name",
-                            value: "{name}",
-                            readonly: true,
-                            spellcheck: "false",
-                            title: "Builtin dialect names cannot be edited.",
-                            aria_label: "Dialect name",
-                        }
-                    }
-                    label {
-                        class: "{gentufa_toggle_class}",
-                        title: settings_dialect_gentufa_toggle_title(name),
-                        input {
-                            r#type: "checkbox",
-                            checked: show_in_gentufa && !gentufa_toggle_disabled,
-                        disabled: gentufa_toggle_disabled,
-                        onchange: move |_| toggle_builtin_dialect_gentufa_visibility(dialect_settings, &name_for_toggle, show_in_gentufa),
-                    }
-                        span { { render_page_find_text(page_find, "Show in gentufa") } }
-                    }
-                }
-            }
-            label { class: "settings-field settings-dialect-definition-field",
-                span { class: "settings-field-label",
-                    { render_page_find_text(page_find, "Definition") }
-                }
-                div { class: "settings-dialect-definition-wrap is-readonly",
-                    pre { class: "settings-dialect-definition-highlight", aria_hidden: "true",
-                        { render_dialect_highlight(definition) }
-                    }
-                    textarea {
-                        class: "settings-text-input settings-dialect-definition",
-                        value: "{definition}",
-                        readonly: true,
-                        spellcheck: "false",
-                        title: "Builtin dialect definitions cannot be edited.",
-                        aria_label: "Builtin dialect definition",
-                    }
-                }
-            }
-            p { class: "settings-dialect-validation is-ok",
-                { render_page_find_text(page_find, "Definition is valid.") }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_custom_dialect_editor(
-    dialect_settings: Signal<DialectSettings>,
-    selected_dialect: Signal<String>,
-    custom: &CustomDialect,
-    validation: Option<&str>,
-    page_find: &PageFindContext,
-) -> Element {
-    let previous_name = custom.name.trim().to_owned();
-    let name_for_rename = previous_name.clone();
-    let name_for_delete = previous_name.clone();
-    let name_for_show = previous_name.clone();
-    let name_for_definition = previous_name.clone();
-    let custom_name = custom.name.clone();
-    let custom_definition = custom.definition.clone();
-    let show_in_gentufa = custom.show_in_gentufa;
-    let gentufa_toggle_disabled = !dialect_name_shows_in_gentufa_picker(&custom_name);
-    let gentufa_toggle_class =
-        settings_dialect_gentufa_toggle_class(show_in_gentufa, gentufa_toggle_disabled);
-    rsx! {
-        div { class: "settings-dialect-form",
-            div { class: "settings-dialect-name-row",
-                div { class: "settings-dialect-name-stack",
-                    label { class: "settings-field settings-dialect-name-field",
-                        span { class: "settings-field-label",
-                            { render_page_find_text(page_find, "Name") }
-                        }
-                        input {
-                            class: "settings-text-input settings-dialect-name",
-                            value: "{custom_name}",
-                            spellcheck: "false",
-                            aria_label: "Dialect name",
-                            oninput: move |event| rename_custom_dialect(dialect_settings, selected_dialect, &name_for_rename, &event.value()),
-                        }
-                    }
-                    label {
-                        class: "{gentufa_toggle_class}",
-                        title: settings_dialect_gentufa_toggle_title(&custom_name),
-                        input {
-                            r#type: "checkbox",
-                            checked: show_in_gentufa && !gentufa_toggle_disabled,
-                        disabled: gentufa_toggle_disabled,
-                        onchange: move |_| toggle_custom_dialect_gentufa_visibility(dialect_settings, &name_for_show),
-                    }
-                        span { { render_page_find_text(page_find, "Show in gentufa") } }
-                    }
-                }
-                div { class: "settings-dialect-name-actions",
-                    button {
-                        class: "settings-dialect-icon-button settings-dialect-delete",
-                        r#type: "button",
-                        aria_label: "Delete custom dialect",
-                        title: "Delete custom dialect",
-                        onclick: move |_| delete_custom_dialect(dialect_settings, selected_dialect, &name_for_delete),
-                        { render_delete_icon() }
-                    }
-                }
-            }
-            label { class: "settings-field settings-dialect-definition-field",
-                span { class: "settings-field-label",
-                    { render_page_find_text(page_find, "Definition") }
-                }
-                div { class: "settings-dialect-definition-wrap",
-                    pre { class: "settings-dialect-definition-highlight", aria_hidden: "true",
-                        { render_dialect_highlight(&custom_definition) }
-                    }
-                    textarea {
-                        class: "settings-text-input settings-dialect-definition",
-                        value: "{custom_definition}",
-                        spellcheck: "false",
-                        aria_label: "Dialect definition",
-                        oninput: move |event| update_custom_dialect_definition(dialect_settings, &name_for_definition, &event.value()),
-                    }
-                }
-            }
-            if let Some(message) = validation {
-                p { class: "settings-dialect-validation is-error",
-                    { render_page_find_text(page_find, message) }
-                }
-            } else {
-                p { class: "settings-dialect-validation is-ok",
-                    { render_page_find_text(page_find, "Definition is valid.") }
-                }
-            }
-        }
     }
 }
 
@@ -529,22 +1002,6 @@ pub(super) fn selected_dialect_name(settings: &DialectSettings, requested: &str)
         return requested.to_owned();
     }
     initial_dialect_settings_selection(settings)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn selected_dialect_definition_text(
-    settings: &DialectSettings,
-    name: &str,
-) -> Option<String> {
-    if let Some(builtin) = find_builtin_dialect(name) {
-        return Some(builtin.definition.to_owned());
-    }
-    settings
-        .custom_dialects
-        .iter()
-        .find(|custom| custom.name.trim() == name)
-        .map(|custom| custom.definition.clone())
 }
 
 #[requires(true)]
@@ -680,243 +1137,6 @@ pub(super) fn toggle_builtin_dialect_gentufa_visibility(
         next.hidden_builtin_gentufa_dialects.remove(name);
     }
     set_dialect_settings(dialect_settings, next);
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_embedding_settings(
-    mut embedding_settings: Signal<EmbeddingSettingsState>,
-    state: &EmbeddingSettingsState,
-    activity: Signal<AsyncActivityState>,
-    page_find: &PageFindContext,
-) -> Element {
-    let busy = state.busy;
-    let webgpu_unavailable = state.webgpu_available == Some(false);
-    let selected_model_key = state.selected_model_key.clone();
-    rsx! {
-        section { class: "settings-section embeddings-settings",
-            h2 { { render_page_find_text(page_find, "Semantic search") } }
-            label { class: "settings-model-select-row",
-                span { class: "settings-model-select-label",
-                    { render_page_find_text(page_find, "Embedding model") }
-                }
-                select {
-                    class: "settings-select",
-                    value: "{state.selected_model_key}",
-                    disabled: busy,
-                    onchange: move |event| {
-                        let next_key = event.value();
-                        if !is_supported_embedding_model_key(&next_key) {
-                            return;
-                        }
-                        save_embedding_model_key(&next_key);
-                        configure_embedding_model_key(&next_key);
-                        let mut next = embedding_settings.read().clone();
-                        next.selected_model_key = next_key.clone();
-                        next.selected_model_label = embedding_model_label(&next_key).to_owned();
-                        next.effective_model_key = next_key;
-                        next.status = "unknown".to_owned();
-                        next.detail = "Checking embedding storage.".to_owned();
-                        next.model_size = "unknown".to_owned();
-                        next.index_size = "unknown".to_owned();
-                        next.progress_kind = None;
-                        next.progress_label = None;
-                        next.progress_loaded = None;
-                        next.progress_total = None;
-                        next.progress_percent = None;
-                        next.remove_confirmation_open = false;
-                        embedding_settings.set(next);
-                        spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                            refresh_embedding_settings(embedding_settings).await;
-                        });
-                    },
-                    for option in embedding_model_options().iter() {
-                        {
-                            let disabled = webgpu_unavailable && option.key != F2LLM_80M_MODEL_KEY;
-                            rsx! {
-                                option {
-                                    value: "{option.key}",
-                                    disabled,
-                                    "{option.label}"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            div { class: "settings-kv-grid",
-                span { class: "settings-kv-label",
-                    { render_page_find_text(page_find, "Status") }
-                }
-                span { class: "settings-kv-value",
-                    { render_page_find_text(page_find, &state.status) }
-                }
-                span { class: "settings-kv-label",
-                    { render_page_find_text(page_find, "Model") }
-                }
-                span { class: "settings-kv-value",
-                    { render_page_find_text(page_find, &state.model_size) }
-                }
-                span { class: "settings-kv-label",
-                    { render_page_find_text(page_find, "Index") }
-                }
-                span { class: "settings-kv-value",
-                    { render_page_find_text(page_find, &state.index_size) }
-                }
-            }
-            p { class: "settings-help-text",
-                { render_page_find_text(page_find, &state.detail) }
-            }
-            { render_embedding_progress(state, page_find) }
-            div { class: "settings-actions",
-                button {
-                    class: "settings-action-button",
-                    r#type: "button",
-                    disabled: busy,
-                    onclick: move |_| {
-                        let mut next = embedding_settings.read().clone();
-                        next.busy = true;
-                        next.detail = "Downloading model and preparing the embedding index.".to_owned();
-                        next.progress_kind = Some("setup".to_owned());
-                        next.progress_label = Some("Embedding setup".to_owned());
-                        next.progress_loaded = None;
-                        next.progress_total = None;
-                        next.progress_percent = None;
-                        embedding_settings.set(next);
-                        spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                            poll_embedding_settings_while_busy(embedding_settings).await;
-                        });
-                        spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                            setup_embeddings(embedding_settings).await;
-                        });
-                    },
-                    { render_page_find_text(page_find, "Download") }
-                }
-                button {
-                    class: "settings-action-button",
-                    r#type: "button",
-                    disabled: busy,
-                    onclick: move |_| {
-                        let mut next = embedding_settings.read().clone();
-                        next.busy = true;
-                        next.detail = "Checking for a compatible vector pack.".to_owned();
-                        next.progress_kind = Some("setup".to_owned());
-                        next.progress_label = Some("Embedding setup".to_owned());
-                        next.progress_loaded = None;
-                        next.progress_total = None;
-                        next.progress_percent = None;
-                        embedding_settings.set(next);
-                        spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                            poll_embedding_settings_while_busy(embedding_settings).await;
-                        });
-                        spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                            setup_embeddings(embedding_settings).await;
-                        });
-                    },
-                    { render_page_find_text(page_find, "Update") }
-                }
-                button {
-                    class: "settings-action-button danger",
-                    r#type: "button",
-                    disabled: busy,
-                    onclick: move |_| {
-                        let mut next = embedding_settings.read().clone();
-                        next.remove_confirmation_open = true;
-                        embedding_settings.set(next);
-                    },
-                    { render_page_find_text(page_find, "Remove") }
-                }
-            }
-            if state.remove_confirmation_open {
-                div {
-                    class: "settings-confirmation-popout",
-                    role: "dialog",
-                    aria_modal: "true",
-                    aria_label: "Remove embedding model",
-                    div { class: "settings-confirmation-card",
-                        h3 {
-                            { render_page_find_text(page_find, &format!("Remove {}", state.selected_model_label)) }
-                        }
-                        p {
-                            { render_page_find_text(page_find, "This will remove the selected model files and vector index from this device.") }
-                        }
-                        div { class: "settings-actions",
-                            button {
-                                class: "settings-action-button",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    let mut next = embedding_settings.read().clone();
-                                    next.remove_confirmation_open = false;
-                                    embedding_settings.set(next);
-                                },
-                                { render_page_find_text(page_find, "Cancel") }
-                            }
-                            button {
-                                class: "settings-action-button danger",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    configure_embedding_model_key(&selected_model_key);
-                                    let mut next = embedding_settings.read().clone();
-                                    next.busy = true;
-                                    next.remove_confirmation_open = false;
-                                    next.detail = "Removing selected embedding model and index.".to_owned();
-                                    next.progress_kind = None;
-                                    next.progress_label = None;
-                                    next.progress_loaded = None;
-                                    next.progress_total = None;
-                                    next.progress_percent = None;
-                                    embedding_settings.set(next);
-                                    spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                                        remove_embeddings(embedding_settings).await;
-                                    });
-                                },
-                                { render_page_find_text(page_find, "Remove") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_embedding_progress(
-    state: &EmbeddingSettingsState,
-    page_find: &PageFindContext,
-) -> Element {
-    if !state.busy && state.progress_percent.is_none() {
-        return rsx! {};
-    }
-    let label = embedding_progress_display_label(state);
-    if let Some(percent) = state.progress_percent {
-        rsx! {
-            div { class: "settings-progress-row",
-                progress {
-                    class: "settings-progress",
-                    max: "100",
-                    value: "{percent}",
-                    aria_label: "{label}",
-                }
-                span { class: "settings-progress-label",
-                    { render_page_find_text(page_find, &label) }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "settings-progress-row",
-                progress {
-                    class: "settings-progress",
-                    aria_label: "{label}",
-                }
-                span { class: "settings-progress-label",
-                    { render_page_find_text(page_find, &label) }
-                }
-            }
-        }
-    }
 }
 
 #[requires(true)]

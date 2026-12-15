@@ -330,8 +330,6 @@ pub(super) fn AppShell() -> Element {
 
     let settings_value = *settings.read();
     let dialect_settings_value = dialect_settings.read().clone();
-    let settings_dialect_selection_value = settings_dialect_selection.read().clone();
-    let embedding_settings_value = embedding_settings.read().clone();
     let activity_value = activity.read().clone();
     let activity_indicator_visible_value = *activity_indicator_visible.read();
     let route_value = *route.read();
@@ -372,31 +370,78 @@ pub(super) fn AppShell() -> Element {
     );
     let page_find_state_value = page_find_state.read().clone();
     let current_page_find_route_state = page_find_state_value.route_state(route_value).clone();
-    let page_find_entries = if current_page_find_route_state.query.is_empty() {
-        Vec::new()
-    } else {
-        page_find_entries_for_route(
-            route_value,
-            &cukta_page_value,
-            &vlacku_committed_state_value,
-            &vlacku_result_value,
+    // A migrated route draws its searchable region from one frozen view,
+    // which also gives page find its leaves.
+    let route_find_view = match route_value {
+        AppRoute::Settings => settings_page_view(
+            settings,
+            dialect_settings,
+            settings_dialect_selection,
+            embedding_settings,
+            activity,
+        ),
+        AppRoute::Gimfihi => gimfihi_results_view(
             &gimfihi_committed_state_value,
             &gimfihi_result_value,
-            &result,
-            gentufa_source.as_ref(),
-            view_mode_value,
-            gentufa_output_value,
-            gentufa_display_value,
-            settings_value,
-            &dialect_settings_value,
-            &settings_dialect_selection_value,
-            &embedding_settings_value,
+            gimfihi_draft_state,
+            gimfihi_committed_state,
+            gimfihi_result,
+            &base_path,
             settings_value.script,
-        )
+        ),
+        AppRoute::Vlacku => vlacku_page_view(
+            &vlacku_committed_state_value,
+            &vlacku_result_value,
+            vlacku_draft_state,
+            vlacku_committed_state,
+            VlackuCardSignals {
+                jvozba_pane,
+                jvozba_available,
+                pending_cukta_scroll,
+            },
+            jvozba_drag,
+            pending_vlacku_scroll_restore,
+            &base_path,
+            settings_value.script,
+        ),
+        AppRoute::Gentufa => {
+            let empty_source = IndexedSource::borrowed("");
+            gentufa_result_view(
+                &result,
+                gentufa_source.as_ref().unwrap_or(&empty_source),
+                GentufaResultSignals {
+                    diagnostics_open: gentufa_diagnostics_open,
+                    active_diagnostic: gentufa_active_diagnostic,
+                    pending_cukta_scroll,
+                    view_mode,
+                    output: gentufa_output,
+                    toolbar_layout,
+                    display: gentufa_display,
+                    reference_hover,
+                    activity,
+                    export_task,
+                },
+                GentufaResultValues {
+                    diagnostics_open: *gentufa_diagnostics_open.read(),
+                    view_mode: view_mode_value,
+                    output: gentufa_output_value,
+                    display: gentufa_display_value,
+                    script: settings_value.script,
+                },
+                &base_path,
+            )
+        }
+        AppRoute::Cukta => cukta_main_view(
+            &cukta_page_value.page,
+            cukta_draft_state,
+            cukta_committed_state,
+            pending_cukta_scroll,
+            &base_path,
+            settings_value.script,
+        ),
     };
-    let page_find_index =
-        build_page_find_index(&current_page_find_route_state.query, &page_find_entries);
-    let page_find_context = PageFindContext::new(&page_find_index, &current_page_find_route_state);
+    let route_find = present_page_find_view(route_find_view, &current_page_find_route_state);
+    let page_find_paint = route_find.paint.clone();
     let committed_gentufa_state = gentufa_state_from_parts(
         &parsed_text_value,
         &parsed_dialect_value,
@@ -541,18 +586,21 @@ pub(super) fn AppShell() -> Element {
         });
         last_page_find_route.set(current);
     }));
-    let page_find_signature = page_find_index.signature;
-    let page_find_match_count = page_find_index.matches.len();
+    let page_find_content = page_find_paint
+        .index
+        .as_ref()
+        .map(|index| index.content.clone());
+    let page_find_match_count = page_find_paint.match_count();
     use_effect(use_reactive(
-        &(route_value, page_find_signature, page_find_match_count),
-        move |(route, signature, match_count)| {
+        &(route_value, page_find_content, page_find_match_count),
+        move |(route, content, match_count)| {
             page_find_state.with_mut(|state| {
-                sync_page_find_result_signature(state, route, signature, match_count);
+                sync_page_find_result_content(state, route, content, match_count);
             });
         },
     ));
     let page_find_scroll_request = current_page_find_route_state.scroll_request;
-    let page_find_active_index = page_find_context.active_index;
+    let page_find_active_index = page_find_paint.active_index;
     use_effect(use_reactive(
         &(
             route_value,
@@ -1141,7 +1189,7 @@ pub(super) fn AppShell() -> Element {
                 topbar_settings_open,
                 *topbar_nav_layout.read(),
                 page_find_state,
-                &page_find_context,
+                &page_find_paint,
                 &activity_value,
                 activity_indicator_visible_value,
             ) }
@@ -1161,39 +1209,22 @@ pub(super) fn AppShell() -> Element {
                                     url_write_intent: gentufa_url_write_intent,
                                     result: result.clone(),
                                     source: gentufa_source.clone(),
-                                    diagnostics_open: gentufa_diagnostics_open,
                                     active_diagnostic: gentufa_active_diagnostic,
                                     input_diagnostic_tooltip: gentufa_input_diagnostic_tooltip,
                                     pending_cukta_scroll,
                                     base_path: base_path.clone(),
-                                    view_mode,
-                                    view_mode_value,
-                                    output: gentufa_output,
-                                    output_value: gentufa_output_value,
-                                    display: gentufa_display,
-                                    display_value: gentufa_display_value,
                                     settings: settings_value,
                                     reference_hover,
                                     activity,
-                                    export_task,
                                     toolbar_layout,
-                                    page_find: page_find_context.clone(),
+                                    find: route_find.clone(),
                                 }
                             },
                             AppRoute::Settings => rsx! {
-                                SettingsPage {
-                                    settings,
-                                    dialect_settings,
-                                    selected_dialect: settings_dialect_selection,
-                                    embedding_settings,
-                                    activity,
-                                    page_find: page_find_context.clone(),
-                                }
+                                SettingsPage { find: route_find.clone() }
                             },
                             AppRoute::Cukta => rsx! {
                                 CuktaPage {
-                                    cukta_draft_state,
-                                    cukta_committed_state,
                                     cukta_page,
                                     toc_filter: cukta_toc_filter,
                                     toc_pinned: cukta_toc_pinned,
@@ -1205,35 +1236,25 @@ pub(super) fn AppShell() -> Element {
                                     edition_release_fits: cukta_edition_release_fits,
                                     pending_cukta_scroll,
                                     base_path: base_path.clone(),
-                                    script: settings_value.script,
-                                    page_find: page_find_context.clone(),
+                                    find: route_find.clone(),
                                 }
                             },
                             AppRoute::Vlacku => rsx! {
                                 VlackuPage {
                                     vlacku_draft_state,
                                     vlacku_committed_state,
-                                    vlacku_result,
                                     jvozba_pane,
                                     jvozba_available,
-                                    jvozba_drag,
                                     vlacku_controls,
-                                    pending_cukta_scroll,
-                                    pending_vlacku_scroll_restore,
-                                    base_path: base_path.clone(),
-                                    script: settings_value.script,
-                                    page_find: page_find_context.clone(),
+                                    find: route_find.clone(),
                                 }
                             },
                             AppRoute::Gimfihi => rsx! {
                                 GimfihiPage {
                                     gimfihi_draft_state,
                                     gimfihi_committed_state,
-                                    gimfihi_result,
                                     gimfihi_source_word_memory,
-                                    base_path: base_path.clone(),
-                                    script: settings_value.script,
-                                    page_find: page_find_context.clone(),
+                                    find: route_find.clone(),
                                 }
                             },
                         }
@@ -1262,7 +1283,7 @@ pub(super) fn render_topbar(
     settings_open: Signal<bool>,
     nav_layout: TopbarNavLayout,
     page_find_state: Signal<PageFindState>,
-    page_find: &PageFindContext,
+    page_find: &PageFindPaint,
     activity: &AsyncActivityState,
     activity_visible: bool,
 ) -> Element {
@@ -1693,11 +1714,11 @@ pub(super) fn topbar_carousel_route_label(route: AppRoute) -> &'static str {
 pub(super) fn render_page_find_control(
     route: AppRoute,
     mut page_find_state: Signal<PageFindState>,
-    page_find: &PageFindContext,
+    page_find: &PageFindPaint,
 ) -> Element {
-    let query = page_find.query.clone();
+    let query = page_find.query().to_owned();
     let placeholder = page_find_placeholder(route);
-    let match_count = page_find.match_count;
+    let match_count = page_find.match_count();
     let counter = page_find_counter_text(page_find.active_index, match_count, !query.is_empty());
     let controls_disabled = match_count == 0;
     let query_for_keydown = query.clone();
@@ -2085,20 +2106,20 @@ pub(super) fn logo_title_text() -> String {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_settings_commit_link(page_find: &PageFindContext) -> Element {
-    let Some(commit) = build_commit_info() else {
-        return rsx! {};
-    };
+pub(super) fn settings_commit_link_view() -> Option<PageFindNode> {
+    let commit = build_commit_info()?;
     let label = format!("commit {}", commit.short);
-    rsx! {
-        a {
-            class: "settings-commit-link",
-            href: "{commit.href}",
-            title: "Git commit from which this version of jbotci was built.",
-            aria_label: "Build commit {commit.short}",
-            { render_page_find_text(page_find, &label) }
+    Some(page_find_wrap(page_find_text(label), move |children| {
+        rsx! {
+            a {
+                class: "settings-commit-link",
+                href: "{commit.href}",
+                title: "Git commit from which this version of jbotci was built.",
+                aria_label: "Build commit {commit.short}",
+                {children}
+            }
         }
-    }
+    }))
 }
 
 impl TopbarSettingsLayout {
