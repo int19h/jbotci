@@ -52,7 +52,6 @@ impl Verifier {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("target"))
             .join("r2-readback");
-        fs::create_dir_all(&scratch)?;
         Ok(Self::from_data(data!(Verifier {
             script: script,
             account: account,
@@ -1016,6 +1015,7 @@ impl Readback {
     #[requires(true)]
     #[ensures(true)]
     fn new(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root)?;
         loop {
             let path = root.join(format!(
                 "{}-{}",
