@@ -3714,14 +3714,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a pure shared stack is a complete rule path without a moved caller",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxMemoGrade::Recognition",
-        "the recognition grade stores entries without full diagnostic payloads",
-    ),
-    (
-        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxMemoGrade::Full",
-        "the full grade stores entries with complete diagnostic payloads",
-    ),
-    (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxSharedMemoView::Full",
         "a full shared table is the only table that a full trial can read",
     ),
