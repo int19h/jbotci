@@ -67,13 +67,7 @@ fn load<T: DeserializeOwned>(
     let result = (|| {
         let (pack_dir, manifest) = load_model_pack_for_search(index_root, spec)?;
         let corpus = manifest_corpus(&manifest, corpus_id)?;
-        validate_native_corpus_manifest(
-            corpus,
-            fingerprint,
-            rows,
-            spec.dimensions,
-            &spec.input_format_version,
-        )?;
+        validate_native_corpus_identity(corpus, fingerprint, rows)?;
         let loaded = load_cached_corpus(cache, &pack_dir, &manifest, corpus)?;
         Ok(VerifiedCorpus { loaded })
     })();

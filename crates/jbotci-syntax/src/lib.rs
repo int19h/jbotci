@@ -268,9 +268,9 @@ pub fn measure_recovery_work_with_probe(
     let words = jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
     let tokens = syntax_tokens(&words).expect("prepared syntax tokens");
     with_recovery_work(|| {
-        let attempt = parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
+        let attempt = parse_syntax_tokens_with_recovery_indexed(
             &tokens,
-            &source,
+            &IndexedSource::borrowed(&source),
             &ParseOptions::default(),
         );
         let SyntaxRecoveryParseData::Recovered { parse } = attempt.result.into_data() else {
@@ -324,9 +324,10 @@ pub fn measure_recovery_work_source_entry() -> RecoveryWork {
     let source = "lo ".repeat(32);
     let words = jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
     with_recovery_work(|| {
-        let attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+        let attempt = parse_syntax_entry_with_recovery_indexed(
+            SyntaxParseEntry::Text,
             &words,
-            &source,
+            &IndexedSource::borrowed(&source),
             &ParseOptions::default(),
         );
         let SyntaxRecoveryParseData::Recovered { parse } = attempt.result.into_data() else {
@@ -3255,12 +3256,6 @@ impl SyntaxWarning {
 
     #[requires(true)]
     #[ensures(!ret.code.is_empty())]
-    pub fn to_diagnostic(&self, source_id: Option<SourceId>, source: &str) -> Diagnostic {
-        self.to_indexed_diagnostic(source_id, &IndexedSource::borrowed(source))
-    }
-
-    #[requires(true)]
-    #[ensures(!ret.code.is_empty())]
     pub fn to_indexed_diagnostic(
         &self,
         source_id: Option<SourceId>,
@@ -3526,49 +3521,9 @@ pub fn parse_syntax_tree_recovered_with_source_and_options_attempt(
     )
 }
 
-/// Parse strictly, then recover if needed, and retain one attempt report.
+/// Parse one grammar entry strictly, then recover if needed.
 ///
-/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It does
-/// not describe the whole recovery search, and it is not necessarily the last trial.
-#[requires(true)]
-#[ensures(true)]
-#[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
-pub fn parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-    words: &[WordLike],
-    source: &str,
-    options: &ParseOptions,
-) -> SyntaxRecoveryParseAttempt {
-    parse_syntax_entry_with_recovery_with_source_and_options_attempt(
-        SyntaxParseEntry::Text,
-        words,
-        source,
-        options,
-    )
-}
-
-/// Parse `words` from the grammar rule `entry`, strictly and then with recovery, as
-/// [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`] does for a text.
-///
-/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
-/// one attempt, not the whole recovery search or necessarily the last trial.
-#[requires(true)]
-#[ensures(true)]
-#[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
-pub fn parse_syntax_entry_with_recovery_with_source_and_options_attempt(
-    entry: SyntaxParseEntry,
-    words: &[WordLike],
-    source: &str,
-    options: &ParseOptions,
-) -> SyntaxRecoveryParseAttempt {
-    parse_syntax_entry_with_recovery_indexed(
-        entry,
-        words,
-        &IndexedSource::borrowed(source),
-        options,
-    )
-}
-
-/// Parse one grammar entry with recovery against an indexed document.
+/// The report follows the selection rules of [`SyntaxRecoveryParseAttempt`].
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
@@ -3601,25 +3556,9 @@ pub fn parse_syntax_entry_with_source_and_options_attempt(
     grammar::parse_generated_model_syntax_entry_attempt(entry, words, options)
 }
 
-/// Parse an already-normalized syntax-token slice with recovery.
+/// Parse prepared tokens against an indexed document and retain one attempt report.
 ///
-/// This preserves attached BAhE and indicator structure when a recovered tree
-/// reparses a skipped token run. Callers starting from morphology words should
-/// use [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`].
-///
-/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
-/// one attempt, not the whole recovery search or necessarily the last trial.
-#[requires(true)]
-#[ensures(true)]
-pub fn parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
-    tokens: &[Token],
-    source: &str,
-    options: &ParseOptions,
-) -> SyntaxRecoveryParseAttempt {
-    parse_syntax_tokens_with_recovery_indexed(tokens, &IndexedSource::borrowed(source), options)
-}
-
-/// Parse prepared tokens against an indexed document.
+/// This preserves attached BAhE and indicators when recovery reparses a skipped run.
 #[requires(true)]
 #[ensures(true)]
 pub fn parse_syntax_tokens_with_recovery_indexed(
@@ -3644,6 +3583,10 @@ pub fn parse_syntax_tree_generated_model_with_source_and_options(
 ) -> Result<Box<generated_model::TextSyntax>, SyntaxError> {
     grammar::parse_generated_model_syntax_tree_with_source(words, Some(source), options)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
 
 #[cfg(test)]
 mod tests {
@@ -3728,9 +3671,7 @@ mod tests {
             SyntaxError::InvalidPreparedTokenOrder(expected),
         );
         assert!(matches!(
-            parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
-                &tokens, source, &options
-            ).result.into_data(),
+            parse_syntax_tokens_with_recovery_indexed(&tokens, &jbotci_source::IndexedSource::borrowed(source), &options).result.into_data(),
             data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) if error == expected,
         ));
         assert_eq!(
@@ -5717,8 +5658,11 @@ mod tests {
             parse_syntax_tree_generated_model_with_source_and_options(&words, source, &options)
                 .expect("strict parse succeeds");
 
-        let attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-            &words, source, &options,
+        let attempt = parse_syntax_entry_with_recovery_indexed(
+            crate::SyntaxParseEntry::Text,
+            &words,
+            &jbotci_source::IndexedSource::borrowed(source),
+            &options,
         );
         match attempt.result.into_data() {
             data!(SyntaxRecoveryParse::Valid { parse }) => {
@@ -5802,26 +5746,87 @@ mod tests {
         ));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    const RECOVERY_QUOTE_CHILD: &str = "JBOTCI_RECOVERY_QUOTE_CHILD";
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn recovered_syntax_quote_internal_error_terminates() {
-        let source = "lu mi ku i do li'u i mi klama".to_owned();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let probe = recovered_syntax_probe(&source);
-            let _ = sender.send(probe);
-        });
+        use std::io::Read;
 
-        let probe = receiver
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("recovered syntax parse should terminate for quote-contained syntax errors");
+        match std::env::var(RECOVERY_QUOTE_CHILD).as_deref() {
+            Ok("hold") => {
+                let _ = std::io::stdin()
+                    .read(&mut [0])
+                    .expect("read the parent pipe");
+                return;
+            }
+            Ok("parse") => {}
+            _ => {
+                // A parser loop can miss cancellation, so keep the deadline in the parent.
+                let mut child = recovery_quote_child("parse");
+                let status = super::test_child_deadline::wait_for_test_child(
+                    &mut child,
+                    std::time::Duration::from_secs(10),
+                )
+                .expect("the recovered syntax probe exits before its deadline");
+                assert!(
+                    status.success(),
+                    "the recovered syntax probe failed: {status}"
+                );
+                return;
+            }
+        }
+
+        let probe = recovered_syntax_probe("lu mi ku i do li'u i mi klama");
         assert_eq!(probe.error_byte_starts.len(), 1);
         assert_eq!(
             probe.valid_tokens,
             ["lu", "mi", "i", "do", "li'u", "i", "mi", "kláma"]
         );
         assert_eq!(probe.recovery_spans, [(6, 8)]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[requires(matches!(mode, "parse" | "hold"))]
+    #[ensures(true)]
+    fn recovery_quote_child(mode: &str) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tests::recovered_syntax_quote_internal_error_terminates",
+                "--nocapture",
+            ])
+            .env(RECOVERY_QUOTE_CHILD, mode)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the recovered syntax probe")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_quote_timeout_reaps_the_child() {
+        let mut child = recovery_quote_child("hold");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let error = super::test_child_deadline::wait_for_test_child(
+                &mut child,
+                std::time::Duration::ZERO,
+            )
+            .expect_err("the child with an open input pipe reaches its deadline");
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            let status = child.try_wait().expect("read the reaped status");
+            assert!(status.is_some_and(|status| !status.success()));
+        }));
+        // The fixture can exit on stdin EOF even if the timeout helper fails.
+        let cleanup = child.wait();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        cleanup.expect("collect the recovered syntax fixture");
     }
 
     #[test]
@@ -6571,11 +6576,7 @@ mod tests {
                 drop(recovered);
 
                 let token = CancellationToken::trip_after_checks(100);
-                let cancelled = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-                    &words,
-                    cadga,
-                    &ParseOptions::default().with_cancellation(&token),
-                );
+                let cancelled = parse_syntax_entry_with_recovery_indexed(crate::SyntaxParseEntry::Text, &words, &jbotci_source::IndexedSource::borrowed(cadga), &ParseOptions::default().with_cancellation(&token));
                 assert!(matches!(
                     cancelled.result.as_data(),
                     SyntaxRecoveryParseData::Interrupted

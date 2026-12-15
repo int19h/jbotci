@@ -2466,16 +2466,21 @@ mod tests {
     fn pre_cancelled_completion_skips_prefix_recognition() {
         let snapshot = DocumentSnapshot::new("mi klama le zarci".to_owned(), 1);
         let cursor = "mi klama le za".chars().count();
-        let (open, visits) = jbotci_morphology::with_cmevla_boundary_budget(usize::MAX, || {
-            snapshot.completions_cancellable(cursor, &CompletionCancellationToken::new())
-        });
+        // A frozen clock keeps the product one-second deadline open, so a slow
+        // machine cannot turn this call into a grammar timeout.
+        let (open, visits) = {
+            let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
+            jbotci_morphology::with_cmevla_boundary_budget(usize::MAX, || {
+                snapshot.completions_cancellable(cursor, &CompletionCancellationToken::new())
+            })
+        };
         assert!(visits > 0, "a clear token reaches prefix recognition");
         assert!(
             matches!(
                 open.as_data(),
                 data!(CompletionResult::Complete { items }) if !items.is_empty()
             ),
-            "a clear token finishes prefix recognition"
+            "a clear token finishes prefix recognition, but the result is {open:?}"
         );
         let cancellation = CompletionCancellationToken::new();
         cancellation.cancel();

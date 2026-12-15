@@ -27,8 +27,10 @@ fn CompoundDomPage() -> Element {
             ..GentufaWebOptions::default()
         },
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("the DOM fixture is valid syntax");
     };
     let hover = use_signal(ReferenceInteractionState::default);

@@ -2489,11 +2489,11 @@ mod tests {
                 .layer(tower_http::catch_panic::CatchPanicLayer::custom(
                     failures.on_panic(),
                 ));
-            let listener = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+            let listener = xtask_common::stub_io::scan_local_port_async(0, 0, |port| {
                 tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             })
             .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .expect("bind the Discord stub to a free loopback port");
             let address = listener.local_addr().expect("an address");
             let server = tokio::spawn(async move {
                 let _ = axum::serve(listener, router).await;

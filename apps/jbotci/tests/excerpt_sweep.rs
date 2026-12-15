@@ -11,9 +11,14 @@
 use bityzba::{ensures, expensive_invariant, invariant, new, requires};
 use jbotci_cli::test_harness::*;
 use std::collections::HashSet;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
+use std::time::{Duration, Instant};
+
+#[path = "support/test_process.rs"]
+mod test_process;
 
 #[invariant(!name.is_empty())]
 struct SweepCase {
@@ -938,8 +943,14 @@ fn render_baseline(
     if detailed {
         command.arg("--detailed-errors");
     }
-    command.stdin(Stdio::piped());
-    command.stdout(Stdio::piped());
+    let mut input = tempfile::tempfile().expect("create baseline input");
+    input
+        .write_all(text.as_bytes())
+        .expect("write baseline input");
+    input.rewind().expect("rewind baseline input");
+    let mut stdout = tempfile::tempfile().expect("create baseline stdout");
+    command.stdin(input);
+    command.stdout(stdout.try_clone().expect("open baseline stdout"));
     #[cfg(unix)]
     let master = {
         let (master, slave) = baseline_terminal(width);
@@ -947,34 +958,43 @@ fn render_baseline(
         master
     };
     #[cfg(not(unix))]
-    {
+    let mut stderr_file = {
         assert_eq!(width, 80);
-        command.stderr(Stdio::piped());
-    }
+        let stderr = tempfile::tempfile().expect("create baseline stderr");
+        command.stderr(stderr.try_clone().expect("open baseline stderr"));
+        stderr
+    };
     command.env_remove("FORCE_COLOR");
     command.env_remove("NO_COLOR");
     command.env_remove("CLICOLOR");
     command.env_remove("CLICOLOR_FORCE");
-    let mut child = command.spawn().expect("baseline render");
+    let mut child = test_process::TestProcess::new(command.spawn().expect("baseline render"));
     drop(command);
-    {
-        let mut stdin = child.stdin.take().expect("baseline stdin");
-        use std::io::Write;
-        stdin.write_all(text.as_bytes()).expect("baseline write");
-    }
+    let deadline = Instant::now() + Duration::from_secs(60);
     #[cfg(unix)]
-    let output = thread::scope(|scope| {
-        let stderr = scope.spawn(move || read_baseline_terminal(master));
-        let mut output = child.wait_with_output().expect("baseline wait");
-        output.stderr = stderr.join().expect("baseline terminal reader");
-        output
-    });
+    let stderr = read_baseline_terminal(master, deadline);
+    let status = child
+        .wait_until(deadline)
+        .expect("baseline wait")
+        .expect("baseline exits before its deadline");
+    stdout.rewind().expect("rewind baseline stdout");
+    let mut stdout_bytes = Vec::new();
+    stdout
+        .read_to_end(&mut stdout_bytes)
+        .expect("read baseline stdout");
     #[cfg(not(unix))]
-    let output = child.wait_with_output().expect("baseline wait");
+    let stderr = {
+        stderr_file.rewind().expect("rewind baseline stderr");
+        let mut bytes = Vec::new();
+        stderr_file
+            .read_to_end(&mut bytes)
+            .expect("read baseline stderr");
+        bytes
+    };
     SweepOutput {
-        status: output.status.code(),
-        stdout: output.stdout,
-        stderr: String::from_utf8(output.stderr).expect("baseline stderr is UTF-8"),
+        status: status.code(),
+        stdout: stdout_bytes,
+        stderr: String::from_utf8(stderr).expect("baseline stderr is UTF-8"),
     }
 }
 
@@ -1038,24 +1058,54 @@ fn baseline_terminal(width: u16) -> (std::fs::File, std::fs::File) {
         terminal_size::terminal_size_of(&slave).map(|(columns, _)| columns.0),
         Some(width),
     );
+    let master_fd = master.as_raw_fd();
+    // SAFETY: The file owns this open descriptor through both calls.
+    let flags = unsafe { libc::fcntl(master_fd, libc::F_GETFL) };
+    assert!(flags >= 0, "read baseline terminal flags");
+    assert_eq!(
+        unsafe { libc::fcntl(master_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+        0,
+        "set baseline terminal to nonblocking"
+    );
     (master, slave)
 }
 
+/// Drain the nonblocking terminal within the child deadline.
 #[cfg(unix)]
 #[requires(true)]
 #[ensures(true)]
-fn read_baseline_terminal(mut master: std::fs::File) -> Vec<u8> {
-    use std::io::Read;
+fn read_baseline_terminal(mut master: std::fs::File, deadline: Instant) -> Vec<u8> {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsRawFd;
+
     let mut stderr = Vec::new();
-    if let Err(error) = master.read_to_end(&mut stderr) {
-        // Linux reports EIO when the slave closes.
-        assert_eq!(
-            error.raw_os_error(),
-            Some(libc::EIO),
-            "read baseline terminal: {error}"
-        );
+    let mut buffer = [0; 8192];
+    let mut descriptor = libc::pollfd {
+        fd: master.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)
+            .expect("baseline terminal closes before its deadline");
+        let millis = i32::try_from(remaining.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+        // SAFETY: The descriptor refers to the open master and poll updates one entry.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, millis) };
+        let read = match ready {
+            0 => continue,
+            ready if ready < 0 => Err(Error::last_os_error()),
+            _ => master.read(&mut buffer),
+        };
+        match read {
+            Ok(0) => return stderr,
+            Ok(count) => stderr.extend_from_slice(&buffer[..count]),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+            // Linux reports EIO when the slave closes.
+            Err(error) if ready > 0 && error.raw_os_error() == Some(libc::EIO) => return stderr,
+            Err(error) => panic!("read baseline terminal: {error}"),
+        }
     }
-    stderr
 }
 
 #[requires(true)]

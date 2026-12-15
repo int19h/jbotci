@@ -99,13 +99,6 @@ pub struct PreparedDocumentAnalysis {
 }
 
 impl PreparedDocumentAnalysis {
-    /// Run whole-document morphology and attempt a proven paragraph-local diagnostic update.
-    #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
-    #[ensures(ret.version == version)]
-    pub fn prepare(confirmed: Option<&DocumentSnapshot>, text: String, version: i64) -> Self {
-        Self::prepare_indexed(confirmed, LineIndex::new(Arc::from(text)), version)
-    }
-
     /// Prepare morphology and provisional diagnostics for an existing document version.
     #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
     #[ensures(ret.version == version)]
@@ -747,7 +740,11 @@ mod tests {
     ) -> PreparedDocumentAnalysis {
         let confirmed = DocumentSnapshot::new(old_source.to_owned(), 1);
         let new_source = old_source.replacen(old_fragment, new_fragment, 1);
-        PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2)
+        PreparedDocumentAnalysis::prepare_indexed(
+            Some(&confirmed),
+            LineIndex::new(Arc::from(new_source)),
+            2,
+        )
     }
 
     #[requires(prepared.gate() == IncrementalDiagnosticGate::Passed)]
@@ -965,7 +962,11 @@ mod tests {
             let old_source = format!("mi klama\nni'o\n{sample}\nni'o\nmi ku i do");
             let new_source = format!("mi klama\nni'o\n{sample} ui\nni'o\nmi ku i do");
             let confirmed = DocumentSnapshot::new(old_source, 1);
-            let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2);
+            let prepared = PreparedDocumentAnalysis::prepare_indexed(
+                Some(&confirmed),
+                LineIndex::new(Arc::from(new_source)),
+                2,
+            );
             gates.push((id, prepared.gate()));
             if prepared.gate() == IncrementalDiagnosticGate::Passed {
                 passed_ids.push(id);
@@ -1089,7 +1090,13 @@ mod tests {
                 recovery_memo_stores: None,
                 syntax_memo_stores: Some(3_441),
             },
-            || PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2),
+            || {
+                PreparedDocumentAnalysis::prepare_indexed(
+                    Some(&confirmed),
+                    LineIndex::new(Arc::from(new_source)),
+                    2,
+                )
+            },
         );
         let jbotci_syntax::ParserWorkRun {
             result: prepared,
@@ -1174,7 +1181,11 @@ mod tests {
         let confirmed = DocumentSnapshot::new(source.clone(), 1);
         let first_open = first_open_started.elapsed();
         let edited = source.replacen(&old_fragment, &new_fragment, 1);
-        let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), edited, 2);
+        let prepared = PreparedDocumentAnalysis::prepare_indexed(
+            Some(&confirmed),
+            LineIndex::new(Arc::from(edited)),
+            2,
+        );
         let timings = prepared.timings();
         assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
         // The reference document is supplied by the caller.

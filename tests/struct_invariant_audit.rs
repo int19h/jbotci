@@ -10,6 +10,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayBucket",
+        "The three lists are independent. Their bounds depend on the event arena.",
+    ),
+    (
+        "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayEvent",
+        "The link points into the event arena. A single event does not own that arena.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:WordRegionGuard",
         "The guard closes the frame that it opened when it drops.",
     ),
@@ -166,6 +174,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The slot is a shared list of handler failure texts. Any list is valid.",
     ),
     (
+        "crates/jbotci-embeddings/src/pack_inventory.rs:PackFileInventory",
+        "The filesystem supplies the entries, and any set of protected paths is valid.",
+    ),
+    (
         "crates/jbotci-embeddings/src/client_corpus.rs:VerifiedCorpus",
         "LoadedCorpus enforces vector shape and item counts. The private constructor supplies identity and byte proofs, with no additional field relation.",
     ),
@@ -191,7 +203,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "xtask-common/src/stub_io.rs:StopOnceChild",
-        "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
+        "The stop attempt and wait outcome are separate observations. A child can exit before any stop signal.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:InterruptedChild",
+        "The fixture tracks the wait, poll, and signal calls independently. The real status arrives in its blocking wait.",
     ),
     (
         "xtask-common/src/stub_io.rs:HangFlag",
@@ -2854,6 +2870,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic overlay marks are transient render annotations whose index is validated against the paired diagnostics slice at render time",
     ),
     (
+        "crates/jbotci-ui/src/diagnostics.rs:TextareaOffset",
+        "The conversion bounds the position using the source text and its CRLF pairs.",
+    ),
+    (
         "crates/jbotci-ui/src/f2llm_webgpu_runtime.rs:JbotciF2LlmTokenizer",
         "F2LLM tokenizer facade wraps tokenizer state already validated during artifact loading",
     ),
@@ -3223,7 +3243,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSuccess",
-        "successful gentufa response is assembled by parse_gentufa_for_web and checked by focused tests",
+        "successful gentufa response is assembled by parse_gentufa_indexed_for_web and checked by focused tests",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaTreeGuide",
