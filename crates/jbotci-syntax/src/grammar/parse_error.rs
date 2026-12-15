@@ -241,7 +241,7 @@ impl<T> SharedStack<T> {
     }
 
     /// The values from the innermost to the outermost.
-    #[cfg(any(test, feature = "expensive_contracts"))]
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn inner_to_outer(&self) -> impl Iterator<Item = &T> {
