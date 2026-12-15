@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
@@ -476,26 +478,41 @@ struct GeneratedModelSchemaIndex {
     variants: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
 }
 
+#[cfg(test)]
+static GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
 #[requires(true)]
 #[ensures(
-    GENERATED_MODEL_FIELD_SCHEMAS.iter().all(|schema| schema.enum_constructor.is_none()
-        || schema.fields == ret.variants[schema.constructor].fields),
-    "same-named variants carry equal field signatures"
+    GENERATED_MODEL_FIELD_SCHEMAS.iter().all(|schema| {
+        let representative = if schema.enum_constructor.is_none() {
+            ret.structs[schema.constructor]
+        } else {
+            ret.variants[schema.constructor]
+        };
+        schema.fields == representative.fields
+    }),
+    "same-named schemas carry equal field signatures"
 )]
+fn build_generated_model_schema_index() -> GeneratedModelSchemaIndex {
+    let mut structs = HashMap::new();
+    let mut variants = HashMap::new();
+    for schema in GENERATED_MODEL_FIELD_SCHEMAS {
+        if schema.enum_constructor.is_none() {
+            structs.insert(schema.constructor, schema);
+        } else {
+            variants.insert(schema.constructor, schema);
+        }
+    }
+    #[cfg(test)]
+    GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
+    new!(GeneratedModelSchemaIndex { structs, variants })
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn generated_model_schema_index() -> &'static GeneratedModelSchemaIndex {
     static INDEX: OnceLock<GeneratedModelSchemaIndex> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut structs = HashMap::new();
-        let mut variants = HashMap::new();
-        for schema in GENERATED_MODEL_FIELD_SCHEMAS {
-            if schema.enum_constructor.is_none() {
-                structs.insert(schema.constructor, schema);
-            } else {
-                variants.insert(schema.constructor, schema);
-            }
-        }
-        new!(GeneratedModelSchemaIndex { structs, variants })
-    })
+    INDEX.get_or_init(build_generated_model_schema_index)
 }
 
 #[requires(!constructor.is_empty())]
@@ -621,8 +638,10 @@ mod tests {
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
     use jbotci_morphology::{
-        MorphologyOptions, segment_words_with_modifiers_with_options_and_source_id,
+        MorphologyOptions, segment_words_with_modifiers,
+        segment_words_with_modifiers_with_options_and_source_id,
     };
+    use jbotci_syntax::parse_syntax_tree;
 
     #[test]
     #[requires(true)]
@@ -669,5 +688,28 @@ mod tests {
             .expect("flat morphology JSON");
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn schema_index_builder_runs_once_across_two_renders() {
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let parsed = parse_syntax_tree(&words)
+            .expect("valid syntax")
+            .parse_tree
+            .as_ref()
+            .clone();
+        for _ in 0..2 {
+            crate::compact_generated_model_json_string_with_options(
+                &parsed,
+                crate::JsonRenderOptions::default(),
+            )
+            .expect("compact JSON");
+        }
+        assert_eq!(
+            GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT.load(Ordering::Relaxed),
+            1
+        );
     }
 }
