@@ -512,8 +512,8 @@ fn break_at_each_generated_event_kind_makes_that_event_last() {
             visitor.events
         );
         assert_eq!(
-            visitor.events.last(),
-            Some(&stop),
+            visitor.events.iter().position(|event| *event == stop),
+            visitor.events.len().checked_sub(1),
             "{stop}: {:?}",
             visitor.events
         );
