@@ -10,6 +10,10 @@ use std::sync::{
 };
 use thiserror::Error;
 
+#[cfg(test)]
+static COPY_ACCOUNTED_ENTRY_BARRIER: std::sync::Mutex<Option<std::sync::Arc<std::sync::Barrier>>> =
+    std::sync::Mutex::new(None);
+
 #[invariant(*bytes > 0)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteLimit {
@@ -172,9 +176,18 @@ impl OutputBudget {
     /// That size is the escaped length when the renderer escapes `text`.
     /// The charge is at most the remaining budget.
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() == text.len() && bytes <= old(self.remaining())) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() == text.len()) || ret.is_err())]
     #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text) || ret.is_err())]
     pub fn copy_accounted(&self, text: &str, bytes: usize) -> Result<String, OutputLimitError> {
+        #[cfg(test)]
+        if let Some(barrier) = COPY_ACCOUNTED_ENTRY_BARRIER
+            .lock()
+            .expect("copy barrier lock")
+            .clone()
+        {
+            barrier.wait();
+            barrier.wait();
+        }
         let layout = Layout::array::<u8>(text.len()).map_err(|_| OutputLimitError {
             limit: self.limit(),
         })?;
@@ -523,6 +536,31 @@ mod tests {
         assert_eq!(escaped.copy_accounted("a", 6).unwrap(), "a");
         assert!(escaped.copy_accounted("b", 1).is_err());
         assert_eq!(escaped.remaining(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn concurrent_release_does_not_invalidate_copy_admission() {
+        let budget = OutputBudget::new(ByteLimit::new(1).unwrap());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        *COPY_ACCOUNTED_ENTRY_BARRIER
+            .lock()
+            .expect("copy barrier lock") = Some(std::sync::Arc::clone(&barrier));
+        let mut writer = budget.writer();
+        writer.write_all(b"x").unwrap();
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(|| budget.copy_accounted("x", 1));
+            barrier.wait();
+            drop(writer);
+            barrier.wait();
+            let copied = copy.join();
+            *COPY_ACCOUNTED_ENTRY_BARRIER
+                .lock()
+                .expect("copy barrier lock") = None;
+            assert!(copied.is_ok(), "copy admission must not panic");
+            assert_eq!(copied.unwrap().unwrap(), "x");
+        });
     }
 
     #[test]

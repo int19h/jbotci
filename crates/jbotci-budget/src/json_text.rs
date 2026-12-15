@@ -96,18 +96,23 @@ impl<T: ?Sized + std::fmt::Display> std::fmt::Display for TextDisplay<'_, T> {
             #[ensures(true)]
             fn write_str(&mut self, text: &str) -> std::fmt::Result {
                 if self.budget.charge(text.len()).is_err() {
-                    return Ok(());
+                    return Err(std::fmt::Error);
                 }
                 self.formatter.write_str(text)
             }
         }
-        std::fmt::write(
+        let result = std::fmt::write(
             &mut Writer {
                 formatter,
                 budget: self.budget,
             },
             format_args!("{}", self.value),
-        )
+        );
+        if result.is_err() && self.budget.exhausted.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            result
+        }
     }
 }
 
@@ -463,10 +468,17 @@ impl<'a, S: Serializer> Serializer for TextSerializer<'a, S> {
         self,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        self.inner.collect_str(&TextDisplay {
+        let result = self.inner.collect_str(&TextDisplay {
             value,
             budget: self.budget,
-        })
+        });
+        if self.budget.exhausted.load(Ordering::Acquire) {
+            Err(S::Error::custom(OutputLimitError {
+                limit: self.budget.output.limit(),
+            }))
+        } else {
+            result
+        }
     }
     #[requires(true)]
     #[ensures(true)]
@@ -651,6 +663,71 @@ mod tests {
             Some(std::io::ErrorKind::FileTooLarge)
         );
     }
+    #[invariant(true)]
+    struct ThreeWrites<'a>(&'a std::cell::Cell<usize>);
+    impl std::fmt::Display for ThreeWrites<'_> {
+        #[requires(true)]
+        #[ensures(true)]
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            for _ in 0..3 {
+                self.0.set(self.0.get() + 1);
+                formatter.write_str("abc")?;
+            }
+            Ok(())
+        }
+    }
+    impl Serialize for ThreeWrites<'_> {
+        #[requires(true)]
+        #[ensures(true)]
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(self)
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn formatted_json_stops_before_the_next_chunk_and_sibling() {
+        let writes = std::cell::Cell::new(0);
+        let request = RequestOutput::new(
+            crate::RenderLimits::new(ByteLimit::new(2).unwrap(), ByteLimit::new(50).unwrap()),
+            ByteLimit::new(50).unwrap(),
+        );
+        let error = bounded_json_with_text_budget_in_request(
+            &[ThreeWrites(&writes), ThreeWrites(&writes)],
+            &request,
+        )
+        .unwrap_err();
+        assert_eq!(writes.get(), 1);
+        assert_eq!(
+            error.io_error_kind(),
+            Some(std::io::ErrorKind::FileTooLarge)
+        );
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.response().used(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn formatted_json_preserves_a_real_wire_error() {
+        let writes = std::cell::Cell::new(0);
+        let request = RequestOutput::new(
+            crate::RenderLimits::new(ByteLimit::new(50).unwrap(), ByteLimit::new(50).unwrap()),
+            ByteLimit::new(2).unwrap(),
+        );
+        let error = bounded_json_with_text_budget_in_request(&ThreeWrites(&writes), &request)
+            .expect_err("the wire limit fails");
+        assert_eq!(writes.get(), 1);
+        assert_eq!(
+            error.io_error_kind(),
+            Some(std::io::ErrorKind::FileTooLarge)
+        );
+        assert!(error.to_string().contains("2-byte limit"));
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.response().used(), 0);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

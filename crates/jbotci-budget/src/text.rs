@@ -23,16 +23,13 @@ impl TextScope {
     #[requires(true)]
     #[ensures(ret.limit() == limit)]
     pub fn new(limit: ByteLimit) -> Self {
-        Self::from_budget(OutputBudget::new(limit))
+        Self::from_budget(OutputBudget::new(limit), Arc::new(AtomicBool::new(false)))
     }
 
     #[requires(true)]
     #[ensures(ret.limit() == old(budget.limit()))]
-    pub(crate) fn from_budget(budget: OutputBudget) -> Self {
-        Self {
-            budget,
-            failed: Arc::new(AtomicBool::new(false)),
-        }
+    pub(crate) fn from_budget(budget: OutputBudget, failed: Arc<AtomicBool>) -> Self {
+        Self { budget, failed }
     }
     #[requires(true)]
     #[ensures(true)]
@@ -308,13 +305,32 @@ impl TextBuffer {
         self.piece = Some(TextPiece::from_data(piece));
     }
 
+    #[requires(self.piece.as_ref().is_some_and(|piece| initial_len <= piece.text.len() && initial_charge <= piece.charge.bytes()))]
+    #[ensures(self.piece.as_ref().is_some_and(|piece| piece.text.len() == initial_len && piece.charge.bytes() == initial_charge))]
+    fn rollback(&mut self, initial_len: usize, initial_charge: usize) {
+        let Some(piece) = self.piece.take() else {
+            return;
+        };
+        let mut piece = piece.into_data();
+        piece.text.truncate(initial_len);
+        piece.charge.shrink(piece.charge.bytes() - initial_charge);
+        self.piece = Some(TextPiece::from_data(piece));
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub fn push_fmt(&mut self, arguments: fmt::Arguments<'_>) {
         if self.scope.is_exceeded() {
             return;
         }
+        let Some(piece) = self.piece.as_ref() else {
+            self.scope.reject();
+            return;
+        };
+        let initial_len = piece.text.len();
+        let initial_charge = piece.charge.bytes();
         if fmt::write(self, arguments).is_err() {
+            self.rollback(initial_len, initial_charge);
             self.scope.failed.store(true, Ordering::Release);
         }
     }
@@ -367,6 +383,15 @@ impl TextBuffer {
         pieces: impl IntoIterator<Item = T>,
         separator: &str,
     ) {
+        if self.scope.is_exceeded() {
+            return;
+        }
+        let Some(piece) = self.piece.as_ref() else {
+            self.scope.reject();
+            return;
+        };
+        let initial_len = piece.text.len();
+        let initial_charge = piece.charge.bytes();
         let mut pieces = pieces.into_iter();
         let mut first = true;
         while !self.scope.is_exceeded() {
@@ -378,6 +403,9 @@ impl TextBuffer {
             }
             first = false;
             self.push_str(piece.as_ref());
+        }
+        if self.scope.is_exceeded() {
+            self.rollback(initial_len, initial_charge);
         }
     }
 
@@ -938,6 +966,41 @@ mod tests {
         let output = scope.finish_piece(output.into_text_piece()).unwrap();
         assert_eq!(output.as_str(), "😀😀a,b");
         assert_eq!(scope.budget.used(), 11);
+    }
+
+    #[invariant(true)]
+    struct ThreeChunks;
+    impl fmt::Display for ThreeChunks {
+        #[requires(true)]
+        #[ensures(true)]
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("xy")?;
+            formatter.write_str("abc")
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn refused_push_fmt_restores_the_initial_text_and_guard() {
+        let scope = TextScope::new(ByteLimit::new(5).unwrap());
+        let mut output = scope.buffer_with("a");
+        output.push_fmt(format_args!("{}", ThreeChunks));
+        assert!(scope.is_exceeded());
+        assert_eq!(&*output, "a");
+        assert_eq!(scope.budget.used(), 1);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn refused_push_join_restores_the_initial_text_and_guard() {
+        let scope = TextScope::new(ByteLimit::new(5).unwrap());
+        let mut output = scope.buffer_with("a");
+        output.push_join(["xy", "abc"], ",");
+        assert!(scope.is_exceeded());
+        assert_eq!(&*output, "a");
+        assert_eq!(scope.budget.used(), 1);
     }
 
     #[test]

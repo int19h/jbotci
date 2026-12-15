@@ -6,6 +6,7 @@ use crate::{
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
 use std::alloc::Layout;
+use std::sync::{Arc, atomic::AtomicBool};
 
 #[invariant(true)]
 #[derive(Debug, Clone)]
@@ -14,6 +15,7 @@ pub struct RequestOutput {
     projection: OutputBudget,
     response: OutputBudget,
     capacity: std::sync::Arc<CapacityRoot>,
+    text_failed: Arc<AtomicBool>,
 }
 
 impl RequestOutput {
@@ -26,6 +28,7 @@ impl RequestOutput {
             projection: OutputBudget::with_capacity(limits.projection, &capacity),
             response: OutputBudget::with_capacity(response, &capacity),
             capacity,
+            text_failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -44,7 +47,7 @@ impl RequestOutput {
     #[requires(true)]
     #[ensures(true)]
     pub fn text_scope(&self) -> TextScope {
-        TextScope::from_budget(self.text())
+        TextScope::from_budget(self.text(), Arc::clone(&self.text_failed))
     }
 
     #[requires(true)]
@@ -100,6 +103,28 @@ mod tests {
         drop(stderr);
         assert_eq!(request.capacity().current, 0);
         assert_eq!(request.text().used(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_failed_text_document_rejects_every_scope_and_destination() {
+        let request = RequestOutput::for_text(ByteLimit::new(2).unwrap());
+        let first = request.text_scope();
+        let mut output = first.buffer_with("ab");
+        output.push_str("x");
+        assert!(first.is_exceeded());
+        let piece = output.into_text_piece();
+        assert!(request.clone().text_scope().finish_piece(piece).is_err());
+
+        let first = request.text_scope();
+        let mut output = first.buffer_with("ab");
+        output.push_str("x");
+        let piece = output.into_text_piece();
+        let second = request.text_scope();
+        let mut destination = second.buffer();
+        destination.append(piece);
+        assert!(second.finish_piece(destination.into_text_piece()).is_err());
     }
 
     #[test]
