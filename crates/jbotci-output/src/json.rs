@@ -477,7 +477,11 @@ struct GeneratedModelSchemaIndex {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(
+    GENERATED_MODEL_FIELD_SCHEMAS.iter().all(|schema| schema.enum_constructor.is_none()
+        || schema.fields == ret.variants[schema.constructor].fields),
+    "same-named variants carry equal field signatures"
+)]
 fn generated_model_schema_index() -> &'static GeneratedModelSchemaIndex {
     static INDEX: OnceLock<GeneratedModelSchemaIndex> = OnceLock::new();
     INDEX.get_or_init(|| {
