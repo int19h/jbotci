@@ -2959,6 +2959,7 @@ impl RecoveryCheckpointCollection {
     #[requires(true)]
     #[ensures(true)]
     fn into_checkpoints(mut self) -> Vec<RecoveryCheckpoint> {
+        let mut included = self.checkpoints.iter().cloned().collect::<HashSet<_>>();
         let mut checkpoints = std::mem::take(&mut self.checkpoints);
         self.checkpoint_ids.clear();
         self.observations.clear();
@@ -2968,7 +2969,7 @@ impl RecoveryCheckpointCollection {
         let mut pending = std::mem::take(&mut self.observation_roots);
         while let Some(observations) = pending.pop() {
             for checkpoint in observations.checkpoints.iter() {
-                if !checkpoints.contains(checkpoint) {
+                if included.insert(checkpoint.clone()) {
                     checkpoints.push(checkpoint.clone());
                 }
             }
