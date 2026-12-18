@@ -43,18 +43,15 @@ fn invariant_impl(
     invariant: TokenStream,
     mut impl_def: ItemImpl,
 ) -> TokenStream {
-    // all that is done is prefix all the function definitions with
-    // the invariant attribute.
-    // The following expansion of the attributes will then implement the
-    // invariant just like it's done for functions.
+    apply_impl_invariant(mode, invariant, &mut impl_def);
+    impl_def.into_token_stream()
+}
 
-    // The mode received is unreduced, so it can't be "Disabled" or "LogOnly"
-    // but it can't hurt to deal with it anyway.
+fn apply_impl_invariant(mode: ContractMode, invariant: TokenStream, impl_def: &mut ItemImpl) {
     let name = mode.name().to_string() + "invariant";
-
     let invariant_ident = syn::Ident::new(&name, proc_macro2::Span::call_site());
 
-    fn method_uses_self(method: &ImplItemFn) -> bool {
+    fn method_uses_self(method: &ImplItemFn) -> ::core::primitive::bool {
         let inputs = &method.sig.inputs;
 
         if !inputs.is_empty() {
@@ -66,13 +63,12 @@ fn invariant_impl(
 
     for item in &mut impl_def.items {
         if let ImplItem::Fn(method) = item {
-            // only implement invariants for methods that take `self`
             if !method_uses_self(method) {
                 continue;
             }
 
             let method_toks = quote::quote! {
-                #[#invariant_ident(#invariant)]
+                #[::bityzba::#invariant_ident(#invariant)]
                 #method
             };
 
@@ -81,6 +77,4 @@ fn invariant_impl(
             *method = met;
         }
     }
-
-    impl_def.into_token_stream()
 }

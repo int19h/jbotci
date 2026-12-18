@@ -16,7 +16,7 @@ impl Matcher for () {
 }
 
 #[test]
-fn raw_method_dispatches_to_the_implementation() {
+fn raw_method_calls_the_implementation() {
     assert_eq!(().r#match(1), 2);
 }
 

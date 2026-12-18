@@ -11,5 +11,5 @@ mod model {
 }
 
 fn main() {
-    let _ = data!(model::Span { start: 0, end: 4 });
+    let _ = data!(struct model::Span { start: 0, end: 4 });
 }

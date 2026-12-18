@@ -1,0 +1,23 @@
+error: bityzba does not support conditional parameters on this item: `'a`
+ --> tests/ui/fail/conditional_trait_parameters.rs:2:27
+  |
+2 | trait ConditionalLifetime<#[cfg(any())] 'a> {
+  |                           ^^^^^^^^^^^^^^^^
+
+error: bityzba does not support conditional parameters on this item: `T`
+ --> tests/ui/fail/conditional_trait_parameters.rs:7:23
+  |
+7 | trait ConditionalType<#[cfg(any())] T> {
+  |                       ^^^^^^^^^^^^^^^
+
+error: bityzba does not support conditional parameters on this item: `N`
+  --> tests/ui/fail/conditional_trait_parameters.rs:12:24
+   |
+12 | trait ConditionalConst<#[cfg(any())] const N: usize> {
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: bityzba does not support conditional parameters on this item: `N`
+  --> tests/ui/fail/conditional_trait_parameters.rs:17:29
+   |
+17 | trait ConditionalBetween<T, #[cfg(any())] const N: usize, U> {
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

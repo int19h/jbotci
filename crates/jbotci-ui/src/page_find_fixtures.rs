@@ -102,7 +102,7 @@ pub(crate) fn page_find_piece(
         kind,
         surface: surface.to_owned(),
         display_surface: surface.to_owned(),
-        sources: vec![new!(jbotci_web_core::VlackuCompositionSource {
+        sources: vec![new!(struct jbotci_web_core::VlackuCompositionSource {
             entry_index: None,
             word: source.to_owned(),
             href: format!("/vlacku/{source}"),
@@ -390,7 +390,7 @@ pub(crate) fn vlacku_card_test_result() -> VlackuWebResult {
                 kind: VlackuCompositionPieceKind::Rafsi,
                 surface: "bro".to_owned(),
                 display_surface: "bro".to_owned(),
-                sources: vec![new!(jbotci_web_core::VlackuCompositionSource {
+                sources: vec![new!(struct jbotci_web_core::VlackuCompositionSource {
                     entry_index: None,
                     word: "broda".to_owned(),
                     href: "/vlacku/broda".to_owned(),

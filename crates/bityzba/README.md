@@ -76,8 +76,13 @@ trait TokenSource {
 }
 ```
 
-Apply `#[contract_trait]` to both the trait and each trait implementation. Trait
-methods can mix cheap and expensive contracts.
+Apply `#[contract_trait]` to the trait and each implementation. Trait methods
+can mix cheap and expensive contracts.
+
+An impl that omits `#[contract_trait]` can replace a default public method. Main has the same
+limit. Stable Rust has no way to forbid that override. Bityzba does not support conditional generic
+parameters on contract traits, their methods, or invariant-bearing types, nor conditional value
+parameters on contract-trait methods.
 
 ## Function And Impl Invariants
 
@@ -101,9 +106,37 @@ impl Buffer {
 `#[invariant]` on a named-field struct or enum creates a wrapper type and an
 unchecked data type named `TypeData`. Values of the wrapper type are valid by
 construction. Public `is_valid()` is not the model for invariant-bearing types.
-Named struct fields are bound by reference inside type invariant expressions,
-so `start <= end` is equivalent to comparing the borrowed fields; existing
-`self.field` expressions remain valid.
+Each struct predicate selects its field form separately. A literal predicate creates no field
+aliases. A predicate that contains the keyword `self` uses projection form and also creates no
+aliases. Use `self.field` for those field accesses. Every other predicate binds every field by
+reference in its own block. A token search includes closures, blocks, and macro arguments, but
+`self::MAX` names a module rather than the value. For example, `#[invariant(self.gate > 0)]`
+works even when an enclosing constant is named `gate`.
+
+Attribute aliases work on functions, methods, trait methods, and impl blocks. A type invariant must
+use the standard attribute names, or the aliased attribute must be the first attribute on the type.
+The contract scanner counts only the standard spellings as markers.
+
+For example, after `use bityzba::invariant as valid;`, this struct is rejected because `valid`
+follows another invariant:
+
+```rust,ignore
+use bityzba::invariant as valid;
+
+#[invariant(x < 100)]
+#[valid(x > 0)]
+struct S {
+    x: u8,
+}
+```
+
+Use `#[invariant(x > 0)]` for the second predicate, or put `#[valid(x > 0)]` before
+`#[invariant(x < 100)]`.
+
+Do not rename a contract attribute to a Rust built-in attribute name or to another bityzba attribute
+name. The first form can move the contract to a hidden default method, where an override removes it.
+The second form applies the mode of the name instead of the imported attribute. A cheap or expensive
+check can then disappear or run in the wrong configuration.
 
 On structs and data-less enums, `#[invariant(true)]` and
 `#[expensive_invariant(true)]` are explicit "audited no data invariant" markers
@@ -224,12 +257,15 @@ let value = new!(SyntaxValue::Null);
 let value = new!(SyntaxValue::Pair(left, right));
 ```
 
-For named-field variants, `::Variant => expr` auto-binds all fields by
-reference. Use normal Rust pattern tails when the binding shape matters:
-`::Variant { field, .. } => expr` for named variants and
-`::Variant(label, count) => expr` for tuple variants. Unit-variant arms are
-allowed but not required. Whole-enum expression invariants can still be written
-and are conjoined with any variant arms.
+For a named variant, `::Variant => expr` binds each field by reference.
+A boolean literal creates no field bindings. If a constant uses a field name,
+use an explicit binding such as `::Variant { value: v, .. } => *v > 0`.
+Use `::Variant { .. } => expr` to apply the predicate without field bindings.
+Use `::Variant(label, count) => expr` for a tuple variant.
+
+An explicit Rust pattern can limit the check to matching values.
+A unit variant can omit its invariant arm. The macro also checks any
+whole-enum invariant expression.
 
 For structs with private fields, `new!` expands through generated hidden
 builder methods, so construction can be part of the public API without exposing
@@ -256,9 +292,30 @@ match value.as_data() {
 }
 ```
 
-For path-qualified enum variants, `data!` follows normal Rust naming
-conventions: the enum type segment immediately before the variant is rewritten
-to `TypeData`, as in `data!(crate::model::Value::Node { node })`.
+### Qualified paths in 0.4
+
+All three macros use the same path rules. An unmarked path with two or
+more names after `crate`, `self`, or `super` names an enum variant.
+The last name is the variant. For example, use
+`data!(crate::model::Value::Node { node })` for that variant.
+
+When you upgrade, add `struct` before a qualified path to a struct or
+a single-field tuple struct. For example, use
+`new!(struct crate::model::SourceSpan { byte_start, byte_end })`.
+A path with one type name after the root, such as `self::SourceSpan`,
+can omit the tag. The macros preserve an initial `::`.
+
+The data companion uses the wrapper name with `Data` appended.
+If you import a wrapper as `Alias`, also import its data type as `AliasData`.
+
+### Derive paths
+
+The wrapper supports the bare derives `Debug`, `Default`, `Serialize`,
+and `Deserialize`. It also accepts `core::fmt::Debug`, `std::fmt::Debug`,
+`core::default::Default`, `std::default::Default`, and the serde derives
+from `serde` and `serde_derive`. These paths can start with `::`.
+Other paths keep their original derive behavior. Use a listed path to
+request the built-in wrapper behavior.
 
 ## Data Escape Hatches
 

@@ -135,7 +135,7 @@ Prefer correctness by construction over downstream validity checks: if a public 
 
 Contracts are required on all types for a reason. It doesn't matter which layer a type belongs to - if it carries data that has clear well-defined constraints on it that program logic in some layer is or may need to rely on, it should have an invariant, and similarly for requires/ensures on functions. The only legitimate reason for a structured type to have no invariant is if all possible combinations of its constituent values represent valid instances of that type. Similarly, the only legitimate reason for a function to have no precondition is if all possible combinations of arguments represent valid input for that function. Contracts are not just for "important" types, they are universally applicable to enforce explicit reasoning about shape of data and how it affects code flow. When writing code that works with some data type in one of our crates, always check that type's contract to ensure that you can make full use of its guarantees.
 
-On invariant-bearing structs and enums, put `#[invariant]` and `#[expensive_invariant]` before `#[derive]`, `#[serde(...)]`, `#[cfg_attr(...)]`, and other item attributes that should apply to the generated data/wrapper machinery. Doc comments may stay above the contract attributes. Attribute order matters: putting `#[derive]` before `#[invariant]` can make derive macros see the post-rewrite wrapper shape and produce confusing "no field named ..." errors. Named-field struct invariant expressions bind fields by reference, so write expressions in terms of field names such as `byte_start <= byte_end` or `*text_explicit || state.text.is_empty()`, not `self.byte_start <= self.byte_end`.
+On invariant-bearing structs and enums, put `#[invariant]` and `#[expensive_invariant]` before `#[derive]`, `#[serde(...)]`, `#[cfg_attr(...)]`, and other item attributes that should apply to the generated data/wrapper machinery. Doc comments may stay above the contract attributes. Attribute order matters: putting `#[derive]` before `#[invariant]` can make derive macros see the post-rewrite wrapper shape and produce confusing "no field named ..." errors. Each named-field struct predicate selects its field form separately. A literal predicate creates no field aliases. A predicate that contains the keyword `self` uses projection form and creates no aliases, so write `self.byte_start <= self.byte_end` in that form. Every other predicate binds every field by reference in its own block. The token search includes closures, blocks, and macro arguments, but `self::MAX` names a module rather than the value.
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -267,6 +267,10 @@ pub enum GekSentenceSyntax {
 }
 ```
 
+Use an explicit enum field pattern when a field name conflicts with a constant.
+For example, write `#[invariant(::Pair { gihi: g, .. } => opt_gihi(g))]`.
+Use `::Variant { .. } => expr` to test a named variant without field bindings.
+
 For type invariants, `#[invariant]` on a named-field struct or enum creates a validated wrapper plus an unchecked `TypeData`. Values of the wrapper are valid by construction. Do not add public `is_valid()` to invariant-bearing model types. Keep private helper predicates only for smaller sub-concepts that are not themselves represented by validated types.
 
 Use `new!(Type { ... })` for normal full construction and `try_new!(Type { ... })` at fallible unchecked boundaries. Every field must be present exactly once; missing fields fail at compile time through builder typestate and duplicate fields are a macro error. Use `value.with_data(data! { ... })` for whole-value updates; it consumes the old value, applies the partial field set, and revalidates. Clone first if the old value must be retained. `bityzba` does not generate `Type::new`; if a type needs a hand-written constructor that does real work beyond invariant validation, implement it in terms of `from_data` or `try_from_data`.
@@ -295,6 +299,11 @@ let span = span.with_data(data! {
 
 assert_eq!(span.byte_end, 16); // read-only field access through Deref
 ```
+
+For qualified structs, include the `struct` tag in `new!`, `try_new!`, and `data!`.
+For example, write `new!(struct crate::model::CheckedSpan { start, end })`.
+An unmarked path with two or more names after any leading `crate`, `self`, or `super` names an enum variant: the last name is the variant.
+A single type name, such as `CheckedSpan` or `super::CheckedSpan`, needs no tag.
 
 Enums use `new!` with the normal variant shape: named variants use braces, tuple variants use parentheses, and unit variants use a path.
 

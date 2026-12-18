@@ -315,6 +315,7 @@ pub(super) fn expand(
             Item::Type(_) => continue,
             _ => unreachable!(),
         };
+        let strict_pattern_ident = data_pattern_ident(ident, strict_uses_data);
         let reference = format_ident!("{}Ref", unraw(ident));
         let view = format_ident!("{}View", unraw(ident));
         let method = walk_method_ident_for_type(ident);
@@ -331,7 +332,7 @@ pub(super) fn expand(
                 None => true,
                 Some(_) => variant_has_recovered_fields(fields),
             };
-            let bindings = fields
+            let names = fields
                 .iter()
                 .enumerate()
                 .map(|(i, f)| {
@@ -339,6 +340,9 @@ pub(super) fn expand(
                         .clone()
                         .unwrap_or_else(|| format_ident!("field_{i}"))
                 })
+                .collect::<Vec<_>>();
+            let bindings = (0..fields.len())
+                .map(|index| format_ident!("__jbotci_tree_view_payload_{index}"))
                 .collect::<Vec<_>>();
             let projections = fields
                 .iter()
@@ -387,11 +391,15 @@ pub(super) fn expand(
                         .zip(&bindings)
                         .enumerate()
                         .map(|(selected, (source, binding))| {
-                            if selected == index {
-                                quote!(#binding)
-                            } else if matches!(fields, Fields::Named(_)) {
+                            if matches!(fields, Fields::Named(_)) {
                                 let name = source.ident.as_ref().unwrap();
-                                quote!(#name: _)
+                                if selected == index {
+                                    quote!(#name: #binding)
+                                } else {
+                                    quote!(#name: _)
+                                }
+                            } else if selected == index {
+                                quote!(#binding)
                             } else {
                                 quote!(_)
                             }
@@ -417,7 +425,7 @@ pub(super) fn expand(
                     let strict_accessor_arm = if strict_uses_data {
                         quote! {
                             Self::Strict(value) => {
-                                let ::bityzba::data!(super::#ident #strict_pattern) = value.as_data();
+                                let super::#strict_pattern_ident #strict_pattern = value.as_data();
                                 #strict
                             }
                         }
@@ -442,14 +450,14 @@ pub(super) fn expand(
             let mut walked = Vec::new();
             let mut walk_bindings = Vec::new();
             let mut named_walk_bindings = Vec::new();
-            for (field, binding) in fields.iter().zip(&bindings) {
+            for ((field, name), binding) in fields.iter().zip(&names).zip(&bindings) {
                 if tree_child_flags(&field.attrs)?.skip {
                     walk_bindings.push(quote!(_));
-                    named_walk_bindings.push(quote!(#binding: _));
+                    named_walk_bindings.push(quote!(#name: _));
                 } else {
                     walked.push(binding);
                     walk_bindings.push(quote!(#binding));
-                    named_walk_bindings.push(quote!(#binding));
+                    named_walk_bindings.push(quote!(#name: #binding));
                 }
             }
             let visibility = variant.is_none().then(|| quote!(pub));
@@ -457,12 +465,12 @@ pub(super) fn expand(
                 if has_recovered_fields {
                     match fields {
                         Fields::Named(_) => (
-                            quote!({#(#visibility #bindings: #types,)* #visibility trailing: TrailingSlice<'tree>,}),
-                            quote!({#(#bindings,)*}),
-                            quote!({#(#bindings,)* trailing: __trailing}),
+                            quote!({#(#visibility #names: #types,)* #visibility trailing: TrailingSlice<'tree>,}),
+                            quote!({#(#names: #bindings,)*}),
+                            quote!({#(#names: #bindings,)* trailing: __trailing}),
                             quote!({#(#named_walk_bindings,)* trailing: __trailing}),
-                            quote!({#(#bindings: #strict_values,)* trailing: &[],}),
-                            quote!({#(#bindings: #recovered_values,)* trailing: __trailing.as_slice(),}),
+                            quote!({#(#names: #strict_values,)* trailing: &[],}),
+                            quote!({#(#names: #recovered_values,)* trailing: __trailing.as_slice(),}),
                         ),
                         Fields::Unnamed(_) => (
                             quote!((#(#visibility #types,)* #visibility TrailingSlice<'tree>,)),
@@ -479,12 +487,12 @@ pub(super) fn expand(
                 } else {
                     match fields {
                         Fields::Named(_) => (
-                            quote!({#(#visibility #bindings: #types,)*}),
-                            quote!({#(#bindings,)*}),
-                            quote!({#(#bindings,)*}),
+                            quote!({#(#visibility #names: #types,)*}),
+                            quote!({#(#names: #bindings,)*}),
+                            quote!({#(#names: #bindings,)*}),
                             quote!({#(#named_walk_bindings,)*}),
-                            quote!({#(#bindings: #strict_values,)*}),
-                            quote!({#(#bindings: #recovered_values,)*}),
+                            quote!({#(#names: #strict_values,)*}),
+                            quote!({#(#names: #recovered_values,)*}),
                         ),
                         Fields::Unnamed(_) => (
                             quote!((#(#visibility #types,)*)),
@@ -516,11 +524,8 @@ pub(super) fn expand(
                 };
                 view_invariants.push(invariant);
                 view_cases.push(quote!(#variant #definition));
-                let strict_case_pat = if strict_uses_data {
-                    quote!(::bityzba::data!(super::#ident::#variant #strict_pattern))
-                } else {
-                    quote!(super::#ident::#variant #strict_pattern)
-                };
+                let strict_case_pat =
+                    quote!(super::#strict_pattern_ident::#variant #strict_pattern);
                 strict_cases.push(quote!(#strict_case_pat => #view::#variant #s_value));
                 recovered_cases.push(
                     quote!(super::recovered::#ident::#variant #recovered_pattern => #view::#variant #r_value),
@@ -550,11 +555,7 @@ pub(super) fn expand(
                 let semicolon =
                     matches!(fields, Fields::Unnamed(_) | Fields::Unit).then(|| quote!(;));
                 view_cases.push(quote!(pub struct #view<'tree> #definition #semicolon));
-                let strict_case_pat = if strict_uses_data {
-                    quote!(::bityzba::data!(super::#ident #strict_pattern))
-                } else {
-                    quote!(super::#ident #strict_pattern)
-                };
+                let strict_case_pat = quote!(super::#strict_pattern_ident #strict_pattern);
                 strict_cases.push(quote!(#strict_case_pat => #view #s_value));
                 recovered_cases
                     .push(quote!(super::recovered::#ident #recovered_pattern => #view #r_value));
@@ -630,7 +631,7 @@ pub(super) fn expand(
                 }
                 #[bityzba::requires(true)]
                 #[bityzba::ensures(matches!(self, Self::Strict(_)) -> !ret)]
-                pub fn has_errors(self) -> bool {
+                pub fn has_errors(self) -> ::core::primitive::bool {
                     match self {
                         Self::Strict(_) => false,
                         Self::Recovered(value) => ::jbotci_tree::RecoveredFieldState::recovery_error_slots(value) > 0,
@@ -643,7 +644,7 @@ pub(super) fn expand(
                 #[inline(always)]
                 fn inspect(self) -> Self::View { self.get() }
                 #[inline]
-                fn needs_recovery_evidence(self) -> bool { matches!(self, Self::Recovered(_)) }
+                fn needs_recovery_evidence(self) -> ::core::primitive::bool { matches!(self, Self::Recovered(_)) }
             }
             #[bityzba::contract_trait]
             impl<'tree> AsView<'tree> for super::#ident {
@@ -696,7 +697,7 @@ pub(super) fn expand(
             impl<'tree> Inspect for &'tree #ty {
                 type View = Self;
                 fn inspect(self) -> Self { self }
-                fn needs_recovery_evidence(self) -> bool { false }
+                fn needs_recovery_evidence(self) -> ::core::primitive::bool { false }
             }
             #[bityzba::contract_trait]
             impl<'tree> Walkable<'tree> for &'tree #ty {
@@ -732,7 +733,7 @@ pub(super) fn expand(
                 fn inspect(self) -> Self::View;
                 /// Strict nodes and parsed atomic values need no recovery proof.
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
-                fn needs_recovery_evidence(self) -> bool;
+                fn needs_recovery_evidence(self) -> ::core::primitive::bool;
             }
             #[bityzba::contract_trait]
             pub trait ValidSlot {
@@ -841,7 +842,7 @@ pub(super) fn expand(
                 /// Visit a surviving slot value, returning false when the slot is an error.
                 #[bityzba::requires(true)]
                 #[bityzba::ensures(ret == !matches!(value, Slot::Error))]
-                pub fn value<'tree, V: Walkable<'tree>, W: Walker<'tree> + ?Sized>(walker: &mut W, value: Slot<V>) -> bool {
+                pub fn value<'tree, V: Walkable<'tree>, W: Walker<'tree> + ?Sized>(walker: &mut W, value: Slot<V>) -> ::core::primitive::bool {
                     match value {
                         Slot::Valid(value) => { value.walk_with(walker); true },
                         Slot::Error => false,
