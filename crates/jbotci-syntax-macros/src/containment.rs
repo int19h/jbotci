@@ -72,7 +72,7 @@ impl Action {
     // check at the validated plan boundary also protects constructor lowering.
     #[requires(true)]
     #[ensures(true)]
-    fn accepts_source(&self, source: &Type) -> bool {
+    fn accepts_source(&self, source: &Type) -> ::core::primitive::bool {
         match (self, source) {
             (Self::Identity | Self::Share, _) => true,
             (Self::Tuple { elements }, Type::Tuple(tuple)) => {
@@ -288,7 +288,7 @@ impl Containment {
 impl ContainmentData {
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn changes(&self) -> bool {
+    pub(super) fn changes(&self) -> ::core::primitive::bool {
         match &self.action {
             Action::Identity => false,
             Action::Share => true,

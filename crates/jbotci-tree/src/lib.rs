@@ -12,7 +12,7 @@
 
 extern crate self as jbotci_tree;
 
-use std::{fmt, sync::Arc};
+use std::{fmt, ops::ControlFlow, sync::Arc};
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
@@ -1449,6 +1449,15 @@ pub trait TreeVisitor<'tree> {
     type Node: Copy;
     type Atom: Copy;
 
+    /// A bounded visitor returns `Break` from its first rejected event onward.
+    /// Generated walks check this after every node, field, sequence and atom event.
+    /// After `Break`, the walk calls no further event, including no exit events for open frames.
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> ControlFlow<(), ()> {
+        ControlFlow::Continue(())
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn enter_node(&mut self, _node: Self::Node) {}
@@ -1721,6 +1730,45 @@ mod tests {
                 AtomRef::String(text) => self.events.push(format!("atom:{text}")),
             }
         }
+    }
+
+    #[derive(Debug, Default)]
+    #[invariant(true)]
+    struct StopAfterFirstAtom {
+        atoms: usize,
+    }
+
+    impl<'tree> TreeVisitor<'tree> for StopAfterFirstAtom {
+        type Node = NodeRef<'tree>;
+        type Atom = AtomRef<'tree>;
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_status(&self) -> ControlFlow<(), ()> {
+            if self.atoms == 0 {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_atom(&mut self, _atom: Self::Atom) {
+            self.atoms += 1;
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fallible_walk_stops_the_sequence_loop_at_the_first_break() {
+        let mut visitor = StopAfterFirstAtom::default();
+        assert_eq!(
+            sample_pair_node().try_visit_in_order(&mut visitor),
+            ControlFlow::Break(())
+        );
+        assert_eq!(visitor.atoms, 1);
     }
 
     #[derive(Debug, Default)]

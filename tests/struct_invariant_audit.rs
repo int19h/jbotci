@@ -426,6 +426,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The error carries an already validated byte limit.",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
+        "The test counter accepts every usize and stops after the first atom.",
+    ),
+    (
         "crates/jbotci-syntax/tests/i_boundary.rs:Boundaries",
         "Test collections borrow valid nodes from one immutable tree. Empty and partial collections are valid traversal states.",
     ),
@@ -2646,6 +2650,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The fixture exercises raw identifiers on an ordinary struct. Any field value is valid.",
     ),
     (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:AtomCount",
+        "The walker counts any number of atoms that the tree visits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:DebugOnlyValue",
+        "Every usize is valid for the atom that must not acquire a Serialize impl.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignDerive",
+        "The newtype can hold any instance of the test atom.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignRead",
+        "The recovery fixture can hold any instance of the test atom.",
+    ),
+    (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Leaf",
         "The leaf can hold any instance of the test atom.",
     ),
@@ -2656,6 +2676,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Names",
         "The visitor records any sequence of names that the tree emits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Nodes",
+        "The visitor records any sequence of constructor names that the tree emits.",
     ),
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:type",
@@ -2760,6 +2784,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/lib.rs:RecoveredRecordingVisitor",
         "tree macro recovered test visitor stores traversal events",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:BreakAtEvent",
+        "The test records each event kind and stops at the selected one.",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:RecoveryConversionError",

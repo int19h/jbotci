@@ -1089,7 +1089,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                 char_end: 1,
             });
             let mk_leaf = |id: &str, parent: &str, col: usize, text: &str| {
-                new!(jbotci_gentufa::GentufaBlock::<(), ()> {
+                new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
                     block_id: id.to_owned(),
                     parent_block_id: Some(parent.to_owned()),
                     node_ids: vec![col + 10],
@@ -1118,7 +1118,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                 })
             };
             let mk_container = |id: &str, col: usize, nid: usize| {
-                new!(jbotci_gentufa::GentufaBlock::<(), ()> {
+                new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
                     block_id: id.to_owned(),
                     parent_block_id: Some("n0".to_owned()),
                     node_ids: vec![nid],
@@ -1146,7 +1146,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                     tooltip: None,
                 })
             };
-            let root = new!(jbotci_gentufa::GentufaBlock::<(), ()> {
+            let root = new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
                 block_id: "n0".to_owned(),
                 parent_block_id: None,
                 node_ids: vec![0],
@@ -1234,7 +1234,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
     });
     let mk_elided_ku = |id: &str, col: usize, span: Option<WebSourceRange>, color: &str| {
         new!(
-            jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
+            struct jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
                 block_id: id.to_owned(),
                 parent_block_id: Some("n0".to_owned()),
                 node_ids: vec![col + 1],
@@ -1264,7 +1264,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
         )
     };
     let root_block = new!(
-        jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
+        struct jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
             block_id: "n0".to_owned(),
             parent_block_id: None,
             node_ids: vec![0],
@@ -1295,7 +1295,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
 
     // Case A: `ku(None), ku(20..20)` where ONLY `ku(20..20)` (`n2`) is annotated!
     // Ranged target at `20..20` MUST NOT claim leading spanless `ku(None)` (`n1`)!
-    let layout_a = new!(jbotci_gentufa::GentufaBlocksLayout::<
+    let layout_a = new!(struct jbotci_gentufa::GentufaBlocksLayout::<
         DictionaryTooltipCard,
         ReferenceTooltip,
     > {
@@ -1407,7 +1407,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
     }
 
     // Case B: Two `ku(20..20)` twins with distinct cards AND distinct colors!
-    let layout_b = new!(jbotci_gentufa::GentufaBlocksLayout::<
+    let layout_b = new!(struct jbotci_gentufa::GentufaBlocksLayout::<
         DictionaryTooltipCard,
         ReferenceTooltip,
     > {

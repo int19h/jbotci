@@ -133,3 +133,28 @@ fn test_self_macro_hygiene() {
     s.set_value(42);
     assert_eq!(s.value, 42);
 }
+
+/// The impl attribute reaches each method through the facade path, so the
+/// module does not need to import `invariant` or `expensive_invariant`.
+mod qualified_impl_invariant {
+    struct Even {
+        count: usize,
+    }
+
+    #[bityzba::invariant(self.count.is_multiple_of(2))]
+    #[bityzba::expensive_invariant(self.count < 100)]
+    impl Even {
+        fn add(&mut self, step: usize) {
+            self.count += step;
+        }
+    }
+
+    #[test]
+    fn checks_run_without_imported_attribute_names() {
+        let mut even = Even { count: 0 };
+        even.add(2);
+        assert_eq!(even.count, 2);
+        let outcome = std::panic::catch_unwind(move || even.add(1));
+        assert_eq!(outcome.is_err(), !cfg!(feature = "disable_contracts"));
+    }
+}
