@@ -50,6 +50,7 @@ use jbotci_syntax::{
     parse_syntax_tree_generated_model_with_source_and_options,
     parse_syntax_tree_recovered_with_source_and_options, parse_syntax_tree_with_source_and_options,
 };
+use jbotci_tree::RecoveryItemState;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
