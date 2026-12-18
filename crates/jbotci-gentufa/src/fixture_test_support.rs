@@ -19,7 +19,6 @@ use jbotci_syntax::generated_model::{
 use jbotci_syntax::tree::Token;
 use jbotci_syntax::{WithIndicators, WithIndicatorsData, elidable_terminator_for_absent_field_ref};
 use jbotci_tree::{RecoveryItemState, RecoveryProjection, TreeVisitor};
-use serde::Serialize;
 
 use super::compounds::AppliedCompoundTrace;
 use super::{
