@@ -1,10 +1,14 @@
 //! Admission and operation context shared by server adapters.
 use crate::error::ServerErrorCode;
+use crate::memory::BudgetAccount;
 use crate::policy::ServerPolicy;
-use crate::work::{WorkError, WorkGovernor, WorkLease, run_admitted};
+use crate::stop::{AdmissionStop, AdmissionStopState};
+use crate::work::{WorkError, WorkGovernor, WorkLease, run_admitted, seal_admitted};
 use bityzba::{contract_trait, invariant, new, requires};
 use jbotci_interrupt::Clock;
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::time::Instant;
 
 /// A clock that samples the runtime that set the deadline.
@@ -28,11 +32,219 @@ impl Clock for TokioClock {
     }
 }
 
+static NEXT_ADMISSION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|id| id.get() > 0))]
+fn next_admission_id() -> Option<NonZeroU64> {
+    NEXT_ADMISSION_ID
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+        .ok()
+        .and_then(NonZeroU64::new)
+}
+
+#[cfg(not(feature = "memory_probe"))]
+pub type FinalSample = ();
+
+#[cfg(feature = "memory_probe")]
+#[invariant(::Finished(_) => true)]
+#[invariant(::WriterActive => true)]
+#[invariant(::ScopeActive => true)]
+#[invariant(::Unfinished => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalSample {
+    Finished(crate::memory::MemoryUsage),
+    WriterActive,
+    ScopeActive,
+    Unfinished,
+}
+
+#[cfg(not(feature = "memory_probe"))]
+type ProbeRegistry = ();
+
+#[cfg(feature = "memory_probe")]
+#[invariant(::Waiting(_) => true)]
+#[invariant(::Complete(_) => true)]
+#[derive(Debug)]
+enum ProbeAdmission {
+    Waiting(tokio::sync::oneshot::Receiver<FinalSample>),
+    Complete(FinalSample),
+}
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug, Default)]
+struct ProbeRegistry {
+    admissions: std::sync::Mutex<Vec<ProbeAdmission>>,
+    collecting: tokio::sync::Mutex<()>,
+    enabled: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "memory_probe")]
+impl ProbeRegistry {
+    #[requires(true)]
+    #[ensures(true)]
+    fn enable(&self) {
+        self.enabled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn add(&self, receiver: tokio::sync::oneshot::Receiver<FinalSample>) {
+        self.admissions
+            .lock()
+            .unwrap()
+            .push(ProbeAdmission::Waiting(receiver));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn take(&self) -> Vec<ProbeAdmission> {
+        std::mem::take(&mut *self.admissions.lock().unwrap())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn restore(&self, mut retained: Vec<ProbeAdmission>) {
+        let mut admissions = self.admissions.lock().unwrap();
+        retained.append(&mut admissions);
+        *admissions = retained;
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+struct ProbeBatch<'a> {
+    registry: &'a ProbeRegistry,
+    current: Option<ProbeAdmission>,
+    waiting: std::collections::VecDeque<ProbeAdmission>,
+    unfinished: Vec<ProbeAdmission>,
+    terminal: Vec<FinalSample>,
+    expired: Vec<FinalSample>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl<'a> ProbeBatch<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(registry: &'a ProbeRegistry) -> Self {
+        Self {
+            registry,
+            current: None,
+            waiting: registry.take().into(),
+            unfinished: Vec::new(),
+            terminal: Vec::new(),
+            expired: Vec::new(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn finish(mut self) -> Vec<FinalSample> {
+        self.terminal.append(&mut self.expired);
+        let completed = std::mem::take(&mut self.terminal);
+        drop(self);
+        completed
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+impl Drop for ProbeBatch<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let mut retained = Vec::new();
+        retained.extend(self.current.take());
+        retained.extend(self.waiting.drain(..));
+        retained.extend(self.unfinished.drain(..));
+        retained.extend(self.terminal.drain(..).map(ProbeAdmission::Complete));
+        self.registry.restore(retained);
+    }
+}
+
+#[cfg(feature = "memory_probe")]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug)]
+pub struct MemoryProbe {
+    execution: Arc<ServerExecution>,
+}
+
+#[cfg(feature = "memory_probe")]
+impl MemoryProbe {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new(execution: Arc<ServerExecution>) -> Self {
+        execution.probe.enable();
+        Self { execution }
+    }
+
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn channel_for_test(&self) -> tokio::sync::oneshot::Sender<FinalSample> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.execution.probe.add(receiver);
+        sender
+    }
+
+    /// Return one terminal result for each admission that no earlier call finished.
+    /// An unfinished admission stays in the list for a later call.
+    #[requires(true)]
+    #[ensures(true)]
+    pub async fn finish(&self, wait: std::time::Duration) -> Vec<FinalSample> {
+        let _collecting = self.execution.probe.collecting.lock().await;
+        let mut batch = ProbeBatch::new(&self.execution.probe);
+        loop {
+            batch.current = batch.waiting.pop_front();
+            let Some(admission) = batch.current.as_mut() else {
+                break;
+            };
+            let receiver = match admission {
+                ProbeAdmission::Complete(sample) => {
+                    batch.terminal.push(*sample);
+                    batch.current = None;
+                    continue;
+                }
+                ProbeAdmission::Waiting(receiver) => receiver,
+            };
+            let expired = match tokio::time::timeout(wait, receiver).await {
+                Ok(Ok(sample)) => {
+                    batch.terminal.push(sample);
+                    false
+                }
+                Ok(Err(_)) => {
+                    batch.terminal.push(FinalSample::Unfinished);
+                    false
+                }
+                Err(_) => {
+                    batch.expired.push(FinalSample::Unfinished);
+                    true
+                }
+            };
+            let admission = batch.current.take().unwrap();
+            if expired {
+                batch.unfinished.push(admission);
+            }
+        }
+        batch.finish()
+    }
+}
+
 #[invariant(governor.limits() == policy.work)]
 #[derive(Debug)]
 pub(crate) struct ServerExecution {
     pub(crate) policy: ServerPolicy,
     pub(crate) governor: Arc<WorkGovernor>,
+    probe: ProbeRegistry,
 }
 impl ServerExecution {
     #[requires(true)]
@@ -41,8 +253,19 @@ impl ServerExecution {
         Arc::new(new!(ServerExecution {
             governor: Arc::new(WorkGovernor::new(policy.work)),
             policy,
+            probe: ProbeRegistry::default(),
         }))
     }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new_with_probe(policy: ServerPolicy) -> Arc<Self> {
+        let execution = Self::new(policy);
+        execution.probe.enable();
+        execution
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn deadline(&self, earlier: Option<Instant>) -> Result<Instant, WorkError> {
@@ -63,13 +286,29 @@ impl ServerExecution {
         let clock = TokioClock::capture();
         let deadline = self.deadline(earlier)?;
         let lease = self.governor.acquire_compute(deadline).await?;
-        // One flag for every job under this admission. The sleeper sets it
-        // when `deadline` passes. The last clone of the context aborts the
-        // sleeper; dropping it does not clear or set the flag.
+        let admission_id = next_admission_id().ok_or(WorkError::Panicked {
+            lane: crate::work::WorkLane::Compute,
+        })?;
         let source = jbotci_interrupt::CancellationSource::new();
+        let stop = Arc::new(AdmissionStopState::new(admission_id));
+        let account = Arc::new(BudgetAccount::for_admission(
+            self.policy.request_memory_bytes,
+            Arc::clone(&stop),
+            source.clone(),
+        ));
+        #[cfg(feature = "memory_probe")]
+        let final_sample = if self.probe.enabled() {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            self.probe.add(receiver);
+            Some(sender)
+        } else {
+            None
+        };
         let sleeper_source = source.clone();
+        let sleeper_stop = Arc::clone(&stop);
         let sleeper = tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
+            let _ = sleeper_stop.try_stop(admission_id, AdmissionStop::Deadline);
             sleeper_source.cancel();
         });
         Ok(new!(AdmittedWorkContext {
@@ -77,7 +316,16 @@ impl ServerExecution {
             lease,
             deadline,
             clock,
-            cancellation: Arc::new(AdmissionCancellation { source, sleeper }),
+            cancellation: Arc::new(AdmissionCancellation {
+                source,
+                sleeper,
+                stop,
+                account,
+                #[cfg(feature = "memory_probe")]
+                final_sample,
+                #[cfg(not(feature = "memory_probe"))]
+                final_sample: None,
+            }),
         }))
     }
 }
@@ -85,19 +333,31 @@ impl ServerExecution {
 /// The owner of one admission's cancellation flag, and the task that sets it.
 #[invariant(true)]
 #[derive(Debug)]
-struct AdmissionCancellation {
-    source: jbotci_interrupt::CancellationSource,
+pub(crate) struct AdmissionCancellation {
+    pub(crate) source: jbotci_interrupt::CancellationSource,
     sleeper: tokio::task::JoinHandle<()>,
+    stop: Arc<AdmissionStopState>,
+    account: Arc<BudgetAccount>,
+    #[cfg_attr(not(feature = "memory_probe"), allow(dead_code))]
+    final_sample: Option<tokio::sync::oneshot::Sender<FinalSample>>,
 }
 
 impl Drop for AdmissionCancellation {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        // Abort only the wait. A flag that was already set stays set, and a
-        // flag that is still clear stays clear: a finished admission must not
-        // cancel a token a caller copied out.
         self.sleeper.abort();
+        #[cfg(feature = "memory_probe")]
+        if let Some(sender) = self.final_sample.take() {
+            let sample = if self.account.scope_is_active_for_probe() {
+                FinalSample::ScopeActive
+            } else if let Some(usage) = self.account.snapshot() {
+                FinalSample::Finished(usage)
+            } else {
+                FinalSample::WriterActive
+            };
+            let _ = sender.send(sample);
+        }
     }
 }
 
@@ -111,7 +371,7 @@ pub(crate) struct AdmittedWorkContext {
     cancellation: Arc<AdmissionCancellation>,
 }
 impl AdmittedWorkContext {
-    /// The flag this admission's jobs check. It stays clear until the deadline.
+    /// The flag this admission's jobs check. It stays clear until memory or the deadline stops it.
     #[requires(true)]
     #[ensures(!ret.is_cancelled_uninstrumented() || self.cancellation.source.is_cancelled())]
     pub(crate) fn token(&self) -> jbotci_interrupt::CancellationToken {
@@ -126,6 +386,44 @@ impl AdmittedWorkContext {
 
     #[requires(true)]
     #[ensures(true)]
+    pub(crate) fn memory_account(&self) -> Arc<BudgetAccount> {
+        Arc::clone(&self.cancellation.account)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|stop| matches!(stop, AdmissionStop::Memory | AdmissionStop::Deadline)))]
+    pub(crate) fn stop_reason(&self) -> Option<AdmissionStop> {
+        match self.cancellation.stop.reason() {
+            stop @ (AdmissionStop::Memory | AdmissionStop::Deadline) => Some(stop),
+            AdmissionStop::Running | AdmissionStop::Finished => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|error| matches!(error, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. })))]
+    pub(crate) fn cancellation_error(&self) -> Option<WorkError> {
+        self.cancellation_error_for(crate::work::WorkLane::Compute)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|error| matches!(error, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. })))]
+    pub(crate) fn cancellation_error_for(&self, lane: crate::work::WorkLane) -> Option<WorkError> {
+        self.stop_reason()
+            .map(|stop| stop.cancellation_work_error(lane))
+    }
+
+    #[requires(true)]
+    #[ensures(matches!(ret, WorkError::MemoryLimit { .. } | WorkError::TimedOut { .. }))]
+    pub(crate) fn stop_at_deadline(&self, lane: crate::work::WorkLane) -> WorkError {
+        let stop = &self.cancellation.stop;
+        let _ = stop.try_stop(stop.admission_id(), AdmissionStop::Deadline);
+        self.cancellation.source.cancel();
+        self.cancellation_error_for(lane)
+            .unwrap_or(WorkError::TimedOut { lane })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     pub(crate) async fn run<T, F>(&self, job: F) -> Result<T, WorkError>
     where
         T: Send + 'static,
@@ -134,10 +432,49 @@ impl AdmittedWorkContext {
         run_admitted(
             self.lease.clone(),
             self.deadline,
-            self.cancellation_source(),
+            &self.cancellation,
+            self.memory_account(),
+            false,
             job,
         )
         .await
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) async fn run_final<T, F>(&self, job: F) -> Result<T, WorkError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        run_admitted(
+            self.lease.clone(),
+            self.deadline,
+            &self.cancellation,
+            self.memory_account(),
+            true,
+            job,
+        )
+        .await
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) async fn run_final_result<T, E, F>(&self, job: F) -> Result<Result<T, E>, WorkError>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce() -> Result<T, E> + Send + 'static,
+    {
+        let result = self.run(job).await?;
+        if result.is_ok() {
+            seal_admitted(
+                &self.memory_account(),
+                self.deadline,
+                self.cancellation_source(),
+            )?;
+        }
+        Ok(result)
     }
 }
 
@@ -339,6 +676,9 @@ pub(crate) async fn operation_error_response(
     error: anyhow::Error,
     context: AdmittedWorkContext,
 ) -> axum::response::Response {
+    if let Some(error) = context.cancellation_error() {
+        return response_for_code(ServerErrorCode::from(&error), Some(context));
+    }
     if let Some(code) = operation_error_code(&error) {
         return response_for_code(code, Some(context));
     }
@@ -351,7 +691,7 @@ pub(crate) async fn operation_error_response(
     )
     .expect("positive text and response limits");
     match context
-        .run(move || jbotci_output::budget::bounded_format(format_args!("{error}"), limit))
+        .run_final(move || jbotci_output::budget::bounded_format(format_args!("{error}"), limit))
         .await
     {
         Ok(Ok(message)) => axum::http::Response::builder()
@@ -373,7 +713,9 @@ pub(crate) async fn admitted_json_response<T: serde::Serialize + Send + 'static>
 ) -> axum::response::Response {
     let owner = context.clone();
     match context
-        .run(move || json_response(status, &value, &owner.execution.policy, Some(owner.clone())))
+        .run_final(move || {
+            json_response(status, &value, &owner.execution.policy, Some(owner.clone()))
+        })
         .await
     {
         Ok(response) => response,
@@ -472,7 +814,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn dropping_an_admitted_caller_keeps_its_running_worker_in_the_slot() {
+    fn dropping_an_admitted_caller_keeps_its_worker_and_deadline_owner_alive() {
         use crate::work::paused_blocking::{
             block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
         };
@@ -480,6 +822,7 @@ mod tests {
         block_on_hang_guard(paused_runtime(), async {
             let execution = ServerExecution::new(ServerPolicy::default());
             let context = execution.admit(None).await.unwrap();
+            let token = context.token();
             let (started_tx, started_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let caller = tokio::spawn(async move {
@@ -494,6 +837,19 @@ mod tests {
             caller.abort();
             let _ = caller.await;
             assert_eq!(execution.governor.snapshot().compute_active, 1);
+            tokio::time::advance(execution.policy.deadline).await;
+            let mut deadline_fired = false;
+            for _ in 0..100 {
+                if token.is_cancelled_uninstrumented() {
+                    deadline_fired = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                deadline_fired,
+                "the dropped caller must not disarm the worker's deadline"
+            );
             release_tx.send(()).unwrap();
             drain_blocking_thread().await;
             assert_eq!(execution.governor.snapshot().compute_active, 0);
@@ -546,5 +902,370 @@ mod tests {
             }
             assert_eq!(execution.governor.snapshot().compute_active, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod memory_admission_tests {
+    use super::*;
+    use bityzba::data;
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn rest_memory_refusal_uses_the_canonical_status_header_and_text() {
+        let response = work_error_response(WorkError::MemoryLimit {
+            lane: crate::work::WorkLane::Compute,
+        });
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            response.headers()["x-jbotci-error"],
+            "memory_limit_exceeded"
+        );
+        assert_eq!(
+            response.extensions().get::<ServerErrorCode>(),
+            Some(&ServerErrorCode::MemoryLimit)
+        );
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            b"The operation exceeds the server memory limit."
+        );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn memory_crossing_discards_success_even_without_a_cancellation_poll() {
+        let policy = ServerPolicy::default().with_data(data! {
+            request_memory_bytes: std::num::NonZeroUsize::MIN,
+        });
+        let execution = ServerExecution::new(policy);
+        let context = execution.admit(None).await.unwrap();
+        let account = context.memory_account();
+        assert_eq!(
+            context
+                .run(move || {
+                    account.charge_for_test(2);
+                    "provisional success"
+                })
+                .await,
+            Err(WorkError::MemoryLimit {
+                lane: crate::work::WorkLane::Compute
+            })
+        );
+        assert_eq!(execution.governor.snapshot().compute_active, 1);
+        let second = context.run(|| unreachable!("a stopped admission cannot run again"));
+        assert_eq!(
+            second.await,
+            Err(WorkError::MemoryLimit {
+                lane: crate::work::WorkLane::Compute
+            })
+        );
+        drop(context);
+        assert_eq!(execution.governor.snapshot().compute_active, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn memory_wins_when_the_deadline_expires_during_cleanup() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+        use std::{future::Future, task::Poll};
+
+        block_on_hang_guard(paused_runtime(), async {
+            let policy = ServerPolicy::default().with_data(data! {
+                request_memory_bytes: std::num::NonZeroUsize::MIN,
+            });
+            let execution = ServerExecution::new(policy);
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let mut result = Box::pin(context.run(move || {
+                account.charge_for_test(2);
+                started_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                "late memory result"
+            }));
+            std::future::poll_fn(|cx| {
+                assert!(result.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            wait_for_worker(started_rx).await.unwrap();
+            tokio::time::advance(execution.policy.deadline).await;
+            release.send(()).unwrap();
+            drain_blocking_thread().await;
+            assert_eq!(
+                result.await,
+                Err(WorkError::MemoryLimit {
+                    lane: crate::work::WorkLane::Compute
+                })
+            );
+        });
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_final_sample_waits_for_a_timed_out_worker() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+        use std::{future::Future, task::Poll};
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let probe = MemoryProbe::new(Arc::clone(&execution));
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let mut result = Box::pin(context.run(move || {
+                account.charge_for_test(32);
+                started_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                account.charge_for_test(64);
+            }));
+            std::future::poll_fn(|cx| {
+                assert!(result.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            wait_for_worker(started_rx).await.unwrap();
+            tokio::time::advance(execution.policy.deadline).await;
+            assert!(matches!(result.await, Err(WorkError::TimedOut { .. })));
+            drop(context);
+            assert_eq!(
+                probe.finish(std::time::Duration::ZERO).await,
+                [FinalSample::Unfinished]
+            );
+            release.send(()).unwrap();
+            drain_blocking_thread().await;
+            drain_blocking_thread().await;
+            let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+            let [FinalSample::Finished(usage)] = samples.as_slice() else {
+                panic!("expected final sample, got {samples:?}");
+            };
+            assert_eq!(usage.peak, 96);
+        });
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_closed_final_sample_channel_reports_unfinished_once() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        execution.probe.add(receiver);
+        drop(sender);
+        assert_eq!(
+            probe.finish(std::time::Duration::ZERO).await,
+            [FinalSample::Unfinished]
+        );
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cancelling_collection_restores_ready_and_pending_samples() {
+        use std::{future::Future, task::Poll};
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let ready = execution.admit(None).await.unwrap();
+        drop(ready);
+        let pending = execution.admit(None).await.unwrap();
+        let mut collection = Box::pin(probe.finish(std::time::Duration::from_secs(10)));
+        std::future::poll_fn(|context| {
+            assert!(collection.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(collection);
+        let samples = probe.finish(std::time::Duration::ZERO).await;
+        assert_eq!(samples.len(), 2, "{samples:?}");
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Finished(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Unfinished))
+                .count(),
+            1
+        );
+        drop(pending);
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert!(matches!(samples[0], FinalSample::Finished(_)));
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn collection_merges_admissions_that_arrive_during_a_wait() {
+        use std::{future::Future, task::Poll};
+        let policy = ServerPolicy::default();
+        let work = policy.work.with_data(data! { compute_workers: 2 });
+        let execution = ServerExecution::new(policy.with_data(data! { work: work }));
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let ready = execution.admit(None).await.unwrap();
+        drop(ready);
+        let pending = execution.admit(None).await.unwrap();
+        let mut collection = Box::pin(probe.finish(std::time::Duration::from_secs(10)));
+        std::future::poll_fn(|context| {
+            assert!(collection.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let arriving = execution.admit(None).await.unwrap();
+        drop(arriving);
+        drop(collection);
+        let samples = probe.finish(std::time::Duration::ZERO).await;
+        assert_eq!(samples.len(), 3, "{samples:?}");
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Finished(_)))
+                .count(),
+            2
+        );
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|sample| matches!(sample, FinalSample::Unfinished))
+                .count(),
+            1
+        );
+        drop(pending);
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert!(matches!(samples[0], FinalSample::Finished(_)));
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn expect_one_finished(probe: &MemoryProbe) {
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        assert!(
+            matches!(samples.as_slice(), [FinalSample::Finished(_)]),
+            "expected one final sample, got {samples:?}"
+        );
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_admission_can_end_in_any_way_and_still_reports_once() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+
+        let context = execution.admit(None).await.unwrap();
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        context.run(|| ()).await.unwrap();
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        let result = context
+            .run_final_result(|| Err::<(), _>(WorkError::OutputLimit))
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(WorkError::OutputLimit)));
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        assert!(matches!(
+            context.run(|| panic!("probe panic")).await,
+            Err(WorkError::Panicked { .. })
+        ));
+        drop(context);
+        expect_one_finished(&probe).await;
+
+        let context = execution.admit(None).await.unwrap();
+        let body = owned_body(Vec::new(), Some(context));
+        drop(body);
+        expect_one_finished(&probe).await;
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_scope_that_outlives_its_owners_is_reported() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let context = execution.admit(None).await.unwrap();
+        let account = context.memory_account();
+        let (started, wait_started) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::memory::with_budget_scope(account, || {
+                started.send(()).unwrap();
+                wait_release.recv().unwrap();
+            });
+        });
+        wait_started.recv().unwrap();
+        drop(context);
+        assert_eq!(
+            probe.finish(std::time::Duration::from_secs(1)).await,
+            [FinalSample::ScopeActive]
+        );
+        release.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_execution_without_a_probe_registers_no_receivers() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let context = execution.admit(None).await.unwrap();
+        drop(context);
+        assert!(execution.probe.take().is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_busy_refusal_has_no_sample() {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        let probe = MemoryProbe::new(Arc::clone(&execution));
+        let lease = execution
+            .governor
+            .acquire_compute(Instant::now() + execution.policy.deadline)
+            .await
+            .unwrap();
+        let result = execution.admit(Some(Instant::now())).await;
+        assert!(result.is_err());
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+        drop(lease);
     }
 }

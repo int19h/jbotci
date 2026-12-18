@@ -18,7 +18,7 @@ use std::time::Duration;
 use bityzba::{data, ensures, invariant, new, requires, try_new};
 use serde_json::{Value, json};
 
-use super::components::{FLAG_EPHEMERAL, MessagePayload};
+use super::components::{FLAG_EPHEMERAL, MessagePayload, payload_fingerprint};
 use super::request::Snowflake;
 
 // ureq measures these phase limits in real time. Deadline tests use a
@@ -248,6 +248,137 @@ pub(crate) struct MultipartBody {
     pub(crate) bytes: Vec<u8>,
 }
 
+#[invariant(!content_type.is_empty() && !bytes.is_empty())]
+#[cfg_attr(test, invariant(payload_json.is_some() == content_type.starts_with("multipart/")))]
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedDiscordBody {
+    content_type: String,
+    fingerprint: Vec<String>,
+    payload_json: Option<Vec<u8>>,
+    bytes: Vec<u8>,
+}
+
+impl PreparedDiscordBody {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|body| body.bytes.len() <= limit.get()) || ret.is_err())]
+    pub(crate) fn build_with_limit(
+        payload: &MessagePayload,
+        limit: ByteLimit,
+    ) -> std::io::Result<Self> {
+        let json = payload.encode_with_limit(limit)?;
+        let uploads = payload.uploads();
+        if uploads.is_empty() {
+            return Ok(new!(PreparedDiscordBody {
+                content_type: "application/json".to_owned(),
+                fingerprint: payload_fingerprint(payload),
+                payload_json: None,
+                bytes: json,
+            }));
+        }
+        let parts = uploads
+            .iter()
+            .map(|(index, name, content_type, bytes)| {
+                (*index, name.as_str(), *content_type, *bytes)
+            })
+            .collect::<Vec<_>>();
+        let body = MultipartBody::build_with_limit(&json, &parts, limit)?;
+        let content_type = body.content_type();
+        let bytes = body.into_data().bytes;
+        #[cfg(test)]
+        let payload_json = Some(json);
+        #[cfg(not(test))]
+        let payload_json = None;
+        Ok(new!(PreparedDiscordBody {
+            content_type,
+            fingerprint: payload_fingerprint(payload),
+            payload_json,
+            bytes,
+        }))
+    }
+
+    #[requires(!content.trim().is_empty())]
+    #[ensures(ret.as_ref().is_ok_and(|body| body.bytes.len() <= limit.get()) || ret.is_err())]
+    pub(crate) fn build_ephemeral_with_limit(
+        content: &str,
+        detail: Option<(&str, &[u8])>,
+        limit: ByteLimit,
+    ) -> std::io::Result<Self> {
+        let payload = jbotci_output::budget::bounded_json(
+            &json!({
+                "content": content,
+                "flags": FLAG_EPHEMERAL,
+                "allowed_mentions": { "parse": [] },
+                "attachments": detail
+                    .map(|(name, _)| json!([{ "id": 0, "filename": name }]))
+                    .unwrap_or_else(|| json!([])),
+            }),
+            limit,
+        )?;
+        let Some((name, bytes)) = detail else {
+            return Ok(new!(PreparedDiscordBody {
+                content_type: "application/json".to_owned(),
+                fingerprint: Vec::new(),
+                payload_json: None,
+                bytes: payload,
+            }));
+        };
+        let body = MultipartBody::build_with_limit(
+            payload.as_slice(),
+            &[(0, name, TEXT_CONTENT_TYPE, bytes)],
+            limit,
+        )?;
+        let content_type = body.content_type();
+        let bytes = body.into_data().bytes;
+        #[cfg(test)]
+        let payload_json = Some(payload);
+        #[cfg(not(test))]
+        let payload_json = None;
+        Ok(new!(PreparedDiscordBody {
+            content_type,
+            fingerprint: Vec::new(),
+            payload_json,
+            bytes,
+        }))
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn payload_json(&self) -> &[u8] {
+        self.payload_json.as_deref().unwrap_or(&self.bytes)
+    }
+
+    #[cfg(not(test))]
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn payload_json(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn fingerprint(&self) -> &[String] {
+        &self.fingerprint
+    }
+}
+
+#[invariant(body.as_ref().err().is_none_or(|error| matches!(error, TransportError::NotSent { .. })))]
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedDelivery {
+    body: Result<PreparedDiscordBody, TransportError>,
+}
+
+impl PreparedDelivery {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn fingerprint(&self) -> &[String] {
+        self.body
+            .as_ref()
+            .expect("an ambiguous write had a prepared body")
+            .fingerprint()
+    }
+}
+
 impl MultipartBody {
     /// Build the body. The boundary is regenerated until it occurs in no part,
     /// so arbitrary upload bytes can never terminate the form early.
@@ -326,7 +457,7 @@ impl MultipartBody {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "memory_probe"))]
 #[bityzba::contract_trait]
 pub(super) trait DiscordScript: fmt::Debug + Send + Sync {
     #[requires(!timeout.is_zero())]
@@ -343,7 +474,7 @@ pub(super) trait DiscordScript: fmt::Debug + Send + Sync {
 #[derive(Debug, Clone)]
 struct DiscordSender {
     agent: ureq::Agent,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "memory_probe"))]
     script: Option<std::sync::Arc<dyn DiscordScript>>,
 }
 
@@ -352,12 +483,14 @@ impl DiscordSender {
     #[ensures(true)]
     fn execute(
         &self,
-        #[cfg_attr(not(test), allow(unused_variables))] method: ureq::http::Method,
+        #[cfg_attr(not(any(test, feature = "memory_probe")), allow(unused_variables))]
+        method: ureq::http::Method,
         timeout: Duration,
-        #[cfg_attr(not(test), allow(unused_variables))] json: &[u8],
+        #[cfg_attr(not(any(test, feature = "memory_probe")), allow(unused_variables))]
+        json: &[u8],
         send: impl FnOnce(&ureq::Agent) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "memory_probe"))]
         if let Some(script) = &self.script {
             return Ok(script.send(method, timeout, json));
         }
@@ -403,7 +536,7 @@ impl DiscordApi {
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
             sender: DiscordSender {
                 agent,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "memory_probe"))]
                 script: None,
             },
             response_limit: ByteLimit::new(response_limit.get().min(MAX_REQUEST_BYTES))
@@ -411,7 +544,7 @@ impl DiscordApi {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "memory_probe"))]
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn with_script(self, script: std::sync::Arc<dyn DiscordScript>) -> Self {
@@ -459,6 +592,32 @@ impl DiscordApi {
         read_json_response(response, CallKind::ReadOnly)
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn prepare_message(&self, payload: &MessagePayload) -> PreparedDelivery {
+        new!(PreparedDelivery {
+            body: PreparedDiscordBody::build_with_limit(payload, self.response_limit)
+                .map_err(output_rejected),
+        })
+    }
+
+    #[requires(!content.trim().is_empty())]
+    #[ensures(true)]
+    pub(crate) fn prepare_followup(
+        &self,
+        content: &str,
+        detail: Option<(&str, &[u8])>,
+    ) -> PreparedDelivery {
+        new!(PreparedDelivery {
+            body: PreparedDiscordBody::build_ephemeral_with_limit(
+                content,
+                detail,
+                self.response_limit,
+            )
+            .map_err(output_rejected),
+        })
+    }
+
     /// `PATCH /webhooks/{app}/{token}/messages/@original` with the full
     /// payload; multipart when files are uploaded. Returns the edited message.
     #[requires(!timeout.is_zero())]
@@ -470,42 +629,35 @@ impl DiscordApi {
         payload: &MessagePayload,
         timeout: Duration,
     ) -> Result<Value, TransportError> {
+        let body = self.prepare_message(payload);
+        self.edit_original_prepared(application_id, token, &body, timeout)
+    }
+
+    #[requires(!timeout.is_zero())]
+    #[ensures(ret.as_ref().err().is_none_or(|error| !error.may_have_applied() || body.body.is_ok()))]
+    pub(crate) fn edit_original_prepared(
+        &self,
+        application_id: &Snowflake,
+        token: &InteractionToken,
+        body: &PreparedDelivery,
+        timeout: Duration,
+    ) -> Result<Value, TransportError> {
+        let body = body.body.as_ref().map_err(Clone::clone)?;
         let url = self.original_message_url(application_id, token);
-        let json = payload
-            .encode_with_limit(self.response_limit)
-            .map_err(output_rejected)?;
-        let uploads = payload.uploads();
-        let response = if uploads.is_empty() {
-            self.sender
-                .execute(ureq::http::Method::PATCH, timeout, &json, |agent| {
-                    agent
-                        .patch(&url)
-                        .config()
-                        .timeout_global(Some(timeout))
-                        .build()
-                        .header("content-type", "application/json")
-                        .send(json.as_slice())
-                })
-        } else {
-            let parts = uploads
-                .iter()
-                .map(|(index, name, content_type, bytes)| {
-                    (*index, name.as_str(), *content_type, *bytes)
-                })
-                .collect::<Vec<_>>();
-            let body = MultipartBody::build_with_limit(&json, &parts, self.response_limit)
-                .map_err(output_rejected)?;
-            self.sender
-                .execute(ureq::http::Method::PATCH, timeout, &json, |agent| {
-                    agent
-                        .patch(&url)
-                        .config()
-                        .timeout_global(Some(timeout))
-                        .build()
-                        .header("content-type", &body.content_type())
-                        .send(body.bytes.as_slice())
-                })
-        }?;
+        let response = self.sender.execute(
+            ureq::http::Method::PATCH,
+            timeout,
+            body.payload_json(),
+            |agent| {
+                agent
+                    .patch(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .header("content-type", &body.content_type)
+                    .send(body.bytes.as_slice())
+            },
+        )?;
         read_json_response(response, CallKind::Mutating)
     }
 
@@ -576,51 +728,40 @@ impl DiscordApi {
         detail: Option<(&str, &[u8])>,
         timeout: Duration,
     ) -> Result<(), TransportError> {
+        let body = self.prepare_followup(content, detail);
+        self.create_ephemeral_followup_prepared(application_id, token, &body, timeout)
+    }
+
+    #[requires(!timeout.is_zero())]
+    #[ensures(true)]
+    pub(crate) fn create_ephemeral_followup_prepared(
+        &self,
+        application_id: &Snowflake,
+        token: &InteractionToken,
+        body: &PreparedDelivery,
+        timeout: Duration,
+    ) -> Result<(), TransportError> {
+        let body = body.body.as_ref().map_err(Clone::clone)?;
         let url = format!(
             "{}/webhooks/{}/{}",
             self.base_url,
             application_id,
             token.as_str()
         );
-        let payload = jbotci_output::budget::bounded_json(
-            &json!({
-                "content": content,
-                "flags": FLAG_EPHEMERAL,
-                "allowed_mentions": { "parse": [] },
-                "attachments": detail
-                    .map(|(name, _)| json!([{ "id": 0, "filename": name }]))
-                    .unwrap_or_else(|| json!([])),
-            }),
-            self.response_limit,
-        )
-        .map_err(output_rejected)?;
-        let multipart = detail
-            .map(|(name, bytes)| {
-                MultipartBody::build_with_limit(
-                    payload.as_slice(),
-                    &[(0, name, TEXT_CONTENT_TYPE, bytes)],
-                    self.response_limit,
-                )
-            })
-            .transpose()
-            .map_err(output_rejected)?;
-        let response =
-            self.sender
-                .execute(ureq::http::Method::POST, timeout, &payload, |agent| {
-                    let request = agent
-                        .post(&url)
-                        .config()
-                        .timeout_global(Some(timeout))
-                        .build();
-                    match multipart {
-                        Some(body) => request
-                            .header("content-type", &body.content_type())
-                            .send(body.bytes.as_slice()),
-                        None => request
-                            .header("content-type", "application/json")
-                            .send(payload.as_slice()),
-                    }
-                })?;
+        let response = self.sender.execute(
+            ureq::http::Method::POST,
+            timeout,
+            body.payload_json(),
+            |agent| {
+                agent
+                    .post(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .header("content-type", &body.content_type)
+                    .send(body.bytes.as_slice())
+            },
+        )?;
         read_json_response(response, CallKind::Mutating).map(|_| ())
     }
 
