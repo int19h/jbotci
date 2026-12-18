@@ -49,6 +49,8 @@ struct HostSlot {
 thread_local! {
     static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
     static SLOT: RefCell<Option<Rc<HostSlot>>> = const { RefCell::new(None) };
+    /// The indexed leaves of the last render, as `id|text`.
+    static LEAVES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 #[invariant(::Host => true)]
@@ -108,6 +110,15 @@ pub fn pump() {
 pub fn unmount() {
     RENDERER.with_borrow_mut(|renderer| drop(renderer.take()));
     SLOT.with_borrow_mut(|slot| drop(slot.take()));
+}
+
+/// The leaves that the find index of the last render holds, in order, as
+/// `id|text`. It is empty when the query is empty.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn leaf_ids() -> Vec<String> {
+    LEAVES.with_borrow(Clone::clone)
 }
 
 /// Show Lojban text in `script`: `latin`, `cyrillic` or `zbalermorna`.
@@ -645,6 +656,18 @@ fn Host() -> Element {
 
     let find = use_page_find_presentation(route, page_find_state, move || {
         route_find_view(*route.read(), pages, "")
+    });
+    LEAVES.with_borrow_mut(|leaves| {
+        leaves.clear();
+        if let Some(index) = &find.paint.index {
+            leaves.extend(
+                index
+                    .content
+                    .leaves
+                    .iter()
+                    .map(|leaf| format!("{}|{}", leaf.id.0, leaf.text)),
+            );
+        }
     });
     let route_value = *route.read();
     rsx! {

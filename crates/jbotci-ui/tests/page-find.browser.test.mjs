@@ -577,6 +577,67 @@ const HOST_CASES = [
     },
   },
   {
+    // Repaint only the second keyed row, twice, under the same query. The
+    // row's own click highlights it. The index keeps the same leaves and
+    // IDs, the marks stay the same DOM nodes, and the active result stays
+    // in the second row.
+    case: "gimfihi-cat",
+    name: "gimfihi-repaint",
+    run: async (host) => {
+      const found = await host.find("ta");
+      checkFound(found, "ta", { count: 3, marks: [0, 1, 2] });
+      await host.key("Enter");
+      await host.key("Enter");
+      const snapshot = () =>
+        host.page.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll(".gimfihi-results-table tbody tr"));
+          const marks = Array.from(document.querySelectorAll("mark[data-page-find-match-index]"));
+          return {
+            leaves: window.__host.leaf_ids(),
+            counter: window.__pageFind.counter(),
+            marks: marks.map((mark) => ({
+              index: Number(mark.dataset.pageFindMatchIndex),
+              text: mark.textContent,
+              active: mark.getAttribute("aria-current") === "true",
+              row: rows.findIndex((row) => row.contains(mark)),
+              same: mark.__repaintTag === Number(mark.dataset.pageFindMatchIndex),
+            })),
+            highlighted: rows.map((row) => row.classList.contains("is-highlighted")),
+          };
+        });
+      await host.page.evaluate(() => {
+        for (const mark of document.querySelectorAll("mark[data-page-find-match-index]")) {
+          mark.__repaintTag = Number(mark.dataset.pageFindMatchIndex);
+        }
+      });
+      const before = await snapshot();
+      assert.equal(before.counter, "2/3");
+      assert.deepEqual(before.highlighted, [false, false, false]);
+      assert.deepEqual(
+        before.marks.map(({ index, row, active }) => ({ index, row, active })),
+        [
+          { index: 0, row: 0, active: false },
+          { index: 1, row: 1, active: true },
+          { index: 2, row: 2, active: false },
+        ],
+      );
+      for (let repaint = 0; repaint < 2; repaint += 1) {
+        await host.page.locator(".gimfihi-results-table tbody tr").nth(1).locator(".gimfihi-candidate-button").click();
+        await host.settle();
+        const after = await snapshot();
+        assert.deepEqual(after.highlighted, [false, true, false], `repaint ${repaint}`);
+        assert.deepEqual(after.leaves, before.leaves, `repaint ${repaint}: leaf IDs`);
+        assert.equal(after.counter, before.counter, `repaint ${repaint}: counter`);
+        assert.deepEqual(
+          after.marks.map(({ same, ...mark }) => mark),
+          before.marks.map(({ same, ...mark }) => mark),
+          `repaint ${repaint}: marks`,
+        );
+        assert.ok(after.marks.every((mark) => mark.same), `repaint ${repaint}: the marks are the same nodes`);
+      }
+    },
+  },
+  {
     case: "gimfihi-empty",
     run: async (host) => checkFound(await host.find("No candidates found."), "empty", { count: 1 }),
   },
@@ -716,7 +777,7 @@ test(`${engine}: page find on injected page states`, { skip: !hostUrl }, async (
   try {
     for (const width of WIDTHS) {
       for (const hostCase of HOST_CASES) {
-        await t.test(`${width}: ${hostCase.case}`, async () => {
+        await t.test(`${width}: ${hostCase.name ?? hostCase.case}`, async () => {
           await withPage(browser, width, async (page) => {
             const host = await mountHost(page, hostCase.case);
             await hostCase.run(host);
