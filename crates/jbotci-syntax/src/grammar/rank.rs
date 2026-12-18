@@ -3,6 +3,8 @@ use bityzba::{data, ensures, invariant, new, requires};
 
 use super::*;
 
+// Each borrowed form is already a valid rule path. The shape is the contract,
+// so the variants need no extra invariant.
 #[invariant(::Path(_) => true)]
 #[invariant(::Chain(_) => true)]
 #[derive(Clone, Copy)]

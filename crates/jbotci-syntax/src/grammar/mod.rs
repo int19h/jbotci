@@ -2967,7 +2967,13 @@ impl RecoveryCheckpointCollection {
         self.last_checkpoint_id = None;
         self.snapshot_marks.clear();
         let mut pending = std::mem::take(&mut self.observation_roots);
+        let mut visited = FxHashSet::default();
         while let Some(observations) = pending.pop() {
+            if !visited.insert(Rc::as_ptr(&observations)) {
+                continue;
+            }
+            #[cfg(any(test, feature = "parser_work_counters"))]
+            note_recovery_checkpoint_node_visit();
             for checkpoint in observations.checkpoints.iter() {
                 if included.insert(checkpoint.clone()) {
                     checkpoints.push(checkpoint.clone());
@@ -3068,6 +3074,8 @@ struct SyntaxSharedMemoTable<'tokens> {
     insensitive_failures: HashMap<StrictSyntaxMemoKey, SyntaxMemoFailure<'tokens>>,
 }
 
+// The variant shape is the contract: a full trial has only the full table,
+// and a recognition trial has both tables. No extra invariant is needed.
 #[invariant(::Full(_) => true)]
 #[invariant(::Recognition { .. } => true)]
 #[derive(Debug, Clone)]
@@ -3983,7 +3991,7 @@ impl<'tokens> ParserState<'tokens> {
             .push(node);
     }
 
-    #[requires(true)]
+    #[requires(self.recovery_trial.as_ref().is_some_and(|trial| trial.active_directive.is_none() || trial.consumed_directives >= 1))]
     #[ensures(true)]
     fn syntax_rule_observations_are_insensitive(
         &self,
@@ -6827,7 +6835,7 @@ fn recover_after_strict_failure(
                                     })
                                     .collect::<Vec<_>>();
                                 panic!(
-                                    "exact-site reachability skipped a trial accepted by the #533 classifier: {directive:?}; same-rule checkpoints: {related_checkpoints:?}"
+                                    "exact-site reachability skipped a trial accepted by the #533 classifier: {directive:?}; same-rule checkpoints from the pruned index: {related_checkpoints:?}"
                                 );
                             }
                         }
@@ -10829,6 +10837,40 @@ mod tests {
         for checkpoint in [first, second, third] {
             assert!(complete.contains(&checkpoint));
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn complete_checkpoint_walk_visits_shared_diamond_nodes_once() {
+        const DEPTH: usize = 20;
+        let mut level = checkpoint_test_node(
+            RecoveryCheckpoint::new(
+                RuleInstance::new("level-0", synthetic_location(0)),
+                synthetic_location(0),
+                0,
+                RecoveryCheckpointKind::FieldStart,
+            ),
+            0,
+            Vec::new(),
+        );
+        for index in 1..=DEPTH {
+            level = checkpoint_test_node(
+                RecoveryCheckpoint::new(
+                    RuleInstance::new("level", synthetic_location(index)),
+                    synthetic_location(index),
+                    index,
+                    RecoveryCheckpointKind::FieldStart,
+                ),
+                index,
+                vec![Rc::clone(&level), Rc::clone(&level)],
+            );
+        }
+        let mut collection = RecoveryCheckpointCollection::new();
+        collection.record_observation_root(&level);
+        let measured = with_recovery_work(|| collection.into_checkpoints());
+        assert_eq!(measured.result.len(), DEPTH + 1);
+        assert_eq!(measured.work.checkpoint_nodes_visited, (DEPTH + 1) as u64);
     }
 
     #[test]
