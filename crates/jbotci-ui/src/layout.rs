@@ -1900,8 +1900,8 @@ struct BrowserEmbeddingCorpus {
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    static BROWSER_EMBEDDING_CORPUS: RefCell<Option<BrowserEmbeddingCorpus>> =
-        const { RefCell::new(None) };
+    static BROWSER_EMBEDDING_CORPUS: std::cell::RefCell<Option<BrowserEmbeddingCorpus>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4127,7 +4127,7 @@ pub(super) fn use_shell_dom_handlers(
 ) -> impl FnMut() {
     use super::browser_dom::DomListener;
 
-    let handlers = use_hook(|| Rc::new(RefCell::new(None::<ShellDomHandlers>)));
+    let handlers = use_hook(|| Rc::new(std::cell::RefCell::new(None::<ShellDomHandlers>)));
     use_drop({
         let handlers = handlers.clone();
         move || drop(handlers.borrow_mut().take())

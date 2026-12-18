@@ -1,6 +1,7 @@
 // Tests for page views: each page draws exactly the leaves that page find
 // indexes, in the same order.
 use super::*;
+use std::cell::RefCell;
 
 thread_local! {
     static VIEW_CASE: RefCell<Option<Rc<dyn Fn() -> PageFindView>>> = RefCell::new(None);

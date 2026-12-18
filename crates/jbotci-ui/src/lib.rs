@@ -78,7 +78,6 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
