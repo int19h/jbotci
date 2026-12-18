@@ -1020,6 +1020,12 @@ test(`${engine}: a scroll runs only for the presentation that asked for it`, { s
           return id;
         };
         window.clearTimeout = (id) => timers.delete(id);
+        // Run the timers that are due, but not the renderer.
+        window.__fire = () => {
+          const pending = [...timers.values()];
+          timers.clear();
+          for (const callback of pending) callback();
+        };
         window.__flush = () => {
           while (timers.size) {
             const pending = [...timers.entries()];
@@ -1049,17 +1055,22 @@ test(`${engine}: a scroll runs only for the presentation that asked for it`, { s
       await step("Enter");
       await step("Enter");
       assert.deepEqual(await flush(), [0]);
-      // Steps that wrap back to the same result, each with a render. Only
-      // the newest request scrolls, though the older ones name the same
-      // mark.
+      // Steps that wrap back to the result of the first step, each with a
+      // render. Only the newest request scrolls, though the first one names
+      // the same mark.
       const count = Number((await page.evaluate(() => window.__pageFind.counter())).split("/")[1]);
-      for (let index = 0; index < count; index += 1) await step("Enter");
+      for (let index = 0; index <= count; index += 1) await step("Enter");
       const active = await page.evaluate(() => Number(document.querySelector('mark[aria-current="true"]').dataset.pageFindMatchIndex));
       assert.deepEqual(await flush(), [active]);
       // Escape before the scroll runs: no scroll. The presentation that the
       // scroll checks against can still be the one of the old query.
+      // The scroll timer fires, then Escape runs its handler, and the
+      // renderer runs the scroll task before it draws the empty query. The
+      // presentation that the task checks against is still the one of the
+      // old query.
       await step("Enter");
-      await step("Escape");
+      await page.evaluate(() => window.__fire());
+      await page.locator(".page-find-input").press("Escape");
       assert.deepEqual(await flush(), []);
       await host.find("needle");
       // A new query before the scroll runs: no scroll.
