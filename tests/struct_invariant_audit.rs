@@ -2438,6 +2438,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the scope restores the enclosing trial-measurement depth when it drops",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCatchUpMeasurementScope",
+        "the scope restores the enclosing catch-up measurement depth when it drops",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryMemoProbeScope",
         "the guard saves both previous probe flags and restores them when it drops",
     ),
