@@ -73,7 +73,7 @@ struct ContextPathNode {
 }
 
 #[invariant(true)]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct PayloadInterner {
     groups: Vec<ExpectedTokenGroup>,
     group_ids: FxHashMap<ExpectedTokenGroup, GroupId>,
@@ -85,17 +85,24 @@ struct PayloadInterner {
     context_path_set_ids: FxHashMap<Vec<ContextPathId>, ContextPathSetId>,
 }
 
-impl PayloadInterner {
+impl Default for PayloadInterner {
     #[requires(true)]
     #[ensures(ret.context_paths.len() == 1 && ret.context_path_sets.len() == 1 && ret.group_sequences.len() == 1)]
-    fn with_empty_context_path(mut self) -> Self {
-        self.context_paths.push(None);
-        self.context_path_sets
-            .push(Rc::from(Vec::<ContextPathId>::new()));
-        self.group_sequences.push(Rc::from(Vec::<GroupId>::new()));
-        self
+    fn default() -> Self {
+        Self {
+            groups: Vec::new(),
+            group_ids: FxHashMap::default(),
+            group_sequences: vec![Rc::from(Vec::<GroupId>::new())],
+            group_sequence_ids: FxHashMap::default(),
+            context_paths: vec![None],
+            context_path_ids: FxHashMap::default(),
+            context_path_sets: vec![Rc::from(Vec::<ContextPathId>::new())],
+            context_path_set_ids: FxHashMap::default(),
+        }
     }
+}
 
+impl PayloadInterner {
     #[requires(true)]
     #[ensures(ret.0 < self.groups.len())]
     fn intern_group(&mut self, group: ExpectedTokenGroup) -> GroupId {
@@ -150,7 +157,7 @@ impl PayloadInterner {
         id
     }
 
-    #[requires(paths.iter().all(|path| path.0 < self.context_paths.len()))]
+    #[expensive_requires(paths.iter().all(|path| path.0 < self.context_paths.len()))]
     #[ensures(ret.0 < self.context_path_sets.len())]
     fn intern_context_path_set(&mut self, paths: Vec<ContextPathId>) -> ContextPathSetId {
         if let Some(id) = self.context_path_set_ids.get(&paths) {
@@ -202,7 +209,7 @@ impl PayloadInterner {
 }
 
 thread_local! {
-    static PAYLOADS: RefCell<PayloadInterner> = RefCell::new(PayloadInterner::default().with_empty_context_path());
+    static PAYLOADS: RefCell<PayloadInterner> = RefCell::new(PayloadInterner::default());
     static PAYLOAD_OWNER: RefCell<Weak<PayloadOwner>> = const { RefCell::new(Weak::new()) };
 }
 
@@ -215,7 +222,7 @@ impl Drop for PayloadOwner {
     #[ensures(true)]
     fn drop(&mut self) {
         PAYLOADS.with_borrow_mut(|payloads| {
-            *payloads = PayloadInterner::default().with_empty_context_path();
+            *payloads = PayloadInterner::default();
         });
     }
 }
@@ -280,7 +287,7 @@ impl ExpectationGroups {
         }
     }
 
-    #[requires(groups.iter().all(|group| !group.tokens.is_empty()))]
+    #[expensive_requires(groups.iter().all(|group| !group.tokens.is_empty()))]
     #[ensures(ret.len() == old(groups.len()))]
     pub(super) fn from_vec(groups: Vec<ExpectedTokenGroup>) -> Self {
         if groups.is_empty() {
@@ -317,7 +324,7 @@ impl ExpectationGroups {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|group| !group.tokens.is_empty()))]
+    #[expensive_ensures(ret.iter().all(|group| !group.tokens.is_empty()))]
     pub(super) fn to_vec(&self) -> Vec<ExpectedTokenGroup> {
         #[cfg(any(test, feature = "parser_work_counters"))]
         super::note_recovery_materialization(self.len(), 0);
@@ -451,6 +458,28 @@ impl ContextPaths {
             id: ContextPathSetId(0),
             _owner: payload_owner(),
         }
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn from_paths(paths: Vec<Vec<SyntaxConstructContext>>) -> Self {
+        PAYLOADS.with_borrow_mut(|interner| {
+            let paths = paths
+                .into_iter()
+                .map(|path| {
+                    let mut id = ContextPathId(0);
+                    for context in path {
+                        id = interner.append_context_to_path(id, &context);
+                    }
+                    id
+                })
+                .collect();
+            Self {
+                id: interner.intern_context_path_set(paths),
+                _owner: payload_owner(),
+            }
+        })
     }
 
     #[requires(true)]
@@ -648,7 +677,7 @@ fn innermost_context(
 }
 
 #[requires(path.0 < interner.context_paths.len())]
-#[ensures(ret.len() == context_path_len(interner, path))]
+#[expensive_ensures(ret.len() == context_path_len(interner, path))]
 fn context_path_ids(interner: &PayloadInterner, path: ContextPathId) -> Vec<ContextPathId> {
     let mut ids = Vec::new();
     let mut current = Some(path);
@@ -678,11 +707,8 @@ fn common_innermost_prefix_len(interner: &PayloadInterner, id: ContextPathSetId)
     let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
     let mut len = 0;
     for index in 0..shortest_path_len {
-        let candidate = &paths[0][paths[0].len() - 1 - index];
-        if paths
-            .iter()
-            .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
-        {
+        let candidate = &paths[0][index];
+        if paths.iter().all(|path| path.get(index) == Some(candidate)) {
             len += 1;
         } else {
             break;
@@ -725,16 +751,17 @@ fn common_outer_suffix(
         let first_context = interner.context_paths[first.0]
             .as_ref()
             .map(|node| &node.context);
-        if first != ContextPathId(0)
-            && current.iter().all(|path| {
+        if first == ContextPathId(0)
+            || !current.iter().all(|path| {
                 interner.context_paths[path.0]
                     .as_ref()
                     .is_some_and(|node| Some(&node.context) == first_context)
             })
         {
-            common = Some(paths[0]);
-            common_len = depth + 1;
+            break;
         }
+        common = Some(paths[0]);
+        common_len = depth + 1;
         #[cfg(test)]
         if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
             let constructs = current
@@ -765,7 +792,7 @@ fn common_outer_suffix(
     common.map(|path| (path, common_len))
 }
 
-#[requires(true)]
+#[expensive_requires(suffix_len <= context_path_len(interner, path))]
 #[ensures(ret.len() == suffix_len)]
 fn materialize_context_suffix(
     interner: &PayloadInterner,
@@ -831,7 +858,7 @@ fn report_path_from_current_context(
     for path in paths.iter() {
         let found = find_context_in_path(interner, *path, current_context, false)
             .or_else(|| find_context_in_path(interner, *path, current_context, true));
-        let Some((index, suffix)) = found else {
+        let Some((index, _)) = found else {
             continue;
         };
         let suffix_len = context_path_len(interner, *path) - index;
@@ -839,14 +866,14 @@ fn report_path_from_current_context(
             .as_ref()
             .is_none_or(|(previous_len, _)| suffix_len > *previous_len)
         {
-            selected = Some((suffix_len, suffix));
+            selected = Some((suffix_len, *path));
         }
     }
-    selected.map(|(_, path)| interner.materialize_context_path(path))
+    selected.map(|(suffix_len, path)| materialize_context_suffix(interner, path, suffix_len))
 }
 
 #[requires(true)]
-#[expensive_ensures(ret.is_some_and(|(_, path)| context_path_len(interner, path) > 0))]
+#[expensive_ensures(ret.is_none_or(|(index, path)| index < context_path_len(interner, path) && interner.context_paths[path.0].as_ref().is_some_and(|node| if construct_only { node.context.construct == current_context.construct } else { node.context == *current_context })))]
 fn find_context_in_path(
     interner: &PayloadInterner,
     path: ContextPathId,
@@ -892,6 +919,7 @@ fn materialize_context_prefix(
         contexts.push(node.context.clone());
         current = node.previous;
     }
+    contexts.reverse();
     contexts
 }
 
@@ -944,7 +972,10 @@ fn immediate_child_from_context_paths(
             }
             previous_construct = Some(node.context.construct.clone());
         }
-        if descendant_index < current_index && current_index > Some(0) {
+        if let (Some(current_index), Some(descendant_index)) = (current_index, descendant_index)
+            && descendant_index < current_index
+            && current_index > 0
+        {
             return outer_construct;
         }
     }

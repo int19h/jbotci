@@ -340,7 +340,7 @@ impl<'a> RankChainPainter<'a> {
             .or_insert(rank);
     }
 
-    #[requires(labels.windows(2).all(|pair| (pair[0].key, pair[0].order) <= (pair[1].key, pair[1].order)))]
+    #[expensive_requires(labels.windows(2).all(|pair| (pair[0].key, pair[0].order) <= (pair[1].key, pair[1].order)))]
     #[ensures(true)]
     fn paint(&mut self, labels: &[ChainLabel<'a>]) {
         for label in labels {
@@ -367,7 +367,7 @@ impl<'a> RankChainPainter<'a> {
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|label| label.floor < label.node.height() && label.node.height() <= label.key))]
+#[expensive_ensures(ret.iter().all(|label| label.floor < label.node.height() && label.node.height() <= label.key))]
 fn expand_labels<'a>(labels: &mut [RankLabel<'a>]) -> Vec<ChainLabel<'a>> {
     labels.sort_by_key(|label| (label.rank, label.order));
     let mut expanded = HashMap::<*const MovedRulePath, usize>::new();

@@ -1256,7 +1256,7 @@ where
 }
 
 #[requires(true)]
-#[ensures(ret.to_vec().iter().all(|group| !group.tokens.is_empty()))]
+#[expensive_ensures(ret.to_vec().iter().all(|group| !group.tokens.is_empty()))]
 fn expected_token_groups_from_labels<'tokens, L>(labels: Vec<L>) -> ExpectationGroups
 where
     L: TryInto<RichPattern<'tokens>>,
@@ -2028,6 +2028,315 @@ mod tests {
             label,
             Span::from(span),
         );
+    }
+}
+
+#[cfg(test)]
+mod context_vector_oracle_tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::*;
+
+    #[requires(!construct.is_empty())]
+    #[ensures(true)]
+    fn context(construct: &str, byte_start: usize) -> SyntaxConstructContext {
+        SyntaxConstructContext::new(construct.to_owned(), byte_start, byte_start + 1)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn linked_paths(paths: &[Vec<SyntaxConstructContext>]) -> ContextPaths {
+        ContextPaths::from_paths(paths.to_vec())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_outer_common_context(
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> Option<SyntaxConstructContext> {
+        let shortest = paths.iter().map(Vec::len).min()?;
+        let mut selected = None;
+        for index in 0..shortest {
+            let candidate = &paths[0][paths[0].len() - 1 - index];
+            if paths
+                .iter()
+                .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
+            {
+                selected = Some(candidate);
+            } else {
+                break;
+            }
+        }
+        selected.cloned()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_current_context(
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> Option<SyntaxConstructContext> {
+        let selected = paths.first()?.first()?;
+        if !crate::syntax_construct_is_root(&selected.construct)
+            && paths.iter().all(|path| path.first() == Some(selected))
+        {
+            return Some(selected.clone());
+        }
+        vector_outer_common_context(paths)
+            .filter(|context| !crate::syntax_construct_is_root(&context.construct))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_report_contexts(
+        paths: &[Vec<SyntaxConstructContext>],
+        limit: usize,
+    ) -> Vec<SyntaxConstructContext> {
+        if limit == 0 || paths.is_empty() {
+            return Vec::new();
+        }
+        if let Some(current) = vector_current_context(paths) {
+            let mut selected = None::<Vec<SyntaxConstructContext>>;
+            for path in paths {
+                let Some(index) =
+                    path.iter()
+                        .position(|context| context == &current)
+                        .or_else(|| {
+                            path.iter()
+                                .position(|context| context.construct == current.construct)
+                        })
+                else {
+                    continue;
+                };
+                let suffix = path[index..].to_vec();
+                if selected
+                    .as_ref()
+                    .is_none_or(|previous| suffix.len() > previous.len())
+                {
+                    selected = Some(suffix);
+                }
+            }
+            if let Some(selected) = selected {
+                return normalize_report_contexts(selected, limit);
+            }
+        }
+        let shortest = paths.iter().map(Vec::len).min().unwrap_or(0);
+        let mut prefix_len = 0;
+        for index in 0..shortest {
+            if paths
+                .iter()
+                .all(|path| path.get(index) == paths[0].get(index))
+            {
+                prefix_len += 1;
+            } else {
+                break;
+            }
+        }
+        let selected = if prefix_len > 0 {
+            paths[0][..prefix_len].to_vec()
+        } else {
+            let mut suffix = Vec::new();
+            for index in 0..shortest {
+                let candidate = &paths[0][paths[0].len() - 1 - index];
+                if paths
+                    .iter()
+                    .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
+                {
+                    suffix.push(candidate.clone());
+                } else {
+                    break;
+                }
+            }
+            suffix.reverse();
+            suffix
+        };
+        normalize_report_contexts(selected, limit)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_immediate_child(
+        current: &str,
+        descendant: &str,
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> Option<String> {
+        if current == descendant {
+            return None;
+        }
+        for path in paths {
+            let Some(current_index) = path.iter().position(|context| context.construct == current)
+            else {
+                continue;
+            };
+            let Some(descendant_index) = path
+                .iter()
+                .position(|context| context.construct == descendant)
+            else {
+                continue;
+            };
+            if descendant_index < current_index && current_index > 0 {
+                return Some(path[current_index - 1].construct.clone());
+            }
+        }
+        crate::syntax_immediate_child_under(current, descendant).or_else(|| {
+            current
+                .starts_with("forethought ")
+                .then(|| crate::syntax_construct_parent(current))
+                .flatten()
+                .and_then(|parent| crate::syntax_immediate_child_under(parent, descendant))
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_merged_names(paths: &[Vec<SyntaxConstructContext>]) -> Vec<String> {
+        let mut names = Vec::new();
+        for path in paths {
+            for context in path {
+                if !names.contains(&context.construct) {
+                    names.push(context.construct.clone());
+                }
+            }
+        }
+        names
+    }
+
+    #[requires(!construct.is_empty())]
+    #[ensures(true)]
+    fn vector_normalize_reason(
+        construct: &str,
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> SyntaxExpectationReason {
+        let Some(current) = vector_current_context(paths) else {
+            return new!(SyntaxExpectationReason::ContinueCurrent {
+                construct: construct.to_owned(),
+            });
+        };
+        if construct == current.construct {
+            new!(SyntaxExpectationReason::ContinueCurrent {
+                construct: construct.to_owned(),
+            })
+        } else if let Some(child) = vector_immediate_child(&current.construct, construct, paths) {
+            new!(SyntaxExpectationReason::StartNested { construct: child })
+        } else if let Some(child) = external_start_construct(&current.construct, construct) {
+            new!(SyntaxExpectationReason::StartNested { construct: child })
+        } else {
+            new!(SyntaxExpectationReason::ContinueCurrent {
+                construct: construct.to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linked_contexts_match_all_vector_selectors() {
+        let cases: Vec<(&str, Vec<Vec<SyntaxConstructContext>>)> = vec![
+            (
+                "divergent suffix stops at first mismatch",
+                vec![
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 1),
+                        context("term", 2),
+                        context("term connection", 3),
+                    ],
+                    vec![
+                        context("sumti connection", 4),
+                        context("ek", 5),
+                        context("bridi-tail", 6),
+                        context("term connection", 3),
+                    ],
+                ],
+            ),
+            (
+                "longest report suffix is not a prefix",
+                vec![
+                    vec![context("selbri", 0), context("ek", 1)],
+                    vec![
+                        context("sumti", 2),
+                        context("ek", 1),
+                        context("sumti connection", 3),
+                    ],
+                ],
+            ),
+            (
+                "inner prefix uses vector order",
+                vec![
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 1),
+                        context("sumti connection", 2),
+                    ],
+                    vec![context("sumti", 0), context("ek", 1), context("selbri", 3)],
+                ],
+            ),
+            (
+                "missing descendant is not present",
+                vec![
+                    vec![context("sumti", 0), context("sumti connection", 1)],
+                    vec![context("ek", 2), context("sumti connection", 1)],
+                ],
+            ),
+            (
+                "repeated names keep their spans",
+                vec![
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 1),
+                        context("term connection", 3),
+                    ],
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 2),
+                        context("term connection", 3),
+                    ],
+                ],
+            ),
+        ];
+        for (name, paths) in cases {
+            let linked = linked_paths(&paths);
+            assert_eq!(
+                linked.select_current_context(),
+                vector_current_context(&paths),
+                "{name}: current context"
+            );
+            assert_eq!(
+                linked.select_outer_common_context_including_roots(),
+                vector_outer_common_context(&paths),
+                "{name}: outer context"
+            );
+            assert_eq!(
+                linked.merged_context_names(),
+                vector_merged_names(&paths),
+                "{name}: merged names"
+            );
+            for limit in [1, 2, 3, usize::MAX] {
+                assert_eq!(
+                    linked.select_report_contexts(limit),
+                    vector_report_contexts(&paths, limit),
+                    "{name}: report contexts at {limit}"
+                );
+            }
+            for descendant in ["ek", "sumti connection", "description"] {
+                assert_eq!(
+                    linked.immediate_child_under_current("term connection", descendant),
+                    vector_immediate_child("term connection", descendant, &paths),
+                    "{name}: immediate child of term connection above {descendant}"
+                );
+                let expected = vector_normalize_reason(descendant, &paths);
+                assert_eq!(
+                    normalize_expectation_reason(
+                        new!(SyntaxExpectationReason::ContinueCurrent {
+                            construct: descendant.to_owned(),
+                        }),
+                        &linked,
+                    ),
+                    expected,
+                    "{name}: expectation reason for {descendant}"
+                );
+            }
+        }
     }
 }
 

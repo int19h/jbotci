@@ -185,7 +185,6 @@ pub struct RecoveryWork {
     pub candidate_insertions: u64,
     pub maximum_live_candidates: u64,
     pub maximum_trial_memo_entries: u64,
-    pub maximum_trial_observation_nodes: u64,
     pub maximum_base_memo_entries: u64,
     pub maximum_shared_full_memo_entries: u64,
     pub maximum_shared_recognition_memo_entries: u64,
@@ -206,10 +205,6 @@ pub struct RecoveryWork {
     pub group_elements_materialized: u64,
     pub context_frames_materialized: u64,
     pub warnings_copied: u64,
-    pub candidate_vector_copies: u64,
-    pub candidate_bucket_rebuilds: u64,
-    pub stack_elements_copied: u64,
-    pub target_by_node_rows: u64,
 }
 
 /// A result and its detailed recovery work.

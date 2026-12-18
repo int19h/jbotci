@@ -2367,7 +2367,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedStackIter",
-        "the borrowed node, remaining length, lazy pop count, and pending suffix iterators form one valid traversal state",
+        "the optional next node is a valid traversal state",
     ),
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedVec",

@@ -2904,7 +2904,7 @@ impl RecoveryCheckpointCollection {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|checkpoint| checkpoint.token_index == recovery_location || checkpoint.token_index == reported_location))]
+    #[expensive_ensures(ret.iter().all(|checkpoint| checkpoint.token_index == recovery_location || checkpoint.token_index == reported_location))]
     fn checkpoints_for_positions(
         &self,
         recovery_location: TokenLocation,
@@ -9563,7 +9563,7 @@ mod tests {
 
     #[requires(true)]
     #[ensures(ret.position() == Some(at))]
-    fn synthetic_failure(
+    pub(super) fn synthetic_failure(
         span: Span,
         message: &str,
         at: TokenLocation,
@@ -16033,6 +16033,42 @@ mod recovery_lifetime_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn candidate_checkpoint_restores_through_undo_without_replacing_generations() {
+        let mut candidates = DiagnosticCandidateCollection::default();
+        candidates.merge(super::tests::synthetic_failure(
+            (0..0).into(),
+            "first",
+            TokenLocation::eof(0),
+        ));
+        let mark = candidates.mark();
+        candidates.merge(super::tests::synthetic_failure(
+            (0..0).into(),
+            "second",
+            TokenLocation::eof(0),
+        ));
+        assert!(
+            candidates
+                .undo
+                .iter()
+                .skip(mark)
+                .all(|entry| { !matches!(entry, DiagnosticCandidateUndo::ReplaceGeneration(_)) })
+        );
+        candidates.restore(mark);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates
+                .generation
+                .hash_buckets
+                .values()
+                .map(Vec::len)
+                .sum::<usize>(),
+            1
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovery_growth_families_reject_eof_without_full_reports() {
         let mut previous: Option<(&'static str, crate::RecoveryWork)> = None;
         for family in ["L", "U", "K"] {
@@ -16063,10 +16099,6 @@ mod recovery_lifetime_tests {
                 assert_eq!(work.prepared_token_calls, 1);
                 assert_eq!(work.source_calls, 0);
                 assert_eq!(work.full_failure_reports, 0, "{family}({size}): {work:?}");
-                assert_eq!(work.candidate_vector_copies, 0);
-                assert_eq!(work.candidate_bucket_rebuilds, 0);
-                assert_eq!(work.stack_elements_copied, 0);
-                assert_eq!(work.target_by_node_rows, 0);
                 assert!(work.trial_context_frames_compared > 0, "{family}({size})");
                 assert!(
                     work.trial_payload_group_elements_cloned > 0,
