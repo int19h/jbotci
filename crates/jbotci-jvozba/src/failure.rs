@@ -1566,6 +1566,37 @@ mod tests {
         );
     }
 
+    /// `klaklama` decomposes into `kla` and `klam`, and both name `klama`.
+    /// The witness names the typed input once, with its source, and the
+    /// neighbour is the other piece of the same input.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_decomposed_input_with_repeated_sources_is_named_once() {
+        let failure = refusal(JvozbaMode::Lujvo, &["klaklama", "-r", "iu"]);
+        let data!(JvozbaFailure::Exhausted { summary }) = failure.as_data() else {
+            panic!("{failure:?}");
+        };
+        let [group] = summary.groups() else {
+            panic!("{summary:?}");
+        };
+        let piece = group.witness.piece.as_ref().unwrap();
+        assert_eq!(
+            (
+                piece.input.ordinal,
+                piece.input.text.as_str(),
+                piece.input.source.as_deref(),
+                piece.form.as_str(),
+                piece.neighbour.as_deref(),
+            ),
+            (1, "klaklama", Some("klama"), "klam", Some("kla"))
+        );
+        assert_eq!(
+            render_failure(JvozbaMode::Lujvo, &failure),
+            "Input 1 (`klaklama`) fails the stress rule of a long rafsi after `kla` in `klaklamyiu`."
+        );
+    }
+
     /// A refused build that is cancelled before or during its work ends
     /// with `Interrupted`, never with a partial summary.
     #[test]
