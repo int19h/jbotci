@@ -82,7 +82,7 @@ pub(crate) async fn mcp_post(
     let json_response = |status, value: Value| {
         crate::execution::json_response(status, &value, &state.tool_services.execution.policy, None)
     };
-    let message = match serde_json::from_slice::<JsonRpcMessage>(&body) {
+    let mut message = match serde_json::from_slice::<JsonRpcMessage>(&body) {
         Ok(message) => message,
         Err(error) => {
             return formatted_protocol_error(
@@ -94,7 +94,7 @@ pub(crate) async fn mcp_post(
             );
         }
     };
-    let id = message.id.clone();
+    let id = message.id.take();
     if message.jsonrpc.as_deref() != Some("2.0") {
         return json_response(
             StatusCode::OK,
@@ -421,6 +421,29 @@ impl ToolResult {
         }
         Self::error_bounded(format_args!("{error}"), policy)
     }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn failed_admitted(error: anyhow::Error, context: AdmittedWorkContext) -> Self {
+        if let Some(error) = context.cancellation_error() {
+            let mut result = Self::work_error(error);
+            result.context = Some(context);
+            return result;
+        }
+        let policy = context.execution.policy.clone();
+        let owner = context.clone();
+        match context.run(move || Self::failed(error, &policy)).await {
+            Ok(mut result) => {
+                result.context = Some(owner);
+                result
+            }
+            Err(error) => {
+                let mut result = Self::work_error(error);
+                result.context = Some(owner);
+                result
+            }
+        }
+    }
 }
 
 #[invariant(true)]
@@ -586,7 +609,7 @@ struct ToolEnvelope<'a> {
 #[requires(true)]
 #[ensures(true)]
 fn tool_json_response(
-    id: Value,
+    id: std::sync::Arc<Value>,
     result: ToolResult,
     policy: &crate::ServerPolicy,
 ) -> Response<Body> {
@@ -599,7 +622,7 @@ fn tool_json_response(
     let encoded = jbotci_output::budget::bounded_json(
         &ToolEnvelope {
             jsonrpc: "2.0",
-            id: &id,
+            id: id.as_ref(),
             result: &result.payload,
         },
         limit,
@@ -621,7 +644,7 @@ fn tool_json_response(
             match jbotci_output::budget::bounded_json(
                 &ToolEnvelope {
                     jsonrpc: "2.0",
-                    id: &id,
+                    id: id.as_ref(),
                     result: &payload,
                 },
                 limit,
@@ -801,11 +824,7 @@ where
     };
     let payload = match runner(request, context.clone()).await {
         Ok(output) => ToolPayload::Output(output),
-        Err(error) => {
-            let mut result = ToolResult::failed(error, &execution.policy);
-            result.context = Some(context);
-            return result;
-        }
+        Err(error) => return ToolResult::failed_admitted(error, context).await,
     };
     ToolResult {
         payload,
@@ -846,11 +865,7 @@ where
     let cancellation = context.token();
     let payload = match context.run(move || runner(request, &cancellation)).await {
         Ok(Ok(output)) => ToolPayload::Output(output),
-        Ok(Err(error)) => {
-            let mut result = ToolResult::failed(error, &execution.policy);
-            result.context = Some(context);
-            return result;
-        }
+        Ok(Err(error)) => return ToolResult::failed_admitted(error, context).await,
         Err(error) => {
             let mut result = ToolResult::work_error(error);
             result.context = Some(context);
@@ -1053,6 +1068,58 @@ mod tests {
         }
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn canonical_memory_envelopes_keep_the_exact_admission_boundary() {
+        let longest_earlier = ServerErrorCode::ALL
+            .into_iter()
+            .filter(|code| *code != ServerErrorCode::MemoryLimit)
+            .map(|code| code.message().len())
+            .max()
+            .unwrap();
+        assert!(ServerErrorCode::MemoryLimit.message().len() <= longest_earlier);
+        let unlimited = jbotci_output::budget::ByteLimit::new(usize::MAX).unwrap();
+        for (id, earlier_maximum, memory_maximum) in
+            [(json!(0), 265, 256), (json!("a\n\"\\"), 273, 264)]
+        {
+            let envelope_size = |code| {
+                let payload = ToolPayload::Error {
+                    message: canonical_tool_error(code).to_owned(),
+                    code: Some(code),
+                };
+                jbotci_output::budget::bounded_json_size(
+                    &ToolEnvelope {
+                        jsonrpc: "2.0",
+                        id: &id,
+                        result: &payload,
+                    },
+                    unlimited,
+                )
+                .unwrap()
+            };
+            let exact = ServerErrorCode::ALL
+                .into_iter()
+                .filter(|code| *code != ServerErrorCode::MemoryLimit)
+                .map(envelope_size)
+                .max()
+                .unwrap();
+            assert_eq!(exact, earlier_maximum);
+            assert_eq!(envelope_size(ServerErrorCode::MemoryLimit), memory_maximum);
+            assert!(memory_maximum <= exact);
+            for (limit, expected) in [(exact, true), (exact - 1, false)] {
+                let policy = crate::ServerPolicy::default().with_data(data! {
+                    response_bytes: limit,
+                });
+                assert_eq!(
+                    tool_error_envelope_fits(&id, &policy),
+                    expected,
+                    "id={id}, limit={limit}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
@@ -1062,7 +1129,7 @@ mod tests {
         assert!(tool_error_envelope_fits(&id, &policy));
         assert!(!tool_error_envelope_fits(&json!("x".repeat(1024)), &policy));
         let response = tool_json_response(
-            id.clone(),
+            std::sync::Arc::new(id.clone()),
             ToolResult {
                 payload: ToolPayload::Output(ToolRenderedOutput {
                     status: ToolStatus::Success,
@@ -1107,49 +1174,68 @@ async fn admitted_tool_json_response(
     result: ToolResult,
     policy: &crate::ServerPolicy,
 ) -> Response<Body> {
+    let id = std::sync::Arc::new(id);
     let Some(context) = result.context.clone() else {
         return tool_json_response(id, result, policy);
     };
     let refusal = matches!(
         &result.payload,
-        ToolPayload::Error {
-            code: Some(ServerErrorCode::Busy | ServerErrorCode::Deadline),
-            ..
-        }
+        ToolPayload::Error { code: Some(code), .. } if code.uses_refusal_grace()
     );
     if refusal {
-        return coded_error_json_response(id, result, context).await;
-    }
-    let policy = context.execution.policy.clone();
-    let error_id = id.clone();
-    match context
-        .run(move || tool_json_response(id, result, &policy))
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
-            let mut refusal = ToolResult::work_error(error);
-            refusal.context = Some(context.clone());
-            coded_error_json_response(error_id, refusal, context).await
+        coded_error_json_response(id, result, context).await
+    } else {
+        let policy = context.execution.policy.clone();
+        let error_id = std::sync::Arc::clone(&id);
+        match context
+            .run_final(move || tool_json_response(id, result, &policy))
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let mut refusal = ToolResult::work_error(error);
+                refusal.context = Some(context.clone());
+                coded_error_json_response(error_id, refusal, context).await
+            }
         }
     }
 }
 
-/// Encode only a canonical error. This never runs a tool or accepts its output.
+#[requires(true)]
+#[ensures(matches!(ret, crate::work::WorkError::MemoryLimit { .. } | crate::work::WorkError::WaitTimedOut { .. } | crate::work::WorkError::TimedOut { .. }))]
+fn canonical_refusal_expiry(result: &ToolResult) -> crate::work::WorkError {
+    match &result.payload {
+        ToolPayload::Error {
+            code: Some(ServerErrorCode::MemoryLimit),
+            ..
+        } => crate::work::WorkError::MemoryLimit {
+            lane: crate::work::WorkLane::Compute,
+        },
+        ToolPayload::Error {
+            code: Some(ServerErrorCode::Busy),
+            ..
+        } => crate::work::WorkError::WaitTimedOut {
+            lane: crate::work::WorkLane::Compute,
+        },
+        _ => crate::work::WorkError::TimedOut {
+            lane: crate::work::WorkLane::Compute,
+        },
+    }
+}
+
+/// Encode only a canonical error. Its bounded envelope was reserved by the
+/// preflight before the operation could exhaust its account.
 #[requires(matches!(&result.payload, ToolPayload::Error { code: Some(_), .. }))]
 #[ensures(true)]
 async fn coded_error_json_response(
-    id: Value,
+    id: std::sync::Arc<Value>,
     result: ToolResult,
     context: crate::execution::AdmittedWorkContext,
 ) -> Response<Body> {
     let policy = context.execution.policy.clone();
     let deadline = if matches!(
         &result.payload,
-        ToolPayload::Error {
-            code: Some(ServerErrorCode::Busy | ServerErrorCode::Deadline),
-            ..
-        }
+        ToolPayload::Error { code: Some(code), .. } if code.uses_refusal_grace()
     ) {
         context
             .deadline
@@ -1158,12 +1244,10 @@ async fn coded_error_json_response(
     } else {
         context.deadline
     };
-    match crate::work::run_admitted(
-        context.lease.clone(),
-        deadline,
-        context.cancellation_source(),
-        move || tool_json_response(id, result, &policy),
-    )
+    let expiry = canonical_refusal_expiry(&result);
+    match crate::work::run_canonical_refusal(context.lease.clone(), deadline, expiry, move || {
+        tool_json_response(id, result, &policy)
+    })
     .await
     {
         Ok(response) => response,
@@ -1267,6 +1351,115 @@ mod budget_integration_tests {
                 .unwrap()
                 .contains("LATE NORMAL RESULT")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn memory_refusal_preserves_the_mcp_id_and_structured_error_after_the_deadline() {
+        let execution = ServerExecution::new(crate::ServerPolicy::default());
+        let context = execution
+            .admit(None)
+            .await
+            .unwrap()
+            .with_data(data! { deadline: tokio::time::Instant::now() });
+        let response = admitted_tool_json_response(
+            json!("largest-accepted-test-id"),
+            ToolResult {
+                payload: ToolPayload::Error {
+                    message: ServerErrorCode::MemoryLimit.message().to_owned(),
+                    code: Some(ServerErrorCode::MemoryLimit),
+                },
+                context: Some(context),
+            },
+            &execution.policy,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.extensions().get::<ServerErrorCode>(),
+            Some(&ServerErrorCode::MemoryLimit)
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["id"], "largest-accepted-test-id");
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(
+            value["result"]["content"][0]["text"],
+            ServerErrorCode::MemoryLimit.message()
+        );
+        assert_eq!(
+            value["result"]["structuredContent"]["error"]["code"],
+            "memory_limit_exceeded"
+        );
+        assert_eq!(
+            value["result"]["structuredContent"]["error"]["message"],
+            ServerErrorCode::MemoryLimit.message()
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stalled_memory_refusal_encoder_expires_without_a_second_classification() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+        use std::{future::Future, task::Poll};
+
+        block_on_hang_guard(paused_runtime(), async {
+            let policy = crate::ServerPolicy::default().with_data(data! {
+                request_memory_bytes: std::num::NonZeroUsize::MIN,
+            });
+            let execution = ServerExecution::new(policy);
+            let context = execution.admit(None).await.unwrap();
+            context.memory_account().charge_for_test(2);
+            assert!(context.memory_account().memory_limit_exceeded());
+            let result = ToolResult {
+                payload: ToolPayload::Error {
+                    message: ServerErrorCode::MemoryLimit.message().to_owned(),
+                    code: Some(ServerErrorCode::MemoryLimit),
+                },
+                context: Some(context.clone()),
+            };
+            let expiry = canonical_refusal_expiry(&result);
+            let deadline = context.deadline + execution.policy.error_delivery;
+            let response_policy = execution.policy.clone();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let mut response = Box::pin(crate::work::run_canonical_refusal(
+                context.lease.clone(),
+                deadline,
+                expiry,
+                move || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    tool_json_response(
+                        std::sync::Arc::new(json!("stalled-memory")),
+                        result,
+                        &response_policy,
+                    )
+                },
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(response.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            wait_for_worker(started_rx).await.unwrap();
+            tokio::time::advance(context.deadline - tokio::time::Instant::now()).await;
+            tokio::time::advance(execution.policy.error_delivery).await;
+            assert!(matches!(
+                response.await,
+                Err(crate::work::WorkError::MemoryLimit {
+                    lane: crate::work::WorkLane::Compute
+                })
+            ));
+            release_tx.send(()).unwrap();
+            drain_blocking_thread().await;
+        });
     }
 
     #[tokio::test]

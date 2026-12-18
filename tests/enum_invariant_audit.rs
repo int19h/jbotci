@@ -202,6 +202,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies an exhausted output budget.",
     ),
     (
+        "apps/jbotci-server/src/work.rs:WorkError::MemoryLimit",
+        "admission memory error names the lane it concerns",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Text",
+        "a text payload and its prepared wire body are valid by construction",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::OutputLimit",
+        "the unit variant identifies an exhausted output budget",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Private",
+        "the unit variant selects a private failure report",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::Finished",
+        "the usage payload needs no extra invariant",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::WriterActive",
+        "the unit variant reports a counter writer at the admission boundary",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::ScopeActive",
+        "the unit variant reports a scope that outlived its admission owners",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::Unfinished",
+        "the unit variant keeps an admission in the wait list",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission::Waiting",
+        "the receiver waits for a terminal sample",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission::Complete",
+        "the completed sample stays in the registry until a call returns it",
+    ),
+    (
         "apps/jbotci-server/src/discord/assemble.rs:AssembleError::OutputLimit",
         "The unit variant identifies a refused output allocation.",
     ),

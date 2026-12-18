@@ -290,6 +290,82 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The compound serializer carries the same budget as its nested values.",
     ),
     (
+        "apps/jbotci-server/src/memory.rs:AllocationPrefix",
+        "The owner pointer is null for uncharged blocks or references a live BudgetAccount.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:ReservePause",
+        "Each barrier belongs to one test account and has a fixed party count.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:BudgetAccount",
+        "The limits, locked counters, stop state, and cancellation source are independently valid.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:ScopeRestore",
+        "The closure retains the account Arc while the private guard restores the previous owner on drop.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:CountingAllocator",
+        "The stateless allocator delegates storage to System and charges the current account.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:ReservePauseHandle",
+        "The handle owns one account pause and clears that same pause on drop.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeBatch",
+        "The guard owns the current receiver, queued receivers, and collected results until they are returned or restored.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeRegistry",
+        "The registry retains pending receivers and completed samples until a call returns them.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:MemoryProbe",
+        "The probe handle reads final samples from one execution.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedResult",
+        "The prepared message and its typed tool status come from the production preparation path.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/assemble.rs:PreparationProbe",
+        "The observation records the account immediately before and after body encoding.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",
+        "A Discord sizing row carries an optional quiescent snapshot, its tool status, and encoding observations.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/mod.rs:DiscordProbeRequest",
+        "A recorded Discord request carries its method and encoded body.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:ProbeScript",
+        "The scripted sender records each Discord request for its probe.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:MeasurementRow",
+        "Each probe row records one request, dialect, format, and any observed response or peak.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:MeasurementSelection",
+        "A selected sizing row identifies a fixture, dialect mode, and observed peak.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:OverAligned",
+        "The over-aligned test block accepts every byte pattern.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:ProbeResponse",
+        "A probe may carry an account snapshot, any HTTP status, and an optional public error code.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:ResourceUsage",
+        "A process CPU duration and peak RSS sample can take any representable value.",
+    ),
+    (
         "apps/jbotci-server/src/mcp.rs:StructuredToolError",
         "The envelope borrows an error detail without another constraint.",
     ),

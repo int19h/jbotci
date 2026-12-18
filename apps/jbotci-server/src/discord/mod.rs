@@ -28,7 +28,7 @@ use axum::extract::Extension;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, Response, StatusCode};
 #[allow(unused_imports)]
-use bityzba::{ensures, expensive_ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{Value, json};
 
@@ -38,6 +38,142 @@ use crate::AppState;
 use interaction::DiscordService;
 use request::Snowflake;
 use transport::DiscordApi;
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct DiscordProbeRequest {
+    pub method: String,
+    pub body: Vec<u8>,
+}
+
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct DiscordMemoryProbe {
+    pub usage: Option<crate::memory::MemoryUsage>,
+    pub tool_status: String,
+    pub requests: Vec<DiscordProbeRequest>,
+    pub before_encoding: Option<crate::memory::MemoryUsage>,
+    pub after_encoding: Option<crate::memory::MemoryUsage>,
+    pub clear_before_encoding: bool,
+    pub crossed_during_encoding: bool,
+}
+
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+async fn finish_discord_probe(
+    execution: Arc<crate::execution::ServerExecution>,
+    tool_status: String,
+) -> DiscordMemoryProbe {
+    let samples = crate::execution::MemoryProbe::new(execution)
+        .finish(std::time::Duration::from_secs(30))
+        .await;
+    let usage = match samples.as_slice() {
+        [crate::execution::FinalSample::Finished(usage)] => Some(*usage),
+        _ => None,
+    };
+    DiscordMemoryProbe {
+        usage,
+        tool_status,
+        requests: Vec::new(),
+        before_encoding: None,
+        after_encoding: None,
+        clear_before_encoding: false,
+        crossed_during_encoding: false,
+    }
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub async fn measure_cukta_projection_for_probe(
+    output: jbotci_cll::CuktaSearchOutput,
+    budget: std::num::NonZeroUsize,
+) -> DiscordMemoryProbe {
+    let policy = crate::ServerPolicy::default().with_request_memory_bytes_for_probe(budget);
+    let execution = crate::ServerExecution::new_with_probe(policy);
+    let mut output = Some(output);
+    let tools = crate::ToolServices::with_worker_and_execution(Arc::clone(&execution), move || {
+        move |envelope| match envelope.job {
+            crate::EmbeddingJob::CuktaSearch { reply, .. } => {
+                let _ = reply.send(Ok(output.take().unwrap()));
+            }
+            _ => panic!("the probe dispatches only Cukta meaning search"),
+        }
+    });
+    let request = request::DiscordRequest::Cukta(request::CuktaRequest {
+        query: Some(request::SourceText::new("water").unwrap()),
+        options: request::CuktaOptions {
+            mode: request::CuktaMode::Meaning,
+            kinds: request::CuktaResultKindSet::empty(),
+            page: request::PageNumber::first(),
+        },
+    });
+    let completed = operations::run_request(
+        request,
+        operations::OperationContext {
+            tools: &tools,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(3600),
+            keepalive: None,
+            attachment_size_limit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let tool_status = match completed.outcome {
+        Ok(_) => "success".to_owned(),
+        Err(operations::OperationError::Work(crate::work::WorkError::MemoryLimit { .. })) => {
+            "memory_limit_exceeded".to_owned()
+        }
+        Err(error) => error.to_string(),
+    };
+    drop(completed.context);
+    finish_discord_probe(execution, tool_status).await
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub async fn measure_private_note_for_probe(
+    reason: String,
+    policy: crate::ServerPolicy,
+) -> DiscordMemoryProbe {
+    DiscordService::measure_private_note_for_probe(reason, policy).await
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub async fn measure_gentufa_publication_for_probe(
+    text: String,
+    dialect: Option<String>,
+    include_diagram: bool,
+    policy: crate::ServerPolicy,
+) -> DiscordMemoryProbe {
+    DiscordService::measure_gentufa_publication_for_probe(text, dialect, include_diagram, policy)
+        .await
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub async fn measure_gentufa_preparation_for_probe(
+    text: String,
+    dialect: Option<String>,
+    include_diagram: bool,
+    policy: crate::ServerPolicy,
+) -> DiscordMemoryProbe {
+    DiscordService::measure_gentufa_preparation_for_probe(text, dialect, include_diagram, policy)
+        .await
+}
 
 const DISCORD_SIGNATURE_HEADER: &str = "x-signature-ed25519";
 const DISCORD_TIMESTAMP_HEADER: &str = "x-signature-timestamp";

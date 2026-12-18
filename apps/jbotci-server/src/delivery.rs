@@ -323,13 +323,14 @@ pub(crate) async fn enforce(
 #[ensures(true)]
 fn uses_error_delivery_grace(response: &Response<Body>) -> bool {
     use crate::error::ServerErrorCode;
-    matches!(
-        response.extensions().get::<ServerErrorCode>(),
-        Some(ServerErrorCode::Busy | ServerErrorCode::Deadline)
-    ) || response
+    response
         .extensions()
-        .get::<DegradedRouteOnlyPage>()
-        .is_some()
+        .get::<ServerErrorCode>()
+        .is_some_and(|code| code.uses_refusal_grace())
+        || response
+            .extensions()
+            .get::<DegradedRouteOnlyPage>()
+            .is_some()
 }
 
 #[requires(true)]
@@ -977,7 +978,6 @@ pub(crate) mod tests {
     enum ProbeStep {
         Interrupt,
         Byte,
-        End,
     }
 
     /// A socket that follows a write script.
@@ -1008,7 +1008,6 @@ pub(crate) mod tests {
                     self.written.extend_from_slice(&bytes[..count]);
                     Poll::Ready(Ok(count))
                 }
-                ProbeStep::End => Poll::Ready(Ok(0)),
             }
         }
 
