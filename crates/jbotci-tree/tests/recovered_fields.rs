@@ -1,6 +1,7 @@
 //! Synthetic tree-model tests for `RecoveredField`, `RecoveryError`, `NodeTrailing`,
 //! borrowed `FieldView` / `TrailingSlice` projections, conversions, paths, and Serde.
 
+use crate::recovered::TreeNode as _;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 use bityzba::{contract_trait, ensures, invariant, requires};
 use jbotci_tree::pretty_debug::RawDebug;
 use jbotci_tree::{
-    FieldRef, NodeTrailing, PrettyDebug, RecoveredField, RecoveredFieldState, RecoveryError,
+    Chain, FieldRef, NodeTrailing, PrettyDebug, RecoveredField, RecoveredFieldState, RecoveryError,
     RecoveryItemKind, RecoveryItemState, TreePathStep, TreeVisitor, tree_model,
 };
 use serde::{Deserialize, Serialize};
@@ -310,6 +311,217 @@ impl<'tree> TreeVisitor<'tree> for FlatOrderVisitor {
         self.detailed_errors
             .push(format!("trailing[{index}]:{tag}"));
         self.leaves.push(tag);
+    }
+}
+
+#[invariant(true)]
+struct BreakAtEvent {
+    stop: &'static str,
+    events: Vec<&'static str>,
+}
+
+impl BreakAtEvent {
+    #[requires(true)]
+    #[ensures(true)]
+    fn record(&mut self, event: &'static str) {
+        self.events.push(event);
+    }
+}
+
+impl<'tree> TreeVisitor<'tree> for BreakAtEvent {
+    type Node = recovered::NodeRef<'tree>;
+    type Atom = recovered::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.events.last() == Some(&self.stop) {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_node(&mut self, _node: Self::Node) {
+        self.record("enter_node");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_node(&mut self, _node: Self::Node) {
+        self.record("exit_node");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_field(&mut self, _field: FieldRef) {
+        self.record("enter_field");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_field(&mut self, _field: FieldRef) {
+        self.record("exit_field");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_absent_optional_field(&mut self, _field: FieldRef) {
+        self.record("visit_absent_optional_field");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_sequence(&mut self) {
+        self.record("enter_sequence");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_sequence_element(&mut self, _index: usize) {
+        self.record("enter_sequence_element");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_sequence_element(&mut self, _index: usize) {
+        self.record("exit_sequence_element");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_sequence(&mut self) {
+        self.record("exit_sequence");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_chain(&mut self) {
+        self.record("enter_chain");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_chain(&mut self) {
+        self.record("exit_chain");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_atom(&mut self, _atom: Self::Atom) {
+        self.record("visit_atom");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, _item: &'tree E) {
+        self.record("visit_recovered_error");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+        &mut self,
+        _index: usize,
+        _item: &'tree E,
+    ) {
+        self.record("visit_field_prefix_error");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+        &mut self,
+        _index: usize,
+        _item: &'tree E,
+    ) {
+        self.record("visit_node_trailing_error");
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn break_test_quote() -> recovered::TextQuote {
+    let shared = Arc::new(recovered::Recovered::valid(recovered::TermNode {
+        word: RecoveredField::clean(recovered::Recovered::valid(Word::parse("shared"))),
+        trailing: NodeTrailing::empty(),
+    }));
+    recovered::TextQuote {
+        lu: RecoveredField::prefixed(
+            vec1![RecoveryError::new(skipped("pre-lu"))],
+            recovered_wf_word("lu", &[]),
+        ),
+        text: RecoveredField::clean(Box::new(recovered::Recovered::valid(
+            recovered::QuoteBody {
+                words: RecoveredField::clean(vec![
+                    Arc::new(recovered::Recovered::valid(recovered::TermNode {
+                        word: RecoveredField::clean(recovered::Recovered::valid(Word::parse("mi"))),
+                        trailing: NodeTrailing::empty(),
+                    })),
+                    Arc::new(recovered::Recovered::error(missing("middle-term"))),
+                ]),
+                pair: RecoveredField::clean((
+                    None,
+                    recovered::Recovered::valid(Word::parse("pair-tail")),
+                )),
+                shared_left: RecoveredField::clean(Arc::clone(&shared)),
+                shared_right: RecoveredField::clean(shared),
+                trailing: NodeTrailing::empty(),
+            },
+        ))),
+        lihu: RecoveredField::clean(None),
+        trailing: NodeTrailing::from_errors(vec1![RecoveryError::new(skipped("tail"))]),
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn break_at_each_generated_event_kind_makes_that_event_last() {
+    for stop in [
+        "enter_node",
+        "exit_node",
+        "enter_field",
+        "exit_field",
+        "visit_absent_optional_field",
+        "visit_field_prefix_error",
+        "visit_node_trailing_error",
+        "visit_recovered_error",
+        "enter_sequence",
+        "enter_sequence_element",
+        "exit_sequence_element",
+        "exit_sequence",
+        "enter_chain",
+        "exit_chain",
+        "visit_atom",
+    ] {
+        let mut visitor = BreakAtEvent {
+            stop,
+            events: Vec::new(),
+        };
+        let status = if matches!(stop, "enter_chain" | "exit_chain") {
+            Chain::new(
+                recovered::Recovered::valid(Word::parse("first")),
+                vec![recovered::Recovered::valid(Word::parse("second"))],
+            )
+            .try_visit_in_order(&mut visitor)
+        } else {
+            break_test_quote().try_visit_in_order(&mut visitor)
+        };
+        assert_eq!(
+            status,
+            std::ops::ControlFlow::Break(()),
+            "{stop}: {:?}",
+            visitor.events
+        );
+        assert_eq!(
+            visitor.events.iter().position(|event| *event == stop),
+            visitor.events.len().checked_sub(1),
+            "{stop}: {:?}",
+            visitor.events
+        );
     }
 }
 

@@ -1493,6 +1493,7 @@ pub trait TreeVisitor<'tree> {
 
     /// A bounded visitor returns `Break` from its first rejected event onward.
     /// Generated walks check this after every node, field, sequence and atom event.
+    /// After `Break`, the walk calls no further event, including no exit events for open frames.
     #[requires(true)]
     #[ensures(true)]
     fn visit_status(&self) -> ControlFlow<(), ()> {

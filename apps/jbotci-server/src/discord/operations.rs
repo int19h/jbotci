@@ -976,31 +976,48 @@ async fn run_vlacku(
     request: VlackuRequest,
     context: AdmittedOperationContext<'_>,
 ) -> Result<VlackuOutcome, OperationError> {
-    let query = request.query.as_str().to_owned();
+    let request = std::sync::Arc::new(request);
     if request.options.mode == VlackuMode::Meaning {
         let dictionary = jbotci_dictionary_data::english();
-        let Some(search_query) = SearchQuery::new(&query) else {
-            return Err(OperationError::Invalid(
-                RequestValidationError::EmptyField {
-                    field: SourceField::Query,
-                },
-            ));
-        };
+        let page = request.options.page;
+        let cancellation = context.admitted.token();
+        let (search_query, search_options) = context
+            .admitted
+            .run_keeping(context.keepalive.clone(), {
+                let request = std::sync::Arc::clone(&request);
+                let cancellation = cancellation.clone();
+                move || {
+                    let query = request.query.as_str().to_owned();
+                    let Some(search_query) = SearchQuery::new(&query) else {
+                        return Err(OperationError::Invalid(
+                            RequestValidationError::EmptyField {
+                                field: SourceField::Query,
+                            },
+                        ));
+                    };
+                    let options = vlacku_search_options(
+                        &request,
+                        page.first_index(),
+                        WINDOW_LEN,
+                        &cancellation,
+                    );
+                    Ok((search_query, options))
+                }
+            })
+            .await??;
         // Meaning is a ranking over the whole dictionary, so there is no
         // starting at this page: the worker ranks up to the end of it. That
         // count is what bounds the work, and the entry filters travel with
         // the job so they apply while it ranks. What it hands back is an
         // entry index and a score per hit; the cards come later, for one page.
-        let page = request.options.page;
         // Meaning ranking does not read the flag while it ranks. The token
         // still rides on the options so a later card pass sees the same flag.
-        let cancellation = context.admitted.token();
         let hits = match context
             .tools
             .semantic_vlacku_hits_admitted(
                 search_query,
                 WINDOW_COUNT,
-                vlacku_search_options(&request, page.first_index(), WINDOW_LEN, &cancellation),
+                search_options,
                 &context.admitted,
                 context.keepalive.clone(),
             )
@@ -1056,6 +1073,7 @@ async fn run_vlacku(
         .run_keeping(context.keepalive.clone(), move || {
             // The search is one page, starting at the page offset.
             stop_if_cancelled(&cancellation)?;
+            let query = request.query.as_str().to_owned();
             let search_request = match request.options.mode {
                 VlackuMode::Word => SearchRequest::valsi(query.as_str()),
                 VlackuMode::Rafsi => SearchRequest::rafsi(query.as_str()),
@@ -1148,25 +1166,55 @@ pub(crate) fn cukta_card_for_tests(item: &CllSearchMatch) -> CuktaSearchCard {
 
 #[requires(true)]
 #[ensures(true)]
+pub(crate) fn cukta_search_outcome(
+    output: crate::CuktaSearchOutput,
+    page: PageNumber,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<CuktaOutcome, OperationError> {
+    stop_if_cancelled(cancellation)?;
+    // A match owns the chunk of the book it names, so the card projection
+    // stays in the same admission as the search.
+    let results =
+        PagedResults::from_window(output.matches, page)?.map(|matched| cukta_card(&matched));
+    Ok(CuktaOutcome::Search {
+        results,
+        message: output.message,
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
 async fn run_cukta(
     request: CuktaRequest,
     context: AdmittedOperationContext<'_>,
 ) -> Result<CuktaOutcome, OperationError> {
-    let query = request
-        .query
-        .as_ref()
-        .map(|query| query.as_str().trim().to_owned())
-        .unwrap_or_default();
+    let request = std::sync::Arc::new(request);
+    let query = context
+        .admitted
+        .run_keeping(context.keepalive.clone(), {
+            let request = std::sync::Arc::clone(&request);
+            move || {
+                request
+                    .query
+                    .as_ref()
+                    .map(|query| query.as_str().trim().to_owned())
+                    .unwrap_or_default()
+            }
+        })
+        .await?;
     match request.options.mode {
         CuktaMode::Meaning => {
             let targets = cukta_targets(&request);
-            let Some(search_query) = SearchQuery::new(&query) else {
-                return Err(OperationError::Invalid(
-                    RequestValidationError::EmptyField {
-                        field: SourceField::Query,
-                    },
-                ));
-            };
+            let search_query = context
+                .admitted
+                .run_keeping(context.keepalive.clone(), move || {
+                    SearchQuery::new(&query).ok_or(OperationError::Invalid(
+                        RequestValidationError::EmptyField {
+                            field: SourceField::Query,
+                        },
+                    ))
+                })
+                .await??;
             let output = match context
                 .tools
                 .semantic_cukta_search_admitted(
@@ -1184,15 +1232,14 @@ async fn run_cukta(
                         .map(|reason| CuktaOutcome::Unavailable { reason });
                 }
             };
-            // A match owns the chunk of the book it names — its text and the
-            // words tagged in it — so the search was asked for this page's
-            // window and copied nothing else.
-            let results = PagedResults::from_window(output.matches, request.options.page)?
-                .map(|matched| cukta_card(&matched));
-            Ok(CuktaOutcome::Search {
-                results,
-                message: output.message,
-            })
+            let page = request.options.page;
+            let cancellation = context.admitted.token();
+            context
+                .admitted
+                .run_keeping(context.keepalive.clone(), move || {
+                    cukta_search_outcome(output, page, &cancellation)
+                })
+                .await?
         }
         CuktaMode::Word => {
             let page = request.options.page;
@@ -1509,7 +1556,7 @@ fn constituents_for(
                         .sources
                         .iter()
                         .map(
-                            |source| new!(jbotci_search::vlacku::VlackuCompositionSource {
+                            |source| new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                                 entry_index: source.entry_index,
                                 word: source.word.to_owned(),
                             })
