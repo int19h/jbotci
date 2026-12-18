@@ -1502,9 +1502,14 @@ pub(super) fn install_vlacku_filters_dismissal(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn schedule_page_find_match_scroll(match_index: usize) {
+pub(super) fn schedule_page_find_match_scroll(
+    match_index: usize,
+    is_current: impl FnOnce() -> bool + 'static,
+) {
     platform::schedule_layout_task_after_delay(0, move || async move {
-        scroll_page_find_match_scheduled(match_index).await;
+        if is_current() {
+            scroll_page_find_match_scheduled(match_index).await;
+        }
     });
 }
 
@@ -1900,8 +1905,8 @@ struct BrowserEmbeddingCorpus {
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    static BROWSER_EMBEDDING_CORPUS: RefCell<Option<BrowserEmbeddingCorpus>> =
-        const { RefCell::new(None) };
+    static BROWSER_EMBEDDING_CORPUS: std::cell::RefCell<Option<BrowserEmbeddingCorpus>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4127,7 +4132,7 @@ pub(super) fn use_shell_dom_handlers(
 ) -> impl FnMut() {
     use super::browser_dom::DomListener;
 
-    let handlers = use_hook(|| Rc::new(RefCell::new(None::<ShellDomHandlers>)));
+    let handlers = use_hook(|| Rc::new(std::cell::RefCell::new(None::<ShellDomHandlers>)));
     use_drop({
         let handlers = handlers.clone();
         move || drop(handlers.borrow_mut().take())

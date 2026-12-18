@@ -1,3 +1,11 @@
+// Page find: the in-page search box of every route.
+//
+// Each route builds one `PageFindView` of its searchable content. The view
+// is the only source of searchable text: the same frozen tree gives the
+// find index its leaves and draws those leaves on the page. A leaf gets its
+// `PageFindLeafId` when the view is frozen, before Dioxus sees it, so a
+// skipped or repainted component cannot shift the marks of its neighbours.
+
 #[invariant(true)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PageFindState {
@@ -35,7 +43,8 @@ impl PageFindState {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(update == PageFindRouteQueryUpdate::Clear -> state.route_state(route).query.is_empty() && state.route_state(route).active_index.is_none())]
+#[expensive_ensures(state.route_state(route).query != old(state.route_state(route).query.clone()) -> state.route_state(route).active_index.is_none())]
 fn set_page_find_query(
     state: &mut PageFindState,
     route: AppRoute,
@@ -44,12 +53,15 @@ fn set_page_find_query(
 ) {
     let route_state = state.route_state_mut(route);
     match update {
+        // A new query keeps `result_content`: it names the content of the
+        // view, and the view does not change with the query. The sync effect
+        // runs again only when the content or the count changes, so a
+        // cleared value would stay cleared, and no later step would show.
         PageFindRouteQueryUpdate::Replace => {
             if route_state.query != query {
                 *route_state = route_state.clone().with_data(data! {
                     query: query,
                     active_index: None,
-                    result_signature: 0,
                 });
             }
         }
@@ -58,31 +70,62 @@ fn set_page_find_query(
                 *route_state = route_state.clone().with_data(data! {
                     query: String::new(),
                     active_index: None,
-                    result_signature: 0,
+                    result_content: None,
                 });
             }
         }
     }
 }
 
+/// Step the active result of `route` in `index`, the result set that the
+/// control drew. Enter and both buttons come here.
+///
+/// An event can arrive before the page draws a new query or new results,
+/// and then `index` no longer belongs to the route. A step with its count
+/// could set an active result on an empty query, or one past the end of
+/// the new results. A stale step therefore changes nothing. The return
+/// value tells whether the step ran.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> index.is_some_and(|index| state.route_state(route).active_index.is_some_and(|active| active < index.matches.len())))]
+#[expensive_ensures(!ret -> *state == old(state.clone()))]
+fn step_page_find(
+    state: &mut PageFindState,
+    route: AppRoute,
+    direction: PageFindDirection,
+    index: Option<&PageFindIndex>,
+) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    let route_state = state.route_state(route);
+    if index.matches.is_empty()
+        || route_state.query != index.query
+        || route_state.result_content.as_ref() != Some(&index.content)
+    {
+        return false;
+    }
+    update_page_find_active(state, route, direction, index.matches.len());
+    true
+}
+
+#[requires(true)]
+#[ensures(match_count == 0 -> state.route_state(route).active_index.is_none())]
+#[ensures(match_count > 0 -> state.route_state(route).active_index.is_some_and(|index| index < match_count))]
 fn update_page_find_active(
     state: &mut PageFindState,
     route: AppRoute,
     direction: PageFindDirection,
     match_count: usize,
 ) {
+    let route_state = state.route_state_mut(route);
     if match_count == 0 {
-        let route_state = state.route_state_mut(route);
         reset_page_find_active(route_state);
         return;
     }
-    let route_state = state.route_state_mut(route);
     let next = match (route_state.active_index, direction) {
         (Some(index), PageFindDirection::Next) => (index + 1) % match_count,
         (Some(0), PageFindDirection::Previous) => match_count - 1,
-        (Some(index), PageFindDirection::Previous) => index - 1,
+        (Some(index), PageFindDirection::Previous) => (index - 1).min(match_count - 1),
         (None, PageFindDirection::Next) => 0,
         (None, PageFindDirection::Previous) => match_count - 1,
     };
@@ -92,18 +135,22 @@ fn update_page_find_active(
     });
 }
 
+/// Record the content that the route's results now come from.
+///
+/// A result list with other content clears the active match, because its
+/// index no longer names the same occurrence.
 #[requires(true)]
-#[ensures(true)]
-fn sync_page_find_result_signature(
+#[ensures(state.route_state(route).active_index.is_none_or(|index| index < match_count))]
+fn sync_page_find_result_content(
     state: &mut PageFindState,
     route: AppRoute,
-    signature: u64,
+    content: Option<PageFindContent>,
     match_count: usize,
 ) {
     let route_state = state.route_state_mut(route);
-    if route_state.result_signature != signature {
+    if route_state.result_content != content {
         *route_state = route_state.clone().with_data(data! {
-            result_signature: signature,
+            result_content: content,
             active_index: None,
         });
         return;
@@ -124,21 +171,23 @@ fn reset_page_find_active(route_state: &mut PageFindRouteState) {
     }
 }
 
-#[invariant(self.active_index.is_none() || !self.query.is_empty())]
+#[invariant(active_index.is_none() || !query.is_empty())]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PageFindRouteState {
     query: String,
     active_index: Option<usize>,
-    result_signature: u64,
+    /// The searchable content that `active_index` counts in.
+    result_content: Option<PageFindContent>,
     scroll_request: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The position of one searchable leaf in its frozen `PageFindView`.
+///
+/// Leaf IDs are dense and follow document order. They mean something only
+/// together with the view that assigned them.
 #[invariant(true)]
-struct PageFindTextKey {
-    content_hash: u64,
-    occurrence: usize,
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct PageFindLeafId(usize);
 
 #[invariant(byte_start <= byte_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,65 +196,192 @@ struct PageFindTextRange {
     byte_end: usize,
 }
 
-#[invariant(self.range.byte_start < self.range.byte_end)]
+/// One piece of a result: the part of the result that lies in one leaf.
+#[invariant(range.byte_start < range.byte_end)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageFindMatch {
-    key: PageFindTextKey,
+    leaf: PageFindLeafId,
     range: PageFindTextRange,
     index: usize,
 }
 
-#[invariant(!self.text.is_empty())]
+/// The search form of one leaf, as the find index sees it.
+#[invariant(!text.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PageFindTextEntry {
-    key: PageFindTextKey,
-    text: String,
+struct PageFindLeafEntry {
+    id: PageFindLeafId,
+    text: Rc<str>,
+    /// The leaf continues the run of the leaf before it, so a result can
+    /// cross the boundary between them.
     joins_previous: bool,
+    /// The leaf is one drawn object, such as a math formula. A result can
+    /// include it only as a part of a result that crosses into a neighbour.
     crossing_only: bool,
 }
 
-#[invariant(!self.query.is_empty() || self.matches.is_empty())]
-#[expensive_invariant(self.matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
-#[expensive_invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
-#[expensive_invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
-#[expensive_invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PageFindIndex {
-    query: String,
-    // One entry per result in navigation order, even if it has several marks.
-    matches: Vec<PageFindMatch>,
-    matches_by_key: BTreeMap<PageFindTextKey, Vec<PageFindMatch>>,
-    signature: u64,
+/// The searchable leaves of one page view, in document order.
+///
+/// Find compares this content exactly, not by a hash, to decide whether a
+/// new result list is still the one that the active match counts in.
+#[invariant(leaves.first().is_none_or(|leaf| !leaf.joins_previous))]
+#[expensive_invariant(leaves.iter().enumerate().all(|(position, leaf)| leaf.id == PageFindLeafId(position)))]
+#[derive(Debug, Clone, Default)]
+struct PageFindContent {
+    leaves: Rc<[PageFindLeafEntry]>,
 }
 
-#[invariant(self.active_index.is_none_or(|index| index < self.match_count))]
-#[derive(Debug, Clone)]
-struct PageFindContext {
-    query: String,
-    active_index: Option<usize>,
-    match_count: usize,
-    matches_by_key: Rc<BTreeMap<PageFindTextKey, Vec<PageFindMatch>>>,
-    next_occurrence_by_hash: Rc<RefCell<BTreeMap<u64, usize>>>,
-}
-
-impl PartialEq for PageFindContext {
+impl PartialEq for PageFindContent {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(Rc::ptr_eq(&self.leaves, &other.leaves) -> ret)]
     fn eq(&self, other: &Self) -> bool {
-        self.query == other.query
-            && self.active_index == other.active_index
-            && self.match_count == other.match_count
-            && self.matches_by_key == other.matches_by_key
+        Rc::ptr_eq(&self.leaves, &other.leaves) || *self.leaves == *other.leaves
     }
 }
 
-impl Eq for PageFindContext {}
+impl Eq for PageFindContent {}
 
-#[invariant(!self.text.is_empty())]
+#[invariant(!query.is_empty() || matches.is_empty())]
+#[invariant(pieces_by_leaf.len() == content.leaves.len())]
+#[expensive_invariant(matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
+#[expensive_invariant(pieces_by_leaf.iter().enumerate().all(|(leaf, pieces)| {
+    let text = &content.leaves[leaf].text;
+    pieces.iter().all(|piece| {
+        piece.leaf == PageFindLeafId(leaf)
+            && piece.index < matches.len()
+            && piece.range.byte_end <= text.len()
+            && text.is_char_boundary(piece.range.byte_start)
+            && text.is_char_boundary(piece.range.byte_end)
+    }) && pieces.windows(2).all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)
+}))]
+#[expensive_invariant(matches.iter().all(|page_match| pieces_by_leaf[page_match.leaf.0].contains(page_match)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PageFindRenderPiece {
-    text: String,
-    match_index: Option<usize>,
+struct PageFindIndex {
+    query: String,
+    content: PageFindContent,
+    /// The first piece of each result, in navigation order. A result that
+    /// crosses leaves has more pieces in `pieces_by_leaf`.
+    matches: Vec<PageFindMatch>,
+    /// The pieces in each leaf, ordered and disjoint.
+    pieces_by_leaf: Vec<Vec<PageFindMatch>>,
+}
+
+/// What a page needs to draw its find marks: the index of the current
+/// snapshot and the active result.
+#[invariant(active_index.is_none_or(|active| index.as_ref().is_some_and(|index| active < index.matches.len())))]
+#[derive(Debug, Clone, Default)]
+struct PageFindPaint {
+    index: Option<Rc<PageFindIndex>>,
+    active_index: Option<usize>,
+}
+
+impl PartialEq for PageFindPaint {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        self.active_index == other.active_index
+            && match (&self.index, &other.index) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Rc::ptr_eq(left, right) || left == right,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for PageFindPaint {}
+
+impl PageFindPaint {
+    /// Paint `index` with the active match of `route_state`, if the route
+    /// state still counts in the same content.
+    #[requires(true)]
+    #[ensures(ret.match_count() == old(index.matches.len()))]
+    fn new(index: Rc<PageFindIndex>, route_state: &PageFindRouteState) -> Self {
+        let active_index = if route_state.result_content.as_ref() == Some(&index.content) {
+            route_state
+                .active_index
+                .filter(|active_index| *active_index < index.matches.len())
+        } else {
+            None
+        };
+        new!(PageFindPaint {
+            index: Some(index),
+            active_index,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn match_count(&self) -> usize {
+        self.index.as_ref().map_or(0, |index| index.matches.len())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn query(&self) -> &str {
+        self.index.as_ref().map_or("", |index| index.query.as_str())
+    }
+
+    /// The pieces of results inside one leaf, ordered and disjoint.
+    #[requires(true)]
+    #[ensures(leaf.is_none() -> ret.is_empty())]
+    #[expensive_ensures(ret.iter().all(|piece| Some(piece.leaf) == leaf))]
+    fn pieces(&self, leaf: Option<PageFindLeafId>) -> &[PageFindMatch] {
+        match (&self.index, leaf) {
+            (Some(index), Some(leaf)) => index
+                .pieces_by_leaf
+                .get(leaf.0)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+}
+
+/// Counts of page find work. The growth tests read them to show that each
+/// step does work in proportion to the number of leaves, and that a step
+/// with nothing new to do does none.
+#[cfg(test)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PageFindWork {
+    /// Leaf IDs assigned by `freeze_page_find_view`.
+    id_assignments: usize,
+    /// Calls of `page_find_view_content`.
+    projections: usize,
+    /// Leaves read by `page_find_view_content`.
+    projected_leaves: usize,
+    /// Leaves read by `build_page_find_index`, counted at each read.
+    indexed_leaves: usize,
+    /// Pieces that `build_page_find_index` puts into the lists of their
+    /// leaves, counted at each insertion.
+    piece_insertions: usize,
+    /// Calls of the text matcher.
+    matcher_calls: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAGE_FIND_WORK: std::cell::Cell<PageFindWork> = std::cell::Cell::new(PageFindWork::default());
+}
+
+/// Read and reset the work counts of this thread.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(PAGE_FIND_WORK.with(|work| work.get()) == PageFindWork::default())]
+fn take_page_find_work() -> PageFindWork {
+    PAGE_FIND_WORK.with(|work| work.take())
+}
+
+/// Add `amount` to one count of `PageFindWork`. Builds other than tests
+/// count nothing.
+macro_rules! count_page_find_work {
+    ($field:ident += $amount:expr) => {
+        #[cfg(test)]
+        PAGE_FIND_WORK.with(|work| {
+            let mut counts = work.get();
+            counts.$field += $amount;
+            work.set(counts);
+        });
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,100 +398,54 @@ enum PageFindRouteQueryUpdate {
     Clear,
 }
 
-impl PageFindContext {
-    #[requires(true)]
-    #[ensures(ret.match_count == index.matches.len())]
-    fn new(index: &PageFindIndex, route_state: &PageFindRouteState) -> Self {
-        let active_index = if route_state.result_signature == index.signature {
-            route_state
-                .active_index
-                .filter(|active_index| *active_index < index.matches.len())
-        } else {
-            None
-        };
-        new!(PageFindContext {
-            query: index.query.clone(),
-            active_index,
-            match_count: index.matches.len(),
-            matches_by_key: Rc::new(index.matches_by_key.clone()),
-            next_occurrence_by_hash: Rc::new(RefCell::new(BTreeMap::new())),
-        })
-    }
-
-    #[requires(!text.is_empty())]
-    #[ensures(true)]
-    fn text_key(&self, text: &str) -> PageFindTextKey {
-        let content_hash = page_find_text_content_hash(text);
-        let mut next_occurrence_by_hash = self.next_occurrence_by_hash.borrow_mut();
-        let occurrence = next_occurrence_by_hash
-            .get(&content_hash)
-            .copied()
-            .unwrap_or(0);
-        next_occurrence_by_hash.insert(content_hash, occurrence.saturating_add(1));
-        PageFindTextKey {
-            content_hash,
-            occurrence,
+#[requires(true)]
+#[ensures(ret.query.len() == query.len())]
+#[ensures(ret.content.leaves.len() == old(content.leaves.len()))]
+#[expensive_ensures(ret.query == query)]
+#[expensive_ensures(ret.content == old(content.clone()))]
+fn build_page_find_index(query: &str, content: PageFindContent) -> PageFindIndex {
+    let mut matches = Vec::<PageFindMatch>::new();
+    let mut pieces_by_leaf = vec![Vec::<PageFindMatch>::new(); content.leaves.len()];
+    if !query.is_empty() {
+        for run in content.leaves.chunk_by(|_, next| next.joins_previous) {
+            index_page_find_run(run, query, &mut matches, &mut pieces_by_leaf);
         }
     }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn matches_for_key(&self, key: PageFindTextKey) -> &[PageFindMatch] {
-        self.matches_by_key
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-}
-
-#[requires(true)]
-#[expensive_ensures(ret.query == query)]
-fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFindIndex {
-    let signature = page_find_result_signature(query, entries);
-    let mut matches = Vec::<PageFindMatch>::new();
-    let mut matches_by_key = BTreeMap::<PageFindTextKey, Vec<PageFindMatch>>::new();
-    if query.is_empty() {
-        return new!(PageFindIndex {
-            query: query.to_owned(),
-            matches,
-            matches_by_key,
-            signature,
-        });
-    }
-
-    for run in entries.chunk_by(|_, next| next.joins_previous) {
-        index_page_find_run(run, query, &mut matches, &mut matches_by_key);
-    }
-
     new!(PageFindIndex {
         query: query.to_owned(),
+        content,
         matches,
-        matches_by_key,
-        signature,
+        pieces_by_leaf,
     })
 }
 
 #[requires(!run.is_empty())]
-#[expensive_requires(run.iter().all(|entry| !matches_by_key.contains_key(&entry.key)))]
-#[expensive_requires(run.iter().map(|entry| entry.key).collect::<std::collections::BTreeSet<_>>().len() == run.len())]
+#[requires(run.last().is_some_and(|leaf| leaf.id.0 < pieces_by_leaf.len()))]
+#[expensive_requires(run.iter().all(|leaf| pieces_by_leaf[leaf.id.0].is_empty()))]
+#[expensive_requires(run.windows(2).all(|pair| pair[0].id.0 + 1 == pair[1].id.0))]
 #[ensures(matches.len() >= old(matches.len()))]
 #[expensive_ensures(matches.iter().enumerate().skip(old(matches.len())).all(|(index, hit)| {
-    hit.index == index && matches_by_key.get(&hit.key).is_some_and(|pieces| pieces.contains(hit))
+    hit.index == index && pieces_by_leaf[hit.leaf.0].contains(hit)
 }))]
-#[expensive_ensures(run.iter().filter_map(|entry| matches_by_key.get(&entry.key)).all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
+#[expensive_ensures(run.iter().all(|leaf| pieces_by_leaf[leaf.id.0].windows(2).all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)))]
 fn index_page_find_run(
-    run: &[PageFindTextEntry],
+    run: &[PageFindLeafEntry],
     query: &str,
     matches: &mut Vec<PageFindMatch>,
-    matches_by_key: &mut BTreeMap<PageFindTextKey, Vec<PageFindMatch>>,
+    pieces_by_leaf: &mut [Vec<PageFindMatch>],
 ) {
-    if let [entry] = run {
-        if !entry.crossing_only {
-            let key = entry.key;
-            for range in page_find_match_ranges(&entry.text, query) {
+    if let [leaf] = run {
+        count_page_find_work!(indexed_leaves += 1);
+        if !leaf.crossing_only {
+            for range in page_find_match_ranges(&leaf.text, query) {
                 let index = matches.len();
-                let page_match = new!(PageFindMatch { key, range, index });
-                matches_by_key.entry(key).or_default().push(page_match.clone());
+                let page_match = new!(PageFindMatch {
+                    leaf: leaf.id,
+                    range,
+                    index,
+                });
+                count_page_find_work!(piece_insertions += 1);
+                pieces_by_leaf[leaf.id.0].push(page_match.clone());
                 matches.push(page_match);
             }
         }
@@ -325,12 +455,13 @@ fn index_page_find_run(
     let mut text = String::new();
     let mut starts = Vec::with_capacity(run.len() + 1);
     let mut contained = Vec::new();
-    for entry in run {
+    for leaf in run {
+        count_page_find_work!(indexed_leaves += 1);
         let start = text.len();
         starts.push(start);
-        text.push_str(&entry.text);
-        if !entry.crossing_only {
-            contained.extend(page_find_match_ranges(&entry.text, query).into_iter().map(
+        text.push_str(&leaf.text);
+        if !leaf.crossing_only {
+            contained.extend(page_find_match_ranges(&leaf.text, query).into_iter().map(
                 |range| new!(PageFindTextRange {
                     byte_start: start + range.byte_start,
                     byte_end: start + range.byte_end,
@@ -373,15 +504,14 @@ fn index_page_find_run(
     for range in ranges {
         let index = matches.len();
         let first = starts.partition_point(|start| *start <= range.byte_start) - 1;
-        for (entry, bounds) in run[first..].iter().zip(starts[first..].windows(2)) {
+        for (leaf, bounds) in run[first..].iter().zip(starts[first..].windows(2)) {
             let start = range.byte_start.max(bounds[0]);
             let end = range.byte_end.min(bounds[1]);
             if start >= end {
                 break;
             }
-            let key = entry.key;
             let piece = new!(PageFindMatch {
-                key,
+                leaf: leaf.id,
                 range: new!(PageFindTextRange {
                     byte_start: start - bounds[0],
                     byte_end: end - bounds[0],
@@ -391,24 +521,10 @@ fn index_page_find_run(
             if matches.len() == index {
                 matches.push(piece.clone());
             }
-            matches_by_key.entry(key).or_default().push(piece);
+            count_page_find_work!(piece_insertions += 1);
+            pieces_by_leaf[leaf.id.0].push(piece);
         }
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn page_find_result_signature(query: &str, entries: &[PageFindTextEntry]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    query.hash(&mut hasher);
-    entries.len().hash(&mut hasher);
-    for entry in entries {
-        entry.key.hash(&mut hasher);
-        entry.text.hash(&mut hasher);
-        entry.joins_previous.hash(&mut hasher);
-        entry.crossing_only.hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 #[requires(true)]
@@ -419,11 +535,13 @@ fn page_find_match_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
 
 #[requires(true)]
 #[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
+#[expensive_ensures(ret.iter().all(|range| text.is_char_boundary(range.byte_start) && text.is_char_boundary(range.byte_end)))]
 fn page_find_match_ranges_where(
     text: &str,
     query: &str,
     accept: impl Fn(PageFindTextRange) -> bool,
 ) -> Vec<PageFindTextRange> {
+    count_page_find_work!(matcher_calls += 1);
     if text.is_empty() || query.is_empty() {
         return Vec::new();
     }
@@ -464,8 +582,8 @@ fn page_find_match_ranges_where(
     ranges
 }
 
-#[expensive_invariant(self.spans.iter().all(|span| span.normalized_end <= self.text.len()))]
-#[expensive_invariant(self.spans.windows(2).all(|pair| pair[0].normalized_end <= pair[1].normalized_start))]
+#[expensive_invariant(spans.iter().all(|span| span.normalized_end <= text.len()))]
+#[expensive_invariant(spans.windows(2).all(|pair| pair[0].normalized_end <= pair[1].normalized_start))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NormalizedPageFindText {
     text: String,
@@ -537,163 +655,760 @@ fn original_range_for_normalized_match(
     }))
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn push_page_find_entry(entries: &mut Vec<PageFindTextEntry>, text: impl Into<String>) {
-    push_page_find_leaf(entries, text.into(), false, false);
+// The page view.
+
+/// Decorates the drawn children of one container: an element, a link, a
+/// class or a handler. It receives the children as one element in their
+/// order, and cannot add searchable text.
+type PageFindWrap = Rc<dyn Fn(Element) -> Element>;
+
+/// Draws content that takes no part in Find.
+type PageFindDraw = Rc<dyn Fn() -> Element>;
+
+/// Why a region of a page view takes no part in Find.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageFindExclusion {
+    /// An input, a select or another control whose value the user edits.
+    Control,
+    /// A decorative icon or glyph.
+    Icon,
+    /// A tooltip or another copy of text that the page shows elsewhere.
+    Tooltip,
+    /// A hidden copy that only measures layout.
+    LayoutProbe,
+    /// A formula without a search spelling.
+    Math,
+    /// Visible chrome that page find has never searched, such as a table
+    /// heading.
+    Chrome,
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn push_page_find_leaf(
-    entries: &mut Vec<PageFindTextEntry>,
-    text: String,
-    joins_previous: bool,
-    crossing_only: bool,
-) {
-    if !text.is_empty() {
-        let key = page_find_text_key(entries, &text);
-        entries.push(new!(PageFindTextEntry {
-            key,
-            text,
-            joins_previous,
-            crossing_only,
-        }));
-    }
-}
-
-#[requires(!text.is_empty())]
-#[ensures(true)]
-fn page_find_text_key(entries: &[PageFindTextEntry], text: &str) -> PageFindTextKey {
-    let content_hash = page_find_text_content_hash(text);
-    let occurrence = entries
-        .iter()
-        .filter(|entry| entry.key.content_hash == content_hash)
-        .count();
-    PageFindTextKey {
-        content_hash,
-        occurrence,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn page_find_text_content_hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn page_find_pieces_do_not_overlap(matches: &[PageFindMatch]) -> bool {
-    matches
-        .windows(2)
-        .all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)
-}
-
-#[expensive_requires(page_find_pieces_do_not_overlap(matches))]
-#[ensures(true)]
-fn page_find_render_pieces(text: &str, matches: &[PageFindMatch]) -> Vec<PageFindRenderPiece> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    if matches.is_empty() {
-        return vec![new!(PageFindRenderPiece {
-            text: text.to_owned(),
-            match_index: None,
-        })];
-    }
-    let mut pieces = Vec::new();
-    let mut cursor = 0;
-    for page_match in matches {
-        if page_match.range.byte_start > cursor {
-            pieces.push(new!(PageFindRenderPiece {
-                text: text[cursor..page_match.range.byte_start].to_owned(),
-                match_index: None,
-            }));
-        }
-        pieces.push(new!(PageFindRenderPiece {
-            text: text[page_match.range.byte_start..page_match.range.byte_end].to_owned(),
-            match_index: Some(page_match.index),
-        }));
-        cursor = page_match.range.byte_end;
-    }
-    if cursor < text.len() {
-        pieces.push(new!(PageFindRenderPiece {
-            text: text[cursor..].to_owned(),
-            match_index: None,
-        }));
-    }
-    pieces.retain(|piece| !piece.text.is_empty());
-    pieces
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn render_page_find_text(page_find: &PageFindContext, text: &str) -> Element {
-    if text.is_empty() {
-        return rsx! {};
-    }
-    let key = page_find.text_key(text);
-    let matches = page_find.matches_for_key(key);
-    if matches.is_empty() {
-        return rsx! { "{text}" };
-    }
-    let pieces = page_find_render_pieces(text, matches);
-    render_page_find_pieces(page_find, &pieces)
-}
-
-/// One page-find string, counted once, split into marked and plain pieces.
-#[requires(!text.is_empty())]
-#[ensures(!ret.is_empty())]
-fn page_find_pieces_for(page_find: &PageFindContext, text: &str) -> Vec<PageFindRenderPiece> {
-    let key = page_find.text_key(text);
-    let matches = page_find.matches_for_key(key);
-    page_find_render_pieces(text, matches)
-}
-
-/// The pieces whose bytes fall inside `start..end` of the original string.
+/// One node of a page view.
 ///
-/// A match that crosses the cut is split, and both parts keep the match index.
-#[requires(start <= end)]
+/// A `Run` lets a result cross the boundaries between its leaves. Its runs
+/// do not nest: a `Run` inside a `Run` starts a new run, and the outer run
+/// starts again after it. Every list of children, decoration and key is
+/// valid, and a leaf carries its own invariant.
+#[invariant(::Leaf(_) => true)]
+#[invariant(::Seq(_) => true)]
+#[invariant(::Run(_) => true)]
+#[invariant(::Wrap { .. } => true)]
+#[invariant(::Keyed { .. } => true)]
+#[invariant(::Excluded { .. } => true)]
+#[derive(Clone)]
+enum PageFindNode {
+    Leaf(PageFindLeaf),
+    Seq(Vec<PageFindNode>),
+    Run(Vec<PageFindNode>),
+    Wrap {
+        wrap: PageFindWrap,
+        child: Box<PageFindNode>,
+    },
+    Keyed {
+        key: String,
+        child: Box<PageFindNode>,
+    },
+    Excluded {
+        purpose: PageFindExclusion,
+        draw: PageFindDraw,
+    },
+}
+
+/// One searchable occurrence of displayed text.
+///
+/// The leaf draws exactly `text`. A composite leaf draws it in fragments,
+/// each with its own decoration, and a math leaf draws an object whose
+/// search spelling is `text`.
+#[invariant(text.is_empty() -> id.is_none())]
+#[invariant(match &form {
+    PageFindLeafForm::Composite(fragments) => fragments.last().is_some_and(|last| last.byte_end == text.len())
+        && fragments.first().is_some_and(|first| first.byte_end > 0),
+    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) => true,
+})]
+#[expensive_invariant(match &form {
+    PageFindLeafForm::Composite(fragments) => fragments.windows(2).all(|pair| pair[0].byte_end < pair[1].byte_end)
+        && fragments.iter().all(|fragment| text.is_char_boundary(fragment.byte_end)),
+    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) => true,
+})]
+#[derive(Clone)]
+struct PageFindLeaf {
+    id: Option<PageFindLeafId>,
+    text: Rc<str>,
+    form: PageFindLeafForm,
+}
+
+/// How a leaf draws its text. The leaf that holds the form checks that the
+/// fragments of a composite cover its text.
+#[invariant(::Plain => true)]
+#[invariant(::Composite(_) => true)]
+#[invariant(::Math(_) => true)]
+#[derive(Clone)]
+enum PageFindLeafForm {
+    Plain,
+    Composite(Vec<PageFindFragment>),
+    Math(PageFindDraw),
+}
+
+/// One fragment of a composite leaf. It covers the bytes from the end of
+/// the fragment before it to `byte_end`.
+#[invariant(*byte_end > 0)]
+#[derive(Clone)]
+struct PageFindFragment {
+    byte_end: usize,
+    wrap: Option<PageFindWrap>,
+}
+
+#[requires(true)]
 #[ensures(true)]
-fn clip_page_find_pieces(
-    pieces: &[PageFindRenderPiece],
+fn page_find_text(text: impl Into<Rc<str>>) -> PageFindNode {
+    PageFindNode::Leaf(new!(PageFindLeaf {
+        id: None,
+        text: text.into(),
+        form: PageFindLeafForm::Plain,
+    }))
+}
+
+/// A leaf drawn in fragments that a result treats as one string.
+///
+/// Empty fragments draw nothing and are left out.
+#[requires(true)]
+#[ensures(true)]
+fn page_find_composite(fragments: Vec<(String, Option<PageFindWrap>)>) -> PageFindNode {
+    let mut text = String::new();
+    let mut parts = Vec::with_capacity(fragments.len());
+    for (fragment, wrap) in fragments {
+        if fragment.is_empty() {
+            continue;
+        }
+        text.push_str(&fragment);
+        parts.push(new!(PageFindFragment {
+            byte_end: text.len(),
+            wrap,
+        }));
+    }
+    if parts.is_empty() {
+        return page_find_text("");
+    }
+    PageFindNode::Leaf(new!(PageFindLeaf {
+        id: None,
+        text: Rc::from(text),
+        form: PageFindLeafForm::Composite(parts),
+    }))
+}
+
+/// A drawn object, such as a formula, with its search spelling.
+#[requires(true)]
+#[ensures(true)]
+fn page_find_math(search: impl Into<Rc<str>>, draw: impl Fn() -> Element + 'static) -> PageFindNode {
+    PageFindNode::Leaf(new!(PageFindLeaf {
+        id: None,
+        text: search.into(),
+        form: PageFindLeafForm::Math(Rc::new(draw)),
+    }))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn page_find_wrap(child: PageFindNode, wrap: impl Fn(Element) -> Element + 'static) -> PageFindNode {
+    PageFindNode::Wrap {
+        wrap: Rc::new(wrap),
+        child: Box::new(child),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn page_find_seq(children: Vec<PageFindNode>) -> PageFindNode {
+    PageFindNode::Seq(children)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn page_find_run(children: Vec<PageFindNode>) -> PageFindNode {
+    PageFindNode::Run(children)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn page_find_keyed(key: impl Into<String>, child: PageFindNode) -> PageFindNode {
+    PageFindNode::Keyed {
+        key: key.into(),
+        child: Box::new(child),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn page_find_excluded(
+    purpose: PageFindExclusion,
+    draw: impl Fn() -> Element + 'static,
+) -> PageFindNode {
+    PageFindNode::Excluded {
+        purpose,
+        draw: Rc::new(draw),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn page_find_empty() -> PageFindNode {
+    PageFindNode::Seq(Vec::new())
+}
+
+/// A frozen page view: every nonempty leaf has its ID.
+#[expensive_invariant({
+    let mut ids = Vec::new();
+    page_find_node_leaf_ids(&root, &mut ids);
+    ids.len() == *leaf_count && ids.iter().enumerate().all(|(position, id)| *id == PageFindLeafId(position))
+})]
+#[derive(Clone)]
+struct PageFindView {
+    root: Rc<PageFindNode>,
+    leaf_count: usize,
+}
+
+impl PartialEq for PageFindView {
+    /// Two views are the same only if they are the same frozen snapshot.
+    /// Their decorations are closures, so equal text does not make two
+    /// views draw the same page.
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.root, &other.root)
+    }
+}
+
+/// The searchable structure of a node: its leaves, runs, keys and the
+/// purpose of each excluded region. Decorations are not shown.
+impl fmt::Debug for PageFindNode {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PageFindNode::Leaf(leaf) => formatter
+                .debug_struct("Leaf")
+                .field("id", &leaf.id)
+                .field("text", &leaf.text)
+                .finish_non_exhaustive(),
+            PageFindNode::Seq(children) => formatter.debug_tuple("Seq").field(children).finish(),
+            PageFindNode::Run(children) => formatter.debug_tuple("Run").field(children).finish(),
+            PageFindNode::Wrap { child, .. } => formatter.debug_tuple("Wrap").field(child).finish(),
+            PageFindNode::Keyed { key, child } => formatter
+                .debug_struct("Keyed")
+                .field("key", key)
+                .field("child", child)
+                .finish(),
+            PageFindNode::Excluded { purpose, .. } => formatter
+                .debug_struct("Excluded")
+                .field("purpose", purpose)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl fmt::Debug for PageFindView {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PageFindView")
+            .field("leaf_count", &self.leaf_count)
+            .field("root", &self.root)
+            .finish()
+    }
+}
+
+/// Every leaf ID of a node, in document order.
+#[requires(true)]
+#[ensures(ids.len() >= old(ids.len()))]
+fn page_find_node_leaf_ids(node: &PageFindNode, ids: &mut Vec<PageFindLeafId>) {
+    match node {
+        PageFindNode::Leaf(leaf) => ids.extend(leaf.id),
+        PageFindNode::Seq(children) | PageFindNode::Run(children) => {
+            for child in children {
+                page_find_node_leaf_ids(child, ids);
+            }
+        }
+        PageFindNode::Wrap { child, .. } | PageFindNode::Keyed { child, .. } => {
+            page_find_node_leaf_ids(child, ids)
+        }
+        PageFindNode::Excluded { .. } => {}
+    }
+}
+
+/// Give each nonempty leaf its ID, in document order.
+#[requires(true)]
+#[ensures(true)]
+fn freeze_page_find_view(root: PageFindNode) -> PageFindView {
+    let mut next = 0;
+    let root = freeze_page_find_node(root, &mut next);
+    new!(PageFindView {
+        root: Rc::new(root),
+        leaf_count: next,
+    })
+}
+
+#[requires(true)]
+#[ensures(*next >= old(*next))]
+fn freeze_page_find_node(node: PageFindNode, next: &mut usize) -> PageFindNode {
+    match node {
+        PageFindNode::Leaf(leaf) => {
+            if leaf.text.is_empty() {
+                return PageFindNode::Leaf(leaf);
+            }
+            let id = PageFindLeafId(*next);
+            *next += 1;
+            count_page_find_work!(id_assignments += 1);
+            PageFindNode::Leaf(leaf.with_data(data! { id: Some(id) }))
+        }
+        PageFindNode::Seq(children) => PageFindNode::Seq(
+            children
+                .into_iter()
+                .map(|child| freeze_page_find_node(child, next))
+                .collect(),
+        ),
+        PageFindNode::Run(children) => PageFindNode::Run(
+            children
+                .into_iter()
+                .map(|child| freeze_page_find_node(child, next))
+                .collect(),
+        ),
+        PageFindNode::Wrap { wrap, child } => PageFindNode::Wrap {
+            wrap,
+            child: Box::new(freeze_page_find_node(*child, next)),
+        },
+        PageFindNode::Keyed { key, child } => PageFindNode::Keyed {
+            key,
+            child: Box::new(freeze_page_find_node(*child, next)),
+        },
+        excluded @ PageFindNode::Excluded { .. } => excluded,
+    }
+}
+
+/// The search content of a frozen view: its leaves, their run boundaries
+/// and their kinds, in the order that the view draws them.
+#[requires(true)]
+#[ensures(ret.leaves.len() == view.leaf_count)]
+fn page_find_view_content(view: &PageFindView) -> PageFindContent {
+    count_page_find_work!(projections += 1);
+    let mut leaves = Vec::with_capacity(view.leaf_count);
+    let mut run = PageFindRunState::default();
+    collect_page_find_node_content(&view.root, &mut run, &mut leaves);
+    new!(PageFindContent {
+        leaves: Rc::from(leaves),
+    })
+}
+
+/// Where the content walk is with respect to runs.
+#[invariant(*depth > 0 || !has_leaf)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PageFindRunState {
+    depth: usize,
+    has_leaf: bool,
+}
+
+#[requires(true)]
+#[ensures(leaves.len() >= old(leaves.len()))]
+#[ensures(run.depth == old(run.depth))]
+fn collect_page_find_node_content(
+    node: &PageFindNode,
+    run: &mut PageFindRunState,
+    leaves: &mut Vec<PageFindLeafEntry>,
+) {
+    match node {
+        PageFindNode::Leaf(leaf) => {
+            if let Some(id) = leaf.id {
+                count_page_find_work!(projected_leaves += 1);
+                leaves.push(new!(PageFindLeafEntry {
+                    id,
+                    text: leaf.text.clone(),
+                    joins_previous: run.has_leaf,
+                    crossing_only: matches!(leaf.form, PageFindLeafForm::Math(_)),
+                }));
+                *run = new!(PageFindRunState {
+                    depth: run.depth,
+                    has_leaf: run.depth > 0,
+                });
+            }
+        }
+        PageFindNode::Seq(children) => {
+            for child in children {
+                collect_page_find_node_content(child, run, leaves);
+            }
+        }
+        PageFindNode::Run(children) => {
+            let outer = *run;
+            *run = new!(PageFindRunState {
+                depth: outer.depth + 1,
+                has_leaf: false,
+            });
+            for child in children {
+                collect_page_find_node_content(child, run, leaves);
+            }
+            *run = new!(PageFindRunState {
+                depth: outer.depth,
+                has_leaf: false,
+            });
+        }
+        PageFindNode::Wrap { child, .. } | PageFindNode::Keyed { child, .. } => {
+            collect_page_find_node_content(child, run, leaves)
+        }
+        PageFindNode::Excluded { .. } => {}
+    }
+}
+
+mod page_find_presentation {
+    use super::*;
+
+    /// A frozen view with the marks to draw on it.
+    ///
+    /// The paint index must come from this view's content, because its leaf
+    /// IDs name this view's leaves. That holds by construction: the fields
+    /// are private to this module, `new` builds the index from the view
+    /// that it stores, and `with_route_state` keeps both.
+    #[invariant(true)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) struct PageFindPresentation {
+        view: PageFindView,
+        paint: PageFindPaint,
+    }
+
+    impl PageFindPresentation {
+        /// Index `view` for `query`, with no active result. An empty query
+        /// needs no content and no matching, so it projects nothing.
+        #[requires(true)]
+        #[ensures(ret.view == old(view.clone()))]
+        #[ensures(ret.paint.active_index.is_none())]
+        #[ensures(ret.paint.index.as_ref().map_or(query.is_empty(), |index| index.query.len() == query.len()))]
+        #[expensive_ensures(ret.paint.index.as_ref().map_or(query.is_empty(), |index| index.query == query))]
+        pub(crate) fn new(view: PageFindView, query: &str) -> Self {
+            if query.is_empty() {
+                return Self {
+                    view,
+                    paint: PageFindPaint::default(),
+                };
+            }
+            let content = page_find_view_content(&view);
+            let index = Rc::new(build_page_find_index(query, content));
+            Self {
+                view,
+                paint: new!(PageFindPaint {
+                    index: Some(index),
+                    active_index: None,
+                }),
+            }
+        }
+
+        /// The same view and index, with the active result of
+        /// `route_state`. The route state must hold the query that this
+        /// presentation indexed.
+        #[requires(self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query.len() == route_state.query.len()))]
+        #[expensive_requires(self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query == route_state.query))]
+        #[ensures(ret.view == self.view)]
+        #[ensures(ret.paint.match_count() == self.paint.match_count())]
+        pub(crate) fn with_route_state(&self, route_state: &PageFindRouteState) -> Self {
+            let paint = match &self.paint.index {
+                Some(index) => PageFindPaint::new(index.clone(), route_state),
+                None => PageFindPaint::default(),
+            };
+            Self {
+                view: self.view.clone(),
+                paint,
+            }
+        }
+
+        /// The same view and index with the active result of
+        /// `route_state`, if the route state still holds the query that
+        /// this presentation indexed. A timer can run after a new query and
+        /// before the memo of the presentation computes again, so its
+        /// presentation can be older than the route state.
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_some_and(|ret| ret.view == self.view) || ret.is_none())]
+        #[expensive_ensures(ret.is_some() == self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query == route_state.query))]
+        pub(crate) fn with_current_route_state(
+            &self,
+            route_state: &PageFindRouteState,
+        ) -> Option<Self> {
+            let owned = match &self.paint.index {
+                Some(index) => index.query == route_state.query,
+                None => route_state.query.is_empty(),
+            };
+            owned.then(|| self.with_route_state(route_state))
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        pub(crate) fn view(&self) -> &PageFindView {
+            &self.view
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        pub(crate) fn paint(&self) -> &PageFindPaint {
+            &self.paint
+        }
+    }
+}
+
+use page_find_presentation::PageFindPresentation;
+
+/// The find index and marks of one frozen view under `route_state`,
+/// without memos.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.view() == &old(view.clone()))]
+fn present_page_find_view(
+    view: PageFindView,
+    route_state: &PageFindRouteState,
+) -> PageFindPresentation {
+    PageFindPresentation::new(view, &route_state.query).with_route_state(route_state)
+}
+
+/// The scroll that one navigation step asks for: the active result of one
+/// presentation of one route.
+#[invariant(*active < index.matches.len())]
+#[derive(Clone)]
+struct PageFindScrollTarget {
+    route: AppRoute,
+    view: PageFindView,
+    index: Rc<PageFindIndex>,
+    active: usize,
+}
+
+impl PartialEq for PageFindScrollTarget {
+    /// Two targets are the same only for the same snapshot of the page and
+    /// the same index, not for equal text.
+    #[requires(true)]
+    #[ensures(ret -> self.active == other.active)]
+    fn eq(&self, other: &Self) -> bool {
+        self.route == other.route
+            && self.view == other.view
+            && Rc::ptr_eq(&self.index, &other.index)
+            && self.active == other.active
+    }
+}
+
+/// The active result of `paint` on `view`, if there is one.
+#[requires(true)]
+#[ensures(ret.as_ref().is_some_and(|target| target.active < paint.match_count()) || ret.is_none())]
+fn page_find_scroll_target(
+    route: AppRoute,
+    view: &PageFindView,
+    paint: &PageFindPaint,
+) -> Option<PageFindScrollTarget> {
+    let index = paint.index.clone()?;
+    let active = paint.active_index?;
+    Some(new!(PageFindScrollTarget {
+        route,
+        view: view.clone(),
+        index,
+        active,
+    }))
+}
+
+/// Page find for the page of `route`: the frozen view that the page draws,
+/// its index under the route's query, and the marks.
+///
+/// A memo runs `build`, so the view is rebuilt only when a signal that
+/// `build` reads changes. A new query or a new active result keeps the view
+/// and its leaf IDs, and a new active result also keeps the index. The hook
+/// also keeps the route state in step with its results, and scrolls to the
+/// active result after a navigation step.
+#[requires(true)]
+#[ensures(true)]
+fn use_page_find_presentation(
+    route: Signal<AppRoute>,
+    mut state: Signal<PageFindState>,
+    build: impl FnMut() -> PageFindView + 'static,
+) -> PageFindPresentation {
+    let view = use_memo(build);
+    let query = use_memo(move || state.read().route_state(*route.read()).query.clone());
+    // The view indexed for the query. A new active result reuses it.
+    let indexed = use_memo(move || PageFindPresentation::new(view.read().clone(), &query.read()));
+
+    let route_value = *route.read();
+    let route_state = state.read().route_state(route_value).clone();
+    let presentation = indexed.read().with_route_state(&route_state);
+    let paint = presentation.paint();
+
+    let content = paint.index.as_ref().map(|index| index.content.clone());
+    let match_count = paint.match_count();
+    use_effect(use_reactive(
+        &(route_value, content, match_count),
+        move |(route, content, match_count)| {
+            state.with_mut(|state| {
+                sync_page_find_result_content(state, route, content, match_count);
+            });
+        },
+    ));
+
+    // A navigation step bumps `scroll_request`. The scroll runs after the
+    // page draws the new active mark. It runs only if the request is still
+    // the newest one and the page still shows the same presentation with the
+    // same active result: a newer step, a new query, new results or another
+    // route make it stale.
+    // The effect also sees a new target when the page is rebuilt for an
+    // unrelated reason. Only a new request on the same route scrolls: the
+    // saved request of a route that the user returns to is not a new step,
+    // and the page keeps its own scroll position then.
+    let initial_request = route_state.scroll_request;
+    let mut seen_request = use_hook(|| CopyValue::new((route_value, initial_request)));
+    let target = page_find_scroll_target(route_value, presentation.view(), paint);
+    use_effect(use_reactive(
+        &(route_value, route_state.scroll_request, target),
+        move |(route_value, scroll_request, target)| {
+            let (seen_route, seen) = *seen_request.peek();
+            seen_request.set((route_value, scroll_request));
+            if seen_route != route_value || seen == scroll_request {
+                return;
+            }
+            let Some(target) = target else {
+                return;
+            };
+            let active = target.active;
+            schedule_page_find_match_scroll(active, move || {
+                let route = *route.peek();
+                let route_state = state.peek().route_state(route).clone();
+                // A later step can come back to the same mark, for example
+                // after a wrap. Only the newest request scrolls.
+                if route_state.scroll_request != scroll_request {
+                    return false;
+                }
+                // The memo can still hold the presentation of an older
+                // query, for example after Escape. That presentation is
+                // stale, so the scroll is too.
+                let Some(current) = indexed.read().with_current_route_state(&route_state) else {
+                    return false;
+                };
+                page_find_scroll_target(route, current.view(), current.paint()).as_ref()
+                    == Some(&target)
+            });
+        },
+    ));
+
+    presentation
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_page_find_presentation(presentation: &PageFindPresentation) -> Element {
+    render_page_find_node(&presentation.view().root, presentation.paint())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_page_find_node(node: &PageFindNode, paint: &PageFindPaint) -> Element {
+    match node {
+        PageFindNode::Leaf(leaf) => render_page_find_leaf(leaf, paint),
+        PageFindNode::Seq(children) | PageFindNode::Run(children) => rsx! {
+            for child in children.iter() {
+                { render_page_find_node(child, paint) }
+            }
+        },
+        PageFindNode::Wrap { wrap, child } => wrap(render_page_find_node(child, paint)),
+        PageFindNode::Keyed { key, child } => rsx! {
+            Fragment { key: "{key}", { render_page_find_node(child, paint) } }
+        },
+        PageFindNode::Excluded { draw, .. } => draw(),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_page_find_leaf(leaf: &PageFindLeaf, paint: &PageFindPaint) -> Element {
+    let pieces = paint.pieces(leaf.id);
+    match &leaf.form {
+        PageFindLeafForm::Plain => {
+            let mut cursor = 0;
+            render_page_find_text_range(&leaf.text, 0, leaf.text.len(), pieces, &mut cursor, paint)
+        }
+        PageFindLeafForm::Composite(fragments) => {
+            let mut cursor = 0;
+            let mut start = 0;
+            let mut drawn = Vec::with_capacity(fragments.len());
+            for fragment in fragments {
+                let content = render_page_find_text_range(
+                    &leaf.text,
+                    start,
+                    fragment.byte_end,
+                    pieces,
+                    &mut cursor,
+                    paint,
+                );
+                drawn.push(match &fragment.wrap {
+                    Some(wrap) => wrap(content),
+                    None => content,
+                });
+                start = fragment.byte_end;
+            }
+            rsx! {
+                for fragment in drawn.into_iter() {
+                    {fragment}
+                }
+            }
+        }
+        PageFindLeafForm::Math(draw) => {
+            // A formula is one drawn object, so a result that reaches into
+            // it marks all of it. Each result that does so gets a mark.
+            pieces.iter().rev().fold(draw(), |child, piece| {
+                render_page_find_mark(paint.active_index, piece.index, child)
+            })
+        }
+    }
+}
+
+/// Draw the bytes `start..end` of a leaf with the marks of `pieces`.
+///
+/// `cursor` is the first piece that can still reach `start`; the draw of
+/// one leaf moves it forward only.
+#[requires(start <= end && end <= text.len())]
+#[requires(text.is_char_boundary(start) && text.is_char_boundary(end), "both slice endpoints must be character boundaries")]
+#[requires(*cursor <= pieces.len())]
+#[ensures(*cursor >= old(*cursor))]
+fn render_page_find_text_range(
+    text: &str,
     start: usize,
     end: usize,
-) -> Vec<PageFindRenderPiece> {
-    let mut clipped = Vec::new();
-    let mut cursor = 0usize;
-    for piece in pieces {
-        let piece_end = cursor + piece.text.len();
-        let from = start.max(cursor);
-        let to = end.min(piece_end);
-        if from < to {
-            let text = piece.text[from - cursor..to - cursor].to_owned();
-            if !text.is_empty() {
-                clipped.push(new!(PageFindRenderPiece {
-                    text,
-                    match_index: piece.match_index,
-                }));
-            }
-        }
-        cursor = piece_end;
+    pieces: &[PageFindMatch],
+    cursor: &mut usize,
+    paint: &PageFindPaint,
+) -> Element {
+    if start == end {
+        return rsx! {};
     }
-    clipped
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn render_page_find_pieces(page_find: &PageFindContext, pieces: &[PageFindRenderPiece]) -> Element {
+    let mut drawn = Vec::<(&str, Option<usize>)>::new();
+    let mut position = start;
+    while let Some(piece) = pieces.get(*cursor) {
+        if piece.range.byte_start >= end {
+            break;
+        }
+        let piece_start = piece.range.byte_start.max(position);
+        let piece_end = piece.range.byte_end.min(end);
+        if piece_start > position {
+            drawn.push((&text[position..piece_start], None));
+        }
+        if piece_start < piece_end {
+            drawn.push((&text[piece_start..piece_end], Some(piece.index)));
+            position = piece_end;
+        }
+        if piece.range.byte_end > end {
+            break;
+        }
+        *cursor += 1;
+    }
+    if position < end {
+        drawn.push((&text[position..end], None));
+    }
+    if let [(text, None)] = drawn.as_slice() {
+        return rsx! { "{text}" };
+    }
     rsx! {
-        for piece in pieces.iter() {
-            if let Some(match_index) = piece.match_index {
-                {
-                    render_page_find_mark(page_find, match_index, rsx! { "{piece.text}" })
-                }
+        for (text, match_index) in drawn.into_iter() {
+            if let Some(match_index) = match_index {
+                { render_page_find_mark(paint.active_index, match_index, rsx! { "{text}" }) }
             } else {
-                "{piece.text}"
+                "{text}"
             }
         }
     }
@@ -701,8 +1416,8 @@ fn render_page_find_pieces(page_find: &PageFindContext, pieces: &[PageFindRender
 
 #[requires(true)]
 #[ensures(true)]
-fn render_page_find_mark(page_find: &PageFindContext, match_index: usize, child: Element) -> Element {
-    let active = page_find.active_index == Some(match_index);
+fn render_page_find_mark(active_index: Option<usize>, match_index: usize, child: Element) -> Element {
+    let active = active_index == Some(match_index);
     let class_name = page_find_mark_class(active);
     rsx! {
         mark {
@@ -715,969 +1430,11 @@ fn render_page_find_mark(page_find: &PageFindContext, match_index: usize, child:
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn render_optional_page_find_text(page_find: Option<&PageFindContext>, text: &str) -> Element {
-    if let Some(page_find) = page_find {
-        render_page_find_text(page_find, text)
-    } else {
-        rsx! { "{text}" }
-    }
-}
-
-#[requires(true)]
 #[ensures(!ret.is_empty())]
 fn page_find_mark_class(active: bool) -> &'static str {
     if active {
         "page-find-hit is-active"
     } else {
         "page-find-hit"
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-#[requires(true)]
-#[ensures(true)]
-fn page_find_entries_for_route(
-    route: AppRoute,
-    cukta_page: &CuktaAsyncPageState,
-    vlacku_committed_state: &VlackuWebState,
-    vlacku_result_state: &VlackuAsyncResultState,
-    gimfihi_committed_state: &GimfihiWebState,
-    gimfihi_result_state: &GimfihiAsyncResultState,
-    gentufa_result: &GentufaWebResult,
-    gentufa_source: Option<&IndexedSource<'_>>,
-    gentufa_view_mode: GentufaWebViewMode,
-    gentufa_output: GentufaTextOutput,
-    gentufa_display: GentufaDisplayState,
-    current_settings: UserSettings,
-    dialect_settings: &DialectSettings,
-    selected_dialect: &str,
-    embedding_settings: &EmbeddingSettingsState,
-    script: GentufaScript,
-) -> Vec<PageFindTextEntry> {
-    let mut entries = Vec::new();
-    match route {
-        AppRoute::Cukta => collect_cukta_page_find_entries(&mut entries, &cukta_page.page, script),
-        AppRoute::Vlacku => {
-            let result =
-                visible_vlacku_result_for_find(vlacku_committed_state, vlacku_result_state);
-            collect_vlacku_page_find_entries(&mut entries, &result, script);
-        }
-        AppRoute::Gimfihi => {
-            let result =
-                visible_gimfihi_result_for_find(gimfihi_committed_state, gimfihi_result_state);
-            collect_gimfihi_page_find_entries(&mut entries, &result);
-        }
-        AppRoute::Gentufa => collect_gentufa_page_find_entries(
-            &mut entries,
-            gentufa_result,
-            gentufa_source.unwrap_or(&IndexedSource::borrowed("")),
-            gentufa_view_mode,
-            gentufa_output,
-            gentufa_display,
-            script,
-        ),
-        AppRoute::Settings => collect_settings_page_find_entries(
-            &mut entries,
-            current_settings,
-            dialect_settings,
-            selected_dialect,
-            embedding_settings,
-        ),
-    }
-    entries
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn visible_vlacku_result_for_find(
-    committed_state: &VlackuWebState,
-    result_state: &VlackuAsyncResultState,
-) -> VlackuWebResult {
-    if result_state.state.as_ref() == Some(committed_state) {
-        result_state.result.clone()
-    } else {
-        vlacku_loading_result(committed_state, "Loading dictionary results.")
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn visible_gimfihi_result_for_find(
-    committed_state: &GimfihiWebState,
-    result_state: &GimfihiAsyncResultState,
-) -> GimfihiWebResult {
-    if result_state.state.as_ref() == Some(committed_state) {
-        result_state.result.clone()
-    } else {
-        gimfihi_empty_result(committed_state)
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cukta_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    page: &CuktaPageData,
-    script: GentufaScript,
-) {
-    let site = embedded_cll_site().ok();
-    match &page.page_kind {
-        CuktaPageKind::Section {
-            section_heading,
-            chapter_prelude_blocks,
-            blocks,
-            previous_section,
-            next_section,
-            ..
-        } => {
-            push_page_find_entry(entries, section_heading.clone());
-            for block in chapter_prelude_blocks {
-                collect_cll_block_page_find_entries(entries, site, block, script);
-            }
-            for block in blocks {
-                collect_cll_block_page_find_entries(entries, site, block, script);
-            }
-            if let Some(previous) = previous_section {
-                push_page_find_entry(entries, previous.label.clone());
-            }
-            if let Some(next) = next_section {
-                push_page_find_entry(entries, next.label.clone());
-            }
-        }
-        CuktaPageKind::Index {
-            entries: index_entries,
-        } => {
-            push_page_find_entry(entries, "Index");
-            for entry in index_entries {
-                push_page_find_entry(entries, entry.key.clone());
-                for reference in &entry.references {
-                    push_page_find_entry(entries, reference.label.clone());
-                }
-            }
-        }
-        CuktaPageKind::Search {
-            results,
-            message,
-            has_more,
-            ..
-        } => {
-            if let Some(message) = message {
-                push_semantic_search_message_page_find_entries(entries, message);
-            }
-            for card in results {
-                collect_cukta_search_card_page_find_entries(entries, card);
-            }
-            if *has_more {
-                push_page_find_entry(entries, "Load more");
-            }
-        }
-        CuktaPageKind::Error { message } => push_page_find_entry(entries, message.clone()),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cukta_search_card_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    card: &CuktaSearchResultCard,
-) {
-    push_page_find_entry(entries, cukta_search_card_meta(card));
-    push_page_find_entry(entries, format!("{}. {}", card.rank, card.label));
-    if let Some(similarity) = &card.similarity_label {
-        push_page_find_entry(entries, similarity.clone());
-    }
-    push_page_find_entry(entries, card.preview.clone());
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cll_block_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    site: Option<&jbotci_cll::CllSite>,
-    block: &CllBlock,
-    script: GentufaScript,
-) {
-    match block {
-        CllBlock::Paragraph { inlines, text, .. } => {
-            if inlines.is_empty() {
-                push_page_find_entry(entries, text.clone());
-            } else {
-                collect_cll_inlines_page_find_entries(entries, inlines, script, false);
-            }
-        }
-        CllBlock::List { items, .. } => {
-            for item in items {
-                for child in item {
-                    collect_cll_block_page_find_entries(entries, site, child, script);
-                }
-            }
-        }
-        CllBlock::Example { example_id } => {
-            if let Some(example) =
-                site.and_then(|site| jbotci_cll::cll_lookup_example(site, example_id))
-            {
-                push_page_find_entry(entries, example.label.clone());
-                if example.blocks.is_empty() {
-                    for line in &example.lines {
-                        push_page_find_entry(
-                            entries,
-                            cll_display_text_for_kind(script, line.kind.as_str(), &line.text),
-                        );
-                    }
-                } else {
-                    for child in &example.blocks {
-                        collect_cll_block_page_find_entries(entries, site, child, script);
-                    }
-                }
-            }
-        }
-        CllBlock::Table {
-            caption,
-            header_rows,
-            body_rows,
-            ..
-        } => {
-            if let Some(caption) = caption {
-                collect_cll_inlines_page_find_entries(entries, caption, script, false);
-            }
-            for row in header_rows.iter().chain(body_rows.iter()) {
-                for cell in row {
-                    collect_cll_table_cell_page_find_entries(entries, site, cell, script);
-                }
-            }
-        }
-        CllBlock::SimpleListTable { rows, .. } => {
-            for row in rows {
-                for cell in row {
-                    if let Some(inlines) = cell {
-                        collect_cll_inlines_page_find_entries(entries, inlines, script, false);
-                    }
-                }
-            }
-        }
-        CllBlock::VariableList { entries: items, .. } => {
-            for entry in items {
-                collect_cll_inlines_page_find_entries(entries, &entry.term, script, false);
-                for child in &entry.blocks {
-                    collect_cll_block_page_find_entries(entries, site, child, script);
-                }
-            }
-        }
-        CllBlock::Media { title, .. } => {
-            if let Some(title) = title {
-                collect_cll_inlines_page_find_entries(entries, title, script, false);
-            }
-        }
-        CllBlock::Rule { term, body, .. } => {
-            push_page_find_entry(entries, term.clone());
-            for child in body {
-                collect_cll_block_page_find_entries(entries, site, child, script);
-            }
-        }
-        CllBlock::Code { text, .. } => push_page_find_entry(entries, text.clone()),
-        CllBlock::DisplayMath { .. } => {}
-        CllBlock::Heading { inlines, .. } => {
-            collect_cll_inlines_page_find_entries(entries, inlines, script, false);
-        }
-        CllBlock::BlockQuote { blocks, .. } => {
-            for child in blocks {
-                collect_cll_block_page_find_entries(entries, site, child, script);
-            }
-        }
-        CllBlock::Definition { body, .. } | CllBlock::GrammarTemplate { body, .. } => {
-            collect_cll_inlines_page_find_entries(entries, body, script, false);
-        }
-        CllBlock::InterlinearGloss {
-            aligned,
-            rows,
-            natlang,
-            comments,
-            ..
-        } => {
-            for row in rows {
-                let row_context = row.kind.is_lojban();
-                let row_start = entries.len();
-                for cell in &row.cells {
-                    let start = if *aligned { entries.len() } else { row_start };
-                    collect_cll_inline_page_find_leaves(entries, cell, script, row_context, start);
-                }
-            }
-            for comment in comments {
-                collect_cll_inlines_page_find_entries(entries, comment, script, false);
-            }
-            for line in natlang {
-                collect_cll_inlines_page_find_entries(entries, line, script, false);
-            }
-        }
-        CllBlock::CmavoList {
-            titles,
-            headers,
-            rows,
-            ..
-        } => {
-            for title in titles {
-                collect_cll_inlines_page_find_entries(entries, title, script, false);
-            }
-            for header in headers {
-                collect_cll_inlines_page_find_entries(entries, header, script, false);
-            }
-            for row in rows {
-                for cell in row {
-                    collect_cmavo_cell_page_find_entries(entries, cell, script);
-                }
-            }
-        }
-        CllBlock::Lojbanization { lines, .. } => {
-            for line in lines {
-                push_page_find_entry(entries, line.kind.as_str());
-                let line_context = line.kind.is_lojban();
-                collect_cll_inlines_page_find_entries(entries, &line.body, script, line_context);
-                if let Some(comment) = &line.comment {
-                    collect_cll_inlines_page_find_entries(entries, comment, script, false);
-                }
-            }
-        }
-        CllBlock::LujvoMaking { parts, .. } => {
-            for part in parts {
-                push_page_find_entry(entries, part.kind.as_str());
-                let part_context = part.kind.is_lojban();
-                collect_cll_inlines_page_find_entries(entries, &part.body, script, part_context);
-            }
-        }
-        CllBlock::Ebnf { entries: rules, .. } => {
-            for rule in rules {
-                push_page_find_entry(entries, rule.rule_name.clone());
-                collect_cll_ebnf_tokens_page_find_entries(entries, &rule.rhs);
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cll_table_cell_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    site: Option<&jbotci_cll::CllSite>,
-    cell: &CllTableCell,
-    script: GentufaScript,
-) {
-    for child in &cell.blocks {
-        collect_cll_block_page_find_entries(entries, site, child, script);
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cmavo_cell_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    cell: &CllCmavoListCell,
-    script: GentufaScript,
-) {
-    if let Some(word_cell) = cell.word_cell() {
-        if let Some((word, _)) = word_cell.bracket() {
-            let shown = display_cmavo_word(script, word);
-            push_page_find_entry(entries, format!("[{shown}]"));
-            return;
-        }
-        if let Some(text) = word_cell.unlinked_token() {
-            push_page_find_entry(entries, display_cmavo_word(script, text));
-            return;
-        }
-    }
-    if let Some(parts) = cell.word_parts() {
-        if parts.is_empty() {
-            return;
-        }
-        let mut shown = String::new();
-        for part in parts {
-            shown.push_str(&display_cmavo_word(script, part.text));
-        }
-        push_page_find_entry(entries, shown);
-        return;
-    }
-    collect_cll_inlines_page_find_entries(entries, cell.inlines(), script, false);
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cll_inlines_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    inlines: &[CllInline],
-    script: GentufaScript,
-    lojban_context: bool,
-) {
-    let first = entries.len();
-    collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
-}
-
-#[requires(first <= entries.len())]
-#[ensures(true)]
-fn collect_cll_inline_page_find_leaves(
-    entries: &mut Vec<PageFindTextEntry>,
-    inlines: &[CllInline],
-    script: GentufaScript,
-    lojban_context: bool,
-    first: usize,
-) {
-    for inline in inlines {
-        collect_cll_inline_page_find_entries(entries, inline, script, lojban_context, first);
-    }
-}
-
-#[requires(first <= entries.len())]
-#[ensures(true)]
-fn collect_cll_inline_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    inline: &CllInline,
-    script: GentufaScript,
-    lojban_context: bool,
-    first: usize,
-) {
-    let joins_previous = entries.len() > first;
-    match inline {
-        CllInline::Text(text) => push_page_find_leaf(
-            entries,
-            display_lojban_text_if(script, text, lojban_context),
-            joins_previous,
-            false,
-        ),
-        CllInline::Emphasis { language, inlines } | CllInline::Quote { language, inlines } => {
-            let child_context = lojban_context || cll_language_is_lojban(language.as_deref());
-            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
-        }
-        CllInline::LanguageSpan {
-            kind,
-            language,
-            inlines,
-        } => {
-            let child_context = cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
-            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
-        }
-        CllInline::CiteTitle { inlines }
-        | CllInline::Subscript { inlines }
-        | CllInline::Superscript { inlines } => {
-            collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
-        }
-        CllInline::Link { kind, inlines, .. } => {
-            let child_context = lojban_context || cll_link_text_is_lojban(*kind);
-            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
-        }
-        CllInline::Code(text) => push_page_find_leaf(entries, text.clone(), joins_previous, false),
-        CllInline::Elidable { shown, inlines, .. } => {
-            if inlines.is_empty() {
-                push_page_find_leaf(
-                    entries,
-                    display_lojban_text_if(script, shown, lojban_context),
-                    joins_previous,
-                    false,
-                );
-            } else {
-                collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
-            }
-        }
-        CllInline::InlineMath { text, .. } => {
-            // MathML is one rendered object. It can be part of a match
-            // across a boundary, but keeps its old standalone count.
-            push_page_find_leaf(entries, text.clone(), joins_previous, true);
-        }
-        CllInline::Anchor { .. } => {}
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_cll_ebnf_tokens_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    tokens: &[CllEbnfToken],
-) {
-    let lines = wrap_ebnf_choice_lines(tokens);
-    for line in lines {
-        let first = entries.len();
-        let mut push = |text: String| {
-            let joins_previous = entries.len() > first;
-            push_page_find_leaf(entries, text, joins_previous, false);
-        };
-        for token in line {
-            match token {
-                CllEbnfToken::Text { body }
-                | CllEbnfToken::Operator { body }
-                | CllEbnfToken::Hash { body }
-                | CllEbnfToken::Terminal { body, .. }
-                | CllEbnfToken::ElidableTerminator { body, .. }
-                | CllEbnfToken::Nonterminal { body, .. } => {
-                    if let Some((prefix, suffix)) = cll_ebnf_elidable_hash_pieces(&body) {
-                        push(prefix);
-                        push("#".to_owned());
-                        push(suffix);
-                    } else {
-                        push(body);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_vlacku_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    result: &VlackuWebResult,
-    script: GentufaScript,
-) {
-    if result.hidden_by_vote_filter {
-        push_page_find_entry(entries, vote_filter_empty_text(result.state.min_votes));
-        push_page_find_entry(entries, "Show all entries");
-    } else if let Some(message) = &result.message {
-        push_semantic_search_message_page_find_entries(entries, message);
-    }
-    for error in &result.errors {
-        push_page_find_entry(entries, error.clone());
-    }
-    for card in &result.cards {
-        collect_vlacku_card_page_find_entries(entries, card, script);
-    }
-    if result.has_more {
-        push_page_find_entry(entries, "Load more");
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_gimfihi_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    result: &GimfihiWebResult,
-) {
-    push_page_find_entry(entries, "gimfi'i");
-    for source in &result.state.sources {
-        push_page_find_entry(entries, source.language.clone());
-        push_page_find_entry(entries, source.word.clone());
-        if let Some(weight) = &source.weight {
-            push_page_find_entry(entries, weight.clone());
-        }
-    }
-    for error in &result.errors {
-        push_page_find_entry(entries, error.clone());
-    }
-    let Some(output) = &result.output else {
-        return;
-    };
-    if let Some(winner) = &output.winner {
-        push_page_find_entry(entries, winner.clone());
-    }
-    if let Some(highlighted) = &output.highlighted_word {
-        push_page_find_entry(entries, highlighted.clone());
-    }
-    for candidate in &output.candidates {
-        push_page_find_entry(entries, candidate.word.clone());
-        push_page_find_entry(entries, format_gimfihi_score(candidate.score));
-        if let Some(collision) = &candidate.collision {
-            push_page_find_entry(entries, collision.existing_word.clone());
-        }
-        for rafsi in candidate.rafsi() {
-            push_page_find_entry(entries, rafsi.form.clone());
-            for source in rafsi.availability.claimant_words() {
-                push_page_find_entry(entries, source.clone());
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_vlacku_card_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    card: &VlackuWebCard,
-    script: GentufaScript,
-) {
-    push_page_find_entry(
-        entries,
-        display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word),
-    );
-    if let Some(ipa) = &card.ipa {
-        push_page_find_entry(entries, format!("/{ipa}/"));
-    }
-    for piece in card
-        .decomposition
-        .iter()
-        .filter(|piece| piece.kind != VlackuCompositionPieceKind::Hyphen)
-    {
-        collect_vlacku_composition_piece_page_find_entries(entries, piece, script);
-    }
-    if card.decomposition.is_empty() {
-        for rafsi in &card.rafsi {
-            push_page_find_entry(
-                entries,
-                display_lujvo_fragment(script, rafsi, LujvoFragmentKind::Rafsi),
-            );
-        }
-    }
-    if let Some(author) = &card.author {
-        push_page_find_entry(entries, vlacku_author_credit_text(author));
-    }
-    push_page_find_entry(entries, card.word_type.clone());
-    if let Some(selmaho) = &card.selmaho {
-        push_page_find_entry(entries, selmaho.clone());
-    }
-    if let Some(similarity) = card.similarity {
-        push_page_find_entry(entries, format_similarity(similarity));
-    }
-    collect_vote_display_page_find_entries(entries, &card.votes);
-    if card.invalid_lojban_word {
-        push_page_find_entry(
-            entries,
-            jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE.to_owned(),
-        );
-    }
-    collect_vlacku_inlines_page_find_entries(entries, &card.definition, script);
-    for gloss in &card.glosses {
-        push_page_find_entry(entries, gloss.clone());
-    }
-    collect_vlacku_inlines_page_find_entries(entries, &card.notes, script);
-    if !card.etymology.is_empty() {
-        push_page_find_entry(entries, "etymology: ");
-        collect_vlacku_inlines_page_find_entries(entries, &card.etymology, script);
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_vlacku_composition_piece_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    piece: &VlackuCompositionPiece,
-    script: GentufaScript,
-) {
-    if !piece.kind.is_rafsi() {
-        return;
-    }
-    push_page_find_entry(
-        entries,
-        display_lujvo_fragment(script, &piece.display_surface, LujvoFragmentKind::Rafsi),
-    );
-    if piece.kind == VlackuCompositionPieceKind::FuivlaRafsi {
-        push_page_find_entry(entries, "fu'ivla rafsi".to_owned());
-    }
-    // The renderer shows these sources with their own labels.
-    for source in piece.separately_shown_sources() {
-        push_page_find_entry(entries, display_lojban_text(script, &source.word));
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_vote_display_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    votes: &VlackuVoteDisplay,
-) {
-    match votes {
-        VlackuVoteDisplay::Known(value) => push_page_find_entry(entries, value.to_string()),
-        VlackuVoteDisplay::Unknown => push_page_find_entry(entries, "?"),
-        VlackuVoteDisplay::Hidden => {}
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_vlacku_inlines_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    spans: &[VlackuInline],
-    script: GentufaScript,
-) {
-    for span in spans {
-        match span.as_data() {
-            data!(VlackuInline::Text(text)) => push_page_find_entry(entries, text.clone()),
-            data!(VlackuInline::Math(_math)) => {}
-            data!(VlackuInline::WordRef { label, .. }) => {
-                push_page_find_entry(entries, display_lojban_text(script, label));
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_gentufa_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    result: &GentufaWebResult,
-    source: &IndexedSource<'_>,
-    view_mode: GentufaWebViewMode,
-    output: GentufaTextOutput,
-    display: GentufaDisplayState,
-    script: GentufaScript,
-) {
-    match result {
-        GentufaWebResult::Blank => {}
-        GentufaWebResult::Error(error) => {
-            collect_diagnostics_pane_page_find_entries(
-                entries,
-                &error.diagnostics,
-                source,
-                Some(error.message.as_str()),
-                true,
-                script,
-            );
-        }
-        GentufaWebResult::Success(success) => {
-            match output {
-                GentufaTextOutput::Groups => {
-                    collect_bracket_fragments_page_find_entries(entries, &success.bracket_fragments)
-                }
-                GentufaTextOutput::Plain => {
-                    collect_bracket_fragments_page_find_entries(entries, &success.plain_fragments)
-                }
-                GentufaTextOutput::Ipa => push_page_find_entry(entries, success.ipa_text.clone()),
-            }
-            collect_diagnostics_pane_page_find_entries(
-                entries,
-                &success.diagnostics,
-                source,
-                None,
-                true,
-                script,
-            );
-            match view_mode {
-                GentufaWebViewMode::Blocks => {
-                    for block in &success.blocks_layout.blocks {
-                        push_page_find_entry(entries, block.label.clone());
-                    }
-                    if display.show_glosses {
-                        for block in success
-                            .blocks_layout
-                            .blocks
-                            .iter()
-                            .filter(|block| block.is_leaf)
-                        {
-                            let text = block
-                                .computed_gloss
-                                .as_deref()
-                                .or_else(|| block.glosses.first().map(String::as_str))
-                                .unwrap_or("");
-                            push_page_find_entry(entries, text.to_owned());
-                        }
-                    }
-                }
-                GentufaWebViewMode::Tree => {
-                    for row in &success.tree_rows {
-                        push_page_find_entry(entries, row.label.clone());
-                        for cell in &row.cells {
-                            push_page_find_entry(entries, cell.text.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_bracket_fragments_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    fragments: &[GentufaBracketFragment],
-) {
-    for fragment in fragments {
-        match fragment {
-            GentufaBracketFragment::Text { text, .. } => {
-                push_page_find_entry(entries, text.clone())
-            }
-            GentufaBracketFragment::Span { children, .. } => {
-                collect_bracket_fragments_page_find_entries(entries, children);
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_diagnostics_pane_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    diagnostics: &[Diagnostic],
-    source: &IndexedSource<'_>,
-    fallback_error: Option<&str>,
-    diagnostics_open: bool,
-    script: GentufaScript,
-) {
-    let fallback_error = fallback_error.filter(|message| !message.is_empty());
-    if diagnostics.is_empty() && fallback_error.is_none() {
-        return;
-    }
-    push_page_find_entry(
-        entries,
-        diagnostic_pane_title(diagnostic_counts(diagnostics, fallback_error)),
-    );
-    push_page_find_entry(entries, diagnostics_toggle_label(diagnostics_open));
-    if !diagnostics_open {
-        return;
-    }
-    if diagnostics.is_empty() {
-        if let Some(message) = fallback_error {
-            push_page_find_entry(entries, "error");
-            push_page_find_entry(entries, message.to_owned());
-        }
-        return;
-    }
-    for diagnostic in diagnostics {
-        collect_diagnostic_card_page_find_entries(entries, diagnostic, source, script);
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_diagnostic_card_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    diagnostic: &Diagnostic,
-    source: &IndexedSource<'_>,
-    script: GentufaScript,
-) {
-    push_page_find_entry(entries, diagnostic_severity_text(diagnostic.severity));
-    push_page_find_entry(entries, diagnostic.code.clone());
-    let location = diagnostic_label_location(source, diagnostic.primary_label());
-    push_page_find_entry(
-        entries,
-        format!(
-            "{}:{}: {}",
-            location.line, location.column, diagnostic.message
-        ),
-    );
-    for entry in diagnostic_context_label_entries(diagnostic) {
-        let label = entry.label;
-        if let Some(descriptor) = diagnostic_context_descriptor(&label.message) {
-            push_page_find_entry(entries, "while parsing ");
-            push_page_find_entry(entries, descriptor);
-        } else {
-            push_page_find_entry(entries, label.message.clone());
-        }
-    }
-    for segment in diagnostic_primary_detail_parts(diagnostic) {
-        push_page_find_entry(
-            entries,
-            diagnostic_display_text_part_for_script(&segment, script),
-        );
-    }
-    for note in diagnostic_plain_note_segments_for_web(diagnostic) {
-        for segment in note {
-            push_page_find_entry(
-                entries,
-                diagnostic_display_text_part_for_script(&segment, script),
-            );
-        }
-    }
-    for note in diagnostic_styled_notes_for_web(diagnostic) {
-        for part in diagnostic_text_segment_render_parts(&note.segments) {
-            push_page_find_entry(
-                entries,
-                diagnostic_display_text_part_for_script(&part, script),
-            );
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_settings_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    _current_settings: UserSettings,
-    dialect_settings: &DialectSettings,
-    selected_dialect: &str,
-    embedding_settings: &EmbeddingSettingsState,
-) {
-    push_page_find_entry(entries, "Settings");
-    if let Some(commit) = build_commit_info() {
-        push_page_find_entry(entries, format!("commit {}", commit.short));
-    }
-    push_page_find_entry(entries, "Semantic search");
-    push_page_find_entry(entries, "Embedding model");
-    push_page_find_entry(entries, "Status");
-    push_page_find_entry(entries, embedding_settings.status.clone());
-    push_page_find_entry(entries, "Model");
-    push_page_find_entry(entries, embedding_settings.model_size.clone());
-    push_page_find_entry(entries, "Index");
-    push_page_find_entry(entries, embedding_settings.index_size.clone());
-    push_page_find_entry(entries, embedding_settings.detail.clone());
-    if embedding_settings.busy || embedding_settings.progress_percent.is_some() {
-        push_page_find_entry(
-            entries,
-            embedding_progress_display_label(embedding_settings),
-        );
-    }
-    push_page_find_entry(entries, "Download");
-    push_page_find_entry(entries, "Update");
-    push_page_find_entry(entries, "Remove");
-    push_page_find_entry(entries, "Parsing");
-    push_page_find_entry(entries, "Error context depth");
-    if embedding_settings.remove_confirmation_open {
-        push_page_find_entry(
-            entries,
-            format!("Remove {}", embedding_settings.selected_model_label),
-        );
-        push_page_find_entry(
-            entries,
-            "This will remove the selected model files and vector index from this device.",
-        );
-        push_page_find_entry(entries, "Cancel");
-        push_page_find_entry(entries, "Remove");
-    }
-    push_page_find_entry(entries, "Output");
-    push_page_find_entry(entries, "Stress");
-    push_page_find_entry(entries, "none");
-    push_page_find_entry(entries, "acute");
-    push_page_find_entry(entries, "caps");
-    push_page_find_entry(entries, "Glides");
-    push_page_find_entry(entries, "none");
-    push_page_find_entry(entries, "breve");
-    push_page_find_entry(entries, "Lojban dialects");
-    push_page_find_entry(entries, "Builtins");
-    for name in builtin_dialect_names() {
-        push_page_find_entry(entries, name);
-    }
-    push_page_find_entry(entries, "Custom");
-    for custom in &dialect_settings.custom_dialects {
-        let item_name = custom.name.trim();
-        push_page_find_entry(
-            entries,
-            if item_name.is_empty() {
-                "(unnamed)"
-            } else {
-                item_name
-            },
-        );
-    }
-    if selected_dialect.trim().is_empty() {
-        push_page_find_entry(entries, "Select a dialect to edit it.");
-    } else {
-        push_page_find_entry(entries, "Name");
-        push_page_find_entry(entries, "Show in gentufa");
-        push_page_find_entry(entries, "Definition");
-        if let Some(custom) = dialect_settings
-            .custom_dialects
-            .iter()
-            .find(|custom| custom.name.trim() == selected_dialect.trim())
-            && let Err(error) = custom_dialect_is_valid(&dialect_settings.custom_dialects, custom)
-        {
-            push_page_find_entry(entries, error.message().to_owned());
-        } else {
-            push_page_find_entry(entries, "Definition is valid.");
-        }
-    }
-}
-
-/// Add the texts of a semantic search message, one entry for each text that
-/// `render_semantic_search_message` renders.
-///
-/// The setup message renders its link label and the rest as two texts, so
-/// it has two entries. One entry for the whole message would have another
-/// key, and the page would mark neither text.
-#[requires(true)]
-#[ensures(entries.len() >= old(entries.len()))]
-fn push_semantic_search_message_page_find_entries(
-    entries: &mut Vec<PageFindTextEntry>,
-    message: &str,
-) {
-    if message == SEMANTIC_SEARCH_SETUP_MESSAGE {
-        push_page_find_entry(entries, SEMANTIC_SEARCH_SETUP_LINK_LABEL);
-        push_page_find_entry(entries, SEMANTIC_SEARCH_SETUP_LINK_SUFFIX);
-    } else {
-        push_page_find_entry(entries, message);
     }
 }

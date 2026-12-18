@@ -2,10 +2,10 @@ use dioxus::core::Task;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use jbotci_cll::{
-    CllBlock, CllCmavoListCell, CllCmavoWordPart, CllEbnfEntry, CllEbnfToken, CllEdition,
-    CllInline, CllInterlinearRow, CllLanguageSpanKind, CllLinkKind, CllLojbanizationLine,
-    CllLujvoPart, CllPhraseRole, CllSimpleListOrientation, CllTableCell, cll_language_span_classes,
-    cll_link_href, embedded_cll_site, wrap_ebnf_choice_lines,
+    CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllInline,
+    CllInterlinearRow, CllLanguageSpanKind, CllLinkKind, CllPhraseRole, CllSimpleListOrientation,
+    CllTableCell, cll_language_span_classes, cll_link_href, embedded_cll_site,
+    wrap_ebnf_choice_lines,
 };
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextLink,
@@ -35,13 +35,13 @@ use jbotci_web_core::{
     CuktaTargetOption, CuktaTocNode, CuktaWebMode, CuktaWebSearchState, CuktaWebState,
     CuktaWebView, DictionaryTooltipCard, EntryIndex, FAVICON_ASSET_PATH, GIMFIHI_MAX_COUNT,
     GIMFIHI_MAX_WEIGHT, GIMFIHI_MIN_WEIGHT, GentufaBlock, GentufaBlocksLayout,
-    GentufaBracketFragment, GentufaCell, GentufaError, GentufaScript, GentufaSuccess,
-    GentufaTextOutput, GentufaTreeGuide, GentufaTreeRow, GentufaWebOptions, GentufaWebRequest,
-    GentufaWebResult, GentufaWebState, GentufaWebViewMode, GimfihiCandidate, GimfihiOutput,
-    GimfihiPreset, GimfihiPresetOption, GimfihiScorer, GimfihiWebResult, GimfihiWebSource,
-    GimfihiWebState, GismuShape, MANIFEST_ASSET_PATH, PageMeta, RafsiAvailabilityData,
-    RafsiCandidate, RafsiClaimKind, ReferenceLabel, ReferenceMarker, ReferenceMarkerRole,
-    ReferenceTooltip, ReferenceTooltipInline, ReferenceTooltipInlineData, ReferenceTooltipRow,
+    GentufaBracketFragment, GentufaError, GentufaScript, GentufaSuccess, GentufaTextOutput,
+    GentufaTreeGuide, GentufaTreeRow, GentufaWebOptions, GentufaWebRequest, GentufaWebResult,
+    GentufaWebState, GentufaWebViewMode, GimfihiCandidate, GimfihiOutput, GimfihiPreset,
+    GimfihiPresetOption, GimfihiScorer, GimfihiWebResult, GimfihiWebSource, GimfihiWebState,
+    GismuShape, MANIFEST_ASSET_PATH, PageMeta, RafsiAvailabilityData, RafsiCandidate,
+    RafsiClaimKind, ReferenceLabel, ReferenceMarker, ReferenceMarkerRole, ReferenceTooltip,
+    ReferenceTooltipInline, ReferenceTooltipInlineData, ReferenceTooltipRow,
     VLACKU_WEB_DEFAULT_COUNT, VLACKU_WEB_MAX_COUNT, VlackuCompositionPiece,
     VlackuCompositionPieceKind, VlackuDictionaryCountNode, VlackuDictionaryInfo, VlackuInline,
     VlackuInlineData, VlackuJvozbaItem, VlackuJvozbaItemKind, VlackuJvozbaMode, VlackuJvozbaOutput,
@@ -78,12 +78,11 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 use std::path::Path;
 use std::rc::Rc;
@@ -99,6 +98,8 @@ use browser_dom::eval_in_app_shell;
 mod browser_history;
 #[cfg(all(target_arch = "wasm32", feature = "web-lifecycle-tests"))]
 pub mod browser_lifecycle_harness;
+#[cfg(all(target_arch = "wasm32", feature = "web-page-find-tests"))]
+pub mod browser_page_find_harness;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop-lifecycle-tests"))]
 #[doc(hidden)]
 pub mod desktop_lifecycle_harness;
@@ -1226,3 +1227,9 @@ mod compound_dom_tests;
 
 #[cfg(test)]
 mod tooltip_dom_tests;
+
+#[cfg(test)]
+mod page_find_view_tests;
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web-page-find-tests")))]
+mod page_find_fixtures;

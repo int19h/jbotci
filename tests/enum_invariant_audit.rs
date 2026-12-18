@@ -3238,6 +3238,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This test command carries the pass request.",
     ),
     (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Script",
+        "Every script is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::GentufaView",
+        "Every view mode, output and gloss choice is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRoute::Host",
+        "The test route carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Push",
         "The test command queues the fixture route and carries no data.",
     ),
@@ -3290,8 +3302,44 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the adjacent-valsi page-find test router has one payload-free page and no route parameters to constrain",
     ),
     (
-        "crates/jbotci-ui/src/tests.rs:CompositionFindRoute::CompositionFindPage",
-        "the composition page-find test router has one payload-free page and no route parameters to constrain",
+        "crates/jbotci-ui/src/page_find_view_tests.rs:ViewCaseRoute::ViewCasePage",
+        "the page view test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Leaf",
+        "the leaf is a validated type that carries its own invariant",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Seq",
+        "every list of children is a valid sequence",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Run",
+        "every list of children is a valid run; a nested run starts a new run",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Wrap",
+        "every decoration closure and child is valid",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Keyed",
+        "every key is a valid Dioxus key and the child is a valid node",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Excluded",
+        "every purpose and draw closure is valid; the region adds no leaves",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Plain",
+        "the variant carries no data",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Composite",
+        "the holding leaf checks that the fragments cover its text in order",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Math",
+        "every draw closure is valid; the holding leaf owns the search spelling",
     ),
     (
         "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",

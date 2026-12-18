@@ -36,13 +36,9 @@ fn CompoundDomPage() -> Element {
     let hover = use_signal(ReferenceInteractionState::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
-    let page_find = PageFindContext::new(
-        &build_page_find_index("", &[]),
-        &PageFindRouteState::default(),
-    );
     rsx! {
         { gentufa::render_compounds_checkbox(display, state.show_compounds, false) }
-        { gentufa::render_blocks(&success, true, GentufaScript::Latin, hover, activity, export_task, &page_find) }
+        { render_page_find_node(&gentufa::gentufa_blocks_view(&success, true, GentufaScript::Latin, hover, activity, export_task), &PageFindPaint::default()) }
     }
 }
 

@@ -36,8 +36,6 @@ pub(super) fn cukta_page_snapshot(
 #[ensures(true)]
 #[component]
 pub(super) fn CuktaPage(
-    cukta_draft_state: Signal<CuktaWebState>,
-    cukta_committed_state: Signal<CuktaWebState>,
     cukta_page: Signal<CuktaAsyncPageState>,
     toc_filter: Signal<String>,
     toc_pinned: Signal<bool>,
@@ -49,8 +47,7 @@ pub(super) fn CuktaPage(
     edition_release_fits: CuktaEditionReleaseFitState,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: String,
-    script: GentufaScript,
-    page_find: PageFindContext,
+    find: PageFindPresentation,
 ) -> Element {
     let snapshot = use_memo(move || {
         cukta_page_snapshot(
@@ -120,8 +117,6 @@ pub(super) fn CuktaPage(
     render_cukta_page(
         desktop_mount_attr,
         desktop_mounted,
-        cukta_draft_state,
-        cukta_committed_state,
         &snapshot,
         toc_filter,
         toc_pinned,
@@ -132,8 +127,7 @@ pub(super) fn CuktaPage(
         show_edition_release,
         pending_cukta_scroll,
         &base_path,
-        script,
-        &page_find,
+        &find,
     )
 }
 
@@ -261,8 +255,6 @@ pub(super) fn cll_edition_commit_title(edition: &CllEdition) -> String {
 pub(super) fn render_cukta_page(
     desktop_mount_attr: Option<String>,
     desktop_mounted: Option<Callback<()>>,
-    cukta_draft_state: Signal<CuktaWebState>,
-    cukta_committed_state: Signal<CuktaWebState>,
     snapshot: &CuktaPageSnapshot,
     mut toc_filter: Signal<String>,
     mut toc_pinned: Signal<bool>,
@@ -273,8 +265,7 @@ pub(super) fn render_cukta_page(
     edition_release_fits: bool,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
+    find: &PageFindPresentation,
 ) -> Element {
     let toc_is_visible = cukta_toc_panel_visible(
         snapshot.toc_is_pinned,
@@ -482,63 +473,7 @@ pub(super) fn render_cukta_page(
                             toc_overlay_visible.set(false);
                         }
                     },
-                    {
-                        match &snapshot.page.page_kind {
-                            CuktaPageKind::Section {
-                                section_heading,
-                                section_parse_href,
-                                chapter_title,
-                                previous_section,
-                                next_section,
-                                chapter_prelude_blocks,
-                                blocks,
-                            } => render_cukta_section(
-                                pending_cukta_scroll,
-                                section_heading,
-                                section_parse_href.as_deref(),
-                                chapter_title.as_deref(),
-                                previous_section.as_ref(),
-                                next_section.as_ref(),
-                                chapter_prelude_blocks,
-                                blocks,
-                                base_path,
-                                script,
-                                page_find,
-                            ),
-                            CuktaPageKind::Index { entries } => {
-                                render_cukta_index(entries, pending_cukta_scroll, base_path, page_find)
-                            }
-                            CuktaPageKind::Search {
-                                state,
-                                mode_options: _,
-                                target_options: _,
-                                results,
-                                message,
-                                has_more,
-                                load_more_href: _,
-                            } => {
-                                // Keep CLL search results out of the draft-query dependency path;
-                                // the focused input already reflects keystrokes until debounce commits.
-                                let draft_search =
-                                    cukta_search_draft_for_page(&cukta_draft_state.peek(), state);
-                                render_cukta_search(
-                                    cukta_draft_state,
-                                    cukta_committed_state,
-                                    pending_cukta_scroll,
-                                    &draft_search,
-                                    results,
-                                    message.as_deref(),
-                                    *has_more,
-                                    base_path,
-                                    script,
-                                    page_find,
-                                )
-                            }
-                            CuktaPageKind::Error { message } => rsx! {
-                                div { class: "spa-error", { render_page_find_text(page_find, message) } }
-                            },
-                        }
-                    }
+                    { render_page_find_presentation(find) }
                 }
             }
         }
@@ -1075,225 +1010,25 @@ pub(super) fn cukta_toc_expansion_with_node_state(
     })
 }
 
+/// The CLL search form. It is excluded from page find, and it draws the
+/// live draft, not the frozen view: the view keeps only committed results,
+/// so a find step that redraws the page must not draw an older draft. The
+/// form reads the draft in its own render scope, so typing redraws only the
+/// form. Each handler starts from the draft at the time of the event.
+#[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_cukta_section(
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    heading: &str,
-    parse_href: Option<&str>,
-    chapter_title: Option<&str>,
-    previous: Option<&jbotci_web_core::CuktaSectionLink>,
-    next: Option<&jbotci_web_core::CuktaSectionLink>,
-    prelude_blocks: &[CllBlock],
-    blocks: &[CllBlock],
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let _ = chapter_title;
-    let site = embedded_cll_site().ok();
-    rsx! {
-        article { class: "cll-section-content",
-            div { class: "cll-section-heading",
-                h1 { { render_page_find_text(page_find, heading) } }
-                if let Some(parse_href) = parse_href {
-                    { render_cll_parse_link(
-                        "cll-parse-example cll-parse-section spa-cll-link spa-cll-link-parse",
-                        parse_href,
-                        base_path,
-                    ) }
-                }
-            }
-            if !prelude_blocks.is_empty() {
-                div { class: "cll-chapter-prelude",
-                    for block in prelude_blocks.iter() {
-                        { render_cll_block(site, block, pending_cukta_scroll, base_path, script, page_find) }
-                    }
-                }
-            }
-            for block in blocks.iter() {
-                { render_cll_block(site, block, pending_cukta_scroll, base_path, script, page_find) }
-            }
-            if previous.is_some() || next.is_some() {
-                nav { class: "cll-section-pager",
-                    if let Some(previous) = previous {
-                        { render_cukta_section_pager_link(previous, "prev", pending_cukta_scroll, base_path, page_find) }
-                    }
-                    if let Some(next) = next {
-                        { render_cukta_section_pager_link(next, "next", pending_cukta_scroll, base_path, page_find) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(direction == "prev" || direction == "next")]
-#[ensures(true)]
-pub(super) fn render_cukta_section_pager_link(
-    section: &jbotci_web_core::CuktaSectionLink,
-    direction: &str,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    let class_name = format!("cll-section-pager-link cll-section-pager-link-{direction}");
-    if let Some(route) = jbotci_route_from_href(base_path, &section.href) {
-        let pending_scroll = cukta_pending_scroll_for_route_link(base_path, &route);
-        let click_route = route.clone();
-        rsx! {
-            Link {
-                class: "{class_name}",
-                to: route,
-                onclick_only: true,
-                onclick: move |_| {
-                    push_route_with_cukta_scroll_intent(
-                        pending_cukta_scroll,
-                        Some(pending_scroll.clone()),
-                        click_route.clone(),
-                    );
-                },
-                span { class: "cll-section-pager-link-label",
-                    { render_page_find_text(page_find, &section.label) }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            a {
-                class: "{class_name}",
-                href: "{section.href}",
-                span { class: "cll-section-pager-link-label",
-                    { render_page_find_text(page_find, &section.label) }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cukta_index(
-    entries: &[jbotci_web_core::CuktaIndexEntry],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        section { class: "cll-index-view",
-            h1 { { render_page_find_text(page_find, "Index") } }
-            div { class: "cll-index-list",
-                for entry in entries.iter() {
-                    div { class: "cll-index-entry",
-                        span { class: "cll-index-key",
-                            { render_page_find_text(page_find, &entry.key) }
-                        }
-                        span { class: "cll-index-refs",
-                            for reference in entry.references.iter() {
-                                {
-                                    if let Some(route) = jbotci_route_from_href(base_path, &reference.href) {
-                                        let pending_scroll = cukta_pending_scroll_for_route_link(base_path, &route);
-                                        let click_route = route.clone();
-                                        rsx! {
-                                            Link {
-                                                to: route,
-                                                onclick_only: true,
-                                                onclick: move |_| {
-                                                    push_route_with_cukta_scroll_intent(
-                                                        pending_cukta_scroll,
-                                                        Some(pending_scroll.clone()),
-                                                        click_route.clone(),
-                                                    );
-                                                },
-                                                { render_page_find_text(page_find, &reference.label) }
-                                            }
-                                        }
-                                    } else {
-                                        rsx! {
-                                            a {
-                                                href: "{reference.href}",
-                                                { render_page_find_text(page_find, &reference.label) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cukta_search(
+#[component]
+pub(super) fn CuktaSearchControls(
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    draft_state: &CuktaWebSearchState,
-    results: &[CuktaSearchResultCard],
-    message: Option<&str>,
-    has_more: bool,
-    base_path: &str,
-    _script: GentufaScript,
-    page_find: &PageFindContext,
+    committed: CuktaWebSearchState,
 ) -> Element {
-    let state_for_load_more = draft_state.clone();
-    let mode_options = cukta_draft_mode_options(draft_state.mode);
-    let target_options = cukta_draft_target_options(&draft_state.targets);
-    rsx! {
-        section { class: "cll-search-view dictionary-page",
-            { render_cukta_search_controls(
-                cukta_draft_state,
-                cukta_committed_state,
-                draft_state,
-                &mode_options,
-                &target_options,
-            ) }
-            if let Some(message) = message {
-                { render_semantic_search_message("dictionary-empty cll-search-message", message, Some(page_find)) }
-            }
-            div { class: "cll-search-results",
-                for card in results.iter() {
-                    { render_cukta_search_card(card, pending_cukta_scroll, base_path, page_find) }
-                }
-            }
-            if has_more {
-                div { class: "load-more-wrap",
-                    button {
-                        class: "btn-parse load-more-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            let mut next = state_for_load_more.clone();
-                            next.count = next.count.saturating_mul(2).clamp(1, CUKTA_WEB_MAX_COUNT);
-                            set_cukta_state_immediate(
-                                cukta_draft_state,
-                                cukta_committed_state,
-                                CuktaWebState {
-                                    view: CuktaWebView::Search(next),
-                                },
-                            );
-                        },
-                        { render_page_find_text(page_find, "Load more") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cukta_search_controls(
-    mut cukta_draft_state: Signal<CuktaWebState>,
-    cukta_committed_state: Signal<CuktaWebState>,
-    state: &CuktaWebSearchState,
-    mode_options: &[CuktaModeOption],
-    target_options: &[CuktaTargetOption],
-) -> Element {
-    let state_for_input = state.clone();
+    let state = cukta_search_draft_for_page(&cukta_draft_state.read(), &committed);
+    let mode_options = cukta_draft_mode_options(state.mode);
+    let target_options = cukta_draft_target_options(&state.targets);
+    let committed_for_input = committed.clone();
+    let mut draft_for_input = cukta_draft_state;
     rsx! {
         div { class: "dictionary-form cll-search-form",
             div { class: "dictionary-controls cll-search-controls",
@@ -1306,7 +1041,7 @@ pub(super) fn render_cukta_search_controls(
                             }
                             div { class: "mode-toggle-group", role: "group", aria_label: "CLL search mode",
                                 for option in mode_options.iter() {
-                                    { render_cukta_mode_button(cukta_draft_state, cukta_committed_state, state, option) }
+                                    { render_cukta_mode_button(cukta_draft_state, cukta_committed_state, &committed, option) }
                                 }
                             }
                         }
@@ -1315,7 +1050,7 @@ pub(super) fn render_cukta_search_controls(
                 div { class: "cll-target-control",
                     div { class: "cll-target-grid", aria_label: "CLL search targets",
                         for option in target_options.iter() {
-                            { render_cukta_target_check(cukta_draft_state, cukta_committed_state, state, option) }
+                            { render_cukta_target_check(cukta_draft_state, cukta_committed_state, &committed, option) }
                         }
                     }
                 }
@@ -1330,11 +1065,13 @@ pub(super) fn render_cukta_search_controls(
                     value: "{state.query}",
                     oninput: move |event| {
                         let query = event.value();
-                        let next = cukta_search_state_with_query(&state_for_input, &query);
+                        let current =
+                            cukta_search_draft_for_page(&draft_for_input.peek(), &committed_for_input);
+                        let next = cukta_search_state_with_query(&current, &query);
                         let next_state = CuktaWebState {
                             view: CuktaWebView::Search(next),
                         };
-                        cukta_draft_state.set(next_state.clone());
+                        draft_for_input.set(next_state.clone());
                         schedule_cukta_search_commit(
                             cukta_committed_state,
                             next_state,
@@ -1347,15 +1084,17 @@ pub(super) fn render_cukta_search_controls(
     }
 }
 
+/// A search mode button. The click starts from the draft at the time of the
+/// click.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_cukta_mode_button(
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    state: &CuktaWebSearchState,
+    committed: &CuktaWebSearchState,
     option: &CuktaModeOption,
 ) -> Element {
-    let state_for_click = state.clone();
+    let committed = committed.clone();
     let option_disabled = option.disabled;
     let option_selected = option.selected;
     let option_label = option.label.clone();
@@ -1373,7 +1112,7 @@ pub(super) fn render_cukta_mode_button(
             aria_pressed: pressed_attr(option_selected),
             onclick: move |_| {
                 if !option_disabled {
-                    let mut next = state_for_click.clone();
+                    let mut next = cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
                     next.mode = mode;
                     next.count = CUKTA_WEB_DEFAULT_COUNT;
                     set_cukta_state_immediate(
@@ -1390,15 +1129,17 @@ pub(super) fn render_cukta_mode_button(
     }
 }
 
+/// A search target checkbox. The change starts from the draft at the time
+/// of the change.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_cukta_target_check(
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    state: &CuktaWebSearchState,
+    committed: &CuktaWebSearchState,
     option: &CuktaTargetOption,
 ) -> Element {
-    let state_for_change = state.clone();
+    let committed = committed.clone();
     let class_name = if option.selected {
         "compact-check is-selected"
     } else {
@@ -1411,7 +1152,7 @@ pub(super) fn render_cukta_target_check(
                 r#type: "checkbox",
                 checked: option.selected,
                 onchange: move |_| {
-                    let mut next = state_for_change.clone();
+                    let mut next = cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
                     next.targets = toggle_cukta_target_selection(&next.targets, &value);
                     next.count = CUKTA_WEB_DEFAULT_COUNT;
                     set_cukta_state_immediate(
@@ -1438,642 +1179,6 @@ pub(super) fn cukta_search_card_meta(card: &CuktaSearchResultCard) -> String {
         jbotci_cll::search_chunk_kind_label(card.kind),
         card.section_label,
     )
-}
-
-/// The one place the web reader builds a rule-status note.
-///
-/// Section rendering and search-result rendering both go through here, and the
-/// classes and the label separator come from `jbotci_cll` rather than being
-/// spelled out again, so the reader cannot drift from the HTML the CLI and the
-/// MCP tool emit. The separator is a real text node: without it the DOM text a
-/// reader copies would run the label straight into the first word of the note,
-/// however well the CSS margin separates them on screen.
-#[requires(!classes.is_empty())]
-#[ensures(true)]
-fn render_status_note_aside(
-    anchor_id: Option<String>,
-    classes: &'static str,
-    body: Element,
-) -> Element {
-    rsx! {
-        aside {
-            id: anchor_id.unwrap_or_default(),
-            class: "{classes}",
-            span { class: "cll-status-note-label", {jbotci_cll::CLL_STATUS_NOTE_LABEL} }
-            {jbotci_cll::CLL_STATUS_NOTE_LABEL_SEPARATOR}
-            {body}
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cukta_search_card(
-    card: &CuktaSearchResultCard,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    let route = jbotci_route_from_href(base_path, &card.href).map(|route| {
-        let pending_scroll = cukta_pending_scroll_for_route_link(base_path, &route);
-        let click_route = route.clone();
-        (route, click_route, pending_scroll)
-    });
-    rsx! {
-        article { class: "cll-search-result-card result-card",
-            header { class: "cll-search-result-head result-header",
-                div {
-                    p { class: "cll-search-result-meta",
-                        { render_page_find_text(page_find, &cukta_search_card_meta(card)) }
-                    }
-                    h2 { class: "cll-search-result-title",
-                        if let Some((route, click_route, pending_scroll)) = route {
-                            {
-                                let label = format!("{}. {}", card.rank, card.label);
-                                rsx! {
-                            Link {
-                                to: route,
-                                onclick_only: true,
-                                onclick: move |_| {
-                                    push_route_with_cukta_scroll_intent(
-                                        pending_cukta_scroll,
-                                        Some(pending_scroll.clone()),
-                                        click_route.clone(),
-                                    );
-                                },
-                                { render_page_find_text(page_find, &label) }
-                            }
-                                }
-                            }
-                        } else {
-                            {
-                                let label = format!("{}. {}", card.rank, card.label);
-                                rsx! {
-                            a {
-                                href: "{card.href}",
-                                { render_page_find_text(page_find, &label) }
-                            }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(similarity) = &card.similarity_label {
-                    span { class: "dictionary-meta-segment dictionary-meta-tooltip",
-                        { render_page_find_text(page_find, similarity) }
-                    }
-                }
-            }
-            if card.is_status_note() {
-                // A rule-status hit is set off exactly as it is when its own
-                // section is read, so the designation survives the search path.
-                { render_status_note_aside(
-                    None,
-                    jbotci_cll::CLL_STATUS_NOTE_PREVIEW_CLASSES,
-                    render_page_find_text(page_find, &card.preview),
-                ) }
-            } else {
-                p { class: "cll-search-preview",
-                    { render_page_find_text(page_find, &card.preview) }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_block(
-    site: Option<&jbotci_cll::CllSite>,
-    block: &CllBlock,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    match block {
-        CllBlock::Paragraph {
-            anchor_id,
-            role,
-            inlines,
-            text,
-        } => {
-            if role
-                .as_ref()
-                .is_some_and(jbotci_cll::CllParagraphRole::is_status_note)
-            {
-                // The edition's rule-status notes are annotations about the
-                // standing of a rule rather than exposition, so they are set off
-                // as a labelled aside instead of running as ordinary prose.
-                return render_status_note_aside(
-                    anchor_id.clone(),
-                    jbotci_cll::CLL_STATUS_NOTE_BLOCK_CLASSES,
-                    rsx! {
-                        if inlines.is_empty() {
-                            { render_page_find_text(page_find, text) }
-                        } else {
-                            for inline in inlines.iter() {
-                                { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                            }
-                        }
-                    },
-                );
-            }
-            let class_name = role
-                .as_ref()
-                .and_then(jbotci_cll::CllParagraphRole::presentation_name)
-                .map(|name| format!("cll-para cll-para-{name}"))
-                .unwrap_or_else(|| "cll-para".to_owned());
-            rsx! {
-                p { id: anchor_id.clone().unwrap_or_default(), class: "{class_name}",
-                    if inlines.is_empty() {
-                        { render_page_find_text(page_find, text) }
-                    } else {
-                        for inline in inlines.iter() {
-                            { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                        }
-                    }
-                }
-            }
-        }
-        CllBlock::List { ordered, items } => {
-            if *ordered {
-                rsx! {
-                    ol { class: "cll-list",
-                        for item in items.iter() {
-                            li {
-                                for child in item.iter() {
-                                    { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                rsx! {
-                    ul { class: "cll-list",
-                        for item in items.iter() {
-                            li {
-                                for child in item.iter() {
-                                    { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        CllBlock::Example { example_id } => {
-            if let Some(example) =
-                site.and_then(|site| jbotci_cll::cll_lookup_example(site, example_id))
-            {
-                rsx! {
-                    figure { id: "{example.anchor_id}", class: "cll-example",
-                        figcaption { class: "cll-example-head",
-                            span { class: "cll-example-title",
-                                { render_page_find_text(page_find, &example.label) }
-                            }
-                            if let Some(parse_href) = &example.parse_href {
-                                { render_cll_parse_link(
-                                    "cll-parse-example spa-cll-link spa-cll-link-parse",
-                                    parse_href,
-                                    base_path,
-                                ) }
-                            }
-                        }
-                        if example.blocks.is_empty() {
-                            div { class: "cll-interlinear",
-                                for line in example.lines.iter() {
-                                    {
-                                        let kind = line.kind.as_str();
-                                        let text = cll_display_text_for_kind(script, kind, &line.text);
-                                        rsx! { p { class: "cll-ig-line cll-ig-{kind}", { render_page_find_text(page_find, &text) } } }
-                                    }
-                                }
-                            }
-                        } else {
-                            for child in example.blocks.iter() {
-                                { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                            }
-                        }
-                    }
-                }
-            } else {
-                rsx! {}
-            }
-        }
-        CllBlock::Table {
-            id,
-            caption,
-            header_rows,
-            body_rows,
-            classes,
-        } => {
-            let table_class = cll_table_class(classes);
-            rsx! {
-            table { id: id.clone().unwrap_or_default(), class: "{table_class}",
-                if let Some(caption) = caption {
-                    caption {
-                        for inline in caption.iter() {
-                            { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                        }
-                    }
-                }
-                if !header_rows.is_empty() {
-                    thead {
-                        for row in header_rows.iter() {
-                            {
-                                let row_class = cll_table_row_parse_class(row);
-                                let row_group_id = cll_table_row_parse_group_id(row).unwrap_or_default();
-                                rsx! {
-                            tr { class: "{row_class}", "data-cll-parse-group": "{row_group_id}",
-                                for cell in row.iter() {
-                                    th {
-                                        colspan: "{cell.col_span.unwrap_or(1)}",
-                                        rowspan: "{cell.row_span.unwrap_or(1)}",
-                                        if let Some(parse_href) = &cell.parse_href {
-                                            {
-                                                let parse_class = cll_table_cell_parse_link_class(cell);
-                                                rsx! {
-                                            { render_cll_parse_link(
-                                                &parse_class,
-                                                parse_href,
-                                                base_path,
-                                            ) }
-                                                }
-                                            }
-                                        }
-                                        for child in cell.blocks.iter() {
-                                            { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                                        }
-                                    }
-                                }
-                            }
-                                }
-                            }
-                        }
-                    }
-                }
-                tbody {
-                    for row in body_rows.iter() {
-                        {
-                            let row_class = cll_table_row_parse_class(row);
-                            let row_group_id = cll_table_row_parse_group_id(row).unwrap_or_default();
-                            rsx! {
-                        tr { class: "{row_class}", "data-cll-parse-group": "{row_group_id}",
-                            for cell in row.iter() {
-                                td {
-                                    colspan: "{cell.col_span.unwrap_or(1)}",
-                                    rowspan: "{cell.row_span.unwrap_or(1)}",
-                                    if let Some(parse_href) = &cell.parse_href {
-                                        {
-                                            let parse_class = cll_table_cell_parse_link_class(cell);
-                                            rsx! {
-                                        { render_cll_parse_link(
-                                            &parse_class,
-                                            parse_href,
-                                            base_path,
-                                        ) }
-                                            }
-                                        }
-                                    }
-                                    for child in cell.blocks.iter() {
-                                        { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                                    }
-                                }
-                            }
-                        }
-                            }
-                        }
-                    }
-                }
-            }
-            }
-        }
-        CllBlock::SimpleListTable {
-            id,
-            orientation,
-            rows,
-        } => {
-            let orientation_class = match orientation {
-                CllSimpleListOrientation::Horizontal => "horizontal",
-                CllSimpleListOrientation::Vertical => "vertical",
-            };
-            rsx! {
-                table {
-                    id: id.clone().unwrap_or_default(),
-                    class: "cll-simplelist cll-simplelist-{orientation_class}",
-                    tbody {
-                        for row in rows.iter() {
-                            tr {
-                                for cell in row.iter() {
-                                    td {
-                                        if let Some(inlines) = cell {
-                                            for inline in inlines.iter() {
-                                                { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        CllBlock::VariableList { id, entries } => rsx! {
-            dl { id: id.clone().unwrap_or_default(), class: "cll-variable-list",
-                for entry in entries.iter() {
-                    dt {
-                        for inline in entry.term.iter() {
-                            { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                        }
-                    }
-                    dd {
-                        for child in entry.blocks.iter() {
-                            { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                        }
-                    }
-                }
-            }
-        },
-        CllBlock::Media {
-            id,
-            title,
-            src,
-            alt,
-        } => {
-            let asset_src = cll_asset_href(base_path, src);
-            // Only art known to be pure black ink may be recolored by a theme;
-            // an unknown file is shown as it is.
-            let art = cll_known_media(cll_media_file_name(src))
-                .map_or(CllMediaArt::Picture, |media| media.art);
-            let img_class = match art {
-                CllMediaArt::Ink => "cll-media-ink",
-                CllMediaArt::Picture => "cll-media-picture",
-            };
-            rsx! {
-                figure { id: id.clone().unwrap_or_default(), class: "cll-media",
-                    img { class: img_class, src: "{asset_src}", alt: "{alt}" }
-                    if let Some(title) = title {
-                        figcaption {
-                            for inline in title.iter() {
-                                { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        CllBlock::Rule { id, term, body } => rsx! {
-            div { id: id.clone().unwrap_or_default(), class: "cll-rule",
-                dt { { render_page_find_text(page_find, term) } }
-                dd {
-                    for child in body.iter() {
-                        { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                    }
-                }
-            }
-        },
-        CllBlock::Code { text, .. } => rsx! {
-            pre { class: "cll-code", code { { render_page_find_text(page_find, text) } } }
-        },
-        CllBlock::DisplayMath { id, markup, .. } => rsx! {
-            div {
-                id: id.clone().unwrap_or_default(),
-                class: "cll-math-block",
-                dangerous_inner_html: "{markup}"
-            }
-        },
-        CllBlock::Heading {
-            id, level, inlines, ..
-        } => {
-            let class_name = format!("cll-heading cll-heading-{level}");
-            rsx! {
-                h2 { id: id.clone().unwrap_or_default(), class: "{class_name}",
-                    for inline in inlines.iter() {
-                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                    }
-                }
-            }
-        }
-        CllBlock::BlockQuote { id, blocks } => rsx! {
-            blockquote { id: id.clone().unwrap_or_default(), class: "cll-blockquote",
-                for child in blocks.iter() {
-                    { render_cll_block(site, child, pending_cukta_scroll, base_path, script, page_find) }
-                }
-            }
-        },
-        CllBlock::Definition { id, body } => rsx! {
-            p { id: id.clone().unwrap_or_default(), class: "cll-definition",
-                for inline in body.iter() {
-                    { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                }
-            }
-        },
-        CllBlock::InterlinearGloss {
-            id,
-            aligned,
-            itemized,
-            parse_href,
-            rows,
-            natlang,
-            comments,
-        } => render_cll_interlinear(
-            id.as_deref(),
-            *aligned,
-            *itemized,
-            parse_href.as_deref(),
-            rows,
-            natlang,
-            comments,
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-        CllBlock::CmavoList {
-            id,
-            titles,
-            headers,
-            rows,
-        } => render_cll_cmavo_list(
-            id.as_deref(),
-            titles,
-            headers,
-            rows,
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-        CllBlock::Lojbanization { id, lines } => render_cll_lojbanization(
-            id.as_deref(),
-            lines,
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-        CllBlock::LujvoMaking { id, parts } => render_cll_lujvo_making(
-            id.as_deref(),
-            parts,
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-        CllBlock::GrammarTemplate { id, body } => rsx! {
-            p { id: id.clone().unwrap_or_default(), class: "cll-grammar-template",
-                for inline in body.iter() {
-                    { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                }
-            }
-        },
-        CllBlock::Ebnf { id, entries } => render_cll_ebnf(
-            id.as_deref(),
-            entries,
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_inline(
-    inline: &CllInline,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    lojban_context: bool,
-    page_find: &PageFindContext,
-) -> Element {
-    match inline {
-        CllInline::Text(text) => {
-            let text = if lojban_context {
-                display_lojban_text(script, text)
-            } else {
-                text.clone()
-            };
-            rsx! { { render_page_find_text(page_find, &text) } }
-        }
-        CllInline::Emphasis { language, inlines } => {
-            let child_context = lojban_context || cll_language_is_lojban(language.as_deref());
-            rsx! {
-                em { lang: language.clone().unwrap_or_default(),
-                    for child in inlines.iter() {
-                        { render_cll_inline(child, pending_cukta_scroll, base_path, script, child_context, page_find) }
-                    }
-                }
-            }
-        }
-        CllInline::Quote { language, inlines } => {
-            let child_context = lojban_context || cll_language_is_lojban(language.as_deref());
-            rsx! {
-                q { lang: language.clone().unwrap_or_default(),
-                    for child in inlines.iter() {
-                        { render_cll_inline(child, pending_cukta_scroll, base_path, script, child_context, page_find) }
-                    }
-                }
-            }
-        }
-        CllInline::LanguageSpan {
-            kind,
-            language,
-            inlines,
-        } => {
-            let class_name = cll_language_span_classes(*kind);
-            let child_context =
-                cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
-            rsx! {
-                span { class: "{class_name}", lang: language.clone().unwrap_or_default(),
-                    for child in inlines.iter() {
-                        { render_cll_inline(child, pending_cukta_scroll, base_path, script, child_context, page_find) }
-                    }
-                }
-            }
-        }
-        CllInline::CiteTitle { inlines } => rsx! {
-            cite {
-                for child in inlines.iter() {
-                    { render_cll_inline(child, pending_cukta_scroll, base_path, script, lojban_context, page_find) }
-                }
-            }
-        },
-        CllInline::Subscript { inlines } => rsx! {
-            sub {
-                for child in inlines.iter() {
-                    { render_cll_inline(child, pending_cukta_scroll, base_path, script, lojban_context, page_find) }
-                }
-            }
-        },
-        CllInline::Superscript { inlines } => rsx! {
-            sup {
-                for child in inlines.iter() {
-                    { render_cll_inline(child, pending_cukta_scroll, base_path, script, lojban_context, page_find) }
-                }
-            }
-        },
-        CllInline::Link {
-            target,
-            inlines,
-            kind,
-        } => {
-            let child_context = lojban_context || cll_link_text_is_lojban(*kind);
-            let child = rsx! {
-                for child in inlines.iter() {
-                    { render_cll_inline(child, pending_cukta_scroll, base_path, script, child_context, page_find) }
-                }
-            };
-            render_cll_link_with_child(
-                target,
-                *kind,
-                pending_cukta_scroll,
-                base_path,
-                script,
-                child,
-            )
-        }
-        CllInline::Code(text) => rsx! { code { { render_page_find_text(page_find, text) } } },
-        CllInline::Elidable {
-            shown,
-            forced,
-            inlines,
-        } => {
-            let class_name = class_names("cll-elidable", &[("cll-elidable-forced", *forced)]);
-            rsx! {
-                span { class: "{class_name}",
-                    if inlines.is_empty() {
-                        { render_page_find_text(page_find, &display_lojban_text_if(script, shown, lojban_context)) }
-                    } else {
-                        for child in inlines.iter() {
-                            { render_cll_inline(child, pending_cukta_scroll, base_path, script, lojban_context, page_find) }
-                        }
-                    }
-                }
-            }
-        }
-        CllInline::InlineMath { text, markup, .. } => {
-            let math = rsx! {
-                span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
-            };
-            if text.is_empty() {
-                return math;
-            }
-            let key = page_find.text_key(text);
-            page_find
-                .matches_for_key(key)
-                .iter()
-                .rev()
-                .fold(math, |child, hit| {
-                    render_page_find_mark(page_find, hit.index, child)
-                })
-        }
-        CllInline::Anchor { id } => rsx! { span { id: "{id}" } },
-    }
 }
 
 #[requires(true)]
@@ -2160,101 +1265,6 @@ pub(super) fn cll_display_text_for_kind(script: GentufaScript, kind: &str, text:
     display_lojban_text_if(script, text, cll_kind_is_lojban(kind))
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_interlinear(
-    id: Option<&str>,
-    aligned: bool,
-    itemized: bool,
-    parse_href: Option<&str>,
-    rows: &[CllInterlinearRow],
-    natlang: &[Vec<CllInline>],
-    comments: &[Vec<CllInline>],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let class_name = class_names(
-        "cll-interlinear",
-        &[("cll-interlinear-aligned", aligned || itemized)],
-    );
-    let table_class = class_names(
-        "cll-interlinear-table",
-        &[("cll-interlinear-table-plain", aligned && !itemized)],
-    );
-    rsx! {
-        div { id: id.unwrap_or_default(), class: "{class_name}",
-            if let Some(parse_href) = parse_href {
-                { render_cll_parse_link(
-                    "cll-parse-example spa-cll-link spa-cll-link-parse",
-                    parse_href,
-                    base_path,
-                ) }
-            }
-            if !rows.is_empty() {
-                if aligned {
-                    table { class: "{table_class}",
-                        tbody {
-                            for row in rows.iter() {
-                                {
-                                    let kind = row.kind.as_str();
-                                    let row_context = row.kind.is_lojban();
-                                    rsx! {
-                                        tr { class: "cll-ig-row cll-ig-{kind} cll-interlinear-row cll-interlinear-row-{kind}",
-                                            for cell in row.cells.iter() {
-                                                td { class: "cll-ig-cell",
-                                                    for inline in cell.iter() {
-                                                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, row_context, page_find) }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    div { class: "cll-interlinear-itemized",
-                        for row in rows.iter() {
-                            {
-                                let kind = row.kind.as_str();
-                                let row_context = row.kind.is_lojban();
-                                rsx! {
-                                    div { class: "cll-ig-line-wrap",
-                                        p { class: "cll-ig-line cll-ig-inline cll-ig-{kind}",
-                                            for cell in row.cells.iter() {
-                                                for inline in cell.iter() {
-                                                    { render_cll_inline(inline, pending_cukta_scroll, base_path, script, row_context, page_find) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for comment in comments.iter() {
-                p { class: "cll-ig-comment cll-interlinear-comment",
-                    for inline in comment.iter() {
-                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                    }
-                }
-            }
-            for line in natlang.iter() {
-                p { class: "cll-ig-natlang-text cll-natlang",
-                    for inline in line.iter() {
-                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// One dictionary, rafsi or parse link around `child`.
 ///
 /// The caller builds `child`. A bracketed cmavo word uses this so the link
@@ -2332,554 +1342,6 @@ pub(super) fn render_cll_link_with_child(
                 {child}
             }
         },
-    }
-}
-
-/// One cmavo-list body cell.
-///
-/// A bracket cell is one page-find string, `[` plus the scripted word plus `]`.
-/// The link wraps only the word. An unlinked dictionary token is one scripted
-/// string. Every other cell walks its inlines.
-#[requires(true)]
-#[ensures(true)]
-fn render_cmavo_list_cell(
-    cell: &CllCmavoListCell,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    if let Some(word_cell) = cell.word_cell() {
-        if let Some((word, target)) = word_cell.bracket() {
-            return render_cmavo_bracket_cell(
-                word,
-                target,
-                pending_cukta_scroll,
-                base_path,
-                script,
-                page_find,
-            );
-        }
-        if let Some(text) = word_cell.unlinked_token() {
-            let shown = display_cmavo_word(script, text);
-            return rsx! {
-                span { class: "spa-cll-jbophrase", lang: "jbo",
-                    { render_page_find_text(page_find, &shown) }
-                }
-            };
-        }
-    }
-    if let Some(parts) = cell.word_parts() {
-        return render_cmavo_word_parts(&parts, pending_cukta_scroll, base_path, script, page_find);
-    }
-    let inlines = cell.inlines();
-    rsx! {
-        for inline in inlines.iter() {
-            { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-        }
-    }
-}
-
-/// Adjacent valsi parts as one page-find string, drawn side by side.
-///
-/// Each part keeps its own link or Lojban span. A search for the whole
-/// spelling, such as `roinai`, matches the cell once.
-#[requires(true)]
-#[ensures(true)]
-fn render_cmavo_word_parts(
-    parts: &[CllCmavoWordPart<'_>],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let shown_parts: Vec<String> = parts
-        .iter()
-        .map(|part| display_cmavo_word(script, part.text))
-        .collect();
-    let full: String = shown_parts.concat();
-    if full.is_empty() {
-        return rsx! {};
-    }
-    let pieces = page_find_pieces_for(page_find, &full);
-    let mut cursor = 0usize;
-    let mut children = Vec::new();
-    for (part, shown) in parts.iter().zip(shown_parts.iter()) {
-        let start = cursor;
-        let end = cursor + shown.len();
-        cursor = end;
-        let inner = clip_page_find_pieces(&pieces, start, end);
-        let node = render_page_find_pieces(page_find, &inner);
-        let child = if let Some(target) = part.target {
-            render_cll_link_with_child(
-                target,
-                CllLinkKind::Dictionary,
-                pending_cukta_scroll,
-                base_path,
-                script,
-                node,
-            )
-        } else {
-            rsx! {
-                span { class: "spa-cll-jbophrase", lang: "jbo",
-                    { node }
-                }
-            }
-        };
-        children.push(child);
-    }
-    rsx! {
-        for child in children {
-            { child }
-        }
-    }
-}
-
-/// `[word]` as one page-find string, with the link around the word only.
-///
-/// An unlinked word keeps a Lojban span. The class is `spa-cll-jbophrase`.
-#[requires(true)]
-#[ensures(true)]
-fn render_cmavo_bracket_cell(
-    word: &str,
-    target: Option<&str>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let shown = display_cmavo_word(script, word);
-    let full = format!("[{shown}]");
-    let pieces = page_find_pieces_for(page_find, &full);
-    let end = full.len();
-    let open = clip_page_find_pieces(&pieces, 0, 1);
-    let inner = clip_page_find_pieces(&pieces, 1, end.saturating_sub(1));
-    let close = clip_page_find_pieces(&pieces, end.saturating_sub(1), end);
-    let word_node = render_page_find_pieces(page_find, &inner);
-    let linked = match target {
-        Some(target) => render_cll_link_with_child(
-            target,
-            CllLinkKind::Dictionary,
-            pending_cukta_scroll,
-            base_path,
-            script,
-            word_node,
-        ),
-        None => rsx! {
-            span { class: "spa-cll-jbophrase", lang: "jbo",
-                {word_node}
-            }
-        },
-    };
-    rsx! {
-        { render_page_find_pieces(page_find, &open) }
-        {linked}
-        { render_page_find_pieces(page_find, &close) }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_cmavo_list(
-    id: Option<&str>,
-    titles: &[Vec<CllInline>],
-    headers: &[Vec<CllInline>],
-    rows: &[Vec<CllCmavoListCell>],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        div { id: id.unwrap_or_default(), class: "cll-cmavo-list",
-            for title in titles.iter() {
-                p { class: "cll-cmavo-list-title",
-                    for inline in title.iter() {
-                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                    }
-                }
-            }
-            table {
-                tbody {
-                    if !headers.is_empty() {
-                        tr {
-                            for header in headers.iter() {
-                                th {
-                                    for inline in header.iter() {
-                                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for row in rows.iter() {
-                        tr {
-                            for cell in row.iter() {
-                                td {
-                                    { render_cmavo_list_cell(cell, pending_cukta_scroll, base_path, script, page_find) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_lojbanization(
-    id: Option<&str>,
-    lines: &[CllLojbanizationLine],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        table { id: id.unwrap_or_default(), class: "cll-lojbanization cll-lojbanization-table",
-            tbody {
-                for line in lines.iter() {
-                    {
-                        let kind = line.kind.as_str();
-                        let line_context = line.kind.is_lojban();
-                        rsx! {
-                            tr { class: "cll-lojbanization-row cll-lojbanization-line cll-lojbanization-line-{kind} cll-lojbanization-{kind}",
-                                th { { render_page_find_text(page_find, kind) } }
-                                td {
-                                    for inline in line.body.iter() {
-                                        { render_cll_inline(inline, pending_cukta_scroll, base_path, script, line_context, page_find) }
-                                    }
-                                }
-                                td {
-                                    if let Some(comment) = &line.comment {
-                                        for inline in comment.iter() {
-                                            { render_cll_inline(inline, pending_cukta_scroll, base_path, script, false, page_find) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_lujvo_making(
-    id: Option<&str>,
-    parts: &[CllLujvoPart],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        ul { id: id.unwrap_or_default(), class: "cll-lujvo-making",
-            for part in parts.iter() {
-                {
-                    let kind = part.kind.as_str();
-                    let part_context = part.kind.is_lojban();
-                        rsx! {
-                            li { class: "cll-lujvo-part cll-lujvo-part-{kind}",
-                            span { class: "cll-lujvo-part-kind",
-                                { render_page_find_text(page_find, kind) }
-                            }
-                            for inline in part.body.iter() {
-                                { render_cll_inline(inline, pending_cukta_scroll, base_path, script, part_context, page_find) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_ebnf(
-    id: Option<&str>,
-    entries: &[CllEbnfEntry],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        div { id: id.unwrap_or_default(), class: "cll-ebnf",
-            for entry in entries.iter() {
-                section { id: "{entry.anchor_id}", class: "cll-ebnf-entry",
-                    div { class: "cll-ebnf-head",
-                        { render_cll_ebnf_link("cll-ebnf-rule", &entry.rule_name, entry.rule_href.as_deref(), pending_cukta_scroll, base_path, script, page_find) }
-                        " "
-                        span { class: "cll-ebnf-assign", "⩴" }
-                    }
-                    pre { class: "cll-ebnf-rhs",
-                        { render_cll_ebnf_rhs(&entry.rhs, pending_cukta_scroll, base_path, script, page_find) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_ebnf_rhs(
-    tokens: &[CllEbnfToken],
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let lines = wrap_ebnf_choice_lines(tokens);
-    if lines.len() == 1 {
-        let line = lines.into_iter().next().unwrap_or_default();
-        return rsx! {
-            for token in line.iter() {
-                { render_cll_ebnf_token(token, pending_cukta_scroll, base_path, script, page_find) }
-            }
-        };
-    }
-    rsx! {
-        for line in lines.iter() {
-            span { class: "cll-ebnf-choice-line",
-                for token in line.iter() {
-                    { render_cll_ebnf_token(token, pending_cukta_scroll, base_path, script, page_find) }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_ebnf_token(
-    token: &CllEbnfToken,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    match token {
-        CllEbnfToken::Text { body } => rsx! { { render_page_find_text(page_find, body) } },
-        CllEbnfToken::Operator { body } => {
-            rsx! { span { class: "cll-ebnf-op", { render_page_find_text(page_find, body) } } }
-        }
-        CllEbnfToken::Hash { body } => {
-            rsx! { span { class: "cll-ebnf-hash", { render_page_find_text(page_find, body) } } }
-        }
-        CllEbnfToken::Terminal { body, href } => render_cll_ebnf_link(
-            "cll-ebnf-terminal",
-            body,
-            href.as_deref(),
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-        CllEbnfToken::ElidableTerminator { body, href } => render_cll_ebnf_elidable(
-            body,
-            href.as_deref(),
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-        CllEbnfToken::Nonterminal { body, href } => render_cll_ebnf_link(
-            "cll-ebnf-nonterminal",
-            body,
-            href.as_deref(),
-            pending_cukta_scroll,
-            base_path,
-            script,
-            page_find,
-        ),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_cll_ebnf_elidable(
-    body: &str,
-    href: Option<&str>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let pieces = cll_ebnf_elidable_hash_pieces(body);
-    if let Some(href) = href {
-        let tooltip = cll_dictionary_tooltip_for_href(base_path, href);
-        let href = cll_ebnf_href(base_path, href);
-        let route = jbotci_route_from_href(base_path, &href).map(|route| {
-            let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
-            let click_route = route.clone();
-            (route, click_route, pending_scroll)
-        });
-        if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(base_path, &href, card);
-            rsx! {
-                span { class: "dictionary-tooltip-host",
-                    if let Some((route, click_route, pending_scroll)) = route {
-                        Link {
-                            class: "cll-ebnf-elidable",
-                            to: route,
-                            onclick_only: true,
-                            onclick: move |_| {
-                                push_route_with_cukta_scroll_intent(
-                                    pending_cukta_scroll,
-                                    pending_scroll.clone(),
-                                    click_route.clone(),
-                                );
-                            },
-                            if let Some((prefix, suffix)) = pieces {
-                                { render_page_find_text(page_find, &prefix) }
-                                span { class: "cll-ebnf-hash", { render_page_find_text(page_find, "#") } }
-                                { render_page_find_text(page_find, &suffix) }
-                            } else {
-                                { render_page_find_text(page_find, body) }
-                            }
-                        }
-                    } else {
-                        a { class: "cll-ebnf-elidable", href: "{href}",
-                            if let Some((prefix, suffix)) = pieces {
-                                { render_page_find_text(page_find, &prefix) }
-                                span { class: "cll-ebnf-hash", { render_page_find_text(page_find, "#") } }
-                                { render_page_find_text(page_find, &suffix) }
-                            } else {
-                                { render_page_find_text(page_find, body) }
-                            }
-                        }
-                    }
-                    { render_dictionary_tooltip(card, trigger, base_path, script) }
-                }
-            }
-        } else {
-            if let Some((route, click_route, pending_scroll)) = route {
-                rsx! {
-                    Link {
-                        class: "cll-ebnf-elidable",
-                        to: route,
-                        onclick_only: true,
-                        onclick: move |_| {
-                            push_route_with_cukta_scroll_intent(
-                                pending_cukta_scroll,
-                                pending_scroll.clone(),
-                                click_route.clone(),
-                            );
-                        },
-                        if let Some((prefix, suffix)) = pieces {
-                            { render_page_find_text(page_find, &prefix) }
-                            span { class: "cll-ebnf-hash", { render_page_find_text(page_find, "#") } }
-                            { render_page_find_text(page_find, &suffix) }
-                        } else {
-                            { render_page_find_text(page_find, body) }
-                        }
-                    }
-                }
-            } else {
-                rsx! {
-                    a { class: "cll-ebnf-elidable", href: "{href}",
-                        if let Some((prefix, suffix)) = pieces {
-                            { render_page_find_text(page_find, &prefix) }
-                            span { class: "cll-ebnf-hash", { render_page_find_text(page_find, "#") } }
-                            { render_page_find_text(page_find, &suffix) }
-                        } else {
-                            { render_page_find_text(page_find, body) }
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            span { class: "cll-ebnf-elidable",
-                if let Some((prefix, suffix)) = pieces {
-                    { render_page_find_text(page_find, &prefix) }
-                    span { class: "cll-ebnf-hash", { render_page_find_text(page_find, "#") } }
-                    { render_page_find_text(page_find, &suffix) }
-                } else {
-                    { render_page_find_text(page_find, body) }
-                }
-            }
-        }
-    }
-}
-
-#[requires(!class_name.is_empty())]
-#[ensures(true)]
-pub(super) fn render_cll_ebnf_link(
-    class_name: &str,
-    body: &str,
-    href: Option<&str>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    if let Some(href) = href {
-        let tooltip = cll_dictionary_tooltip_for_href(base_path, href);
-        let href = cll_ebnf_href(base_path, href);
-        let route = jbotci_route_from_href(base_path, &href).map(|route| {
-            let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
-            let click_route = route.clone();
-            (route, click_route, pending_scroll)
-        });
-        if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(base_path, &href, card);
-            rsx! {
-                span { class: "dictionary-tooltip-host",
-                    if let Some((route, click_route, pending_scroll)) = route {
-                        Link {
-                            class: "{class_name}",
-                            to: route,
-                            onclick_only: true,
-                            onclick: move |_| {
-                                push_route_with_cukta_scroll_intent(
-                                    pending_cukta_scroll,
-                                    pending_scroll.clone(),
-                                    click_route.clone(),
-                                );
-                            },
-                            { render_page_find_text(page_find, body) }
-                        }
-                    } else {
-                        a { class: "{class_name}", href: "{href}", { render_page_find_text(page_find, body) } }
-                    }
-                    { render_dictionary_tooltip(card, trigger, base_path, script) }
-                }
-            }
-        } else {
-            if let Some((route, click_route, pending_scroll)) = route {
-                rsx! {
-                    Link {
-                        class: "{class_name}",
-                        to: route,
-                        onclick_only: true,
-                        onclick: move |_| {
-                            push_route_with_cukta_scroll_intent(
-                                pending_cukta_scroll,
-                                pending_scroll.clone(),
-                                click_route.clone(),
-                            );
-                        },
-                        { render_page_find_text(page_find, body) }
-                    }
-                }
-            } else {
-                rsx! {
-                    a { class: "{class_name}", href: "{href}", { render_page_find_text(page_find, body) } }
-                }
-            }
-        }
-    } else {
-        rsx! { span { class: "{class_name}", { render_page_find_text(page_find, body) } } }
     }
 }
 
@@ -3515,4 +1977,1397 @@ mod tests {
         assert!(toc_subtree_matches(&chapter.children[0], "cmevla"));
         assert!(!toc_subtree_matches(&chapter, "gismu"));
     }
+}
+
+/// What every CLL view builder needs: the site for example lookups, the
+/// scroll intent that links set, the base path and the page script.
+#[invariant(true)]
+#[derive(Clone, Copy)]
+pub(super) struct CllViewContext<'a> {
+    pub(super) site: Option<&'a jbotci_cll::CllSite>,
+    pub(super) pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+    pub(super) base_path: &'a str,
+    pub(super) script: GentufaScript,
+}
+
+/// The main column of the cukta page as one page view: a section, the
+/// index, the search results or an error. The table of contents and the
+/// search controls are not searched.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn cukta_main_view(
+    page: &CuktaPageData,
+    cukta_draft_state: Signal<CuktaWebState>,
+    cukta_committed_state: Signal<CuktaWebState>,
+    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindView {
+    let site = embedded_cll_site().ok();
+    let context = CllViewContext {
+        site,
+        pending_cukta_scroll,
+        base_path,
+        script,
+    };
+    let content = match &page.page_kind {
+        CuktaPageKind::Section {
+            section_heading,
+            section_parse_href,
+            previous_section,
+            next_section,
+            chapter_prelude_blocks,
+            blocks,
+            ..
+        } => cukta_section_view(
+            context,
+            section_heading,
+            section_parse_href.as_deref(),
+            previous_section.as_ref(),
+            next_section.as_ref(),
+            chapter_prelude_blocks,
+            blocks,
+        ),
+        CuktaPageKind::Index { entries } => cukta_index_view(context, entries),
+        CuktaPageKind::Search {
+            state,
+            results,
+            message,
+            has_more,
+            ..
+        } => {
+            // The view keeps only the committed search. The form reads the
+            // live draft in its own scope, so the view never holds a draft.
+            cukta_search_view(
+                context,
+                cukta_draft_state,
+                cukta_committed_state,
+                state.clone(),
+                results,
+                message.as_deref(),
+                *has_more,
+            )
+        }
+        CuktaPageKind::Error { message } => {
+            page_find_wrap(page_find_text(message.as_str()), |children| {
+                rsx! { div { class: "spa-error", {children} } }
+            })
+        }
+    };
+    freeze_page_find_view(content)
+}
+
+/// A link to a cukta route that records where the page must scroll, or a
+/// plain link when `href` is not an app route.
+#[requires(true)]
+#[ensures(true)]
+fn cukta_route_link_view(
+    context: CllViewContext<'_>,
+    class_name: Option<String>,
+    href: &str,
+    child: PageFindNode,
+) -> PageFindNode {
+    let pending_cukta_scroll = context.pending_cukta_scroll;
+    match jbotci_route_from_href(context.base_path, href) {
+        Some(route) => {
+            let pending_scroll = cukta_pending_scroll_for_route_link(context.base_path, &route);
+            page_find_wrap(child, move |children| {
+                let pending_scroll = pending_scroll.clone();
+                let click_route = route.clone();
+                let onclick = move |_| {
+                    push_route_with_cukta_scroll_intent(
+                        pending_cukta_scroll,
+                        Some(pending_scroll.clone()),
+                        click_route.clone(),
+                    );
+                };
+                match &class_name {
+                    Some(class_name) => rsx! {
+                        Link {
+                            class: "{class_name}",
+                            to: route.clone(),
+                            onclick_only: true,
+                            onclick,
+                            {children}
+                        }
+                    },
+                    None => rsx! {
+                        Link { to: route.clone(), onclick_only: true, onclick, {children} }
+                    },
+                }
+            })
+        }
+        None => {
+            let href = href.to_owned();
+            page_find_wrap(child, move |children| match &class_name {
+                Some(class_name) => {
+                    rsx! { a { class: "{class_name}", href: "{href}", {children} } }
+                }
+                None => rsx! { a { href: "{href}", {children} } },
+            })
+        }
+    }
+}
+
+/// The "Parse" link of a section, an example or a table cell. Page find
+/// has never searched it.
+#[requires(!class_name.is_empty())]
+#[ensures(true)]
+fn cll_parse_link_view(class_name: String, href: &str, base_path: &str) -> PageFindNode {
+    let href = href.to_owned();
+    let base_path = base_path.to_owned();
+    page_find_excluded(PageFindExclusion::Control, move || {
+        render_cll_parse_link(&class_name, &href, &base_path)
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cukta_section_view(
+    context: CllViewContext<'_>,
+    heading: &str,
+    parse_href: Option<&str>,
+    previous: Option<&jbotci_web_core::CuktaSectionLink>,
+    next: Option<&jbotci_web_core::CuktaSectionLink>,
+    prelude_blocks: &[CllBlock],
+    blocks: &[CllBlock],
+) -> PageFindNode {
+    let mut heading_children = vec![page_find_wrap(page_find_text(heading), |children| {
+        rsx! { h1 { {children} } }
+    })];
+    if let Some(parse_href) = parse_href {
+        heading_children.push(cll_parse_link_view(
+            "cll-parse-example cll-parse-section spa-cll-link spa-cll-link-parse".to_owned(),
+            parse_href,
+            context.base_path,
+        ));
+    }
+    let mut children = vec![page_find_wrap(
+        page_find_seq(heading_children),
+        |children| {
+            rsx! { div { class: "cll-section-heading", {children} } }
+        },
+    )];
+    if !prelude_blocks.is_empty() {
+        children.push(page_find_wrap(
+            cll_blocks_view(context, prelude_blocks),
+            |children| {
+                rsx! { div { class: "cll-chapter-prelude", {children} } }
+            },
+        ));
+    }
+    children.push(cll_blocks_view(context, blocks));
+    if previous.is_some() || next.is_some() {
+        let links = [(previous, "prev"), (next, "next")]
+            .into_iter()
+            .filter_map(|(section, direction)| {
+                let section = section?;
+                let label = page_find_wrap(page_find_text(section.label.as_str()), |children| {
+                    rsx! { span { class: "cll-section-pager-link-label", {children} } }
+                });
+                Some(cukta_route_link_view(
+                    context,
+                    Some(format!(
+                        "cll-section-pager-link cll-section-pager-link-{direction}"
+                    )),
+                    &section.href,
+                    label,
+                ))
+            })
+            .collect();
+        children.push(page_find_wrap(page_find_seq(links), |children| {
+            rsx! { nav { class: "cll-section-pager", {children} } }
+        }));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { article { class: "cll-section-content", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cukta_index_view(
+    context: CllViewContext<'_>,
+    entries: &[jbotci_web_core::CuktaIndexEntry],
+) -> PageFindNode {
+    let entry_views = entries
+        .iter()
+        .map(|entry| {
+            let references = entry
+                .references
+                .iter()
+                .map(|reference| {
+                    cukta_route_link_view(
+                        context,
+                        None,
+                        &reference.href,
+                        page_find_text(reference.label.as_str()),
+                    )
+                })
+                .collect();
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(page_find_text(entry.key.as_str()), |children| {
+                        rsx! { span { class: "cll-index-key", {children} } }
+                    }),
+                    page_find_wrap(page_find_seq(references), |children| {
+                        rsx! { span { class: "cll-index-refs", {children} } }
+                    }),
+                ]),
+                |children| rsx! { div { class: "cll-index-entry", {children} } },
+            )
+        })
+        .collect();
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(
+                page_find_text("Index"),
+                |children| rsx! { h1 { {children} } },
+            ),
+            page_find_wrap(page_find_seq(entry_views), |children| {
+                rsx! { div { class: "cll-index-list", {children} } }
+            }),
+        ]),
+        |children| rsx! { section { class: "cll-index-view", {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cukta_search_view(
+    context: CllViewContext<'_>,
+    cukta_draft_state: Signal<CuktaWebState>,
+    cukta_committed_state: Signal<CuktaWebState>,
+    committed: CuktaWebSearchState,
+    results: &[CuktaSearchResultCard],
+    message: Option<&str>,
+    has_more: bool,
+) -> PageFindNode {
+    let committed_for_controls = committed.clone();
+    let mut children = vec![page_find_excluded(PageFindExclusion::Control, move || {
+        rsx! {
+            CuktaSearchControls {
+                cukta_draft_state,
+                cukta_committed_state,
+                committed: committed_for_controls.clone(),
+            }
+        }
+    })];
+    if let Some(message) = message {
+        children.push(semantic_search_message_view(
+            "dictionary-empty cll-search-message",
+            message,
+        ));
+    }
+    children.push(page_find_wrap(
+        page_find_seq(
+            results
+                .iter()
+                .map(|card| cukta_search_card_view(context, card))
+                .collect(),
+        ),
+        |children| rsx! { div { class: "cll-search-results", {children} } },
+    ));
+    if has_more {
+        children.push(page_find_wrap(page_find_text("Load more"), move |children| {
+            let committed = committed.clone();
+            rsx! {
+                div { class: "load-more-wrap",
+                    button {
+                        class: "btn-parse load-more-link",
+                        r#type: "button",
+                        onclick: move |_| {
+                            // Start from the draft at the time of the click.
+                            let mut next =
+                                cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
+                            next.count = next.count.saturating_mul(2).clamp(1, CUKTA_WEB_MAX_COUNT);
+                            set_cukta_state_immediate(
+                                cukta_draft_state,
+                                cukta_committed_state,
+                                CuktaWebState {
+                                    view: CuktaWebView::Search(next),
+                                },
+                            );
+                        },
+                        {children}
+                    }
+                }
+            }
+        }));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { section { class: "cll-search-view dictionary-page", {children} } }
+    })
+}
+
+/// A rule-status note: the label is chrome, the body is searched.
+///
+/// Section rendering and search-result rendering both go through here, and
+/// the classes and the label separator come from `jbotci_cll`, so the
+/// reader cannot drift from the HTML that the CLI and the MCP tool emit.
+/// The separator is a real text node: without it, the DOM text that a
+/// reader copies would run the label into the first word of the note.
+#[requires(!classes.is_empty())]
+#[ensures(true)]
+fn cll_status_note_view(
+    anchor_id: Option<String>,
+    classes: &'static str,
+    body: PageFindNode,
+) -> PageFindNode {
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_excluded(PageFindExclusion::Chrome, || {
+                rsx! {
+                    span { class: "cll-status-note-label", {jbotci_cll::CLL_STATUS_NOTE_LABEL} }
+                    {jbotci_cll::CLL_STATUS_NOTE_LABEL_SEPARATOR}
+                }
+            }),
+            body,
+        ]),
+        move |children| {
+            rsx! {
+                aside { id: anchor_id.clone().unwrap_or_default(), class: "{classes}", {children} }
+            }
+        },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cukta_search_card_view(
+    context: CllViewContext<'_>,
+    card: &CuktaSearchResultCard,
+) -> PageFindNode {
+    let title = cukta_route_link_view(
+        context,
+        None,
+        &card.href,
+        page_find_text(format!("{}. {}", card.rank, card.label)),
+    );
+    let mut head = vec![page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(page_find_text(cukta_search_card_meta(card)), |children| {
+                rsx! { p { class: "cll-search-result-meta", {children} } }
+            }),
+            page_find_wrap(title, |children| {
+                rsx! { h2 { class: "cll-search-result-title", {children} } }
+            }),
+        ]),
+        |children| rsx! { div { {children} } },
+    )];
+    if let Some(similarity) = &card.similarity_label {
+        head.push(page_find_wrap(page_find_text(similarity.as_str()), |children| {
+            rsx! { span { class: "dictionary-meta-segment dictionary-meta-tooltip", {children} } }
+        }));
+    }
+    let preview = if card.is_status_note() {
+        // A rule-status hit is set off exactly as it is when its own
+        // section is read, so the designation survives the search path.
+        cll_status_note_view(
+            None,
+            jbotci_cll::CLL_STATUS_NOTE_PREVIEW_CLASSES,
+            page_find_text(card.preview.as_str()),
+        )
+    } else {
+        page_find_wrap(page_find_text(card.preview.as_str()), |children| {
+            rsx! { p { class: "cll-search-preview", {children} } }
+        })
+    };
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(page_find_seq(head), |children| {
+                rsx! { header { class: "cll-search-result-head result-header", {children} } }
+            }),
+            preview,
+        ]),
+        |children| rsx! { article { class: "cll-search-result-card result-card", {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_blocks_view(context: CllViewContext<'_>, blocks: &[CllBlock]) -> PageFindNode {
+    page_find_seq(
+        blocks
+            .iter()
+            .map(|block| cll_block_view(context, block))
+            .collect(),
+    )
+}
+
+/// Wrap `child` in an element with an optional anchor ID and a class.
+#[requires(true)]
+#[ensures(true)]
+fn cll_anchored_view(
+    child: PageFindNode,
+    id: Option<String>,
+    draw: impl Fn(String, Element) -> Element + 'static,
+) -> PageFindNode {
+    let id = id.unwrap_or_default();
+    page_find_wrap(child, move |children| draw(id.clone(), children))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> PageFindNode {
+    match block {
+        CllBlock::Paragraph {
+            anchor_id,
+            role,
+            inlines,
+            text,
+        } => {
+            let content = if inlines.is_empty() {
+                page_find_text(text.as_str())
+            } else {
+                cll_inlines_view(context, inlines, false)
+            };
+            if role
+                .as_ref()
+                .is_some_and(jbotci_cll::CllParagraphRole::is_status_note)
+            {
+                // The edition's rule-status notes are annotations about the
+                // standing of a rule rather than exposition, so they are set
+                // off as a labelled aside instead of running as ordinary prose.
+                return cll_status_note_view(
+                    anchor_id.clone(),
+                    jbotci_cll::CLL_STATUS_NOTE_BLOCK_CLASSES,
+                    content,
+                );
+            }
+            let class_name = role
+                .as_ref()
+                .and_then(jbotci_cll::CllParagraphRole::presentation_name)
+                .map(|name| format!("cll-para cll-para-{name}"))
+                .unwrap_or_else(|| "cll-para".to_owned());
+            cll_anchored_view(content, anchor_id.clone(), move |id, children| {
+                rsx! { p { id: "{id}", class: "{class_name}", {children} } }
+            })
+        }
+        CllBlock::List { ordered, items } => {
+            let ordered = *ordered;
+            let items = items
+                .iter()
+                .map(|item| {
+                    page_find_wrap(cll_blocks_view(context, item), |children| {
+                        rsx! { li { {children} } }
+                    })
+                })
+                .collect();
+            page_find_wrap(page_find_seq(items), move |children| {
+                if ordered {
+                    rsx! { ol { class: "cll-list", {children} } }
+                } else {
+                    rsx! { ul { class: "cll-list", {children} } }
+                }
+            })
+        }
+        CllBlock::Example { example_id } => {
+            let Some(example) = context
+                .site
+                .and_then(|site| jbotci_cll::cll_lookup_example(site, example_id))
+            else {
+                return page_find_empty();
+            };
+            let mut head = vec![page_find_wrap(
+                page_find_text(example.label.as_str()),
+                |children| {
+                    rsx! { span { class: "cll-example-title", {children} } }
+                },
+            )];
+            if let Some(parse_href) = &example.parse_href {
+                head.push(cll_parse_link_view(
+                    "cll-parse-example spa-cll-link spa-cll-link-parse".to_owned(),
+                    parse_href,
+                    context.base_path,
+                ));
+            }
+            let body = if example.blocks.is_empty() {
+                let lines = example
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        let kind = line.kind.as_str();
+                        let text = cll_display_text_for_kind(context.script, kind, &line.text);
+                        page_find_wrap(page_find_text(text), move |children| {
+                            rsx! { p { class: "cll-ig-line cll-ig-{kind}", {children} } }
+                        })
+                    })
+                    .collect();
+                page_find_wrap(page_find_seq(lines), |children| {
+                    rsx! { div { class: "cll-interlinear", {children} } }
+                })
+            } else {
+                cll_blocks_view(context, &example.blocks)
+            };
+            let anchor_id = example.anchor_id.clone();
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(page_find_seq(head), |children| {
+                        rsx! { figcaption { class: "cll-example-head", {children} } }
+                    }),
+                    body,
+                ]),
+                move |children| rsx! { figure { id: "{anchor_id}", class: "cll-example", {children} } },
+            )
+        }
+        CllBlock::Table {
+            id,
+            caption,
+            header_rows,
+            body_rows,
+            classes,
+        } => {
+            let table_class = cll_table_class(classes);
+            let mut children = Vec::new();
+            if let Some(caption) = caption {
+                children.push(page_find_wrap(
+                    cll_inlines_view(context, caption, false),
+                    |children| {
+                        rsx! { caption { {children} } }
+                    },
+                ));
+            }
+            if !header_rows.is_empty() {
+                children.push(page_find_wrap(
+                    page_find_seq(
+                        header_rows
+                            .iter()
+                            .map(|row| cll_table_row_view(context, row, true))
+                            .collect(),
+                    ),
+                    |children| rsx! { thead { {children} } },
+                ));
+            }
+            children.push(page_find_wrap(
+                page_find_seq(
+                    body_rows
+                        .iter()
+                        .map(|row| cll_table_row_view(context, row, false))
+                        .collect(),
+                ),
+                |children| rsx! { tbody { {children} } },
+            ));
+            cll_anchored_view(page_find_seq(children), id.clone(), move |id, children| {
+                rsx! { table { id: "{id}", class: "{table_class}", {children} } }
+            })
+        }
+        CllBlock::SimpleListTable {
+            id,
+            orientation,
+            rows,
+        } => {
+            let orientation_class = match orientation {
+                CllSimpleListOrientation::Horizontal => "horizontal",
+                CllSimpleListOrientation::Vertical => "vertical",
+            };
+            let rows = rows
+                .iter()
+                .map(|row| {
+                    let cells = row
+                        .iter()
+                        .map(|cell| {
+                            let content = match cell {
+                                Some(inlines) => cll_inlines_view(context, inlines, false),
+                                None => page_find_empty(),
+                            };
+                            page_find_wrap(content, |children| rsx! { td { {children} } })
+                        })
+                        .collect();
+                    page_find_wrap(page_find_seq(cells), |children| rsx! { tr { {children} } })
+                })
+                .collect();
+            cll_anchored_view(page_find_seq(rows), id.clone(), move |id, children| {
+                rsx! {
+                    table { id: "{id}", class: "cll-simplelist cll-simplelist-{orientation_class}",
+                        tbody { {children} }
+                    }
+                }
+            })
+        }
+        CllBlock::VariableList { id, entries } => {
+            let entries = entries
+                .iter()
+                .map(|entry| {
+                    page_find_seq(vec![
+                        page_find_wrap(cll_inlines_view(context, &entry.term, false), |children| {
+                            rsx! { dt { {children} } }
+                        }),
+                        page_find_wrap(cll_blocks_view(context, &entry.blocks), |children| {
+                            rsx! { dd { {children} } }
+                        }),
+                    ])
+                })
+                .collect();
+            cll_anchored_view(page_find_seq(entries), id.clone(), |id, children| {
+                rsx! { dl { id: "{id}", class: "cll-variable-list", {children} } }
+            })
+        }
+        CllBlock::Media {
+            id,
+            title,
+            src,
+            alt,
+        } => {
+            let asset_src = cll_asset_href(context.base_path, src);
+            // Only art known to be pure black ink may be recolored by a theme;
+            // an unknown file is shown as it is.
+            let art = cll_known_media(cll_media_file_name(src))
+                .map_or(CllMediaArt::Picture, |media| media.art);
+            let img_class = match art {
+                CllMediaArt::Ink => "cll-media-ink",
+                CllMediaArt::Picture => "cll-media-picture",
+            };
+            let alt = alt.clone();
+            let mut children = vec![page_find_excluded(PageFindExclusion::Icon, move || {
+                rsx! { img { class: img_class, src: "{asset_src}", alt: "{alt}" } }
+            })];
+            if let Some(title) = title {
+                children.push(page_find_wrap(
+                    cll_inlines_view(context, title, false),
+                    |children| {
+                        rsx! { figcaption { {children} } }
+                    },
+                ));
+            }
+            cll_anchored_view(page_find_seq(children), id.clone(), |id, children| {
+                rsx! { figure { id: "{id}", class: "cll-media", {children} } }
+            })
+        }
+        CllBlock::Rule { id, term, body } => cll_anchored_view(
+            page_find_seq(vec![
+                page_find_wrap(
+                    page_find_text(term.as_str()),
+                    |children| rsx! { dt { {children} } },
+                ),
+                page_find_wrap(
+                    cll_blocks_view(context, body),
+                    |children| rsx! { dd { {children} } },
+                ),
+            ]),
+            id.clone(),
+            |id, children| rsx! { div { id: "{id}", class: "cll-rule", {children} } },
+        ),
+        CllBlock::Code { text, .. } => page_find_wrap(page_find_text(text.as_str()), |children| {
+            rsx! { pre { class: "cll-code", code { {children} } } }
+        }),
+        CllBlock::DisplayMath { id, markup, .. } => {
+            let id = id.clone().unwrap_or_default();
+            let markup = markup.clone();
+            page_find_excluded(PageFindExclusion::Math, move || {
+                rsx! {
+                    div { id: "{id}", class: "cll-math-block", dangerous_inner_html: "{markup}" }
+                }
+            })
+        }
+        CllBlock::Heading {
+            id, level, inlines, ..
+        } => {
+            let class_name = format!("cll-heading cll-heading-{level}");
+            cll_anchored_view(
+                cll_inlines_view(context, inlines, false),
+                id.clone(),
+                move |id, children| {
+                    rsx! { h2 { id: "{id}", class: "{class_name}", {children} } }
+                },
+            )
+        }
+        CllBlock::BlockQuote { id, blocks } => cll_anchored_view(
+            cll_blocks_view(context, blocks),
+            id.clone(),
+            |id, children| {
+                rsx! { blockquote { id: "{id}", class: "cll-blockquote", {children} } }
+            },
+        ),
+        CllBlock::Definition { id, body } => cll_anchored_view(
+            cll_inlines_view(context, body, false),
+            id.clone(),
+            |id, children| {
+                rsx! { p { id: "{id}", class: "cll-definition", {children} } }
+            },
+        ),
+        CllBlock::InterlinearGloss {
+            id,
+            aligned,
+            itemized,
+            parse_href,
+            rows,
+            natlang,
+            comments,
+        } => cll_interlinear_view(
+            context,
+            id.clone(),
+            *aligned,
+            *itemized,
+            parse_href.as_deref(),
+            rows,
+            natlang,
+            comments,
+        ),
+        CllBlock::CmavoList {
+            id,
+            titles,
+            headers,
+            rows,
+        } => cll_cmavo_list_view(context, id.clone(), titles, headers, rows),
+        CllBlock::Lojbanization { id, lines } => {
+            let lines = lines
+                .iter()
+                .map(|line| {
+                    let kind = line.kind.as_str();
+                    let comment = match &line.comment {
+                        Some(comment) => cll_inlines_view(context, comment, false),
+                        None => page_find_empty(),
+                    };
+                    page_find_wrap(
+                        page_find_seq(vec![
+                            page_find_wrap(page_find_text(kind), |children| rsx! { th { {children} } }),
+                            page_find_wrap(
+                                cll_inlines_view(context, &line.body, line.kind.is_lojban()),
+                                |children| rsx! { td { {children} } },
+                            ),
+                            page_find_wrap(comment, |children| rsx! { td { {children} } }),
+                        ]),
+                        move |children| {
+                            rsx! {
+                                tr { class: "cll-lojbanization-row cll-lojbanization-line cll-lojbanization-line-{kind} cll-lojbanization-{kind}",
+                                    {children}
+                                }
+                            }
+                        },
+                    )
+                })
+                .collect();
+            cll_anchored_view(page_find_seq(lines), id.clone(), |id, children| {
+                rsx! {
+                    table { id: "{id}", class: "cll-lojbanization cll-lojbanization-table",
+                        tbody { {children} }
+                    }
+                }
+            })
+        }
+        CllBlock::LujvoMaking { id, parts } => {
+            let parts = parts
+                .iter()
+                .map(|part| {
+                    let kind = part.kind.as_str();
+                    page_find_wrap(
+                        page_find_seq(vec![
+                            page_find_wrap(page_find_text(kind), |children| {
+                                rsx! { span { class: "cll-lujvo-part-kind", {children} } }
+                            }),
+                            cll_inlines_view(context, &part.body, part.kind.is_lojban()),
+                        ]),
+                        move |children| {
+                            rsx! { li { class: "cll-lujvo-part cll-lujvo-part-{kind}", {children} } }
+                        },
+                    )
+                })
+                .collect();
+            cll_anchored_view(page_find_seq(parts), id.clone(), |id, children| {
+                rsx! { ul { id: "{id}", class: "cll-lujvo-making", {children} } }
+            })
+        }
+        CllBlock::GrammarTemplate { id, body } => cll_anchored_view(
+            cll_inlines_view(context, body, false),
+            id.clone(),
+            |id, children| {
+                rsx! { p { id: "{id}", class: "cll-grammar-template", {children} } }
+            },
+        ),
+        CllBlock::Ebnf { id, entries } => cll_ebnf_view(context, id.clone(), entries),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_table_row_view(
+    context: CllViewContext<'_>,
+    row: &[CllTableCell],
+    header: bool,
+) -> PageFindNode {
+    let row_class = cll_table_row_parse_class(row);
+    let row_group_id = cll_table_row_parse_group_id(row).unwrap_or_default();
+    let cells = row
+        .iter()
+        .map(|cell| {
+            let mut children = Vec::new();
+            if let Some(parse_href) = &cell.parse_href {
+                children.push(cll_parse_link_view(
+                    cll_table_cell_parse_link_class(cell),
+                    parse_href,
+                    context.base_path,
+                ));
+            }
+            children.push(cll_blocks_view(context, &cell.blocks));
+            let col_span = cell.col_span.unwrap_or(1);
+            let row_span = cell.row_span.unwrap_or(1);
+            page_find_wrap(page_find_seq(children), move |children| {
+                if header {
+                    rsx! { th { colspan: "{col_span}", rowspan: "{row_span}", {children} } }
+                } else {
+                    rsx! { td { colspan: "{col_span}", rowspan: "{row_span}", {children} } }
+                }
+            })
+        })
+        .collect();
+    page_find_wrap(page_find_seq(cells), move |children| {
+        rsx! { tr { class: "{row_class}", "data-cll-parse-group": "{row_group_id}", {children} } }
+    })
+}
+
+/// A list of inlines: one run, so a result can cross from one inline into
+/// the next, as the text reads.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn cll_inlines_view(
+    context: CllViewContext<'_>,
+    inlines: &[CllInline],
+    lojban_context: bool,
+) -> PageFindNode {
+    page_find_run(cll_inline_children(context, inlines, lojban_context))
+}
+
+/// The views of nested inlines, which stay in the run of their parent.
+#[requires(true)]
+#[ensures(ret.len() == inlines.len())]
+fn cll_inline_children(
+    context: CllViewContext<'_>,
+    inlines: &[CllInline],
+    lojban_context: bool,
+) -> Vec<PageFindNode> {
+    inlines
+        .iter()
+        .map(|inline| cll_inline_view(context, inline, lojban_context))
+        .collect()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_inline_view(
+    context: CllViewContext<'_>,
+    inline: &CllInline,
+    lojban_context: bool,
+) -> PageFindNode {
+    let script = context.script;
+    match inline {
+        CllInline::Text(text) => {
+            page_find_text(display_lojban_text_if(script, text, lojban_context))
+        }
+        CllInline::Emphasis { language, inlines } | CllInline::Quote { language, inlines } => {
+            let child_context = lojban_context || cll_language_is_lojban(language.as_deref());
+            let language = language.clone().unwrap_or_default();
+            let quote = matches!(inline, CllInline::Quote { .. });
+            page_find_wrap(
+                page_find_seq(cll_inline_children(context, inlines, child_context)),
+                move |children| {
+                    if quote {
+                        rsx! { q { lang: "{language}", {children} } }
+                    } else {
+                        rsx! { em { lang: "{language}", {children} } }
+                    }
+                },
+            )
+        }
+        CllInline::LanguageSpan {
+            kind,
+            language,
+            inlines,
+        } => {
+            let class_name = cll_language_span_classes(*kind);
+            let child_context =
+                cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
+            let language = language.clone().unwrap_or_default();
+            page_find_wrap(
+                page_find_seq(cll_inline_children(context, inlines, child_context)),
+                move |children| rsx! { span { class: "{class_name}", lang: "{language}", {children} } },
+            )
+        }
+        CllInline::CiteTitle { inlines } => page_find_wrap(
+            page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+            |children| rsx! { cite { {children} } },
+        ),
+        CllInline::Subscript { inlines } => page_find_wrap(
+            page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+            |children| rsx! { sub { {children} } },
+        ),
+        CllInline::Superscript { inlines } => page_find_wrap(
+            page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+            |children| rsx! { sup { {children} } },
+        ),
+        CllInline::Link {
+            target,
+            inlines,
+            kind,
+        } => {
+            let child_context = lojban_context || cll_link_text_is_lojban(*kind);
+            cll_link_view(
+                context,
+                target,
+                *kind,
+                page_find_seq(cll_inline_children(context, inlines, child_context)),
+            )
+        }
+        CllInline::Code(text) => page_find_wrap(page_find_text(text.as_str()), |children| {
+            rsx! { code { {children} } }
+        }),
+        CllInline::Elidable {
+            shown,
+            forced,
+            inlines,
+        } => {
+            let class_name = class_names("cll-elidable", &[("cll-elidable-forced", *forced)]);
+            let content = if inlines.is_empty() {
+                page_find_text(display_lojban_text_if(script, shown, lojban_context))
+            } else {
+                page_find_seq(cll_inline_children(context, inlines, lojban_context))
+            };
+            page_find_wrap(content, move |children| {
+                rsx! { span { class: "{class_name}", {children} } }
+            })
+        }
+        CllInline::InlineMath { text, markup, .. } => {
+            let markup = markup.clone();
+            let draw = move || rsx! { span { class: "cll-inline-math", dangerous_inner_html: "{markup}" } };
+            if text.is_empty() {
+                page_find_excluded(PageFindExclusion::Math, draw)
+            } else {
+                page_find_math(text.as_str(), draw)
+            }
+        }
+        CllInline::Anchor { id } => {
+            let id = id.clone();
+            page_find_excluded(
+                PageFindExclusion::Chrome,
+                move || rsx! { span { id: "{id}" } },
+            )
+        }
+    }
+}
+
+/// A dictionary, rafsi or parse link around `child`, with its tooltip card.
+#[requires(true)]
+#[ensures(true)]
+fn cll_link_view(
+    context: CllViewContext<'_>,
+    target: &str,
+    kind: CllLinkKind,
+    child: PageFindNode,
+) -> PageFindNode {
+    let target = target.to_owned();
+    let pending_cukta_scroll = context.pending_cukta_scroll;
+    let base_path = context.base_path.to_owned();
+    let script = context.script;
+    page_find_wrap(child, move |children| {
+        render_cll_link_with_child(
+            &target,
+            kind,
+            pending_cukta_scroll,
+            &base_path,
+            script,
+            children,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[requires(true)]
+#[ensures(true)]
+fn cll_interlinear_view(
+    context: CllViewContext<'_>,
+    id: Option<String>,
+    aligned: bool,
+    itemized: bool,
+    parse_href: Option<&str>,
+    rows: &[CllInterlinearRow],
+    natlang: &[Vec<CllInline>],
+    comments: &[Vec<CllInline>],
+) -> PageFindNode {
+    let class_name = class_names(
+        "cll-interlinear",
+        &[("cll-interlinear-aligned", aligned || itemized)],
+    );
+    let table_class = class_names(
+        "cll-interlinear-table",
+        &[("cll-interlinear-table-plain", aligned && !itemized)],
+    );
+    let mut children = Vec::new();
+    if let Some(parse_href) = parse_href {
+        children.push(cll_parse_link_view(
+            "cll-parse-example spa-cll-link spa-cll-link-parse".to_owned(),
+            parse_href,
+            context.base_path,
+        ));
+    }
+    if !rows.is_empty() {
+        let row_views = rows
+            .iter()
+            .map(|row| {
+                let kind = row.kind.as_str();
+                let row_context = row.kind.is_lojban();
+                if aligned {
+                    // Each aligned cell is its own run.
+                    let cells = row
+                        .cells
+                        .iter()
+                        .map(|cell| {
+                            page_find_wrap(cll_inlines_view(context, cell, row_context), |children| {
+                                rsx! { td { class: "cll-ig-cell", {children} } }
+                            })
+                        })
+                        .collect();
+                    page_find_wrap(page_find_seq(cells), move |children| {
+                        rsx! {
+                            tr { class: "cll-ig-row cll-ig-{kind} cll-interlinear-row cll-interlinear-row-{kind}",
+                                {children}
+                            }
+                        }
+                    })
+                } else {
+                    // An itemized row reads as one line, so it is one run.
+                    let inlines = row
+                        .cells
+                        .iter()
+                        .flat_map(|cell| cll_inline_children(context, cell, row_context))
+                        .collect();
+                    page_find_wrap(page_find_run(inlines), move |children| {
+                        rsx! {
+                            div { class: "cll-ig-line-wrap",
+                                p { class: "cll-ig-line cll-ig-inline cll-ig-{kind}", {children} }
+                            }
+                        }
+                    })
+                }
+            })
+            .collect();
+        children.push(page_find_wrap(page_find_seq(row_views), move |children| {
+            if aligned {
+                rsx! { table { class: "{table_class}", tbody { {children} } } }
+            } else {
+                rsx! { div { class: "cll-interlinear-itemized", {children} } }
+            }
+        }));
+    }
+    children.extend(comments.iter().map(|comment| {
+        page_find_wrap(cll_inlines_view(context, comment, false), |children| {
+            rsx! { p { class: "cll-ig-comment cll-interlinear-comment", {children} } }
+        })
+    }));
+    children.extend(natlang.iter().map(|line| {
+        page_find_wrap(cll_inlines_view(context, line, false), |children| {
+            rsx! { p { class: "cll-ig-natlang-text cll-natlang", {children} } }
+        })
+    }));
+    cll_anchored_view(page_find_seq(children), id, move |id, children| {
+        rsx! { div { id: "{id}", class: "{class_name}", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_cmavo_list_view(
+    context: CllViewContext<'_>,
+    id: Option<String>,
+    titles: &[Vec<CllInline>],
+    headers: &[Vec<CllInline>],
+    rows: &[Vec<CllCmavoListCell>],
+) -> PageFindNode {
+    let mut children = titles
+        .iter()
+        .map(|title| {
+            page_find_wrap(cll_inlines_view(context, title, false), |children| {
+                rsx! { p { class: "cll-cmavo-list-title", {children} } }
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut table_rows = Vec::new();
+    if !headers.is_empty() {
+        let headers = headers
+            .iter()
+            .map(|header| {
+                page_find_wrap(cll_inlines_view(context, header, false), |children| {
+                    rsx! { th { {children} } }
+                })
+            })
+            .collect();
+        table_rows.push(page_find_wrap(
+            page_find_seq(headers),
+            |children| rsx! { tr { {children} } },
+        ));
+    }
+    table_rows.extend(rows.iter().map(|row| {
+        let cells = row
+            .iter()
+            .map(|cell| {
+                page_find_wrap(cll_cmavo_cell_view(context, cell), |children| {
+                    rsx! { td { {children} } }
+                })
+            })
+            .collect();
+        page_find_wrap(page_find_seq(cells), |children| rsx! { tr { {children} } })
+    }));
+    children.push(page_find_wrap(page_find_seq(table_rows), |children| {
+        rsx! { table { tbody { {children} } } }
+    }));
+    cll_anchored_view(page_find_seq(children), id, |id, children| {
+        rsx! { div { id: "{id}", class: "cll-cmavo-list", {children} } }
+    })
+}
+
+/// The decoration of one cmavo word: its dictionary link, or a Lojban
+/// span when the word has no link.
+#[requires(true)]
+#[ensures(true)]
+fn cll_cmavo_word_wrap(context: CllViewContext<'_>, target: Option<&str>) -> PageFindWrap {
+    match target {
+        Some(target) => {
+            let target = target.to_owned();
+            let pending_cukta_scroll = context.pending_cukta_scroll;
+            let base_path = context.base_path.to_owned();
+            let script = context.script;
+            Rc::new(move |children| {
+                render_cll_link_with_child(
+                    &target,
+                    CllLinkKind::Dictionary,
+                    pending_cukta_scroll,
+                    &base_path,
+                    script,
+                    children,
+                )
+            })
+        }
+        None => Rc::new(
+            |children| rsx! { span { class: "spa-cll-jbophrase", lang: "jbo", {children} } },
+        ),
+    }
+}
+
+/// One cmavo-list body cell.
+///
+/// A bracket cell is one leaf, `[` plus the scripted word plus `]`, and the
+/// link wraps only the word. Adjacent valsi parts are one leaf too, so a
+/// search for the whole spelling, such as `roinai`, matches the cell once;
+/// each part keeps its own link or Lojban span. An unlinked dictionary
+/// token is one scripted leaf. Every other cell is a run of its inlines.
+#[requires(true)]
+#[ensures(true)]
+fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> PageFindNode {
+    let script = context.script;
+    if let Some(word_cell) = cell.word_cell() {
+        if let Some((word, target)) = word_cell.bracket() {
+            return page_find_composite(vec![
+                ("[".to_owned(), None),
+                (
+                    display_cmavo_word(script, word),
+                    Some(cll_cmavo_word_wrap(context, target)),
+                ),
+                ("]".to_owned(), None),
+            ]);
+        }
+        if let Some(text) = word_cell.unlinked_token() {
+            return page_find_wrap(
+                page_find_text(display_cmavo_word(script, text)),
+                |children| {
+                    rsx! { span { class: "spa-cll-jbophrase", lang: "jbo", {children} } }
+                },
+            );
+        }
+    }
+    if let Some(parts) = cell.word_parts() {
+        return page_find_composite(
+            parts
+                .iter()
+                .map(|part| {
+                    (
+                        display_cmavo_word(script, part.text),
+                        Some(cll_cmavo_word_wrap(context, part.target)),
+                    )
+                })
+                .collect(),
+        );
+    }
+    cll_inlines_view(context, cell.inlines(), false)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_ebnf_view(
+    context: CllViewContext<'_>,
+    id: Option<String>,
+    entries: &[CllEbnfEntry],
+) -> PageFindNode {
+    let entries = entries
+        .iter()
+        .map(|entry| {
+            let anchor_id = entry.anchor_id.clone();
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(
+                        page_find_seq(vec![
+                            cll_ebnf_link_view(
+                                context,
+                                "cll-ebnf-rule",
+                                page_find_text(entry.rule_name.as_str()),
+                                entry.rule_href.as_deref(),
+                            ),
+                            page_find_excluded(PageFindExclusion::Chrome, || {
+                                rsx! {
+                                    " "
+                                    span { class: "cll-ebnf-assign", "⩴" }
+                                }
+                            }),
+                        ]),
+                        |children| rsx! { div { class: "cll-ebnf-head", {children} } },
+                    ),
+                    page_find_wrap(cll_ebnf_rhs_view(context, &entry.rhs), |children| {
+                        rsx! { pre { class: "cll-ebnf-rhs", {children} } }
+                    }),
+                ]),
+                move |children| {
+                    rsx! { section { id: "{anchor_id}", class: "cll-ebnf-entry", {children} } }
+                },
+            )
+        })
+        .collect();
+    cll_anchored_view(page_find_seq(entries), id, |id, children| {
+        rsx! { div { id: "{id}", class: "cll-ebnf", {children} } }
+    })
+}
+
+/// The right side of a rule. Each choice line is one run.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn cll_ebnf_rhs_view(
+    context: CllViewContext<'_>,
+    tokens: &[CllEbnfToken],
+) -> PageFindNode {
+    let lines = wrap_ebnf_choice_lines(tokens);
+    let single = lines.len() == 1;
+    page_find_seq(
+        lines
+            .iter()
+            .map(|line| {
+                let run = page_find_run(
+                    line.iter()
+                        .map(|token| cll_ebnf_token_view(context, token))
+                        .collect(),
+                );
+                if single {
+                    run
+                } else {
+                    page_find_wrap(run, |children| {
+                        rsx! { span { class: "cll-ebnf-choice-line", {children} } }
+                    })
+                }
+            })
+            .collect(),
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn cll_ebnf_token_view(
+    context: CllViewContext<'_>,
+    token: &CllEbnfToken,
+) -> PageFindNode {
+    match token {
+        CllEbnfToken::Text { body } => page_find_text(body.as_str()),
+        CllEbnfToken::Operator { body } => {
+            page_find_wrap(page_find_text(body.as_str()), |children| {
+                rsx! { span { class: "cll-ebnf-op", {children} } }
+            })
+        }
+        CllEbnfToken::Hash { body } => page_find_wrap(page_find_text(body.as_str()), |children| {
+            rsx! { span { class: "cll-ebnf-hash", {children} } }
+        }),
+        CllEbnfToken::Terminal { body, href } => cll_ebnf_link_view(
+            context,
+            "cll-ebnf-terminal",
+            page_find_text(body.as_str()),
+            href.as_deref(),
+        ),
+        CllEbnfToken::ElidableTerminator { body, href } => {
+            // Only an elidable terminator draws its `#` apart, so only its
+            // view splits the body.
+            let content = match cll_ebnf_elidable_hash_pieces(body) {
+                Some((prefix, suffix)) => page_find_seq(vec![
+                    page_find_text(prefix),
+                    page_find_wrap(page_find_text("#"), |children| {
+                        rsx! { span { class: "cll-ebnf-hash", {children} } }
+                    }),
+                    page_find_text(suffix),
+                ]),
+                None => page_find_text(body.as_str()),
+            };
+            cll_ebnf_link_view(context, "cll-ebnf-elidable", content, href.as_deref())
+        }
+        CllEbnfToken::Nonterminal { body, href } => cll_ebnf_link_view(
+            context,
+            "cll-ebnf-nonterminal",
+            page_find_text(body.as_str()),
+            href.as_deref(),
+        ),
+    }
+}
+
+/// An EBNF name or terminal: a link with its tooltip card when it has a
+/// target, a classed span otherwise.
+#[requires(!class_name.is_empty())]
+#[ensures(true)]
+pub(super) fn cll_ebnf_link_view(
+    context: CllViewContext<'_>,
+    class_name: &'static str,
+    content: PageFindNode,
+    href: Option<&str>,
+) -> PageFindNode {
+    let Some(href) = href else {
+        return page_find_wrap(content, move |children| {
+            rsx! { span { class: class_name, {children} } }
+        });
+    };
+    let base_path = context.base_path;
+    let pending_cukta_scroll = context.pending_cukta_scroll;
+    let tooltip = cll_dictionary_tooltip_for_href(base_path, href);
+    let href = cll_ebnf_href(base_path, href);
+    let route = jbotci_route_from_href(base_path, &href).map(|route| {
+        let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
+        (route, pending_scroll)
+    });
+    let link_href = href.clone();
+    let link = page_find_wrap(content, move |children| match route.clone() {
+        Some((route, pending_scroll)) => {
+            let click_route = route.clone();
+            rsx! {
+                Link {
+                    class: class_name,
+                    to: route,
+                    onclick_only: true,
+                    onclick: move |_| {
+                        push_route_with_cukta_scroll_intent(
+                            pending_cukta_scroll,
+                            pending_scroll.clone(),
+                            click_route.clone(),
+                        );
+                    },
+                    {children}
+                }
+            }
+        }
+        None => rsx! { a { class: class_name, href: "{link_href}", {children} } },
+    });
+    let Some(card) = tooltip else {
+        return link;
+    };
+    let base_path = base_path.to_owned();
+    let script = context.script;
+    page_find_wrap(
+        page_find_seq(vec![
+            link,
+            page_find_excluded(PageFindExclusion::Tooltip, move || {
+                let trigger = TooltipHeadwordTrigger::for_link(&base_path, &href, &card);
+                render_dictionary_tooltip(&card, trigger, &base_path, script)
+            }),
+        ]),
+        |children| rsx! { span { class: "dictionary-tooltip-host", {children} } },
+    )
 }
