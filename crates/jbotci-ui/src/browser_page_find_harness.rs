@@ -28,9 +28,12 @@ type Renderer = Pin<Box<dyn Future<Output = ()>>>;
 /// in its own scope, so its signal writes reach the renderer.
 #[invariant(::Script(_) => true)]
 #[invariant(::GentufaView { .. } => true)]
+#[invariant(::RepaintRow(row) => *row < KEYED_ROWS.len())]
 #[derive(Clone, Copy)]
 enum HostRequest {
     Script(GentufaScript),
+    /// Bump the local signal of one row of the `keyed-rows` case.
+    RepaintRow(usize),
     GentufaView {
         mode: GentufaWebViewMode,
         output: GentufaTextOutput,
@@ -51,7 +54,17 @@ thread_local! {
     static SLOT: RefCell<Option<Rc<HostSlot>>> = const { RefCell::new(None) };
     /// The indexed leaves of the last render, as `id|text`.
     static LEAVES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Renders of the host, the parent of every page.
+    static HOST_RENDERS: Cell<u32> = const { Cell::new(0) };
+    /// Builds of the find view. Each build assigns the leaf IDs again.
+    static VIEW_BUILDS: Cell<u32> = const { Cell::new(0) };
+    /// The local signals of the rows of the `keyed-rows` case.
+    static ROW_SIGNALS: RefCell<Vec<Signal<u32>>> = const { RefCell::new(Vec::new()) };
 }
+
+/// The rows of the `keyed-rows` case. Each row has its own key and holds one
+/// result for the query `ta`.
+const KEYED_ROWS: [&str; 3] = ["cacta", "tamca", "zbata"];
 
 #[invariant(::Host => true)]
 #[derive(Clone, PartialEq, Routable)]
@@ -121,12 +134,28 @@ pub fn leaf_ids() -> Vec<String> {
     LEAVES.with_borrow(Clone::clone)
 }
 
+/// The renders of the host and the builds of its find view so far.
+#[requires(true)]
+#[ensures(ret.len() == 2)]
+#[wasm_bindgen]
+pub fn render_counts() -> Vec<u32> {
+    vec![HOST_RENDERS.with(Cell::get), VIEW_BUILDS.with(Cell::get)]
+}
+
+/// Repaint row `row` of the `keyed-rows` case through its own signal.
+#[requires(row < KEYED_ROWS.len())]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn repaint_row(row: usize) {
+    request(new!(HostRequest::RepaintRow(row)));
+}
+
 /// Show Lojban text in `script`: `latin`, `cyrillic` or `zbalermorna`.
 #[requires(true)]
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn set_script(script: String) {
-    request(HostRequest::Script(parse_script(&script)));
+    request(new!(HostRequest::Script(parse_script(&script))));
 }
 
 /// Show the gentufa result as `blocks` or `tree`, with the text output
@@ -146,11 +175,11 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
         "ipa" => GentufaTextOutput::Ipa,
         other => panic!("unknown gentufa output {other}"),
     };
-    request(HostRequest::GentufaView {
-        mode,
-        output,
-        glosses,
-    });
+    request(new!(HostRequest::GentufaView {
+        mode: mode,
+        output: output,
+        glosses: glosses,
+    }));
 }
 
 /// `text` as the page shows Lojban text in `script`.
@@ -555,6 +584,9 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             );
             AppRoute::Gentufa
         }
+        // The page is `keyed_rows_view`, not a route page. It is found on
+        // the gimfi'i route, whose results are keyed rows too.
+        "keyed-rows" => AppRoute::Gimfihi,
         other => panic!("unknown page-find case {other}"),
     }
 }
@@ -621,6 +653,7 @@ fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebRes
 fn Host() -> Element {
     let slot = use_context::<Rc<HostSlot>>();
     let pages = use_host_route_page_signals();
+    let keyed_rows = slot.case == "keyed-rows";
     let case = slot.case.clone();
     let route = use_signal(move || inject_case(&case, pages));
     let page_find_state = use_signal(PageFindState::default);
@@ -628,20 +661,24 @@ fn Host() -> Element {
     let on_request = use_callback({
         let slot = slot.clone();
         let mut pages = pages;
-        move |_: BrowserEvent| match slot.request.take().expect("a host request") {
-            HostRequest::Script(script) => pages.settings.with_mut(|settings| {
+        move |_: BrowserEvent| match slot.request.take().expect("a host request").into_data() {
+            data!(HostRequest::Script(script)) => pages.settings.with_mut(|settings| {
                 settings.script = script;
             }),
-            HostRequest::GentufaView {
+            data!(HostRequest::GentufaView {
                 mode,
                 output,
                 glosses,
-            } => {
+            }) => {
                 pages.view_mode.set(mode);
                 pages.gentufa_output.set(output);
                 pages
                     .gentufa_display
                     .with_mut(|display| display.show_glosses = glosses);
+            }
+            data!(HostRequest::RepaintRow(row)) => {
+                let mut signal = ROW_SIGNALS.with_borrow(|signals| signals[row]);
+                signal += 1;
             }
         }
     });
@@ -654,8 +691,14 @@ fn Host() -> Element {
         ));
     });
 
+    HOST_RENDERS.with(|renders| renders.set(renders.get() + 1));
     let find = use_page_find_presentation(route, page_find_state, move || {
-        route_find_view(*route.read(), pages, "")
+        VIEW_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        if keyed_rows {
+            keyed_rows_view()
+        } else {
+            route_find_view(*route.read(), pages, "")
+        }
     });
     LEAVES.with_borrow_mut(|leaves| {
         leaves.clear();
@@ -677,9 +720,66 @@ fn Host() -> Element {
             }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
-                    { render_route_page(route_value, pages, "", find) }
+                    if keyed_rows {
+                        { render_page_find_presentation(&find) }
+                    } else {
+                        { render_route_page(route_value, pages, "", find) }
+                    }
                 }
             }
+        }
+    }
+}
+
+/// The page of the `keyed-rows` case: a table of keyed rows. Each row is
+/// drawn by a `KeyedRow` component with its own signal, so a test can
+/// repaint one row without a render of the host.
+#[requires(true)]
+#[ensures(ret.leaf_count == KEYED_ROWS.len())]
+fn keyed_rows_view() -> PageFindView {
+    let rows = KEYED_ROWS
+        .iter()
+        .enumerate()
+        .map(|(row, word)| {
+            page_find_keyed(
+                (*word).to_owned(),
+                page_find_wrap(page_find_text(*word), move |children| {
+                    rsx! { KeyedRow { row, children } }
+                }),
+            )
+        })
+        .collect();
+    freeze_page_find_view(page_find_wrap(page_find_seq(rows), |children| {
+        rsx! {
+            table { class: "gimfihi-results-table",
+                tbody { {children} }
+            }
+        }
+    }))
+}
+
+/// One row of the `keyed-rows` case. Only this row reads its signal. Its
+/// children were drawn by the host, so a repaint of the row must keep their
+/// marks.
+#[allow(non_snake_case)]
+#[requires(row < KEYED_ROWS.len())]
+#[ensures(true)]
+#[component]
+fn KeyedRow(row: usize, children: Element) -> Element {
+    let signal = use_hook(|| {
+        let signal = Signal::new(0_u32);
+        ROW_SIGNALS.with_borrow_mut(|signals| {
+            if signals.len() <= row {
+                signals.resize(row + 1, signal);
+            }
+            signals[row] = signal;
+        });
+        signal
+    });
+    let repaints = *signal.read();
+    rsx! {
+        tr { "data-row-repaints": "{repaints}",
+            td { {children} }
         }
     }
 }

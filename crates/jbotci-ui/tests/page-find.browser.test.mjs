@@ -197,11 +197,20 @@ async function sweep(findPage, fixture) {
     const where = units.filter((unit) => occurrences(unit, label) > 0).map((unit) => JSON.stringify(unit.slice(0, 60)));
     checkFound(state, label, { count, where: where.join(", ") });
   }
-  for (const negative of fixture.negatives) {
-    assert.equal(expectedCount(units, negative), 0, `${fixture.name}: ${negative} is in the eligible text`);
-    const present = await findPage.page.evaluate((text) => document.body.textContent.includes(text), negative);
-    assert.ok(present, `${fixture.name}: the excluded text ${negative} is on the page`);
-    checkFound(await findPage.find(negative), negative, { count: 0 });
+  assert.ok(fixture.negatives.length > 0, `${fixture.name}: no negative queries`);
+  for (const { text, within } of fixture.negatives) {
+    assert.equal(expectedCount(units, text), 0, `${fixture.name}: ${text} is in the eligible text`);
+    // The text must be on the page, in the excluded element that the
+    // fixture names, or the negative query proves nothing.
+    const present = await findPage.page.evaluate(
+      ([text, within]) =>
+        Array.from(document.querySelectorAll(within)).some((element) =>
+          `${element.textContent}${element.value ?? ""}`.includes(text),
+        ),
+      [text, within],
+    );
+    assert.ok(present, `${fixture.name}: the excluded text ${text} is in ${within}`);
+    checkFound(await findPage.find(text), text, { count: 0 });
   }
   await findPage.clear();
   return labels.length;
@@ -293,7 +302,8 @@ async function withPage(browser, width, body) {
 
 // The fixtures of the real routes. `region` is where find looks, `excluded`
 // are the regions that it skips, `runs` are the elements whose texts form
-// one run, and `negatives` are texts only in excluded regions.
+// one run, and `negatives` are texts that are only in excluded regions,
+// each with the element that holds it.
 const ROUTES = {
   settings: {
     name: "settings",
@@ -302,7 +312,10 @@ const ROUTES = {
     region: ".settings-page",
     excluded: ["input", "textarea", "select", "option", ".settings-dialect-definition-highlight", "svg", "button.theme-btn", ".settings-dialect-add"],
     runs: [],
-    negatives: [],
+    negatives: [
+      { text: "F2LLM v2 160M", within: ".settings-page option" },
+      { text: "(+CBM)", within: ".settings-dialect-definition-highlight" },
+    ],
   },
   gentufa: {
     name: "gentufa",
@@ -323,7 +336,10 @@ const ROUTES = {
       ".ref-arrow",
     ],
     runs: [],
-    negatives: [],
+    negatives: [
+      { text: "elided compounds", within: ".gentufa-result-stack .view-toolbar" },
+      { text: "separates selbri from preceding", within: ".gentufa-result-stack .rich-dictionary-tooltip" },
+    ],
   },
   vlacku: {
     name: "vlacku",
@@ -341,7 +357,10 @@ const ROUTES = {
       ".spa-cll-math",
     ],
     runs: [],
-    negatives: [],
+    negatives: [
+      { text: "is a restaurant/cafe/diner", within: ".rich-dictionary-tooltip" },
+      { text: "≘", within: ".dictionary-word-inline-separator" },
+    ],
   },
   cukta: {
     name: "cukta",
@@ -350,7 +369,11 @@ const ROUTES = {
     region: "main.cll-main",
     excluded: ["input", "textarea", "select", "svg", "math", "button"],
     runs: ["p", "li", "td", "th", "dd", "dt", "h1", "h2", "h3", "h4", "figcaption", "blockquote"],
-    negatives: [],
+    // The table of contents is outside the page that find covers.
+    negatives: [
+      { text: "Boring legalities", within: ".cll-toc-scroll" },
+      { text: "The hills are alive with the sounds of Lojban", within: ".cll-toc-scroll" },
+    ],
   },
 };
 
@@ -478,9 +501,126 @@ test(`${engine}: page find on the real routes`, { skip: !appUrl }, async (t) => 
   }
 });
 
+// A find step during the search delay of the CLL search. The form is
+// outside the find view, so the step must draw the draft that the user
+// typed, and the next commit must send that draft.
+test(`${engine}: a find step keeps the CLL search draft`, { skip: !appUrl }, async () => {
+  const browser = await launch();
+  try {
+    await withPage(browser, WIDTHS[0], async (page) => {
+      await page.goto(new URL("/cukta/search?mode=valsi&q=klama", appUrl).href);
+      await page.locator(".cll-search-result-title").first().waitFor({ timeout: 120000 });
+      const findPage = new FindPage(page, null);
+      assert.ok(checkFound(await findPage.find("klama"), "klama") >= 2, "klama needs two results");
+      // Hold the timers of the search delay, so that a draft stays a draft
+      // until the test releases it.
+      await page.evaluate((delay) => {
+        const nativeSet = window.setTimeout.bind(window);
+        const nativeClear = window.clearTimeout.bind(window);
+        const held = new Map();
+        let next = 1_000_000_000;
+        window.setTimeout = (callback, ms, ...rest) => {
+          if (ms !== delay) return nativeSet(callback, ms, ...rest);
+          next += 1;
+          held.set(next, callback);
+          return next;
+        };
+        window.clearTimeout = (id) => (held.delete(id) ? undefined : nativeClear(id));
+        window.__heldSearch = {
+          size: () => held.size,
+          release() {
+            const pending = [...held.values()];
+            held.clear();
+            for (const callback of pending) callback();
+          },
+        };
+      }, 900);
+      const search = page.locator('input[aria-label="CLL search query"]');
+      const committedQuery = () => page.evaluate(() => new URL(window.location.href).searchParams.get("q"));
+      const activeIndex = () =>
+        page.evaluate(() => document.querySelector('mark[aria-current="true"]')?.dataset.pageFindMatchIndex ?? null);
+      const step = async () => {
+        const before = await activeIndex();
+        await page.locator(".page-find-next").click();
+        await findPage.until(
+          (before) => (document.querySelector('mark[aria-current="true"]')?.dataset.pageFindMatchIndex ?? null) !== before,
+          before,
+          "the find step",
+        );
+      };
+
+      // An edit, a find step, then the next edit.
+      await search.fill("bang");
+      assert.equal(await page.evaluate(() => window.__heldSearch.size()), 1);
+      await step();
+      assert.equal(await search.inputValue(), "bang", "the find step keeps the draft");
+      assert.equal(await committedQuery(), "klama");
+      await search.press("End");
+      await search.pressSequentially("u");
+      assert.equal(await search.inputValue(), "bangu");
+      await page.evaluate(() => window.__heldSearch.release());
+      await findPage.until(() => new URL(window.location.href).searchParams.get("q") === "bangu", null, "the commit sends the draft");
+
+      // An edit, a find step, then a target change: the change commits the
+      // draft at once.
+      await findPage.until(
+        () => document.querySelector(".cll-search-results")?.textContent.toLowerCase().includes("bangu") ?? false,
+        null,
+        "the bangu results",
+      );
+      // The step needs one result: it makes that result active.
+      assert.ok(checkFound(await findPage.find("bangu"), "bangu") >= 1, "bangu needs a result");
+      await search.fill("mlatu");
+      await step();
+      assert.equal(await search.inputValue(), "mlatu", "the find step keeps the draft");
+      await page.locator('.cll-target-grid input[type="checkbox"]').first().click();
+      await findPage.until(() => new URL(window.location.href).searchParams.get("q") === "mlatu", null, "the target change commits the draft");
+      assert.equal(await search.inputValue(), "mlatu");
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+// The injected gimfi'i route, as a fixture like those of the real routes.
+// The table head is chrome, and the form is outside the results.
+const GIMFIHI_HOST = {
+  name: "gimfihi",
+  region: ".gimfihi-shell",
+  excluded: ["input", "textarea", "select", "svg", "thead", ".gimfihi-form", "[role=tooltip]", ".rich-dictionary-tooltip"],
+  runs: [],
+  negatives: [{ text: "possible rafsi", within: ".gimfihi-results-table thead" }],
+};
+
 // The injected cases. Each mounts one route of the test host with a page
 // state, then checks literal queries.
 const HOST_CASES = [
+  {
+    // A clear and an Enter that arrive before the page draws again. The
+    // Enter handler still holds the old results. The step must not set an
+    // active result on the empty query.
+    case: "gimfihi-cat",
+    name: "stale step after a clear",
+    run: async (host) => {
+      checkFound(await host.find("ta"), "ta", { count: 3 });
+      await host.page.evaluate(() => {
+        const input = document.querySelector(".page-find-input");
+        input.value = "";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }));
+      });
+      await host.settle();
+      await host.until(() => window.__pageFind.counter() === "" && window.__pageFind.marks().length === 0, null, "cleared");
+      // A new query starts with no active result, and a step then works.
+      const found = await host.find("ta");
+      checkFound(found, "ta", { count: 3 });
+      assert.deepEqual(found.marks.filter((mark) => mark.active), []);
+      await host.key("Enter");
+      const stepped = await host.state();
+      assert.deepEqual(stepped.marks.filter((mark) => mark.active).map((mark) => mark.index), [0]);
+    },
+  },
   {
     case: "cukta-them",
     run: async (host) => {
@@ -579,12 +719,83 @@ const HOST_CASES = [
     },
   },
   {
-    // Repaint only the second keyed row, twice, under the same query. The
-    // row's own click highlights it. The index keeps the same leaves and
-    // IDs, the marks stay the same DOM nodes, and the active result stays
-    // in the second row.
     case: "gimfihi-cat",
-    name: "gimfihi-repaint",
+    name: "gimfihi label sweep",
+    run: async (host) => {
+      await sweep(host, GIMFIHI_HOST);
+    },
+  },
+  {
+    case: "gimfihi-cat",
+    name: "gimfihi navigation",
+    run: async (host) => {
+      await navigate(host, await navigationQuery(host, GIMFIHI_HOST));
+    },
+  },
+  {
+    // Repaint one keyed row through its own signal, twice, under the same
+    // query. The host does not render and the view is not built again, so
+    // the leaf IDs are not assigned again. The marks stay the same DOM
+    // nodes, and the active result stays in that row.
+    case: "keyed-rows",
+    run: async (host) => {
+      checkFound(await host.find("ta"), "ta", { count: 3, marks: [0, 1, 2] });
+      await host.key("Enter");
+      await host.key("Enter");
+      const snapshot = () =>
+        host.page.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll(".gimfihi-results-table tbody tr"));
+          return {
+            counts: Array.from(window.__host.render_counts()),
+            leaves: window.__host.leaf_ids(),
+            repaints: rows.map((row) => row.dataset.rowRepaints),
+            marks: Array.from(document.querySelectorAll("mark[data-page-find-match-index]"), (mark) => ({
+              index: Number(mark.dataset.pageFindMatchIndex),
+              active: mark.getAttribute("aria-current") === "true",
+              row: rows.findIndex((row) => row.contains(mark)),
+              same: mark.__repaintTag === Number(mark.dataset.pageFindMatchIndex),
+            })),
+          };
+        });
+      await host.page.evaluate(() => {
+        for (const mark of document.querySelectorAll("mark[data-page-find-match-index]")) {
+          mark.__repaintTag = Number(mark.dataset.pageFindMatchIndex);
+        }
+      });
+      const before = await snapshot();
+      assert.equal((await host.state()).counter, "2/3");
+      assert.deepEqual(before.repaints, ["0", "0", "0"]);
+      assert.deepEqual(before.marks.map(({ same, ...mark }) => mark), [
+        { index: 0, active: false, row: 0 },
+        { index: 1, active: true, row: 1 },
+        { index: 2, active: false, row: 2 },
+      ]);
+      for (let repaint = 1; repaint <= 2; repaint += 1) {
+        await host.page.evaluate(() => window.__host.repaint_row(1));
+        await host.settle();
+        const after = await snapshot();
+        assert.deepEqual(after.repaints, ["0", String(repaint), "0"], `repaint ${repaint}: only the row repainted`);
+        assert.deepEqual(after.counts, before.counts, `repaint ${repaint}: no host render and no view build`);
+        assert.deepEqual(after.leaves, before.leaves, `repaint ${repaint}: leaf IDs`);
+        assert.deepEqual(
+          after.marks.map(({ same, ...mark }) => mark),
+          before.marks.map(({ same, ...mark }) => mark),
+          `repaint ${repaint}: marks`,
+        );
+        assert.ok(after.marks.every((mark) => mark.same), `repaint ${repaint}: the marks are the same nodes`);
+      }
+      // A step after the repaints still renders the host and moves the mark.
+      await host.key("Enter");
+      checkFound(await host.state(), "ta", { count: 3, marks: [0, 1, 2] });
+      assert.equal((await host.state()).counter, "3/3");
+    },
+  },
+  {
+    // The row's own click highlights it. That writes the gimfi'i state, so
+    // the view is built again: the IDs come out the same, and the marks
+    // stay the same DOM nodes.
+    case: "gimfihi-cat",
+    name: "gimfihi highlight rebuild",
     run: async (host) => {
       const found = await host.find("ta");
       checkFound(found, "ta", { count: 3, marks: [0, 1, 2] });
@@ -838,6 +1049,19 @@ test(`${engine}: a scroll runs only for the presentation that asked for it`, { s
       await step("Enter");
       await step("Enter");
       assert.deepEqual(await flush(), [0]);
+      // Steps that wrap back to the same result, each with a render. Only
+      // the newest request scrolls, though the older ones name the same
+      // mark.
+      const count = Number((await page.evaluate(() => window.__pageFind.counter())).split("/")[1]);
+      for (let index = 0; index < count; index += 1) await step("Enter");
+      const active = await page.evaluate(() => Number(document.querySelector('mark[aria-current="true"]').dataset.pageFindMatchIndex));
+      assert.deepEqual(await flush(), [active]);
+      // Escape before the scroll runs: no scroll. The presentation that the
+      // scroll checks against can still be the one of the old query.
+      await step("Enter");
+      await step("Escape");
+      assert.deepEqual(await flush(), []);
+      await host.find("needle");
       // A new query before the scroll runs: no scroll.
       await step("Enter");
       await page.locator(".page-find-input").fill("needl");
