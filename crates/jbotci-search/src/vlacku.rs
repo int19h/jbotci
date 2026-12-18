@@ -1858,7 +1858,11 @@ fn cards_for_valsi_pattern(
             |entry, cancellation| {
                 #[cfg(test)]
                 record_pattern_entry_tested();
-                if glob.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if glob.matches_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -1873,7 +1877,11 @@ fn cards_for_valsi_pattern(
             |entry, cancellation| {
                 #[cfg(test)]
                 record_pattern_entry_tested();
-                if regex.is_match_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if regex.is_match_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -1915,7 +1923,11 @@ fn cards_for_rafsi_pattern(
                         rafsi_work = 0;
                         cancellation.check()?;
                     }
-                    if glob.matches_cancellable(rafsi_key, &mut scratch, cancellation)? {
+                    if glob.matches_cancellable(
+                        rafsi_key.searchable_text(),
+                        &mut scratch,
+                        cancellation,
+                    )? {
                         return Ok(dictionary.entry_for_index(entry.entry_index));
                     }
                 }
@@ -1936,7 +1948,11 @@ fn cards_for_rafsi_pattern(
                         rafsi_work = 0;
                         cancellation.check()?;
                     }
-                    if regex.is_match_cancellable(rafsi_key, &mut scratch, cancellation)? {
+                    if regex.is_match_cancellable(
+                        rafsi_key.searchable_text(),
+                        &mut scratch,
+                        cancellation,
+                    )? {
                         return Ok(dictionary.entry_for_index(entry.entry_index));
                     }
                 }
@@ -6170,7 +6186,7 @@ mod tests {
     use bityzba::requires;
     use jbotci_dictionary::{
         CmavoSequenceIndexEntry, DefinitionId, DictionaryPatternEntry, DictionaryUser, Rafsi,
-        RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, build_owned_indexes,
+        RafsiClaimKind, RafsiIndexEntry, Score, StoredKey, WordIndexEntry, build_owned_indexes,
     };
     use jbotci_interrupt::{CancellationSource, assert_exit_check};
     use jbotci_morphology::{
@@ -6326,12 +6342,6 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn leak_index_key(value: String) -> &'static str {
-        Box::leak(value.into_boxed_str())
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
     fn leak_slice<T>(value: Vec<T>) -> &'static [T] {
         Box::leak(value.into_boxed_slice())
     }
@@ -6364,13 +6374,13 @@ mod tests {
     fn synthetic_dictionary(
         entries: &'static [DictionaryEntry<'static>],
     ) -> &'static Dictionary<'static> {
-        let indexes = build_owned_indexes(entries).into_data();
+        let indexes = build_owned_indexes(entries).unwrap().into_data();
         let word_index = leak_slice(
             indexes
                 .word_index
                 .into_iter()
                 .map(|entry| WordIndexEntry {
-                    key: leak_index_key(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak_slice(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -6380,7 +6390,7 @@ mod tests {
                 .rafsi_index
                 .into_iter()
                 .map(|entry| RafsiIndexEntry {
-                    key: leak_index_key(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak_slice(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -6391,12 +6401,12 @@ mod tests {
                 .into_iter()
                 .map(|entry| DictionaryPatternEntry {
                     entry_index: entry.entry_index,
-                    word_key: leak_index_key(entry.word_key),
+                    word_key: entry.word_key.into_leaked(),
                     rafsi_keys: leak_slice(
                         entry
                             .rafsi_keys
                             .into_iter()
-                            .map(leak_index_key)
+                            .map(StoredKey::into_leaked)
                             .collect::<Vec<_>>(),
                     ),
                 })
@@ -8975,7 +8985,11 @@ mod tests {
             jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &VlackuSearchOptions::default().with_data(data! { count: 1 }),
             |entry, cancellation| {
-                if compiled.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if compiled.matches_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -9008,7 +9022,11 @@ mod tests {
             jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &options,
             |entry, cancellation| {
-                if compiled.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if compiled.matches_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -9564,12 +9582,12 @@ mod tests {
                 .lookup_word(&LookupKey::from_stored("klama"))
                 .expect("klama entry"),
         ];
-        let indexes = build_owned_indexes(&entries);
+        let indexes = build_owned_indexes(&entries).unwrap();
         let word_index = indexes
             .word_index
             .iter()
             .map(|entry| WordIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -9577,7 +9595,7 @@ mod tests {
             .rafsi_index
             .iter()
             .map(|entry| RafsiIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -12423,11 +12441,15 @@ mod tests {
             }
             for entry in dictionary.pattern_index().iter().step_by(37) {
                 let actual = compiled
-                    .is_match_cancellable(entry.word_key, &mut scratch, &CancellationToken::never())
+                    .is_match_cancellable(
+                        entry.word_key.searchable_text(),
+                        &mut scratch,
+                        &CancellationToken::never(),
+                    )
                     .expect("clear token");
                 assert_eq!(
                     actual,
-                    reference.is_match(entry.word_key),
+                    reference.is_match(entry.word_key.searchable_text()),
                     "pattern {raw} on dictionary key {:?}",
                     entry.word_key
                 );

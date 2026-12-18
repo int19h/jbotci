@@ -10,6 +10,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-dictionary/src/stored_key.rs:StoredKeyRef",
+        "The private fields are set only by the const constructors, which refuse an empty key.",
+    ),
+    (
         "crates/jbotci-jvozba/src/kept_joints.rs:Search",
         "The search state borrows its parts from one request, and they have no further constraint.",
     ),

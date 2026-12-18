@@ -2,9 +2,11 @@
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+#[cfg(test)]
+use jbotci_dictionary::normalize_lookup_query;
 use jbotci_dictionary::{
     Dictionary, DictionaryLujvoSegmentKind, DictionaryLujvoSource, EntryIndex, LookupKey,
-    LookupPatternError, RafsiSource, WordType, fuivla_stem_rafsi, normalize_lookup_query,
+    LookupPatternError, RafsiSource, StoredKey, WordType, fuivla_stem_rafsi,
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
@@ -1225,7 +1227,7 @@ fn final_part_kind(
         Some(WordKind::Fuhivla) => FinalPartKind::FullBrivla,
         Some(WordKind::Lujvo)
             if entry.is_some_and(|entry| {
-                normalize_lookup_query(entry.word) == normalize_lookup_query(form)
+                StoredKey::of(entry.word) == StoredKey::of(form)
                     && word_type_is_direct_brivla(entry.word_type)
             }) =>
         {
@@ -2160,13 +2162,12 @@ fn fuivla_rafsi_source_set<'a>(
 /// offer it. A full form never has this problem, because it names only the
 /// entries with its own key.
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|key| !key.is_empty()))]
-fn single_word_key(sources: &[DictionaryLujvoSource<'_>]) -> Option<String> {
-    let mut keys = sources
-        .iter()
-        .map(|source| normalize_lookup_query(source.word));
-    let first = keys.next().filter(|key| !key.is_empty())?;
-    keys.all(|key| key == first).then_some(first)
+#[ensures(true)]
+fn single_word_key(sources: &[DictionaryLujvoSource<'_>]) -> Option<StoredKey> {
+    let mut keys = sources.iter().map(|source| StoredKey::of(source.word));
+    let first = keys.next()??;
+    keys.all(|key| key.as_ref() == Some(&first))
+        .then_some(first)
 }
 
 /// True when the fu'ivla rafsi part names exactly the word of `expected`.
@@ -2237,9 +2238,9 @@ fn rafsi_part_mismatch(
         return (!rafsi_sources.any(|matched| matched.entry_index == expected))
             .then_some(SourceMismatchKind::Different);
     }
-    let key = normalize_lookup_query(surface);
+    let key = StoredKey::of(surface);
     if dictionary.entry_for_index(expected).is_some_and(|entry| {
-        word_type_is_direct_brivla(entry.word_type) && normalize_lookup_query(entry.word) == key
+        word_type_is_direct_brivla(entry.word_type) && StoredKey::of(entry.word) == key
     }) {
         return None;
     }
@@ -2855,12 +2856,12 @@ mod tests {
     ) {
         use jbotci_dictionary::{RafsiIndexEntry, WordIndexEntry, build_owned_indexes};
 
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let words = indexes
             .word_index
             .iter()
             .map(|entry| WordIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -2868,7 +2869,7 @@ mod tests {
             .rafsi_index
             .iter()
             .map(|entry| RafsiIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -2940,6 +2941,58 @@ mod tests {
             )
             .unwrap();
             assert_eq!(selected.word, "datsi'o");
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_selected_entry_with_no_readable_letters_keeps_its_listed_rafsi() {
+        use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
+
+        let english = jbotci_dictionary_data::english();
+        let listed = [Rafsi {
+            form: "sel",
+            standing: RafsiClaimKind::Official,
+        }];
+        let opaque = DictionaryEntry {
+            word: "語",
+            word_type: WordType::Fuivla,
+            rafsi: &listed,
+            ..*english
+                .lookup_word(&LookupKey::from_stored("klama"))
+                .unwrap()
+        };
+        let token = CancellationToken::never();
+        with_source_dictionary(&[opaque], |dictionary| {
+            let selected = build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[
+                    JvozbaInput::DictionaryWord {
+                        entry_index: EntryIndex(0),
+                        word: "語".to_owned(),
+                    },
+                    JvozbaInput::FixedRafsi("kla".to_owned()),
+                ],
+                &token,
+            )
+            .unwrap();
+            assert_eq!(selected.word, "selkla");
+            // The typed spelling still follows the strict rule: it has no
+            // readable letters, so it names no word.
+            assert!(
+                build_best_jvozba_detailed(
+                    JvozbaMode::Lujvo,
+                    dictionary,
+                    &[
+                        JvozbaInput::Word("語".to_owned()),
+                        JvozbaInput::FixedRafsi("kla".to_owned()),
+                    ],
+                    &token,
+                )
+                .is_err()
+            );
         });
     }
 
@@ -5246,8 +5299,7 @@ mod tests {
                             .entry_for_index(source.entry_index)
                             .expect("decomposition source entry");
                         let entry_word = normalized_spelling(entry.word);
-                        let names_itself =
-                            normalize_lookup_query(&entry_word) == normalize_lookup_query(&form);
+                        let names_itself = StoredKey::of(&entry_word) == StoredKey::of(&form);
                         let shares_form = if entry.word_type.is_gismu_like() {
                             GismuShape::classify(&entry_word).is_some()
                                 && long_gismu_stem(&entry_word) == surface

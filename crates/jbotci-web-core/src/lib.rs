@@ -8210,13 +8210,13 @@ mod tests {
                 realname: None,
             },
         }]);
-        let indexes = build_owned_indexes(entries).into_data();
+        let indexes = build_owned_indexes(entries).unwrap().into_data();
         let word_index = leak(
             indexes
                 .word_index
                 .into_iter()
                 .map(|entry| WordIndexEntry {
-                    key: leak_text(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -8226,7 +8226,7 @@ mod tests {
                 .rafsi_index
                 .into_iter()
                 .map(|entry| RafsiIndexEntry {
-                    key: leak_text(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -8237,12 +8237,12 @@ mod tests {
                 .into_iter()
                 .map(|entry| DictionaryPatternEntry {
                     entry_index: entry.entry_index,
-                    word_key: leak_text(entry.word_key),
+                    word_key: entry.word_key.into_leaked(),
                     rafsi_keys: leak(
                         entry
                             .rafsi_keys
                             .into_iter()
-                            .map(leak_text)
+                            .map(jbotci_dictionary::StoredKey::into_leaked)
                             .collect::<Vec<_>>(),
                     ),
                 })
