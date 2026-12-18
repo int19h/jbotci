@@ -1118,6 +1118,25 @@ mod page_find_presentation {
             }
         }
 
+        /// The same view and index with the active result of
+        /// `route_state`, if the route state still holds the query that
+        /// this presentation indexed. A timer can run after a new query and
+        /// before the memo of the presentation computes again, so its
+        /// presentation can be older than the route state.
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_some_and(|ret| ret.view == self.view) || ret.is_none())]
+        #[expensive_ensures(ret.is_some() == self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query == route_state.query))]
+        pub(crate) fn with_current_route_state(
+            &self,
+            route_state: &PageFindRouteState,
+        ) -> Option<Self> {
+            let owned = match &self.paint.index {
+                Some(index) => index.query == route_state.query,
+                None => route_state.query.is_empty(),
+            };
+            owned.then(|| self.with_route_state(route_state))
+        }
+
         #[requires(true)]
         #[ensures(true)]
         pub(crate) fn view(&self) -> &PageFindView {
@@ -1256,7 +1275,12 @@ fn use_page_find_presentation(
                 if route_state.scroll_request != scroll_request {
                     return false;
                 }
-                let current = indexed.read().with_route_state(&route_state);
+                // The memo can still hold the presentation of an older
+                // query, for example after Escape. That presentation is
+                // stale, so the scroll is too.
+                let Some(current) = indexed.read().with_current_route_state(&route_state) else {
+                    return false;
+                };
                 page_find_scroll_target(route, current.view(), current.paint()).as_ref()
                     == Some(&target)
             });
