@@ -1111,6 +1111,9 @@ pub struct SetupInput {
     pub report_json: Option<PathBuf>,
     #[arg(long, conflicts_with = "skip_validation")]
     pub reuse_index_dir: Option<PathBuf>,
+    /// Protect catalogs in this index root. Repeat to name more roots.
+    #[arg(long = "protect-index-dir")]
+    pub protected_index_dirs: Vec<PathBuf>,
     #[arg(long)]
     pub adopt_legacy_pack: bool,
     #[arg(long = "embedding")]
@@ -1123,6 +1126,7 @@ pub struct SetupInput {
         default_value_t = CliUsePrecomputed::Auto
     )]
     pub use_precomputed: CliUsePrecomputed,
+    /// Skip the model hash comparison for precomputed packs. Local builds always compare it.
     #[arg(long = "skip-validation")]
     pub skip_validation: bool,
     #[arg(long = "model", default_value = DEFAULT_MODEL_KEY)]

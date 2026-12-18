@@ -963,6 +963,10 @@ fn parses_embedding_setup_precomputed_policy_and_validation_skip() {
         "--skip-validation",
         "--report-json",
         "setup-report.json",
+        "--protect-index-dir",
+        "other-index",
+        "--protect-index-dir",
+        "third-index",
     ])
     .expect("setup command")
     .command
@@ -973,6 +977,10 @@ fn parses_embedding_setup_precomputed_policy_and_validation_skip() {
     assert_eq!(input.use_precomputed, CliUsePrecomputed::Always);
     assert!(input.skip_validation);
     assert_eq!(input.report_json, Some(PathBuf::from("setup-report.json")));
+    assert_eq!(
+        input.protected_index_dirs,
+        [PathBuf::from("other-index"), PathBuf::from("third-index")]
+    );
 }
 
 #[test]

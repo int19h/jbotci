@@ -1,3 +1,5 @@
+use jbotci_source::Utf16Offset;
+
 use super::*;
 
 mod overlay;
@@ -45,7 +47,7 @@ pub(super) struct DiagnosticOverlayMark {
 pub(super) struct DiagnosticOverlayFragment {
     pub(super) text: String,
     pub(super) class_name: String,
-    pub(super) selection_start: u32,
+    pub(super) source_start: Utf16Offset,
     pub(super) diagnostic_index: Option<usize>,
 }
 
@@ -76,7 +78,7 @@ pub(super) struct DiagnosticContextLabel<'a> {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_gentufa_diagnostic_overlay(
-    source: &IndexedSource<'_>,
+    source: &IndexedSource<'static>,
     diagnostics: &[Diagnostic],
     active_diagnostic: Option<ActiveDiagnosticTarget>,
     diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
@@ -85,8 +87,16 @@ pub(super) fn render_gentufa_diagnostic_overlay(
         return rsx! {};
     }
     let fragments = diagnostic_overlay_fragments(source, diagnostics, active_diagnostic);
+    let source = source.clone();
     rsx! {
-        div { class: "gentufa-text-overlay", aria_hidden: "true",
+        div {
+            class: "gentufa-text-overlay",
+            aria_hidden: "true",
+            onmousedown: move |event| {
+                event.prevent_default();
+                let coordinates = event.data().client_coordinates();
+                place_gentufa_textarea_caret_from_overlay_click(&source, coordinates.x, coordinates.y);
+            },
             for fragment in fragments.iter() {
                 { render_gentufa_diagnostic_overlay_fragment(
                     fragment,
@@ -104,6 +114,7 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
     diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
 ) -> Element {
     let diagnostic_index = fragment.diagnostic_index;
+    let source_start = fragment.source_start.0;
     let mut over_tooltip = diagnostic_tooltip;
     let mut enter_tooltip = diagnostic_tooltip;
     let mut move_tooltip = diagnostic_tooltip;
@@ -112,7 +123,7 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
     rsx! {
         span {
             class: "{fragment.class_name}",
-            "data-selection-start": "{fragment.selection_start}",
+            "data-selection-start": "{source_start}",
             onmouseover: move |event| {
                 if let Some(diagnostic_index) = diagnostic_index {
                     let coordinates = event.data().client_coordinates();
@@ -152,14 +163,6 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
                 if diagnostic_index.is_some() {
                     leave_tooltip.set(None);
                 }
-            },
-            onmousedown: move |event| {
-                event.prevent_default();
-                let coordinates = event.data().client_coordinates();
-                place_gentufa_textarea_caret_from_overlay_click(
-                    coordinates.x,
-                    coordinates.y,
-                );
             },
             "{fragment.text}"
         }
@@ -204,14 +207,31 @@ pub(super) fn render_gentufa_diagnostic_input_tooltip(
 }
 
 #[cfg(target_arch = "wasm32")]
+#[invariant(true)]
+struct TextareaOffset(u32);
+
+#[cfg(target_arch = "wasm32")]
+impl TextareaOffset {
+    #[requires(true)]
+    #[ensures(ret.0 as usize <= offset.0)]
+    fn from_source(source: &IndexedSource<'_>, offset: Utf16Offset) -> Self {
+        let byte_end = source.clamp_utf16(offset).byte.0;
+        let crlf_count = source.text()[..byte_end].matches("\r\n").count();
+        // Count complete pairs in the prefix. Keep the exact UTF-16 position
+        // if the browser supplies an offset inside a surrogate pair.
+        let units = offset.0.min(source.utf16_count()) - crlf_count;
+        Self(u32::try_from(units).unwrap_or(u32::MAX))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn place_gentufa_textarea_caret_from_overlay_click(x: f64, y: f64) {
+fn place_gentufa_textarea_caret_from_overlay_click(source: &IndexedSource<'_>, x: f64, y: f64) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
-    let Some(selection_start) = diagnostic_overlay_selection_offset_from_point(&document, x, y)
-    else {
+    let Some(source_offset) = diagnostic_overlay_source_offset_from_point(&document, x, y) else {
         return;
     };
     let Some(textarea) = document
@@ -220,24 +240,24 @@ pub(super) fn place_gentufa_textarea_caret_from_overlay_click(x: f64, y: f64) {
     else {
         return;
     };
+    let selection = TextareaOffset::from_source(source, source_offset);
     let _ = textarea.focus();
-    let _ = textarea.set_selection_start(Some(selection_start));
-    let _ = textarea.set_selection_end(Some(selection_start));
+    let _ = textarea.set_selection_range(selection.0, selection.0);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn place_gentufa_textarea_caret_from_overlay_click(_x: f64, _y: f64) {}
+fn place_gentufa_textarea_caret_from_overlay_click(_source: &IndexedSource<'_>, _x: f64, _y: f64) {}
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_selection_offset_from_point(
+fn diagnostic_overlay_source_offset_from_point(
     document: &web_sys::Document,
     x: f64,
     y: f64,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     diagnostic_overlay_caret_position_offset_from_point(document, x, y)
         .or_else(|| diagnostic_overlay_caret_range_offset_from_point(document, x, y))
 }
@@ -245,11 +265,11 @@ pub(super) fn diagnostic_overlay_selection_offset_from_point(
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_caret_position_offset_from_point(
+fn diagnostic_overlay_caret_position_offset_from_point(
     document: &web_sys::Document,
     x: f64,
     y: f64,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     let document_value = document.as_ref();
     let function = js_sys::Reflect::get(
         document_value,
@@ -275,17 +295,17 @@ pub(super) fn diagnostic_overlay_caret_position_offset_from_point(
     let offset = js_sys::Reflect::get(&position, &wasm_bindgen::JsValue::from_str("offset"))
         .ok()?
         .as_f64()? as u32;
-    diagnostic_overlay_selection_offset_from_node_offset(node, offset)
+    diagnostic_overlay_source_offset_from_node_offset(node, offset)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_caret_range_offset_from_point(
+fn diagnostic_overlay_caret_range_offset_from_point(
     document: &web_sys::Document,
     x: f64,
     y: f64,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     let document_value = document.as_ref();
     let function = js_sys::Reflect::get(
         document_value,
@@ -311,16 +331,16 @@ pub(super) fn diagnostic_overlay_caret_range_offset_from_point(
     let offset = js_sys::Reflect::get(&range, &wasm_bindgen::JsValue::from_str("startOffset"))
         .ok()?
         .as_f64()? as u32;
-    diagnostic_overlay_selection_offset_from_node_offset(node, offset)
+    diagnostic_overlay_source_offset_from_node_offset(node, offset)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_selection_offset_from_node_offset(
+fn diagnostic_overlay_source_offset_from_node_offset(
     node: web_sys::Node,
     offset: u32,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     let mut element = node
         .dyn_ref::<web_sys::Element>()
         .cloned()
@@ -328,9 +348,21 @@ pub(super) fn diagnostic_overlay_selection_offset_from_node_offset(
     while let Some(current) = element {
         if let Some(start) = current
             .get_attribute("data-selection-start")
-            .and_then(|value| value.parse::<u32>().ok())
+            .and_then(|value| value.parse::<usize>().ok())
         {
-            return Some(start.saturating_add(offset));
+            let local_offset = if node.node_type() == web_sys::Node::ELEMENT_NODE {
+                // An element hit counts child nodes. A text hit counts UTF-16 units.
+                let children = node.child_nodes();
+                (0..offset.min(children.length()))
+                    .filter_map(|index| children.item(index))
+                    .filter(|child| child.node_type() != web_sys::Node::COMMENT_NODE)
+                    .filter_map(|child| child.text_content())
+                    .map(|text| text.encode_utf16().count())
+                    .sum()
+            } else {
+                offset as usize
+            };
+            return Some(Utf16Offset(start.saturating_add(local_offset)));
         }
         element = current.parent_element();
     }
