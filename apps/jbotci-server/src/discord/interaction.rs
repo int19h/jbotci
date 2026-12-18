@@ -1149,7 +1149,6 @@ impl DiscordService {
                 };
                 rendered.notice = Some(scope.finish(notice).map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?);
             }
-            let tool_status = rendered.status.text.clone();
             let message = assemble_admitted(
                 &rendered,
                 &published,
@@ -1162,6 +1161,7 @@ impl DiscordService {
             .map_err(|error| ResultError::Assemble {error, context: admission.clone()})?;
             message.payload.check_encoded_size(jbotci_output::budget::ByteLimit::new(admission.execution.policy.response_bytes).expect("validated policy"))
                 .map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?;
+            let tool_status = rendered.status.into_data().text;
             Ok(PreparedResult { message, tool_status })
         }).await.map_err(|error| ResultError::Operation { error: OperationError::Work(error), context })?
     }

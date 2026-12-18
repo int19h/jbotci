@@ -149,14 +149,9 @@ impl<'a> ProbeBatch<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn finish(mut self) -> Vec<FinalSample> {
-        let mut pending = Vec::new();
-        pending.extend(self.current.take());
-        pending.extend(self.waiting.drain(..));
-        pending.extend(self.unfinished.drain(..));
-        self.registry.restore(pending);
         self.terminal.append(&mut self.expired);
         let completed = std::mem::take(&mut self.terminal);
-        std::mem::forget(self);
+        drop(self);
         completed
     }
 }

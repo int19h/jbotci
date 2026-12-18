@@ -655,6 +655,122 @@ mod memory_tests {
     }
 
     #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn collect_with_account(
+        probe: &jbotci_server::MemoryProbe,
+        account: Arc<BudgetAccount>,
+        wait: std::time::Duration,
+    ) -> Vec<jbotci_server::FinalSample> {
+        with_budget_scope(account, || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(probe.finish(wait))
+            })
+        })
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn complete_with_account(
+        app: &axum::Router,
+        probe: &jbotci_server::MemoryProbe,
+        account: Arc<BudgetAccount>,
+    ) -> Vec<jbotci_server::FinalSample> {
+        use tower::ServiceExt;
+        with_budget_scope(account, || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    let response = app
+                        .clone()
+                        .oneshot(
+                            axum::http::Request::get("/jbotci/gentufa.svg?text=mi+klama")
+                                .body(axum::body::Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    drop(response);
+                    probe.finish(std::time::Duration::from_secs(1)).await
+                })
+            })
+        })
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn repeated_completion_has_allocation_balance() {
+        use tower::ServiceExt;
+        let (app, probe) = jbotci_server::router_with_policy_for_probe(
+            probe_config(),
+            jbotci_server::ServerPolicy::default(),
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/jbotci/gentufa.svg?text=mi+klama")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(response);
+        let warm = probe.finish(std::time::Duration::from_secs(1)).await;
+        drop(warm);
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let samples = complete_with_account(&app, &probe, Arc::clone(&account));
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        drop(samples);
+        let baseline = account.snapshot_for_test().live;
+        for _ in 0..4 {
+            let samples = complete_with_account(&app, &probe, Arc::clone(&account));
+            assert_eq!(samples.len(), 1, "{samples:?}");
+            drop(samples);
+            assert_eq!(account.snapshot_for_test().live, baseline);
+        }
+    }
+
+    #[cfg(feature = "memory_probe")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn timeout_then_completion_has_allocation_balance() {
+        use tower::ServiceExt;
+        let (app, probe) = jbotci_server::router_with_policy_for_probe(
+            probe_config(),
+            jbotci_server::ServerPolicy::default(),
+        );
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/jbotci/gentufa.svg?text=mi+klama")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let samples = collect_with_account(&probe, Arc::clone(&account), std::time::Duration::ZERO);
+        assert_eq!(samples, [jbotci_server::FinalSample::Unfinished]);
+        drop(samples);
+        drop(response);
+        let samples = collect_with_account(
+            &probe,
+            Arc::clone(&account),
+            std::time::Duration::from_secs(1),
+        );
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert!(matches!(
+            samples[0],
+            jbotci_server::FinalSample::Finished(_)
+        ));
+        drop(samples);
+        assert_eq!(account.snapshot_for_test().live, 0);
+        assert!(probe.finish(std::time::Duration::ZERO).await.is_empty());
+    }
+
+    #[cfg(feature = "memory_probe")]
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
