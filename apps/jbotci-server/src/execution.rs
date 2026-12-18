@@ -187,6 +187,15 @@ impl MemoryProbe {
         Self { execution }
     }
 
+    #[doc(hidden)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn channel_for_test(&self) -> tokio::sync::oneshot::Sender<FinalSample> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.execution.probe.add(receiver);
+        sender
+    }
+
     /// Return one terminal result for each admission that no earlier call finished.
     /// An unfinished admission stays in the list for a later call.
     #[requires(true)]
