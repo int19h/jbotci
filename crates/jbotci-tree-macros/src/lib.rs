@@ -106,6 +106,17 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>;
 
+            fn try_visit_in_order<'tree, V>(
+                &'tree self,
+                visitor: &mut V,
+            ) -> ::core::ops::ControlFlow<(), ()>
+            where
+                V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
+            {
+                self.visit_in_order(visitor);
+                visitor.visit_status()
+            }
+
             fn path_to_node<'tree>(
                 &'tree self,
                 target: NodeRef<'tree>,
@@ -312,6 +323,17 @@ fn recovered_module(
                 fn visit_in_order<'tree, V>(&'tree self, visitor: &mut V)
                 where
                     V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>;
+
+                fn try_visit_in_order<'tree, V>(
+                    &'tree self,
+                    visitor: &mut V,
+                ) -> ::core::ops::ControlFlow<(), ()>
+                where
+                    V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
+                {
+                    self.visit_in_order(visitor);
+                    visitor.visit_status()
+                }
 
                 fn path_to_node<'tree>(
                     &'tree self,
@@ -3067,6 +3089,7 @@ fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_mac
                     V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
                 {
                     visitor.visit_atom(AtomRef::#variant(self));
+                    if visitor.visit_status().is_break() { return; }
                 }
 
                 fn path_to_node_from<'tree>(
@@ -3139,7 +3162,10 @@ fn wrapper_trait_impls(
                 {
                     ::jbotci_tree::with_tree_stack_unit(|| match self {
                         ::jbotci_tree::Recovered::Valid(value) => value.visit_in_order(visitor),
-                        ::jbotci_tree::Recovered::Error(item) => visitor.visit_recovered_error(item),
+                        ::jbotci_tree::Recovered::Error(item) => {
+                            visitor.visit_recovered_error(item);
+                            if visitor.visit_status().is_break() { return; }
+                        },
                     })
                 }
 
@@ -3179,8 +3205,10 @@ fn wrapper_trait_impls(
                     ::jbotci_tree::with_tree_stack_unit(|| {
                         for (index, error) in self.prefix().iter().enumerate() {
                             visitor.visit_field_prefix_error(index, error.item());
+                            if visitor.visit_status().is_break() { return; }
                         }
                         self.payload().visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                     })
                 }
 
@@ -3219,12 +3247,16 @@ fn wrapper_trait_impls(
                 {
                     ::jbotci_tree::with_tree_stack_unit(|| {
                         self.value.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         if !self.free_modifiers.is_empty() {
                             let field_ref =
                                 ::jbotci_tree::FieldRef::new(Some("free_modifiers"), 1, false);
                             visitor.enter_field(field_ref);
+                            if visitor.visit_status().is_break() { return; }
                             self.free_modifiers.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                             visitor.exit_field(field_ref);
+                            if visitor.visit_status().is_break() { return; }
                         }
                     })
                 }
@@ -3279,6 +3311,7 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     (**self).visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3309,6 +3342,7 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     (**self).visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3340,6 +3374,7 @@ fn wrapper_trait_impls(
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     if let Some(value) = self {
                         value.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                     }
                 })
             }
@@ -3369,13 +3404,21 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
+                    if visitor.visit_status().is_break() { return; }
                     visitor.enter_sequence_element(0);
+                    if visitor.visit_status().is_break() { return; }
                     self.0.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                     visitor.exit_sequence_element(0);
+                    if visitor.visit_status().is_break() { return; }
                     visitor.enter_sequence_element(1);
+                    if visitor.visit_status().is_break() { return; }
                     self.1.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                     visitor.exit_sequence_element(1);
+                    if visitor.visit_status().is_break() { return; }
                     visitor.exit_sequence();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3417,15 +3460,23 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_chain();
+                    if visitor.visit_status().is_break() { return; }
                     visitor.enter_sequence_element(0);
+                    if visitor.visit_status().is_break() { return; }
                     self.first.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                     visitor.exit_sequence_element(0);
+                    if visitor.visit_status().is_break() { return; }
                     for (index, link) in self.links.iter().enumerate() {
                         visitor.enter_sequence_element(index + 1);
+                        if visitor.visit_status().is_break() { return; }
                         link.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         visitor.exit_sequence_element(index + 1);
+                        if visitor.visit_status().is_break() { return; }
                     }
                     visitor.exit_chain();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3470,15 +3521,23 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_chain();
+                    if visitor.visit_status().is_break() { return; }
                     visitor.enter_sequence_element(0);
+                    if visitor.visit_status().is_break() { return; }
                     self.first.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                     visitor.exit_sequence_element(0);
+                    if visitor.visit_status().is_break() { return; }
                     for (index, link) in self.links.iter().enumerate() {
                         visitor.enter_sequence_element(index + 1);
+                        if visitor.visit_status().is_break() { return; }
                         link.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         visitor.exit_sequence_element(index + 1);
+                        if visitor.visit_status().is_break() { return; }
                     }
                     visitor.exit_chain();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3523,12 +3582,17 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
+                    if visitor.visit_status().is_break() { return; }
                     for (index, value) in self.iter().enumerate() {
                         visitor.enter_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                         value.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         visitor.exit_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                     }
                     visitor.exit_sequence();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3564,12 +3628,17 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
+                    if visitor.visit_status().is_break() { return; }
                     for (index, value) in self.iter().enumerate() {
                         visitor.enter_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                         value.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         visitor.exit_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                     }
                     visitor.exit_sequence();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3609,12 +3678,17 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
+                    if visitor.visit_status().is_break() { return; }
                     for (index, value) in self.iter().enumerate() {
                         visitor.enter_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                         value.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         visitor.exit_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                     }
                     visitor.exit_sequence();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -3654,12 +3728,17 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
+                    if visitor.visit_status().is_break() { return; }
                     for (index, value) in self.iter().enumerate() {
                         visitor.enter_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                         value.visit_in_order(visitor);
+                        if visitor.visit_status().is_break() { return; }
                         visitor.exit_sequence_element(index);
+                        if visitor.visit_status().is_break() { return; }
                     }
                     visitor.exit_sequence();
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -4585,10 +4664,12 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     let node = NodeRef::#ident(self);
                     visitor.enter_node(node);
+                    if visitor.visit_status().is_break() { return; }
                     if visitor.should_descend(node) {
                         #(#visits)*
                     }
                     visitor.exit_node(node);
+                    if visitor.visit_status().is_break() { return; }
                 })
             }
 
@@ -4660,10 +4741,12 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
                             visitor.enter_node(node);
+                    if visitor.visit_status().is_break() { return; }
                             if visitor.should_descend(node) {
                                 #(#visits)*
                             }
                             visitor.exit_node(node);
+                    if visitor.visit_status().is_break() { return; }
                         }
                     };
                     let path_arm = quote! {
@@ -4715,10 +4798,12 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
                             visitor.enter_node(node);
+                    if visitor.visit_status().is_break() { return; }
                             if visitor.should_descend(node) {
                                 #(#visits)*
                             }
                             visitor.exit_node(node);
+                    if visitor.visit_status().is_break() { return; }
                         }
                     };
                     let path_arm = quote! {
@@ -4752,7 +4837,9 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
                             visitor.enter_node(node);
+                    if visitor.visit_status().is_break() { return; }
                             visitor.exit_node(node);
+                    if visitor.visit_status().is_break() { return; }
                         }
                     };
                     let path_arm = quote! {
@@ -4857,6 +4944,7 @@ where
                 return Some(Ok(quote! {
                     for (__trailing_index, __trailing_err) in (#access).as_slice().iter().enumerate() {
                         visitor.visit_node_trailing_error(__trailing_index, __trailing_err.item());
+                        if visitor.visit_status().is_break() { return; }
                     }
                 }));
             }
@@ -4890,6 +4978,7 @@ where
                             quote! {
                                 if (#access).payload().is_none() {
                                     visitor.visit_absent_optional_field(field_ref);
+                                if visitor.visit_status().is_break() { return; }
                                 }
                             }
                         } else {
@@ -4898,18 +4987,23 @@ where
                         Some(Ok(quote! {
                             let field_ref = #field_ref_expr;
                             visitor.enter_field(field_ref);
+                            if visitor.visit_status().is_break() { return; }
                             for (__prefix_index, __prefix_err) in (#access).prefix().iter().enumerate() {
                                 visitor.visit_field_prefix_error(__prefix_index, __prefix_err.item());
+                                if visitor.visit_status().is_break() { return; }
                             }
                             #absent_visit
                             TreeNode::visit_in_order((#access).payload(), visitor);
+                            if visitor.visit_status().is_break() { return; }
                             visitor.exit_field(field_ref);
+                            if visitor.visit_status().is_break() { return; }
                         }))
                     } else {
                         let absent_visit = if field_is_option(&field.ty) {
                             quote! {
                                 if (#access).is_none() {
                                     visitor.visit_absent_optional_field(field_ref);
+                                if visitor.visit_status().is_break() { return; }
                                 }
                             }
                         } else {
@@ -4918,9 +5012,12 @@ where
                         Some(Ok(quote! {
                             let field_ref = #field_ref_expr;
                             visitor.enter_field(field_ref);
+                            if visitor.visit_status().is_break() { return; }
                             #absent_visit
                             TreeNode::visit_in_order(#access, visitor);
+                            if visitor.visit_status().is_break() { return; }
                             visitor.exit_field(field_ref);
+                            if visitor.visit_status().is_break() { return; }
                         }))
                     }
                 }

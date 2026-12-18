@@ -418,6 +418,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The error carries an already validated byte limit.",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
+        "The test counter accepts every usize and stops after the first atom.",
+    ),
+    (
         "crates/jbotci-syntax/tests/i_boundary.rs:Boundaries",
         "Test collections borrow valid nodes from one immutable tree. Empty and partial collections are valid traversal states.",
     ),
@@ -2688,6 +2692,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/lib.rs:RecoveredRecordingVisitor",
         "tree macro recovered test visitor stores traversal events",
+    ),
+    (
+        "crates/jbotci-tree/tests/recovered_fields.rs:BreakAtEvent",
+        "The test records each event kind and stops at the selected one.",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:RecoveryConversionError",
