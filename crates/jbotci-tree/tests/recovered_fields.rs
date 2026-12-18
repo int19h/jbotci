@@ -267,7 +267,10 @@ impl<'tree> TreeVisitor<'tree> for FlatOrderVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         let encoded = serde_json::to_value(item).expect("serialize error item");
         let decoded: RecoveryTreeItem =
             serde_json::from_value(encoded).expect("round-trip test error item");
@@ -278,10 +281,10 @@ impl<'tree> TreeVisitor<'tree> for FlatOrderVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let encoded = serde_json::to_value(item).expect("serialize prefix item");
         let decoded: RecoveryTreeItem =
@@ -293,10 +296,10 @@ impl<'tree> TreeVisitor<'tree> for FlatOrderVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let encoded = serde_json::to_value(item).expect("serialize trailing item");
         let decoded: RecoveryTreeItem =
@@ -328,7 +331,10 @@ impl<'tree> TreeVisitor<'tree> for DefaultForwardingVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         let encoded = serde_json::to_value(item).expect("serialize error item");
         let decoded: RecoveryTreeItem =
             serde_json::from_value(encoded).expect("round-trip test error item");

@@ -370,7 +370,10 @@ impl TreeContextCollector {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &<Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         let mut saw_suffix_span = false;
         item.visit_source_spans(&mut |span| {
             self.include_bounds(TreeBounds::from_span(span));
@@ -694,7 +697,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredTreeContextVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.collector.visit_recovered_error(item);
     }
 }

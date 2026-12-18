@@ -329,7 +329,10 @@ impl<'index> TreeRegionCollector<'index> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState>(&self, item: &E) {
+    fn visit_recovered_error(
+        &self,
+        item: &<Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         item.visit_source_spans(&mut |span| {
             if span.byte_start < span.byte_end {
                 self.include_bounds(ByteBounds::new(span.byte_start, span.byte_end));
@@ -410,7 +413,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredTreeRegionVisitor<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.collector.visit_recovered_error(item);
     }
 }

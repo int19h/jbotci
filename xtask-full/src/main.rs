@@ -15147,10 +15147,10 @@ impl<'tree> jbotci_tree::TreeVisitor<'tree> for RecoveredSyntaxTreeExpectationVi
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E>(&mut self, item: &'tree E)
-    where
-        E: jbotci_tree::RecoveryItemState + serde::Serialize,
-    {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         if !self.recovery_projection.include(item) {
             return;
         }

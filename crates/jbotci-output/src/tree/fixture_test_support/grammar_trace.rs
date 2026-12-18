@@ -1477,10 +1477,10 @@ impl<'tree> TreeVisitor<'tree> for IndependentTraceVisitor<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.pending_error
             .set(Some(new!(TracePendingError::FieldPrefix {
@@ -1492,10 +1492,10 @@ impl<'tree> TreeVisitor<'tree> for IndependentTraceVisitor<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.pending_error
             .set(Some(new!(TracePendingError::NodeTrailing {
@@ -1507,7 +1507,10 @@ impl<'tree> TreeVisitor<'tree> for IndependentTraceVisitor<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.handle_recovery_error(item);
     }
 }

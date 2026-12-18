@@ -529,7 +529,10 @@ impl<'tree> TreeVisitor<'tree> for IndependentRecoveredBlockLeafVisitor<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.inner.push_error(item);
     }
 }

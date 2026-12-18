@@ -3,6 +3,7 @@
 #![recursion_limit = "512"]
 
 pub mod tree;
+use jbotci_tree::RecoveryItemState;
 pub use tree::{
     SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData,
     elidable_terminator_for_absent_field_ref,
@@ -469,9 +470,9 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: jbotci_tree::RecoveryItemState + Serialize>(
+    fn visit_recovered_error(
         &mut self,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         item.visit_source_spans(&mut |span| (self.visitor)(span));
     }
@@ -812,9 +813,9 @@ impl<'tree> TreeVisitor<'tree> for RecoveredSyntaxErrorIndexVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: jbotci_tree::RecoveryItemState + Serialize>(
+    fn visit_recovered_error(
         &mut self,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let Some(error_index) = item.recovery_error_index() else {
             self.indices_in_range = false;
@@ -6240,10 +6241,10 @@ mod tests {
 
         #[requires(true)]
         #[ensures(true)]
-        fn visit_recovered_error<E>(&mut self, item: &'tree E)
-        where
-            E: jbotci_tree::RecoveryItemState + serde::Serialize,
-        {
+        fn visit_recovered_error(
+            &mut self,
+            item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+        ) {
             let kind = item.recovery_item_kind();
             if kind == jbotci_tree::RecoveryItemKind::Missing {
                 self.missing_count += 1;

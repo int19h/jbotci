@@ -52,7 +52,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
     let node_names = collect_node_names(&items)?;
     let aliases = collect_type_aliases(&items);
     let atom_types = collect_atom_types(&items, &node_names, &aliases)?;
-    let node_ref = node_ref_enum(&items)?;
+    let node_ref = node_ref_enum(&items, false)?;
     let atom_ref = atom_ref_enum(&atom_types)?;
     let walk_api = walk_api(
         &items,
@@ -260,7 +260,7 @@ fn recovered_module(
     let recovered_aliases = collect_type_aliases(&recovered_items);
     let recovered_atom_types =
         collect_atom_types(&recovered_items, node_names, &recovered_aliases)?;
-    let node_ref = node_ref_enum(&recovered_items)?;
+    let node_ref = node_ref_enum(&recovered_items, true)?;
     let atom_ref = atom_ref_enum(&recovered_atom_types)?;
     let has_with_free_modifiers = items_use_wrapper(items, "WithFreeModifiers");
     let walk_api = walk_api(
@@ -2845,7 +2845,7 @@ fn strip_tree_attrs_from_fields(fields: &mut Fields) -> syn::Result<()> {
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
+fn node_ref_enum(items: &[Item], recovered: bool) -> syn::Result<proc_macro2::TokenStream> {
     let mut identifiers = Vec::new();
     let mut variants = Vec::new();
     let mut constructor_arms = Vec::new();
@@ -2877,6 +2877,11 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
     let equality_arms = node_ref_equality_arms(&identifiers);
     let hash_arms = node_ref_hash_arms(&identifiers);
     let from_impls = node_ref_from_impls(items)?;
+    let recovery_item = if recovered {
+        quote!(super::RecoveryTreeItem)
+    } else {
+        quote!(())
+    };
     Ok(quote! {
         #[derive(Clone, Copy, Debug)]
         pub enum NodeRef<'tree> {
@@ -2920,6 +2925,10 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
         }
 
         #(#from_impls)*
+
+        impl<'tree> ::jbotci_tree::TreeModelNode for NodeRef<'tree> {
+            type RecoveryItem = #recovery_item;
+        }
     })
 }
 

@@ -639,29 +639,29 @@ macro_rules! forward_json_visitor {
 
             #[requires(true)]
             #[ensures(true)]
-            fn visit_recovered_error<E: jbotci_tree::RecoveryItemState + Serialize>(
+            fn visit_recovered_error(
                 &mut self,
-                item: &'tree E,
+                item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
             ) {
                 self.0.push_error(item);
             }
 
             #[requires(true)]
             #[ensures(true)]
-            fn visit_field_prefix_error<E: jbotci_tree::RecoveryItemState + Serialize>(
+            fn visit_field_prefix_error(
                 &mut self,
                 _index: usize,
-                item: &'tree E,
+                item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
             ) {
                 self.0.visit_prefix(item);
             }
 
             #[requires(true)]
             #[ensures(true)]
-            fn visit_node_trailing_error<E: jbotci_tree::RecoveryItemState + Serialize>(
+            fn visit_node_trailing_error(
                 &mut self,
                 _index: usize,
-                item: &'tree E,
+                item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
             ) {
                 self.0.visit_trailing(item);
             }

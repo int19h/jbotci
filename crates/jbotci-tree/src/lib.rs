@@ -235,6 +235,11 @@ pub trait RecoveredFieldState {
     }
 }
 
+#[contract_trait]
+pub trait TreeModelNode: Copy {
+    type RecoveryItem: RecoveryItemState + Serialize;
+}
+
 /// Visitor for the JSON representation of a recovery item payload.
 #[contract_trait]
 pub trait RecoveryItemJsonVisitor {
@@ -1474,7 +1479,7 @@ impl FieldRef {
 
 #[contract_trait]
 pub trait TreeVisitor<'tree> {
-    type Node: Copy;
+    type Node: Copy + TreeModelNode;
     type Atom: Copy;
 
     /// A bounded visitor returns `Break` from its first rejected event onward.
@@ -1549,24 +1554,25 @@ pub trait TreeVisitor<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, _item: &'tree E) {}
+    fn visit_recovered_error(&mut self, _item: &'tree <Self::Node as TreeModelNode>::RecoveryItem) {
+    }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as TreeModelNode>::RecoveryItem,
     ) {
         self.visit_recovered_error(item);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as TreeModelNode>::RecoveryItem,
     ) {
         self.visit_recovered_error(item);
     }
@@ -1657,7 +1663,7 @@ mod tests {
 
     #[invariant(true)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) enum RecoveryTreeItem {
+    pub enum RecoveryTreeItem {
         Missing,
         Invalid,
     }
