@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 
 #[allow(unused_imports)]
-use bityzba::{expensive_ensures, invariant, requires};
-use jbotci_morphology::WordLike;
+use bityzba::{data, expensive_ensures, invariant, requires};
+use jbotci_morphology::{PhonemeRenderOptions, Word, WordLike, WordLikeData};
 use jbotci_syntax::Token;
 use jbotci_syntax::generated_model::{
     GeneratedModelConstructorSchema, GeneratedModelConstructorShape,
@@ -51,16 +51,17 @@ enum JsonFrame {
 
 #[invariant(true)]
 #[derive(Debug)]
-struct FlatJsonBuilder {
+struct FlatJsonBuilder<'doc> {
     schema_for: Option<fn(&str) -> Option<&'static GeneratedModelConstructorSchema>>,
-    document: JsonDocument,
+    document: &'doc mut JsonDocument,
     stack: Vec<JsonFrame>,
     root: Option<JsonHandle>,
     error: Option<OutputError>,
+    phonemes: Option<PhonemeRenderOptions>,
 }
 
 #[::bityzba::contract_trait]
-impl jbotci_tree::RecoveryItemJsonVisitor for FlatJsonBuilder {
+impl jbotci_tree::RecoveryItemJsonVisitor for FlatJsonBuilder<'_> {
     type Handle = JsonHandle;
 
     #[requires(true)]
@@ -82,41 +83,45 @@ impl jbotci_tree::RecoveryItemJsonVisitor for FlatJsonBuilder {
     }
 }
 
-impl FlatJsonBuilder {
+impl<'doc> FlatJsonBuilder<'doc> {
     #[requires(true)]
     #[ensures(ret.stack.is_empty() && ret.root.is_none() && ret.error.is_none())]
     fn new(
+        document: &'doc mut JsonDocument,
         schema_for: Option<fn(&str) -> Option<&'static GeneratedModelConstructorSchema>>,
+        phonemes: Option<PhonemeRenderOptions>,
     ) -> Self {
         Self {
             schema_for,
-            document: JsonDocument::new(),
+            document,
             stack: Vec::new(),
             root: None,
             error: None,
+            phonemes,
         }
     }
 
-    #[requires(true)]
-    #[ensures(ret.is_ok() == self.error.is_none())]
+    #[requires(self.root.is_some() || self.error.is_some())]
+    #[ensures(ret.is_ok() == old(self.error.is_none()))]
     fn take_root(&mut self) -> Result<JsonHandle, OutputError> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
-        Ok(self.root.take().expect("a JSON tree has one root"))
-    }
-
-    #[requires(root.0 < self.document.nodes.len())]
-    #[ensures(true)]
-    fn finish(self, root: JsonHandle) -> Result<JsonDocument, OutputError> {
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        Ok(self.document.finish(root))
+        assert!(
+            self.stack.is_empty(),
+            "a finished JSON tree has no open frames"
+        );
+        let root = self.root.take().expect("a JSON tree has one root");
+        assert!(
+            root.0 < self.document.nodes.len(),
+            "a JSON root belongs to its document"
+        );
+        Ok(root)
     }
 
     #[requires(true)]
-    #[ensures(self.error.is_none() == old(self.error.is_none()))]
+    #[ensures(old(self.error.is_some()) <= self.error.is_some())]
+    #[ensures(ret.is_some() == (old(self.error.is_none()) && self.error.is_none()))]
     fn serialized_handle<T: Serialize>(&mut self, value: &T) -> Option<JsonHandle> {
         if self.error.is_some() {
             return None;
@@ -131,7 +136,7 @@ impl FlatJsonBuilder {
     }
 
     #[requires(true)]
-    #[ensures(self.error.is_none() == old(self.error.is_none()))]
+    #[ensures(old(self.error.is_some()) <= self.error.is_some())]
     fn push_serialized<T: Serialize>(&mut self, value: &T) {
         if let Some(handle) = self.serialized_handle(value) {
             self.push_value(handle);
@@ -560,15 +565,27 @@ impl FlatJsonBuilder {
 }
 
 macro_rules! forward_json_visitor {
-    ($builder:ty, $node:ty, $atom:ty, $atom_method:ident) => {
-        impl<'tree> TreeVisitor<'tree> for $builder {
+    (@enter_node $this:ident $field:tt $node:ident) => {
+        $this.$field.enter_node($node.constructor_name(), $node.is_variant())
+    };
+    (@enter_node $this:ident $field:tt $node:ident, $method:ident) => {
+        $this.$method($node)
+    };
+    (@exit_node $this:ident $field:tt $node:ident) => {
+        $this.$field.exit_node()
+    };
+    (@exit_node $this:ident $field:tt $node:ident, $method:ident) => {
+        $this.$method($node)
+    };
+    ($builder:ty, $field:tt, $node:ty, $atom:ty, $atom_method:ident $(, $enter_node:ident, $should_descend:ident, $exit_node:ident)?) => {
+        impl<'tree, 'doc> TreeVisitor<'tree> for $builder {
             type Node = $node;
             type Atom = $atom;
 
             #[requires(true)]
             #[ensures(true)]
             fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
-                if self.0.error.is_none() {
+                if self.$field.error.is_none() {
                     std::ops::ControlFlow::Continue(())
                 } else {
                     std::ops::ControlFlow::Break(())
@@ -578,63 +595,70 @@ macro_rules! forward_json_visitor {
             #[requires(true)]
             #[ensures(true)]
             fn enter_node(&mut self, node: Self::Node) {
-                self.0
-                    .enter_node(node.constructor_name(), node.is_variant());
+                forward_json_visitor!(@enter_node self $field node $(, $enter_node)?);
             }
+
+            $(
+                #[requires(true)]
+                #[ensures(true)]
+                fn should_descend(&mut self, node: Self::Node) -> bool {
+                    self.$should_descend(node)
+                }
+            )?
 
             #[requires(true)]
             #[ensures(true)]
             fn exit_node(&mut self, _node: Self::Node) {
-                self.0.exit_node();
+                forward_json_visitor!(@exit_node self $field _node $(, $exit_node)?);
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn enter_field(&mut self, field: FieldRef) {
-                self.0.enter_field(field);
+                self.$field.enter_field(field);
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn exit_field(&mut self, _field: FieldRef) {
-                self.0.exit_field();
+                self.$field.exit_field();
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn visit_absent_optional_field(&mut self, _field: FieldRef) {
-                let value = self.0.document.push(JsonNode::Null);
-                self.0.push_value(value);
+                let value = self.$field.document.push(JsonNode::Null);
+                self.$field.push_value(value);
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn enter_sequence(&mut self) {
-                self.0.enter_sequence();
+                self.$field.enter_sequence();
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn exit_sequence(&mut self) {
-                self.0.exit_sequence();
+                self.$field.exit_sequence();
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn enter_chain(&mut self) {
-                self.0.enter_chain();
+                self.$field.enter_chain();
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn exit_chain(&mut self) {
-                self.0.exit_chain();
+                self.$field.exit_chain();
             }
 
             #[requires(true)]
             #[ensures(true)]
             fn visit_atom(&mut self, atom: Self::Atom) {
-                self.0.$atom_method(atom);
+                self.$field.$atom_method(atom);
             }
 
             #[requires(true)]
@@ -643,7 +667,7 @@ macro_rules! forward_json_visitor {
                 &mut self,
                 item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
             ) {
-                self.0.push_error(item);
+                self.$field.push_error(item);
             }
 
             #[requires(true)]
@@ -653,7 +677,7 @@ macro_rules! forward_json_visitor {
                 _index: usize,
                 item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
             ) {
-                self.0.visit_prefix(item);
+                self.$field.visit_prefix(item);
             }
 
             #[requires(true)]
@@ -663,7 +687,7 @@ macro_rules! forward_json_visitor {
                 _index: usize,
                 item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
             ) {
-                self.0.visit_trailing(item);
+                self.$field.visit_trailing(item);
             }
         }
     };
@@ -671,26 +695,29 @@ macro_rules! forward_json_visitor {
 
 #[invariant(true)]
 #[derive(Debug)]
-pub(crate) struct GeneratedJsonBuilder(FlatJsonBuilder);
+pub(crate) struct GeneratedJsonBuilder<'doc>(FlatJsonBuilder<'doc>);
 
 forward_json_visitor!(
-    GeneratedJsonBuilder,
+    GeneratedJsonBuilder<'doc>,
+    0,
     jbotci_syntax::generated_model::NodeRef<'tree>,
     jbotci_syntax::generated_model::AtomRef<'tree>,
     visit_generated_atom
 );
 
-impl GeneratedJsonBuilder {
+impl<'doc> GeneratedJsonBuilder<'doc> {
     #[requires(true)]
     #[ensures(true)]
-    fn new() -> Self {
-        Self(FlatJsonBuilder::new(Some(
-            crate::json::find_generated_schema,
-        )))
+    fn new(document: &'doc mut JsonDocument) -> Self {
+        Self(FlatJsonBuilder::new(
+            document,
+            Some(crate::json::find_generated_schema),
+            None,
+        ))
     }
 }
 
-impl FlatJsonBuilder {
+impl FlatJsonBuilder<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn indicator_token(&mut self, token: &Token) -> Option<JsonHandle> {
@@ -727,9 +754,11 @@ impl FlatJsonBuilder {
     fn visit_morphology_atom(&mut self, atom: jbotci_morphology::AtomRef<'_>) {
         match atom {
             jbotci_morphology::AtomRef::Phonemes(phonemes) => {
-                let value = self
-                    .document
-                    .push(JsonNode::String(phonemes.as_str().to_owned()));
+                let text = self.phonemes.map_or_else(
+                    || phonemes.as_str().to_owned(),
+                    |options| phonemes.render(options),
+                );
+                let value = self.document.push(JsonNode::String(text));
                 self.push_value(value);
             }
             jbotci_morphology::AtomRef::String(text) => {
@@ -744,42 +773,238 @@ impl FlatJsonBuilder {
 
 #[invariant(true)]
 #[derive(Debug)]
-pub(crate) struct RecoveredJsonBuilder(FlatJsonBuilder);
+pub(crate) struct RecoveredJsonBuilder<'doc>(FlatJsonBuilder<'doc>);
 
 forward_json_visitor!(
-    RecoveredJsonBuilder,
+    RecoveredJsonBuilder<'doc>,
+    0,
     jbotci_syntax::generated_model::recovered::NodeRef<'tree>,
     jbotci_syntax::generated_model::recovered::AtomRef<'tree>,
     visit_recovered_atom
 );
 
-impl RecoveredJsonBuilder {
+impl<'doc> RecoveredJsonBuilder<'doc> {
     #[requires(true)]
     #[ensures(true)]
-    fn new() -> Self {
-        Self(FlatJsonBuilder::new(Some(
-            crate::json::find_generated_schema,
-        )))
+    fn new(document: &'doc mut JsonDocument) -> Self {
+        Self(FlatJsonBuilder::new(
+            document,
+            Some(crate::json::find_generated_schema),
+            None,
+        ))
     }
 }
 
 #[invariant(true)]
 #[derive(Debug)]
-pub(crate) struct MorphologyJsonBuilder(FlatJsonBuilder);
+pub(crate) struct MorphologyJsonBuilder<'doc>(FlatJsonBuilder<'doc>);
 
 forward_json_visitor!(
-    MorphologyJsonBuilder,
+    MorphologyJsonBuilder<'doc>,
+    0,
     jbotci_morphology::NodeRef<'tree>,
     jbotci_morphology::AtomRef<'tree>,
     visit_morphology_atom
 );
 
-impl MorphologyJsonBuilder {
+impl<'doc> MorphologyJsonBuilder<'doc> {
     #[requires(true)]
     #[ensures(true)]
-    fn new() -> Self {
-        Self(FlatJsonBuilder::new(None))
+    fn new(document: &'doc mut JsonDocument, phonemes: Option<PhonemeRenderOptions>) -> Self {
+        Self(FlatJsonBuilder::new(document, None, phonemes))
     }
+}
+
+#[invariant(::LerfuWord { .. } => true)]
+#[invariant(::ZeiCompound { .. } => true)]
+#[derive(Debug, Clone, Copy)]
+enum WordContinuation<'tree> {
+    LerfuWord {
+        base: &'tree WordLike,
+        bu: &'tree Word,
+    },
+    ZeiCompound {
+        left: &'tree WordLike,
+        zei: &'tree Word,
+        right: &'tree Word,
+    },
+}
+
+impl<'tree> WordContinuation<'tree> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn child(&self) -> &'tree WordLike {
+        match self {
+            WordContinuation::LerfuWord { base, .. } => base,
+            WordContinuation::ZeiCompound { left, .. } => left,
+        }
+    }
+}
+
+#[invariant(true)]
+#[derive(Debug)]
+struct WordLayerJsonBuilder<'tree, 'doc> {
+    builder: FlatJsonBuilder<'doc>,
+    continuation: Option<WordContinuation<'tree>>,
+    at_root: bool,
+    skip_exit: bool,
+}
+
+forward_json_visitor!(
+    WordLayerJsonBuilder<'tree, 'doc>,
+    builder,
+    jbotci_morphology::NodeRef<'tree>,
+    jbotci_morphology::AtomRef<'tree>,
+    visit_morphology_atom,
+    layer_enter_node,
+    layer_should_descend,
+    layer_exit_node
+);
+
+impl<'tree, 'doc> WordLayerJsonBuilder<'tree, 'doc> {
+    #[requires(true)]
+    #[ensures(ret.at_root && !ret.skip_exit && ret.continuation.is_none())]
+    fn new(document: &'doc mut JsonDocument, phonemes: Option<PhonemeRenderOptions>) -> Self {
+        Self {
+            builder: FlatJsonBuilder::new(document, None, phonemes),
+            continuation: None,
+            at_root: true,
+            skip_exit: false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn layer_enter_node(&mut self, node: jbotci_morphology::NodeRef<'tree>) {
+        if !self.at_root {
+            self.builder
+                .enter_node(node.constructor_name(), node.is_variant());
+            return;
+        }
+        self.at_root = false;
+        let continuation = match node {
+            jbotci_morphology::NodeRef::WordLikeLerfuWord(word) => match word.as_data() {
+                data!(WordLike::LerfuWord { base, bu }) => {
+                    Some(WordContinuation::LerfuWord { base, bu })
+                }
+                _ => unreachable!("the node variant selects the WordLike variant"),
+            },
+            jbotci_morphology::NodeRef::WordLikeZeiCompound(word) => match word.as_data() {
+                data!(WordLike::ZeiCompound { left, zei, right }) => {
+                    Some(WordContinuation::ZeiCompound { left, zei, right })
+                }
+                _ => unreachable!("the node variant selects the WordLike variant"),
+            },
+            _ => None,
+        };
+        if let Some(continuation) = continuation {
+            self.continuation = Some(continuation);
+            self.skip_exit = true;
+        } else {
+            self.builder
+                .enter_node(node.constructor_name(), node.is_variant());
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.continuation.is_none())]
+    fn layer_should_descend(&mut self, _node: jbotci_morphology::NodeRef<'tree>) -> bool {
+        self.continuation.is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn layer_exit_node(&mut self, _node: jbotci_morphology::NodeRef<'tree>) {
+        if self.skip_exit {
+            self.skip_exit = false;
+        } else {
+            self.builder.exit_node();
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORD_LAYER_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORD_LAYER_POPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn reset_word_layer_counts() {
+    WORD_LAYER_SAVES.with(|count| count.set(0));
+    WORD_LAYER_POPS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn word_layer_counts() -> (usize, usize) {
+    (
+        WORD_LAYER_SAVES.with(std::cell::Cell::get),
+        WORD_LAYER_POPS.with(std::cell::Cell::get),
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|handle| handle.0 < document.nodes.len()) || ret.is_err())]
+fn append_morphology_node(
+    document: &mut JsonDocument,
+    node: &impl jbotci_morphology::TreeNode,
+    phonemes: Option<PhonemeRenderOptions>,
+) -> Result<JsonHandle, OutputError> {
+    let mut builder = MorphologyJsonBuilder::new(document, phonemes);
+    node.visit_in_order(&mut builder);
+    builder.0.take_root()
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|handle| handle.0 < document.nodes.len()) || ret.is_err())]
+pub(crate) fn append_word(
+    document: &mut JsonDocument,
+    word: &WordLike,
+    phonemes: Option<PhonemeRenderOptions>,
+) -> Result<JsonHandle, OutputError> {
+    let mut continuations = Vec::new();
+    let mut current = word;
+    let mut result = loop {
+        let mut builder = WordLayerJsonBuilder::new(document, phonemes);
+        jbotci_morphology::TreeNode::visit_in_order(current, &mut builder);
+        if let Some(continuation) = builder.continuation.take() {
+            #[cfg(test)]
+            WORD_LAYER_SAVES.with(|count| count.set(count.get() + 1));
+            current = continuation.child();
+            continuations.push(continuation);
+        } else {
+            break builder.builder.take_root()?;
+        }
+    };
+    while let Some(continuation) = continuations.pop() {
+        result = match continuation {
+            WordContinuation::LerfuWord { bu, .. } => {
+                let bu = append_morphology_node(document, bu, phonemes)?;
+                let payload = document.push(JsonNode::Object(vec![
+                    ("base".to_owned(), result),
+                    ("bu".to_owned(), bu),
+                ]));
+                document.push(JsonNode::Object(vec![("LerfuWord".to_owned(), payload)]))
+            }
+            WordContinuation::ZeiCompound { zei, right, .. } => {
+                let zei = append_morphology_node(document, zei, phonemes)?;
+                let right = append_morphology_node(document, right, phonemes)?;
+                let payload = document.push(JsonNode::Object(vec![
+                    ("left".to_owned(), result),
+                    ("zei".to_owned(), zei),
+                    ("right".to_owned(), right),
+                ]));
+                document.push(JsonNode::Object(vec![("ZeiCompound".to_owned(), payload)]))
+            }
+        };
+        #[cfg(test)]
+        WORD_LAYER_POPS.with(|count| count.set(count.get() + 1));
+    }
+    Ok(result)
 }
 
 #[requires(true)]
@@ -797,10 +1022,13 @@ pub(crate) fn generated_json_document(
     tree: &jbotci_syntax::generated_model::TextSyntax,
     projection_limit: ByteLimit,
 ) -> Result<JsonDocument, OutputError> {
-    let mut builder = GeneratedJsonBuilder::new();
-    jbotci_syntax::generated_model::TreeNode::visit_in_order(tree, &mut builder);
-    let root = builder.0.take_root()?;
-    let document = builder.0.finish(root)?;
+    let mut document = JsonDocument::new();
+    let root = {
+        let mut builder = GeneratedJsonBuilder::new(&mut document);
+        jbotci_syntax::generated_model::TreeNode::visit_in_order(tree, &mut builder);
+        builder.0.take_root()?
+    };
+    let document = document.finish(root);
     charge_document(&document, projection_limit)?;
     Ok(document)
 }
@@ -812,10 +1040,13 @@ pub(crate) fn recovered_json_document(
     tree: &jbotci_syntax::generated_model::recovered::TextSyntax,
     projection_limit: ByteLimit,
 ) -> Result<JsonDocument, OutputError> {
-    let mut builder = RecoveredJsonBuilder::new();
-    jbotci_syntax::generated_model::recovered::TreeNode::visit_in_order(tree, &mut builder);
-    let root = builder.0.take_root()?;
-    let document = builder.0.finish(root)?;
+    let mut document = JsonDocument::new();
+    let root = {
+        let mut builder = RecoveredJsonBuilder::new(&mut document);
+        jbotci_syntax::generated_model::recovered::TreeNode::visit_in_order(tree, &mut builder);
+        builder.0.take_root()?
+    };
+    let document = document.finish(root);
     charge_document(&document, projection_limit)?;
     Ok(document)
 }
@@ -827,7 +1058,21 @@ pub(crate) fn morphology_json_document(
     words: &[WordLike],
     projection_limit: ByteLimit,
 ) -> Result<JsonDocument, OutputError> {
-    let mut builder = MorphologyJsonSequenceBuilder::new(projection_limit);
+    let mut builder = MorphologyJsonSequenceBuilder::new(projection_limit, None);
+    for word in words {
+        builder.push_word(word)?;
+    }
+    builder.finish()
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|document| document.root().0 < document.nodes.len()) || ret.is_err())]
+pub(crate) fn morphology_json_document_with_phonemes(
+    words: &[WordLike],
+    projection_limit: ByteLimit,
+    phonemes: PhonemeRenderOptions,
+) -> Result<JsonDocument, OutputError> {
+    let mut builder = MorphologyJsonSequenceBuilder::new(projection_limit, Some(phonemes));
     for word in words {
         builder.push_word(word)?;
     }
@@ -836,32 +1081,33 @@ pub(crate) fn morphology_json_document(
 
 #[invariant(true)]
 pub(crate) struct MorphologyJsonSequenceBuilder {
-    builder: MorphologyJsonBuilder,
+    document: JsonDocument,
     roots: Vec<JsonHandle>,
     budget: OutputBudget,
     limit: ByteLimit,
+    phonemes: Option<PhonemeRenderOptions>,
 }
 
 impl MorphologyJsonSequenceBuilder {
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn new(limit: ByteLimit) -> Self {
+    pub(crate) fn new(limit: ByteLimit, phonemes: Option<PhonemeRenderOptions>) -> Self {
         Self {
-            builder: MorphologyJsonBuilder::new(),
+            document: JsonDocument::new(),
             roots: Vec::new(),
             budget: OutputBudget::new(limit),
             limit,
+            phonemes,
         }
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_ok() == (self.roots.len() == old(self.roots.len()) + 1) || ret.is_err())]
     pub(crate) fn push_word(&mut self, word: &WordLike) -> Result<(), OutputError> {
         #[cfg(test)]
         crate::json::record_projection_visit();
         self.start_item()?;
-        jbotci_morphology::TreeNode::visit_in_order(word, &mut self.builder);
-        let root = self.builder.0.take_root()?;
+        let root = append_word(&mut self.document, word, self.phonemes)?;
         self.roots.push(root);
         self.charge(root)
     }
@@ -876,10 +1122,10 @@ impl MorphologyJsonSequenceBuilder {
         )
     }
 
-    #[requires(root.0 < self.builder.0.document.nodes.len())]
+    #[requires(root.0 < self.document.nodes.len())]
     #[ensures(true)]
     fn charge(&self, root: JsonHandle) -> Result<(), OutputError> {
-        charge_document_root_with_budget(&self.builder.0.document, root, &self.budget, self.limit)
+        charge_document_root_with_budget(&self.document, root, &self.budget, self.limit)
     }
 
     #[requires(true)]
@@ -889,8 +1135,8 @@ impl MorphologyJsonSequenceBuilder {
             charge_bytes(&self.budget, self.limit, b"[")?;
         }
         charge_bytes(&self.budget, self.limit, b"]")?;
-        let root = self.builder.0.document.push(JsonNode::Array(self.roots));
-        self.builder.0.finish(root)
+        let root = self.document.push(JsonNode::Array(self.roots));
+        Ok(self.document.finish(root))
     }
 }
 
@@ -986,4 +1232,40 @@ fn charge_bytes(budget: &OutputBudget, limit: ByteLimit, bytes: &[u8]) -> Result
     ProjectionChargeWriter::new(budget)
         .write_all(bytes)
         .map_err(|error| OutputError::from_json(serde_json::Error::io(error), limit))
+}
+
+#[cfg(test)]
+mod tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, invariant, requires};
+    use serde::Serialize;
+
+    use super::FlatJsonBuilder;
+    use crate::OutputError;
+    use crate::json_document::JsonDocument;
+
+    #[invariant(true)]
+    #[derive(Debug)]
+    struct FailingSerialize;
+
+    impl Serialize for FailingSerialize {
+        #[requires(true)]
+        #[ensures(true)]
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("expected leaf failure"))
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn failed_leaf_serialization_is_sticky_through_take_root() {
+        let mut document = JsonDocument::new();
+        let mut builder = FlatJsonBuilder::new(&mut document, None, None);
+        assert!(builder.serialized_handle(&FailingSerialize).is_none());
+        assert!(builder.serialized_handle(&"not visited").is_none());
+        assert!(
+            matches!(builder.take_root(), Err(OutputError::Json(message)) if message.contains("expected leaf failure"))
+        );
+    }
 }

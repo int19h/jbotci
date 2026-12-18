@@ -39,6 +39,120 @@ fn deep_text(family: DeepFamily, copies: usize) -> String {
 )]
 #[requires(true)]
 #[ensures(true)]
+fn nested_clean_morphology_json_stays_on_two_mib_stack() {
+    for (text, constructor, depth) in [
+        (format!("mi{}", " bu".repeat(5328)), "LerfuWord", 5328),
+        (format!("mi{}", " zei do".repeat(1024)), "ZeiCompound", 1024),
+        (
+            format!("mi{}", " zei do bu".repeat(512)),
+            "ZeiCompound",
+            512,
+        ),
+    ] {
+        std::thread::Builder::new()
+            .name("nested-clean-morphology-parent".to_owned())
+            .stack_size(DEEP_STACK)
+            .spawn(move || {
+                let words = segment_words_with_modifiers(&text).expect("deep clean morphology");
+                let unlimited = ByteLimit::new(usize::MAX).unwrap();
+                let expected = [false, true].map(|show_elided| {
+                    let options = JsonRenderOptions {
+                        indent: crate::Indentation::compact(),
+                        show_elided,
+                        ..JsonRenderOptions::default()
+                    };
+                    let mut document = JsonDocument::from_serde(&words)
+                        .expect("independent Serde morphology reference")
+                        .compact(false);
+                    crate::json_elision::render_phoneme_fields(&mut document, options.phonemes);
+                    crate::json_writer::render_document(&document, 0, options, true, unlimited)
+                        .expect("reference morphology rendering")
+                });
+                // The expensive Serde oracle shares this thread and needs more stack than the product path.
+                let render_stack = if cfg!(feature = "expensive_contracts") {
+                    DEEP_STACK
+                } else {
+                    2 * 1024 * 1024
+                };
+                let actual = std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name("nested-clean-morphology-render".to_owned())
+                        .stack_size(render_stack)
+                        .spawn_scoped(scope, || {
+                            [false, true].map(|show_elided| {
+                                let options = JsonRenderOptions {
+                                    indent: crate::Indentation::compact(),
+                                    show_elided,
+                                    ..JsonRenderOptions::default()
+                                };
+                                let bounded = crate::compact_morphology_json_string_with_limits(
+                                    &words, options, unlimited, unlimited,
+                                )
+                                .expect("bounded nested morphology");
+                                let unbounded = crate::compact_morphology_json_string_with_options(
+                                    &words, options,
+                                )
+                                .expect("unbounded nested morphology");
+                                assert_eq!(unbounded, bounded);
+                                bounded
+                            })
+                        })
+                        .expect("spawn scoped nested morphology renderer")
+                        .join()
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                });
+                assert_eq!(actual, expected);
+                for rendered in actual {
+                    assert_eq!(rendered.matches(constructor).count(), depth);
+                }
+            })
+            .expect("spawn nested clean morphology parent")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn word_layer_saves_and_pops_match_at_each_depth() {
+    for depth in [256, 512, 1024] {
+        for family in ["bu", "zei", "alternating"] {
+            std::thread::Builder::new()
+                .name("word-layer-counts".to_owned())
+                .stack_size(DEEP_STACK)
+                .spawn(move || {
+                    let suffix = match family {
+                        "bu" => " bu".repeat(depth),
+                        "zei" => " zei do".repeat(depth),
+                        "alternating" => (0..depth)
+                            .map(|index| if index % 2 == 0 { " bu" } else { " zei do" })
+                            .collect(),
+                        _ => unreachable!("the test lists three word families"),
+                    };
+                    let text = format!("mi{suffix}");
+                    let words = segment_words_with_modifiers(&text).expect("word-layer morphology");
+                    crate::json_builder::reset_word_layer_counts();
+                    let unlimited = ByteLimit::new(usize::MAX).unwrap();
+                    let document = crate::json_builder::morphology_json_document(&words, unlimited)
+                        .expect("word-layer JSON");
+                    assert_eq!(crate::json_builder::word_layer_counts(), (depth, depth));
+                    drop(document);
+                })
+                .expect("spawn word-layer counter")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(
+    feature = "expensive_contracts",
+    ignore = "parsing a 4x-cap input with expensive contracts is recovery-scaling work owned by #1086"
+)]
+#[requires(true)]
+#[ensures(true)]
 fn deep_json_rendering_finishes_at_four_times_server_cap() {
     for (family, copies) in [
         (DeepFamily::K, 5324),

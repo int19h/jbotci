@@ -504,12 +504,11 @@ pub fn compact_morphology_json_string_with_options(
     words: &[WordLike],
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
-    compact_morphology_json_string_with_limits(
-        words,
-        options,
-        budget::ByteLimit::new(usize::MAX).expect("positive unlimited text limit"),
-        budget::ByteLimit::new(usize::MAX).expect("positive unlimited projection limit"),
-    )
+    let unlimited = budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit");
+    let document =
+        json_builder::morphology_json_document_with_phonemes(words, unlimited, options.phonemes)?
+            .compact(false);
+    json_writer::render_document(&document, 0, options, true, unlimited)
 }
 
 #[requires(true)]

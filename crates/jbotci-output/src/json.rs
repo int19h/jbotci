@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
+#[cfg(test)]
+use jbotci_morphology::WordLike;
 use jbotci_morphology::{
-    Cmavo, PhonemeRenderOptions, TreeNode as MorphologyTreeNode, ValsiUnit, ValsiUnitData, WordLike,
+    Cmavo, PhonemeRenderOptions, TreeNode as MorphologyTreeNode, ValsiUnit, ValsiUnitData,
 };
 use jbotci_source::SourceSpan;
 use jbotci_syntax::elidable_terminator_for_absent_field_ref;
@@ -120,7 +122,11 @@ pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
                     constructor_value("PlainWord", morphology_node_value(word, phonemes))
                 }
                 data!(ValsiUnit::YLetterWord { word, .. }) => {
-                    morphology_word_like_value(word, phonemes)
+                    let mut document = crate::json_document::JsonDocument::new();
+                    let root =
+                        crate::json_builder::append_word(&mut document, word, Some(phonemes))
+                            .expect("a valsi word serializes");
+                    document.finish(root).compact(false).into_value()
                 }
                 data!(ValsiUnit::Hesitation {
                     phonemes: run,
@@ -134,6 +140,7 @@ pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
     )
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_word_like_value(
@@ -688,6 +695,123 @@ mod tests {
             .expect("flat morphology JSON");
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn public_morphology_variants_match_their_main_phoneme_oracles() {
+        for mark_stress in [
+            jbotci_morphology::StressMark::None,
+            jbotci_morphology::StressMark::Caps,
+            jbotci_morphology::StressMark::Acute,
+        ] {
+            for mark_glides in [
+                jbotci_morphology::GlideMark::None,
+                jbotci_morphology::GlideMark::Breve,
+            ] {
+                let options = crate::JsonRenderOptions {
+                    indent: crate::Indentation::compact(),
+                    phonemes: PhonemeRenderOptions {
+                        mark_stress,
+                        mark_glides,
+                    },
+                    ..crate::JsonRenderOptions::default()
+                };
+                for text in ["micyclaxu", "xapcke", "mi klama", "ia"] {
+                    let words = segment_words_with_modifiers(text).expect("valid morphology");
+                    let unlimited = crate::budget::ByteLimit::new(usize::MAX).unwrap();
+                    let expected = morphology_json_value(&words, options.phonemes);
+                    let expected =
+                        crate::render_compact_json_value_with_limit(&expected, options, unlimited)
+                            .expect("unbounded main morphology rendering");
+                    assert_eq!(
+                        crate::compact_morphology_json_string_with_options(&words, options)
+                            .expect("unbounded public morphology"),
+                        expected,
+                        "with_options changed for {text} with {mark_stress:?} and {mark_glides:?}"
+                    );
+
+                    let mut expected = compact_json_value(&words).expect("bounded main Serde");
+                    render_phoneme_fields_in_json_value(&mut expected, options.phonemes);
+                    let expected =
+                        crate::render_compact_json_value_with_limit(&expected, options, unlimited)
+                            .expect("bounded main morphology rendering");
+                    for actual in [
+                        crate::compact_morphology_json_string_with_limit(
+                            &words, options, unlimited,
+                        )
+                        .expect("public morphology with one limit"),
+                        crate::compact_morphology_json_string_with_limits(
+                            &words, options, unlimited, unlimited,
+                        )
+                        .expect("public morphology with two limits"),
+                    ] {
+                        assert_eq!(
+                            actual, expected,
+                            "bounded morphology changed for {text} with {mark_stress:?} and {mark_glides:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_limits_name_the_reduced_budget_and_stop_visits() {
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let options = crate::JsonRenderOptions {
+            indent: crate::Indentation::compact(),
+            ..crate::JsonRenderOptions::default()
+        };
+        let unlimited = crate::budget::ByteLimit::new(usize::MAX).unwrap();
+        let raw_size = crate::budget::bounded_json(&words, unlimited)
+            .expect("raw morphology reference")
+            .len();
+        let full = crate::compact_morphology_json_string_with_limits(
+            &words, options, unlimited, unlimited,
+        )
+        .expect("unlimited morphology");
+        let text_size = full.len();
+        let exact_text = crate::budget::ByteLimit::new(text_size).unwrap();
+        let exact_raw = crate::budget::ByteLimit::new(raw_size).unwrap();
+        let decoded = crate::compact_morphology_json_string_with_limits(
+            &words, options, exact_text, exact_raw,
+        )
+        .expect("exact limits accept the morphology");
+        assert_eq!(decoded, full);
+        let value: Value = serde_json::from_str(&decoded).expect("valid morphology JSON");
+        assert!(value.as_array().is_some_and(|items| items.len() == 2));
+
+        let short_raw = crate::budget::ByteLimit::new(raw_size - 1).unwrap();
+        assert!(matches!(
+            crate::compact_morphology_json_string_with_limits(
+                &words, options, exact_text, short_raw,
+            ),
+            Err(crate::OutputError::Limit { limit }) if limit == short_raw
+        ));
+        let short_text = crate::budget::ByteLimit::new(text_size - 1).unwrap();
+        assert!(matches!(
+            crate::compact_morphology_json_string_with_limits(
+                &words, options, short_text, exact_raw,
+            ),
+            Err(crate::OutputError::Limit { limit }) if limit == short_text
+        ));
+
+        reset_projection_visits();
+        let first_word_raw = crate::budget::bounded_json(&words[0], unlimited)
+            .expect("first raw word")
+            .len();
+        let first_word_limit = crate::budget::ByteLimit::new(first_word_raw).unwrap();
+        assert!(matches!(
+            crate::compact_morphology_json_string_with_limits(
+                &words, options, exact_text, first_word_limit,
+            ),
+            Err(crate::OutputError::Limit { limit }) if limit == first_word_limit
+        ));
+        assert_eq!(projection_visits(), 1, "no word is visited after refusal");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use bityzba::{invariant, requires};
+#[allow(unused_imports)]
+use bityzba::{expensive_ensures, expensive_requires, invariant, requires};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
@@ -50,6 +51,11 @@ impl JsonDocument {
     }
 
     #[requires(handle.0 < self.nodes.len())]
+    #[expensive_requires(self.nodes.iter().enumerate().all(|(index, node)| match node {
+        JsonNode::Array(children) => children.iter().all(|child| child.0 < index),
+        JsonNode::Object(entries) => entries.iter().all(|(_, child)| child.0 < index),
+        JsonNode::Null | JsonNode::Bool(_) | JsonNode::Number(_) | JsonNode::String(_) => true,
+    }))]
     #[ensures(ret.root == handle)]
     pub(crate) fn finish(mut self, handle: JsonHandle) -> Self {
         self.root = handle;
@@ -193,6 +199,26 @@ impl JsonDocument {
     }
 
     #[requires(self.root.0 < self.nodes.len())]
+    #[expensive_requires({
+        let mut reachable = vec![false; self.nodes.len()];
+        let mut pending = vec![self.root];
+        let mut unique = true;
+        while let Some(handle) = pending.pop() {
+            if reachable[handle.0] {
+                unique = false;
+                continue;
+            }
+            reachable[handle.0] = true;
+            match &self.nodes[handle.0] {
+                JsonNode::Array(children) => pending.extend(children),
+                JsonNode::Object(entries) => {
+                    pending.extend(entries.iter().map(|(_, child)| *child))
+                }
+                JsonNode::Null | JsonNode::Bool(_) | JsonNode::Number(_) | JsonNode::String(_) => {}
+            }
+        }
+        unique
+    })]
     #[ensures(true)]
     pub(crate) fn into_value(self) -> Value {
         let Self { nodes, root } = self;
@@ -378,7 +404,7 @@ impl JsonDocument {
         }
     }
 
-    #[requires(entries.iter().all(|(_, child)| child.0 < mapped.len()))]
+    #[expensive_requires(entries.iter().all(|(_, child)| child.0 < mapped.len()))]
     #[ensures(ret.is_none_or(|handle| handle.0 < result.nodes.len()))]
     fn compact_raw_constructor(
         &self,
@@ -482,7 +508,7 @@ fn compact_constructor_name(kind: &str) -> Option<&'static str> {
     })
 }
 
-#[requires(entries.iter().all(|(_, child)| child.0 < document.nodes.len()))]
+#[expensive_requires(entries.iter().all(|(_, child)| child.0 < document.nodes.len()))]
 #[ensures(true)]
 fn is_prefixed_field_object(document: &JsonDocument, entries: &[(String, JsonHandle)]) -> bool {
     entries.len() == 2
@@ -493,8 +519,8 @@ fn is_prefixed_field_object(document: &JsonDocument, entries: &[(String, JsonHan
         && entries.iter().any(|(key, _)| key == "value")
 }
 
-#[requires(entries.iter().all(|(_, child)| child.0 < document.nodes.len()))]
-#[requires(entries.iter().all(|(_, child)| child.0 < mapped.len()))]
+#[expensive_requires(entries.iter().all(|(_, child)| child.0 < document.nodes.len()))]
+#[expensive_requires(entries.iter().all(|(_, child)| child.0 < mapped.len()))]
 #[ensures(true)]
 fn compact_span_object(
     document: &JsonDocument,
@@ -571,7 +597,7 @@ fn compact_leading_indicators(document: &mut JsonDocument, child: JsonHandle) ->
 }
 
 #[requires(child.0 < document.nodes.len())]
-#[ensures(ret.iter().all(|child| child.0 < document.nodes.len()))]
+#[expensive_ensures(ret.iter().all(|child| child.0 < document.nodes.len()))]
 fn compact_leading_indicator(document: &mut JsonDocument, child: JsonHandle) -> Vec<JsonHandle> {
     let mut current = child;
     let mut frames = Vec::new();
@@ -613,4 +639,35 @@ fn compact_leading_indicator(document: &mut JsonDocument, child: JsonHandle) -> 
         indicators.push(document.push(JsonNode::Object(record)));
     }
     indicators
+}
+
+#[cfg(all(test, feature = "expensive_contracts"))]
+mod tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::{JsonDocument, JsonHandle, JsonNode};
+
+    #[test]
+    #[should_panic]
+    #[requires(true)]
+    #[ensures(true)]
+    fn finish_rejects_an_invalid_first_self_edge() {
+        let mut document = JsonDocument::new();
+        document.nodes.push(JsonNode::Array(vec![JsonHandle(0)]));
+        let _ = document.finish(JsonHandle(0));
+    }
+
+    #[test]
+    #[should_panic]
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_value_rejects_a_shared_reachable_child() {
+        let mut document = JsonDocument::new();
+        let leaf = document.push(JsonNode::Null);
+        let shared = document.push(JsonNode::Array(vec![leaf]));
+        let root = document.push(JsonNode::Array(vec![shared, shared]));
+        let document = document.finish(root);
+        let _ = document.into_value();
+    }
 }
