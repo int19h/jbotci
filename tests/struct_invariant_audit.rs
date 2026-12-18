@@ -1902,10 +1902,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the I/O adapter borrows a valid CompactDebug writer",
     ),
     (
-        "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
-        "the test visitor starts with zero atom visits and counts each atom event",
-    ),
-    (
         "crates/jbotci-output/src/tree.rs:TreeEntry",
         "tree entry delegates label and value meaning to traversal metadata",
     ),
