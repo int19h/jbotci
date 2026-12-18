@@ -2830,10 +2830,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gentufa page snapshots group memoized diagnostic render inputs whose source state owns validity",
     ),
     (
-        "crates/jbotci-ui/src/gimfihi.rs:GimfihiPageSnapshot",
-        "gimfihi page snapshots group memoized source-word render inputs with no invalid field combinations",
-    ),
-    (
         "crates/jbotci-ui/src/lib.rs:GimfihiTestSlot",
         "the gimfihi test slot groups the two shell-owned gimfihi signals a DOM test reads back; either may still be unset before the app mounts",
     ),
@@ -3018,8 +3014,24 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "page-find state is a transient UI aggregate whose per-route fields are validated by PageFindRouteState",
     ),
     (
-        "crates/jbotci-ui/src/page_find.rs:PageFindTextKey",
-        "page-find text keys are transient content identity tokens and every hash plus occurrence pair is a valid key",
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafId",
+        "every position is a valid leaf ID; the frozen view checks that its IDs are dense",
+    ),
+    (
+        "crates/jbotci-ui/src/cukta.rs:CllViewContext",
+        "every site, signal, base path and script is a valid context for a CLL view",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultSignals",
+        "the struct only bundles the signals that the gentufa result view writes",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultValues",
+        "every combination of the current gentufa values is a valid page state",
+    ),
+    (
+        "crates/jbotci-ui/src/vlacku.rs:VlackuCardSignals",
+        "the struct only bundles the signals that the vlacku card actions write",
     ),
     (
         "crates/jbotci-ui/src/platform.rs:EmbeddingSearchRequest",
@@ -3094,10 +3106,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "route sync action pairs parsed route state with a hydration flag derived by browser navigation handlers",
     ),
     (
-        "crates/jbotci-ui/src/settings.rs:SettingsPageSnapshot",
-        "settings page snapshots group memoized render inputs whose source settings states own validity",
-    ),
-    (
         "crates/jbotci-ui/src/tests.rs:VlackuControlsFixture",
         "test fixture naming the layout, the dropdown flag and the dictionary state that a rendering test starts from; the tests choose every combination on purpose",
     ),
@@ -3116,10 +3124,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuDraftState",
         "draft stores independent text inputs and shared search choices. Every field combination is valid, including empty inputs and unnormalized URL values",
-    ),
-    (
-        "crates/jbotci-ui/src/vlacku.rs:VlackuPageSnapshot",
-        "vlacku page snapshots group memoized dictionary render inputs whose source states own validity",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaIndexEntry",
