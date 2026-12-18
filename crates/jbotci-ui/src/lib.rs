@@ -98,6 +98,8 @@ use browser_dom::eval_in_app_shell;
 mod browser_history;
 #[cfg(all(target_arch = "wasm32", feature = "web-lifecycle-tests"))]
 pub mod browser_lifecycle_harness;
+#[cfg(all(target_arch = "wasm32", feature = "web-page-find-tests"))]
+pub mod browser_page_find_harness;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop-lifecycle-tests"))]
 #[doc(hidden)]
 pub mod desktop_lifecycle_harness;
@@ -1229,5 +1231,5 @@ mod tooltip_dom_tests;
 #[cfg(test)]
 mod page_find_view_tests;
 
-#[cfg(test)]
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web-page-find-tests")))]
 mod page_find_fixtures;

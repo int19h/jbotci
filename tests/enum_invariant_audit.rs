@@ -3198,6 +3198,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This test command carries the pass request.",
     ),
     (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Script",
+        "Every script is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::GentufaView",
+        "Every view mode, output and gloss choice is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRoute::Host",
+        "The test route carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Push",
         "The test command queues the fixture route and carries no data.",
     ),
