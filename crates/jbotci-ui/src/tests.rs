@@ -1,6 +1,6 @@
 use super::*;
+pub(crate) use crate::page_find_fixtures::{gentufa_outputs_success, test_diagnostic};
 use jbotci_cll::CllCmavoListCellData;
-use jbotci_web_core::GentufaCell;
 use std::num::NonZeroUsize;
 
 const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
@@ -1536,77 +1536,7 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
 #[requires(true)]
 #[ensures(true)]
 fn page_find_collects_gentufa_outputs_and_excludes_edge_labels() {
-    let edge_marker = ReferenceMarker {
-        role: ReferenceMarkerRole::Reference,
-        kind: ReferenceMarkerKind::Reference,
-        label: ReferenceLabel::new("edgeonly", None, None),
-        source: None,
-        tooltip: None,
-    };
-    let success = GentufaSuccess {
-        ipa_text: "ipa-visible".to_owned(),
-        surface_text: String::new(),
-        brackets_text: "bracket visible".to_owned(),
-        bracket_fragments: vec![GentufaBracketFragment::Text {
-            text: "bracket visible".to_owned(),
-            role: GentufaBlockRole::Normal,
-        }],
-        plain_fragments: Vec::new(),
-        blocks_layout: new!(GentufaBlocksLayout {
-            blocks: vec![new!(GentufaBlock {
-                compound_kind: None,
-                block_id: "block-1".to_owned(),
-                parent_block_id: None,
-                node_ids: vec![1],
-                label: "block label".to_owned(),
-                is_leaf: true,
-                role: GentufaBlockRole::Normal,
-                error_index: None,
-                token_kind: None,
-                ref_markers: Vec::new(),
-                span: None,
-                node_types: Vec::new(),
-                ancestors: Vec::new(),
-                col: 0,
-                col_span: 1,
-                row: 0,
-                row_span: 1,
-                color: "#cccccc".to_owned(),
-                word_key: None,
-                raw_text: "block label".to_owned(),
-                display_text: "block label".to_owned(),
-                glosses: vec!["block gloss".to_owned()],
-                definition: None,
-                computed_gloss: None,
-                tooltip: None,
-            })],
-            max_col: 1,
-            max_row: 1,
-        }),
-        tree_rows: vec![GentufaTreeRow {
-            node_id: 1,
-            parent_id: None,
-            depth: 0,
-            label: "tree category".to_owned(),
-            color: "#cccccc".to_owned(),
-            guides: Vec::new(),
-            has_children: false,
-            cells: vec![GentufaCell {
-                text: "tree token".to_owned(),
-                is_word: true,
-                quoted: false,
-                tooltip: None,
-                role: GentufaBlockRole::Normal,
-            }],
-            computed_gloss: None,
-            ref_markers: vec![edge_marker],
-            glosses: Vec::new(),
-            definition: None,
-            rafsi_breakdown: Vec::new(),
-        }],
-        diagnostics: Vec::new(),
-        features: WebFeatureAvailability::default(),
-    };
+    let success = gentufa_outputs_success();
     let tree_result = GentufaWebResult::Success(success.clone());
     let tree_texts = page_find_view_tests::page_find_view_leaf_texts(move || {
         page_find_view_tests::gentufa_test_view(
@@ -4695,38 +4625,6 @@ fn test_reference_tooltip() -> ReferenceTooltip {
         notes: Vec::new(),
         rows: Vec::new(),
     })
-}
-
-#[requires(char_start <= char_end)]
-#[requires(!code.is_empty())]
-#[requires(!message.is_empty())]
-#[requires(!label.is_empty())]
-#[ensures(!ret.labels.is_empty())]
-pub(crate) fn test_diagnostic(
-    source: &str,
-    severity: DiagnosticSeverity,
-    code: &str,
-    message: &str,
-    char_start: usize,
-    char_end: usize,
-    label: &str,
-) -> Diagnostic {
-    let span = jbotci_source::IndexedSource::borrowed(source)
-        .span_from_scalars(
-            None,
-            jbotci_source::ScalarOffset(char_start),
-            jbotci_source::ScalarOffset(char_end),
-        )
-        .expect("test span is valid");
-    Diagnostic::new(
-        severity,
-        jbotci_diagnostics::DiagnosticPhase::Syntax,
-        code.to_owned(),
-        message.to_owned(),
-        vec![DiagnosticLabel::new(span, label.to_owned(), true)],
-        Vec::new(),
-        None,
-    )
 }
 
 #[requires(!text.is_empty())]

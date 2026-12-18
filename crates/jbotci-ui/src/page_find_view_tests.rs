@@ -1,6 +1,7 @@
 // Tests for page views: each page draws exactly the leaves that page find
 // indexes, in the same order.
 use super::*;
+use crate::page_find_fixtures::*;
 use std::cell::RefCell;
 
 thread_local! {
@@ -363,60 +364,6 @@ fn settings_marks_follow_the_index_in_document_order() {
 
 #[requires(true)]
 #[ensures(true)]
-fn gimfihi_test_state(count: usize, show_collisions: bool) -> GimfihiWebState {
-    let mut state = GimfihiWebState::default();
-    state.count = count;
-    state.show_collisions = show_collisions;
-    state.sources[0].word = "cat".to_owned();
-    state
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn gimfihi_test_candidate(word: &str, rafsi: serde_json::Value) -> GimfihiCandidate {
-    GimfihiCandidate {
-        word: word.to_owned(),
-        score: 0.5,
-        source_scores: Vec::new(),
-        collision: None,
-        rafsi: Some(serde_json::from_value(rafsi).expect("test rafsi")),
-        highlighted: false,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn gimfihi_test_result(
-    state: &GimfihiWebState,
-    filtered_count: usize,
-    candidates: Vec<GimfihiCandidate>,
-) -> GimfihiAsyncResultState {
-    GimfihiAsyncResultState {
-        state: Some(state.clone()),
-        result: GimfihiWebResult {
-            state: state.clone(),
-            output: Some(GimfihiOutput {
-                scorer: Default::default(),
-                phonetic_parameters: None,
-                resolved_sources: Vec::new(),
-                candidate_count: filtered_count,
-                filtered_count,
-                winner: None,
-                highlighted_word: None,
-                candidates,
-            }),
-            preset_options: Vec::new(),
-            language_suggestions: Vec::new(),
-            errors: Vec::new(),
-        },
-        meta: None,
-        loading: false,
-        error: None,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn gimfihi_view_case(
     query: &str,
     committed: GimfihiWebState,
@@ -506,24 +453,7 @@ fn gimfihi_find_indexes_the_summary_status_and_paging() {
 #[ensures(true)]
 fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
     let state = gimfihi_test_state(3, true);
-    let mut taken = gimfihi_test_candidate(
-        "cacta",
-        serde_json::json!([{
-            "form": "bro",
-            "shape": "ccv",
-            "availability": {"taken": {"kind": "official", "words": ["klama", "bangu"]}},
-        }]),
-    );
-    taken.collision = Some(
-        serde_json::from_value(serde_json::json!({
-            "kind": "identical",
-            "existing-word": "zmadu",
-            "existing-word-type": "gismu",
-        }))
-        .expect("test collision"),
-    );
-    let empty = gimfihi_test_candidate("cakta", serde_json::json!([]));
-    let result = gimfihi_test_result(&state, 2, vec![taken, empty]);
+    let result = gimfihi_test_result(&state, 2, gimfihi_collision_candidates());
 
     let (html, count) =
         gimfihi_view_case("bro", state.clone(), result.clone(), GentufaScript::Latin);
@@ -560,68 +490,7 @@ fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
 #[requires(true)]
 #[ensures(true)]
 fn vlacku_find_indexes_card_text_without_controls() {
-    let result = new!(VlackuWebResult {
-        hidden_by_vote_filter: false,
-        state: VlackuWebState::default(),
-        cards: vec![new!(VlackuWebCard {
-            entry_index: None,
-            rank: 1,
-            word: "broda".to_owned(),
-            display_word: "broda".to_owned(),
-            word_type: "gismu".to_owned(),
-            word_type_key: "gismu".to_owned(),
-            invalid_lojban_word: false,
-            selmaho: Some("BRIVLA".to_owned()),
-            author: Some(new!(VlackuWebAuthor {
-                username: "alice".to_owned(),
-                realname: Some("Alice A.".to_owned()),
-            })),
-            ipa: Some("bɾoda".to_owned()),
-            similarity: Some(0.42),
-            votes: VlackuVoteDisplay::Known("+7".to_owned()),
-            rafsi: vec!["bro".to_owned()],
-            glosses: vec!["predicate".to_owned()],
-            definition_source: "definition source".to_owned(),
-            definition: vec![
-                new!(VlackuInline::Text("definition body ".to_owned())),
-                new!(VlackuInline::WordRef {
-                    label: "klama".to_owned(),
-                    href: "/vlacku?mode=word&q=klama".to_owned(),
-                    can_add_to_jvozba: true,
-                }),
-            ],
-            notes: vec![new!(VlackuInline::Text("note body".to_owned()))],
-            etymology: vec![new!(VlackuInline::Text("etymology body".to_owned()))],
-            decomposition: vec![VlackuCompositionPiece {
-                kind: VlackuCompositionPieceKind::Rafsi,
-                surface: "bro".to_owned(),
-                display_surface: "bro".to_owned(),
-                sources: vec![new!(jbotci_web_core::VlackuCompositionSource {
-                    entry_index: None,
-                    word: "broda".to_owned(),
-                    href: "/vlacku/broda".to_owned(),
-                    is_surface: false,
-                })],
-            }],
-            can_add_to_jvozba: true,
-        })],
-        word_type_options: Vec::new(),
-        dictionary_info: None,
-        has_more: true,
-        message: Some("semantic message".to_owned()),
-        errors: vec!["visible error".to_owned()],
-    });
-    let fallback_card = result.cards[0].clone().with_data(data! {
-        rank: 2,
-        word: "fa'onai".to_owned(),
-        display_word: "fa'onai".to_owned(),
-        invalid_lojban_word: true,
-        ipa: None,
-        decomposition: Vec::new(),
-        can_add_to_jvozba: false,
-    });
-    let cards = vec![result.cards[0].clone(), fallback_card];
-    let result = result.with_data(data! { cards: cards });
+    let result = vlacku_card_test_result();
     let texts = vlacku_view_leaf_texts(&result, GentufaScript::Latin);
 
     for expected in [
@@ -671,104 +540,6 @@ fn vlacku_find_indexes_card_text_without_controls() {
     }
 }
 
-/// A vlacku card for the page-find tests, with no text outside the headword
-/// and the decomposition.
-#[requires(!word.is_empty())]
-#[ensures(ret.word == word)]
-fn page_find_vlacku_card(word: &str, decomposition: Vec<VlackuCompositionPiece>) -> VlackuWebCard {
-    new!(VlackuWebCard {
-        entry_index: None,
-        rank: 1,
-        word: word.to_owned(),
-        display_word: word.to_owned(),
-        word_type: "lujvo".to_owned(),
-        word_type_key: "lujvo".to_owned(),
-        invalid_lojban_word: false,
-        selmaho: None,
-        author: None,
-        ipa: None,
-        similarity: None,
-        votes: VlackuVoteDisplay::Hidden,
-        rafsi: Vec::new(),
-        glosses: Vec::new(),
-        definition_source: String::new(),
-        definition: Vec::new(),
-        notes: Vec::new(),
-        etymology: Vec::new(),
-        decomposition,
-        can_add_to_jvozba: false,
-    })
-}
-
-/// A decomposition piece with one source for the page-find tests.
-#[requires(!surface.is_empty() && !source.is_empty())]
-#[ensures(ret.kind == kind && ret.sources.len() == 1)]
-fn page_find_piece(
-    kind: VlackuCompositionPieceKind,
-    surface: &str,
-    source: &str,
-) -> VlackuCompositionPiece {
-    VlackuCompositionPiece {
-        kind,
-        surface: surface.to_owned(),
-        display_surface: surface.to_owned(),
-        sources: vec![new!(jbotci_web_core::VlackuCompositionSource {
-            entry_index: None,
-            word: source.to_owned(),
-            href: format!("/vlacku/{source}"),
-            is_surface: surface == source,
-        })],
-    }
-}
-
-/// A hyphen piece, which has no source.
-#[requires(!surface.is_empty())]
-#[ensures(ret.kind == VlackuCompositionPieceKind::Hyphen && ret.sources.is_empty())]
-fn page_find_hyphen(surface: &str) -> VlackuCompositionPiece {
-    VlackuCompositionPiece {
-        kind: VlackuCompositionPieceKind::Hyphen,
-        surface: surface.to_owned(),
-        display_surface: surface.to_owned(),
-        sources: Vec::new(),
-    }
-}
-
-/// The cards of `spageti'ykukte`, of its source `spageti`, of the short form
-/// `actce'ybau`, and of `spageti'yspageti`, which repeats the full form and
-/// ends in a whole-word part with the same spelling.
-#[requires(true)]
-#[ensures(ret.len() == 4)]
-fn page_find_composition_cards() -> Vec<VlackuWebCard> {
-    use VlackuCompositionPieceKind::{FuivlaRafsi, Rafsi};
-    vec![
-        page_find_vlacku_card(
-            "spageti'ykukte",
-            vec![
-                page_find_piece(FuivlaRafsi, "spageti", "spageti"),
-                page_find_hyphen("'y"),
-                page_find_piece(Rafsi, "kukte", "kukte"),
-            ],
-        ),
-        page_find_vlacku_card("spageti", Vec::new()),
-        page_find_vlacku_card(
-            "actce'ybau",
-            vec![
-                page_find_piece(FuivlaRafsi, "actce", "actce'o"),
-                page_find_hyphen("'y"),
-                page_find_piece(Rafsi, "bau", "bangu"),
-            ],
-        ),
-        page_find_vlacku_card(
-            "spageti'yspageti",
-            vec![
-                page_find_piece(FuivlaRafsi, "spageti", "spageti"),
-                page_find_hyphen("'y"),
-                page_find_piece(Rafsi, "spageti", "spageti"),
-            ],
-        ),
-    ]
-}
-
 /// The leaf texts of the dictionary page for `result`, in page order.
 #[requires(true)]
 #[ensures(true)]
@@ -788,17 +559,6 @@ fn vlacku_view_leaf_texts(result: &VlackuWebResult, script: GentufaScript) -> Ve
             script,
         )
     })
-}
-
-/// A ready result for the committed state of `result`.
-#[requires(true)]
-#[ensures(ret.state.as_ref() == Some(&result.state))]
-fn vlacku_test_result_state(result: &VlackuWebResult) -> VlackuAsyncResultState {
-    VlackuAsyncResultState {
-        state: Some(result.state.clone()),
-        result: result.clone(),
-        ..VlackuAsyncResultState::default()
-    }
 }
 
 /// The card signals of a test component. Call it only while a component
@@ -911,27 +671,6 @@ fn rafsi_pills_respect_the_jvozba_guard() {
         );
         assert!(html.contains("rafsi-chip"), "{html}");
     }
-}
-
-/// A gentufa error result with one diagnostic on `zoi`.
-#[requires(true)]
-#[ensures(true)]
-fn gentufa_diagnostic_result(styled_notes: Vec<DiagnosticStyledNote>) -> GentufaWebResult {
-    let diagnostic = crate::tests::test_diagnostic(
-        "zoi",
-        DiagnosticSeverity::Error,
-        "morphology.invalid-zoi-delimiter",
-        "invalid",
-        0,
-        3,
-        "here",
-    )
-    .with_data(data! { styled_notes: styled_notes });
-    GentufaWebResult::Error(GentufaError {
-        phase: None,
-        message: "invalid".to_owned(),
-        diagnostics: vec![diagnostic],
-    })
 }
 
 #[requires(true)]
@@ -1131,41 +870,6 @@ pub(crate) fn cukta_test_page_texts(page: &CuktaPageData, script: GentufaScript)
     })
 }
 
-/// A cukta page of the given kind with one TOC entry.
-#[requires(true)]
-#[ensures(true)]
-fn cukta_test_page(page_kind: CuktaPageKind) -> CuktaPageData {
-    CuktaPageData {
-        toc: vec![CuktaTocNode {
-            node_id: "toc-them".to_owned(),
-            number_label: None,
-            label: "them".to_owned(),
-            href: "/cukta#toc-them".to_owned(),
-            active: false,
-            section_id: None,
-            current: false,
-            children: Vec::new(),
-        }],
-        current_section_id: None,
-        page_kind,
-    }
-}
-
-/// A section page whose body is the given blocks.
-#[requires(true)]
-#[ensures(true)]
-fn cukta_test_section(blocks: Vec<CllBlock>) -> CuktaPageData {
-    cukta_test_page(CuktaPageKind::Section {
-        section_heading: "Section heading".to_owned(),
-        section_parse_href: None,
-        chapter_title: None,
-        previous_section: None,
-        next_section: None,
-        chapter_prelude_blocks: Vec::new(),
-        blocks,
-    })
-}
-
 #[requires(true)]
 #[ensures(true)]
 fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
@@ -1182,17 +886,6 @@ fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
     });
     assert_marks_follow_index(&html, count);
     (html, count)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn cukta_test_paragraph(inlines: Vec<CllInline>) -> CllBlock {
-    CllBlock::Paragraph {
-        anchor_id: None,
-        role: None,
-        inlines,
-        text: String::new(),
-    }
 }
 
 #[test]
@@ -1328,4 +1021,262 @@ fn cukta_find_matches_inline_math_only_as_a_whole() {
     assert_eq!(cukta_view_case("L", &page).1, 0);
     let (html, count) = cukta_view_case("L score", &page);
     assert_eq!((count, page_find_mark_indexes(&html)), (1, vec![0, 0]));
+}
+
+/// The signals of a find host: the route, the find state, and the inputs of
+/// its view.
+#[invariant(true)]
+#[derive(Clone, Copy)]
+struct FindHostSignals {
+    route: Signal<AppRoute>,
+    state: Signal<PageFindState>,
+    leaves: Signal<usize>,
+    repaint: Signal<u32>,
+}
+
+thread_local! {
+    static FIND_HOST_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A page of `leaves` independent one-byte leaves `x`, drawn through the
+/// same hook as the shell. The last leaf is drawn by a child component, so
+/// a test can repaint that child alone.
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn FindHost() -> Element {
+    FIND_HOST_RENDERS.with(|renders| renders.set(renders.get() + 1));
+    let signals = consume_context::<FindHostSignals>();
+    let find = use_page_find_presentation(signals.route, signals.state, move || {
+        let count = *signals.leaves.read();
+        let mut leaves: Vec<PageFindNode> = (0..count).map(|_| page_find_text("x")).collect();
+        if let Some(last) = leaves.pop() {
+            leaves.push(page_find_wrap(last, |children| {
+                rsx! { RepaintProbe { children } }
+            }));
+        }
+        freeze_page_find_view(page_find_seq(leaves))
+    });
+    let count = find.paint.match_count();
+    rsx! {
+        span { "data-index-matches": "{count}" }
+        { render_page_find_presentation(&find) }
+    }
+}
+
+/// A child that repaints on its own signal. Its children were drawn by the
+/// page, so its repaint must keep their marks.
+#[allow(non_snake_case)]
+#[component]
+#[requires(true)]
+#[ensures(true)]
+fn RepaintProbe(children: Element) -> Element {
+    let signals = consume_context::<FindHostSignals>();
+    let repaint = *signals.repaint.read();
+    rsx! {
+        span { "data-repaint": "{repaint}", {children} }
+    }
+}
+
+/// A find host with `leaves` leaves under `query` on the settings route.
+#[requires(true)]
+#[ensures(true)]
+fn find_host(leaves: usize, query: &str) -> (VirtualDom, FindHostSignals) {
+    let mut dom = VirtualDom::new(FindHost);
+    let signals = dom.in_runtime(|| {
+        let mut state = PageFindState::default();
+        set_page_find_query(
+            &mut state,
+            AppRoute::Settings,
+            query.to_owned(),
+            PageFindRouteQueryUpdate::Replace,
+        );
+        FindHostSignals {
+            route: Signal::new_in_scope(AppRoute::Settings, ScopeId::ROOT),
+            state: Signal::new_in_scope(state, ScopeId::ROOT),
+            leaves: Signal::new_in_scope(leaves, ScopeId::ROOT),
+            repaint: Signal::new_in_scope(0, ScopeId::ROOT),
+        }
+    });
+    dom.insert_any_root_context(Box::new(signals));
+    dom.rebuild_in_place();
+    settle_find_host(&mut dom);
+    (dom, signals)
+}
+
+/// Render, run the effects, and render again until the host is idle. The
+/// find hook records the result content in an effect, and the active mark
+/// shows only after that.
+#[requires(true)]
+#[ensures(true)]
+fn settle_find_host(dom: &mut VirtualDom) {
+    for _ in 0..8 {
+        dom.render_immediate_to_vec();
+        dom.process_events();
+    }
+    dom.render_immediate_to_vec();
+}
+
+/// The active mark indexes of a drawn page.
+#[requires(true)]
+#[ensures(true)]
+fn active_mark_indexes(html: &str) -> Vec<usize> {
+    html.split("<mark ")
+        .skip(1)
+        .filter(|mark| mark[..mark.find('>').expect("closed mark tag")].contains("is-active"))
+        .map(|mark| {
+            let rest = &mark[mark
+                .find("data-page-find-match-index=\"")
+                .expect("an index")
+                + 28..];
+            rest[..rest.find('"').expect("closed attribute")]
+                .parse()
+                .expect("match index")
+        })
+        .collect()
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_work_grows_linearly_and_a_highlight_keeps_the_view() {
+    // The page find of the base scanned every earlier entry for each new
+    // leaf: 0, 120, 2,016 and 32,640 visits for these sizes. Each leaf is
+    // now read once to project it and once to index it.
+    for count in [1_usize, 16, 64, 256] {
+        take_page_find_work();
+        let (mut dom, signals) = find_host(count, "");
+        let work = take_page_find_work();
+        assert_eq!(
+            work,
+            PageFindWork {
+                id_assignments: count,
+                ..PageFindWork::default()
+            },
+            "an empty query projects nothing and calls no matcher, N = {count}"
+        );
+
+        let mut state = signals.state;
+        dom.in_runtime(|| {
+            state.with_mut(|state| {
+                set_page_find_query(
+                    state,
+                    AppRoute::Settings,
+                    "x".to_owned(),
+                    PageFindRouteQueryUpdate::Replace,
+                );
+            })
+        });
+        settle_find_host(&mut dom);
+        let html = dioxus::ssr::render(&dom);
+        let work = take_page_find_work();
+        assert_eq!(
+            work,
+            PageFindWork {
+                id_assignments: 0,
+                projections: 1,
+                projected_leaves: count,
+                indexed_leaves: count,
+                matcher_calls: count,
+            },
+            "a new query keeps the view and visits no leaf twice, N = {count}"
+        );
+        assert_eq!(
+            page_find_mark_indexes(&html),
+            (0..count).collect::<Vec<_>>(),
+            "N = {count}"
+        );
+
+        // A navigation step is a highlight-only rerender.
+        for expected in [0, 1 % count] {
+            dom.in_runtime(|| {
+                state.with_mut(|state| {
+                    update_page_find_active(
+                        state,
+                        AppRoute::Settings,
+                        PageFindDirection::Next,
+                        count,
+                    );
+                })
+            });
+            settle_find_host(&mut dom);
+            let html = dioxus::ssr::render(&dom);
+            assert_eq!(
+                take_page_find_work(),
+                PageFindWork::default(),
+                "a highlight assigns no ID and projects nothing, N = {count}"
+            );
+            assert_eq!(page_find_mark_indexes(&html).len(), count);
+            assert_eq!(active_mark_indexes(&html), vec![expected], "N = {count}");
+        }
+
+        dom.in_runtime(|| {
+            state.with_mut(|state| {
+                set_page_find_query(
+                    state,
+                    AppRoute::Settings,
+                    String::new(),
+                    PageFindRouteQueryUpdate::Clear,
+                );
+            })
+        });
+        settle_find_host(&mut dom);
+        let html = dioxus::ssr::render(&dom);
+        assert_eq!(
+            take_page_find_work(),
+            PageFindWork::default(),
+            "N = {count}"
+        );
+        assert!(page_find_mark_indexes(&html).is_empty());
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_child_only_rerender_keeps_the_ids_and_the_active_mark() {
+    // Two equal leaves: the first is drawn by the page, the second inside a
+    // child that repaints alone.
+    let (mut dom, signals) = find_host(2, "x");
+    let mut state = signals.state;
+    for _ in 0..2 {
+        dom.in_runtime(|| {
+            state.with_mut(|state| {
+                update_page_find_active(state, AppRoute::Settings, PageFindDirection::Previous, 2)
+            })
+        });
+    }
+    settle_find_host(&mut dom);
+    let html = dioxus::ssr::render(&dom);
+    assert_eq!(page_find_mark_indexes(&html), vec![0, 1]);
+    assert_eq!(active_mark_indexes(&html), vec![0]);
+    dom.in_runtime(|| {
+        state.with_mut(|state| {
+            update_page_find_active(state, AppRoute::Settings, PageFindDirection::Next, 2)
+        })
+    });
+    settle_find_host(&mut dom);
+
+    let page_renders = FIND_HOST_RENDERS.with(|renders| renders.get());
+    let mut repaint = signals.repaint;
+    for generation in 1..=2 {
+        take_page_find_work();
+        dom.in_runtime(|| repaint.set(generation));
+        settle_find_host(&mut dom);
+        let html = dioxus::ssr::render(&dom);
+        assert_eq!(
+            FIND_HOST_RENDERS.with(|renders| renders.get()),
+            page_renders
+        );
+        assert!(
+            html.contains(&format!("data-repaint=\"{generation}\"")),
+            "{html}"
+        );
+        assert_eq!(take_page_find_work(), PageFindWork::default());
+        assert_eq!(page_find_mark_indexes(&html), vec![0, 1], "{html}");
+        assert_eq!(active_mark_indexes(&html), vec![1], "{html}");
+        // The repainted child holds the second result.
+        let child = &html[html.find("data-repaint").expect("the child")..];
+        assert_eq!(page_find_mark_indexes(child), vec![1]);
+    }
 }

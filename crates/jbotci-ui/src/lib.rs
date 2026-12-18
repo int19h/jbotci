@@ -1228,3 +1228,6 @@ mod tooltip_dom_tests;
 
 #[cfg(test)]
 mod page_find_view_tests;
+
+#[cfg(test)]
+mod page_find_fixtures;

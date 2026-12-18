@@ -300,6 +300,51 @@ impl PageFindPaint {
     }
 }
 
+/// Counts of page find work. The growth tests read them to show that each
+/// step does work in proportion to the number of leaves, and that a step
+/// with nothing new to do does none.
+#[cfg(test)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PageFindWork {
+    /// Leaf IDs assigned by `freeze_page_find_view`.
+    id_assignments: usize,
+    /// Calls of `page_find_view_content`.
+    projections: usize,
+    /// Leaves read by `page_find_view_content`.
+    projected_leaves: usize,
+    /// Leaves read by `build_page_find_index`.
+    indexed_leaves: usize,
+    /// Calls of the text matcher.
+    matcher_calls: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAGE_FIND_WORK: std::cell::Cell<PageFindWork> = std::cell::Cell::new(PageFindWork::default());
+}
+
+/// Read and reset the work counts of this thread.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(PAGE_FIND_WORK.with(|work| work.get()) == PageFindWork::default())]
+fn take_page_find_work() -> PageFindWork {
+    PAGE_FIND_WORK.with(|work| work.take())
+}
+
+/// Add `amount` to one count of `PageFindWork`. Builds other than tests
+/// count nothing.
+macro_rules! count_page_find_work {
+    ($field:ident += $amount:expr) => {
+        #[cfg(test)]
+        PAGE_FIND_WORK.with(|work| {
+            let mut counts = work.get();
+            counts.$field += $amount;
+            work.set(counts);
+        });
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
 enum PageFindDirection {
@@ -348,6 +393,7 @@ fn index_page_find_run(
     matches: &mut Vec<PageFindMatch>,
     pieces_by_leaf: &mut [Vec<PageFindMatch>],
 ) {
+    count_page_find_work!(indexed_leaves += run.len());
     if let [leaf] = run {
         if !leaf.crossing_only {
             for range in page_find_match_ranges(&leaf.text, query) {
@@ -451,6 +497,7 @@ fn page_find_match_ranges_where(
     query: &str,
     accept: impl Fn(PageFindTextRange) -> bool,
 ) -> Vec<PageFindTextRange> {
+    count_page_find_work!(matcher_calls += 1);
     if text.is_empty() || query.is_empty() {
         return Vec::new();
     }
@@ -865,6 +912,7 @@ fn freeze_page_find_node(node: PageFindNode, next: &mut usize) -> PageFindNode {
             }
             let id = PageFindLeafId(*next);
             *next += 1;
+            count_page_find_work!(id_assignments += 1);
             PageFindNode::Leaf(leaf.with_data(data! { id: Some(id) }))
         }
         PageFindNode::Seq(children) => PageFindNode::Seq(
@@ -896,6 +944,7 @@ fn freeze_page_find_node(node: PageFindNode, next: &mut usize) -> PageFindNode {
 #[requires(true)]
 #[ensures(ret.leaves.len() == view.leaf_count)]
 fn page_find_view_content(view: &PageFindView) -> PageFindContent {
+    count_page_find_work!(projections += 1);
     let mut leaves = Vec::with_capacity(view.leaf_count);
     let mut run = PageFindRunState::default();
     collect_page_find_node_content(&view.root, &mut run, &mut leaves);
@@ -923,6 +972,7 @@ fn collect_page_find_node_content(
     match node {
         PageFindNode::Leaf(leaf) => {
             if let Some(id) = leaf.id {
+                count_page_find_work!(projected_leaves += 1);
                 leaves.push(new!(PageFindLeafEntry {
                     id,
                     text: leaf.text.clone(),
@@ -973,7 +1023,9 @@ struct PageFindPresentation {
 /// The find index and marks of one frozen view under `route_state`.
 ///
 /// An empty query needs no content and no matching, so it projects
-/// nothing.
+/// nothing. `use_page_find_presentation` does the same steps, but it keeps
+/// each one in a memo, so this unmemoized form serves only the tests.
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.view == old(view.clone()))]
 fn present_page_find_view(
@@ -990,6 +1042,134 @@ fn present_page_find_view(
     let index = Rc::new(build_page_find_index(&route_state.query, content));
     let paint = PageFindPaint::new(index, route_state);
     new!(PageFindPresentation { view, paint })
+}
+
+/// The scroll that one navigation step asks for: the active result of one
+/// presentation of one route.
+#[invariant(*active < index.matches.len())]
+#[derive(Clone)]
+struct PageFindScrollTarget {
+    route: AppRoute,
+    view: PageFindView,
+    index: Rc<PageFindIndex>,
+    active: usize,
+}
+
+impl PartialEq for PageFindScrollTarget {
+    /// Two targets are the same only for the same snapshot of the page and
+    /// the same index, not for equal text.
+    #[requires(true)]
+    #[ensures(ret -> self.active == other.active)]
+    fn eq(&self, other: &Self) -> bool {
+        self.route == other.route
+            && self.view == other.view
+            && Rc::ptr_eq(&self.index, &other.index)
+            && self.active == other.active
+    }
+}
+
+/// The active result of `paint` on `view`, if there is one.
+#[requires(true)]
+#[ensures(ret.as_ref().is_some_and(|target| target.active < paint.match_count()) || ret.is_none())]
+fn page_find_scroll_target(
+    route: AppRoute,
+    view: &PageFindView,
+    paint: &PageFindPaint,
+) -> Option<PageFindScrollTarget> {
+    let index = paint.index.clone()?;
+    let active = paint.active_index?;
+    Some(new!(PageFindScrollTarget {
+        route,
+        view: view.clone(),
+        index,
+        active,
+    }))
+}
+
+/// Page find for the page of `route`: the frozen view that the page draws,
+/// its index under the route's query, and the marks.
+///
+/// A memo runs `build`, so the view is rebuilt only when a signal that
+/// `build` reads changes. A new query or a new active result keeps the view
+/// and its leaf IDs, and a new active result also keeps the index. The hook
+/// also keeps the route state in step with its results, and scrolls to the
+/// active result after a navigation step.
+#[requires(true)]
+#[ensures(true)]
+fn use_page_find_presentation(
+    route: Signal<AppRoute>,
+    mut state: Signal<PageFindState>,
+    build: impl FnMut() -> PageFindView + 'static,
+) -> PageFindPresentation {
+    let view = use_memo(build);
+    let query = use_memo(move || state.read().route_state(*route.read()).query.clone());
+    let index = use_memo(move || {
+        let query = query.read();
+        if query.is_empty() {
+            return None;
+        }
+        let content = page_find_view_content(&view.read());
+        Some(Rc::new(build_page_find_index(&query, content)))
+    });
+
+    let route_value = *route.read();
+    let route_state = state.read().route_state(route_value).clone();
+    let view_value = view.read().clone();
+    let paint = match index.read().clone() {
+        Some(index) => PageFindPaint::new(index, &route_state),
+        None => PageFindPaint::default(),
+    };
+
+    let content = paint.index.as_ref().map(|index| index.content.clone());
+    let match_count = paint.match_count();
+    use_effect(use_reactive(
+        &(route_value, content, match_count),
+        move |(route, content, match_count)| {
+            state.with_mut(|state| {
+                sync_page_find_result_content(state, route, content, match_count);
+            });
+        },
+    ));
+
+    // A navigation step bumps `scroll_request`. The scroll runs after the
+    // page draws the new active mark. It runs only if the page still shows
+    // the same presentation with the same active result: a newer step, a
+    // new query, new results or another route make it stale.
+    // The effect also sees a new target when the page is rebuilt for an
+    // unrelated reason. Only a new request on the same route scrolls: the
+    // saved request of a route that the user returns to is not a new step,
+    // and the page keeps its own scroll position then.
+    let initial_request = route_state.scroll_request;
+    let mut seen_request = use_hook(|| CopyValue::new((route_value, initial_request)));
+    let target = page_find_scroll_target(route_value, &view_value, &paint);
+    use_effect(use_reactive(
+        &(route_value, route_state.scroll_request, target),
+        move |(route_value, scroll_request, target)| {
+            let (seen_route, seen) = *seen_request.peek();
+            seen_request.set((route_value, scroll_request));
+            if seen_route != route_value || seen == scroll_request {
+                return;
+            }
+            let Some(target) = target else {
+                return;
+            };
+            let active = target.active;
+            schedule_page_find_match_scroll(active, move || {
+                let route = *route.peek();
+                let route_state = state.peek().route_state(route).clone();
+                let paint = match index.read().clone() {
+                    Some(index) => PageFindPaint::new(index, &route_state),
+                    None => PageFindPaint::default(),
+                };
+                page_find_scroll_target(route, &view.read(), &paint).as_ref() == Some(&target)
+            });
+        },
+    ));
+
+    new!(PageFindPresentation {
+        view: view_value,
+        paint,
+    })
 }
 
 #[requires(true)]

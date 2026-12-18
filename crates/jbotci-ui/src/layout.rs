@@ -1502,9 +1502,14 @@ pub(super) fn install_vlacku_filters_dismissal(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn schedule_page_find_match_scroll(match_index: usize) {
+pub(super) fn schedule_page_find_match_scroll(
+    match_index: usize,
+    is_current: impl FnOnce() -> bool + 'static,
+) {
     platform::schedule_layout_task_after_delay(0, move || async move {
-        scroll_page_find_match_scheduled(match_index).await;
+        if is_current() {
+            scroll_page_find_match_scheduled(match_index).await;
+        }
     });
 }
 

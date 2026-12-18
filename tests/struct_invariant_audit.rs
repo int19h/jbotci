@@ -3018,6 +3018,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "vlacku semantic result state mirrors browser worker hits and is keyed by the committed search state",
     ),
     (
+        "crates/jbotci-ui/src/page_find.rs:PageFindWork",
+        "test-only work counters; every count is a valid count",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find_view_tests.rs:FindHostSignals",
+        "the struct only bundles the signals of a test find host",
+    ),
+    (
+        "crates/jbotci-ui/src/shell.rs:RoutePageSignals",
+        "the struct only bundles the signals that the route pages read",
+    ),
+    (
         "crates/jbotci-ui/src/page_find.rs:PageFindState",
         "page-find state is a transient UI aggregate whose per-route fields are validated by PageFindRouteState",
     ),
