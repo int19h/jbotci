@@ -4,9 +4,7 @@ use std::ops::Range;
 
 use bityzba::{data, invariant, new, requires};
 pub use jbotci_source::SourceOffsetError as DiagnosticSpanError;
-use jbotci_source::{
-    ByteOffset, IndexedSource, ScalarOffset, SourceId, SourceSpan, validate_byte_offset,
-};
+use jbotci_source::{ByteOffset, SourceSpan, validate_byte_offset};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -1438,36 +1436,6 @@ const DIAGNOSTIC_SELMAHO_NAMES: &[&str] = &[
 ];
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|span| span.char_start == char_start) || ret.is_err())]
-pub fn source_span_from_char_offsets(
-    source_id: Option<SourceId>,
-    source: &str,
-    char_start: usize,
-    char_end: usize,
-) -> Result<SourceSpan, DiagnosticSpanError> {
-    IndexedSource::borrowed(source).span_from_scalars(
-        source_id,
-        ScalarOffset(char_start),
-        ScalarOffset(char_end),
-    )
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|span| span.byte_start == byte_start) || ret.is_err())]
-pub fn source_span_from_byte_offsets(
-    source_id: Option<SourceId>,
-    source: &str,
-    byte_start: usize,
-    byte_end: usize,
-) -> Result<SourceSpan, DiagnosticSpanError> {
-    IndexedSource::borrowed(source).span_from_bytes(
-        source_id,
-        ByteOffset(byte_start),
-        ByteOffset(byte_end),
-    )
-}
-
-#[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() == span.byte_len()) || ret.is_err())]
 #[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|text| source.get(span.byte_start..span.byte_end) == Some(text.as_str())) || ret.is_err())]
 pub fn source_text_for_span(
@@ -1490,7 +1458,13 @@ mod tests {
     #[ensures(true)]
     fn converts_non_ascii_character_offsets_to_byte_spans() {
         let source = "coi gleki ĭa";
-        let span = source_span_from_char_offsets(None, source, 10, 12).expect("span");
+        let span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_scalars(
+                None,
+                jbotci_source::ScalarOffset(10),
+                jbotci_source::ScalarOffset(12),
+            )
+            .expect("span");
         assert_eq!(span.byte_start, 10);
         assert_eq!(span.byte_end, 13);
         assert_eq!(
@@ -1503,7 +1477,13 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn rejects_byte_offsets_inside_a_codepoint() {
-        let error = source_span_from_byte_offsets(None, "ĭa", 1, 2).expect_err("bad boundary");
+        let error = jbotci_source::IndexedSource::borrowed("ĭa")
+            .span_from_bytes(
+                None,
+                jbotci_source::ByteOffset(1),
+                jbotci_source::ByteOffset(2),
+            )
+            .expect_err("bad boundary");
         assert!(matches!(
             error,
             DiagnosticSpanError::ByteOffsetNotCharBoundary { offset: 1 }

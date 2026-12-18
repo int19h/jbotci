@@ -166,7 +166,7 @@ Setup saves each finished 256-row shard under `<pack-id>.tmp` beside the selecte
 Resume with the same `--index-dir`, model, and corpus.
 Setup compares the GGUF SHA-256, model identity, window size and scheme, pooling, corpus fingerprints, layout, and saved shard hashes.
 An incompatible native checkpoint causes a full rebuild.
-A build with `--skip-validation` cannot resume unverified native chunks.
+Local builds always compare and record the model hash. A checkpoint without that hash cannot resume.
 A missing or damaged native shard causes only that shard to be embedded again.
 Native chunks and checkpoints sync their file bytes before rename and sync their parent directories afterward.
 To start fresh, remove the matching `<pack-id>.tmp` directory under `<index-dir>/<model-key>/v1/models/<model-key>/packs`.
@@ -272,12 +272,20 @@ It also compares vector dimensions and the full vector function, including the p
 The search backend compares the GGUF file with its pinned hash once when it loads the model.
 If an explicit source is unusable, setup fails.
 If setup reuses no rows, the xtask fails.
-`--reuse-index-dir` conflicts with `--skip-validation`, so the model must pass its pinned hash comparison.
+`jbotci setup --skip-validation` skips the model hash comparison when setup installs or reuses a precomputed pack.
+If `auto` falls back to a local build, setup compares the model hash first.
+The flag conflicts with `--use-precomputed never` and `--reuse-index-dir`.
+The native xtask build and publish commands compare the model hash when they build.
+Setup protects catalogs in `--index-dir`, in `--reuse-index-dir`, and in each root named by `--protect-index-dir`.
+It reads `v1/catalog.json` at each root and `<model-key>/v1/catalog.json` under it.
+Setup searches only the roots that you name.
+If you reuse packs across index roots, repeat `--protect-index-dir` for each other root that uses the packs.
 Reuse flags conflict with `--skip-build` on both publish commands.
 
 Without a reuse flag, no completed source pack supplies rows, but compatible partial work still resumes.
 To start fresh, remove the matching `<pack-id>.tmp` directory under `--index-dir`.
 Reuse flags do not grant permission to replace an output. The existing `--overwrite` rule still applies.
+The export owns its output directory, and nothing else writes into it.
 
 With local model artifacts and previous native indexes available, build all packs without publishing:
 
@@ -300,6 +308,8 @@ Those packs record the complete identity, so later refreshes do not need legacy 
 The pack builders support parallel work and host-specific backends.
 The web builder uses ONNX Runtime on the CPU.
 The native GGUF builder uses llama.cpp.
+Use `--force` with `build-gguf-embeddings` or `publish-gguf-embeddings-r2` to replace an incompatible local pack.
+The `--overwrite` flag applies to the export directory.
 
 `build-f2llm-webgpu-assets --jobs 4` builds the four models concurrently.
 Each job receives an equal share of the cores unless `--threads-per-job` overrides that value.

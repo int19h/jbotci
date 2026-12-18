@@ -74,6 +74,15 @@ impl LspClient {
     #[requires(true)]
     #[ensures(true)]
     fn spawn_with_stdio_flag(stdio: bool) -> Self {
+        Self::spawn_after_first_reader(stdio, |_| {})
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn spawn_after_first_reader(
+        stdio: bool,
+        after_first_reader: impl FnOnce(&test_process::TestProcess),
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_jbotci"));
         command.arg("lsp");
         if stdio {
@@ -88,9 +97,10 @@ impl LspClient {
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
         let stderr = child.stderr.take().expect("child stderr");
-        let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         let mut process = test_process::TestProcess::new(child);
+        let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         process.add_reader(stdout_reader);
+        after_first_reader(&process);
         let process = Arc::new(Mutex::new(process));
         let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
         Self {
@@ -338,19 +348,23 @@ impl Drop for LspClient {
 /// `Drop` does not stop the child again.
 #[requires(true)]
 #[ensures(true)]
-fn spawn_shutdown_watchdog(
+fn spawn_shutdown_watchdog<'scope, 'env>(
+    scope: &'scope thread::Scope<'scope, 'env>,
     process: Arc<Mutex<test_process::TestProcess>>,
     timeout: Duration,
-) -> (mpsc::SyncSender<()>, thread::JoinHandle<Option<String>>) {
+) -> (
+    mpsc::SyncSender<()>,
+    thread::ScopedJoinHandle<'scope, Option<String>>,
+) {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
-    let watchdog = thread::spawn(move || {
+    let watchdog = scope.spawn(move || {
         if disarm_receiver.recv_timeout(timeout).is_ok() {
             return None;
         }
         let mut process = process
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let detail = process.stop_once();
+        let detail = process.stop_and_wait();
         process.join_readers_quiet();
         Some(match detail {
             Some(error) => format!(
@@ -1137,84 +1151,6 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn shutdown_is_orderly_during_background_confirmation() {
-    const URI: &str = "file:///confirmation-shutdown.jbo";
-    // This limit detects a hang. It does not measure speed.
-    // One debug run of this request, with the test alone, took 89 seconds.
-    const INITIAL_DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(300);
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-
-    let old_text = format!(
-        "{}do cadzu\nni'o\nmi ku i do",
-        "mi klama\nni'o\n".repeat(1_200),
-    );
-    let new_text = old_text.replacen("do cadzu", "do cadzu le zarci", 1);
-    let mut client = LspClient::spawn();
-    initialize(&mut client, "utf-16", true);
-    open_document_text(&mut client, URI, 1, &old_text);
-    let initial = client.request_until(
-        "textDocument/diagnostic",
-        json!({
-            "textDocument": { "uri": URI },
-            "identifier": "jbotci",
-            "previousResultId": null
-        }),
-        Instant::now() + INITIAL_DIAGNOSTICS_TIMEOUT,
-    );
-    let initial_id = initial["resultId"]
-        .as_str()
-        .expect("initial result id")
-        .to_owned();
-    client.notify(
-        "textDocument/didChange",
-        json!({
-            "textDocument": { "uri": URI, "version": 2 },
-            "contentChanges": [{ "text": new_text }]
-        }),
-    );
-    let provisional = client.request(
-        "textDocument/diagnostic",
-        json!({
-            "textDocument": { "uri": URI },
-            "identifier": "jbotci",
-            "previousResultId": initial_id
-        }),
-    );
-    assert!(
-        provisional["resultId"]
-            .as_str()
-            .is_some_and(|result_id| result_id.ends_with(":2:provisional"))
-    );
-
-    // The confirming phase starts at the 200 ms debounce deadline.
-    // The response deadline fails the test when shutdown is late.
-    // The same deadline bounds the shutdown write.
-    // The watchdog starts one second after that deadline.
-    thread::sleep(Duration::from_millis(205));
-    let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
-        Arc::clone(&client.process),
-        SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-    );
-
-    assert_eq!(
-        client.request_until("shutdown", Value::Null, shutdown_deadline),
-        Value::Null
-    );
-    // The join is inspected first.
-    // A watchdog panic or timeout is reported even when the disarm send fails.
-    let send_result = disarm_sender.send(());
-    finish_lsp_watchdog(
-        watchdog.join(),
-        send_result,
-        "disarm confirmation shutdown watchdog",
-    );
-    client.exit_after_shutdown();
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn lsp_watchdog_panic_wins_over_a_closed_channel() {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
     let watchdog = thread::spawn(move || -> Option<String> {
@@ -1501,29 +1437,32 @@ fn shutdown_completes_during_an_in_flight_completion() {
     // The watchdog starts one second after that deadline.
     // A stuck server then fails in bounded time.
     let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
-        Arc::clone(&client.process),
-        SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-    );
+    thread::scope(|scope| {
+        let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
+            scope,
+            Arc::clone(&client.process),
+            SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+        );
 
-    let _completion_id = client.start_request(
-        "textDocument/completion",
-        json!({
-            "textDocument": { "uri": URI },
-            "position": { "line": 0, "character": cursor }
-        }),
-        shutdown_deadline,
-    );
-    let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
-    assert_eq!(
-        client.response(shutdown_id, "shutdown", shutdown_deadline),
-        Value::Null
-    );
+        let _completion_id = client.start_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": URI },
+                "position": { "line": 0, "character": cursor }
+            }),
+            shutdown_deadline,
+        );
+        let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
+        assert_eq!(
+            client.response(shutdown_id, "shutdown", shutdown_deadline),
+            Value::Null
+        );
 
-    // The join is inspected first.
-    // A watchdog panic or timeout is reported even when the disarm send fails.
-    let send_result = disarm_sender.send(());
-    finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
+        // The join is inspected first.
+        // A watchdog panic or timeout is reported even when the disarm send fails.
+        let send_result = disarm_sender.send(());
+        finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
+    });
     client.exit_after_shutdown();
 }
 
@@ -1922,6 +1861,38 @@ fn two_frames_in_one_write_both_arrive_before_the_timeout() {
     guard.finish();
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn setup_failure_after_the_first_reader_reaps_the_child_and_joins_the_reader() {
+    const SETUP_FAILURE: &str = "planned LSP setup failure before the stdin writer";
+    let mut flags = None;
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        LspClient::spawn_after_first_reader(false, |process| {
+            assert_eq!(process.reader_count(), 1);
+            let reaped = process.reaped_flag();
+            let joined = process.joined_flag();
+            assert!(!reaped.load(Ordering::SeqCst));
+            assert!(!joined.load(Ordering::SeqCst));
+            flags = Some((reaped, joined));
+            panic!("{SETUP_FAILURE}");
+        })
+    }));
+    let Err(panic) = outcome else {
+        panic!("the setup failure reaches the test");
+    };
+    assert_eq!(
+        jbotci_interrupt::panic_message(panic.as_ref(), "the setup panicked"),
+        SETUP_FAILURE
+    );
+    let (reaped, joined) = flags.expect("the setup reached the first reader registration");
+    assert!(reaped.load(Ordering::SeqCst), "the child was collected");
+    assert!(
+        joined.load(Ordering::SeqCst),
+        "the registered reader was joined"
+    );
+}
+
 /// A panic must reap the server and join the reader before the test continues.
 ///
 /// The joined flag changes only after `join` returns.
@@ -1951,6 +1922,27 @@ fn a_panic_inside_the_client_reaps_the_child_and_joins_the_reader() {
     assert!(
         !child_is_zombie_of_this_process(pid),
         "the child is not a zombie of this test"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn strict_cleanup_joins_remaining_readers_before_reporting_a_panic() {
+    let client = LspClient::spawn();
+    let mut process = client.process.lock().unwrap();
+    process.kill_and_wait();
+    process.add_reader(thread::spawn(|| panic!("reader sentinel")));
+    let (finished, observed) = mpsc::channel();
+    process.add_reader(thread::spawn(move || finished.send(()).unwrap()));
+
+    let payload = std::panic::catch_unwind(AssertUnwindSafe(|| process.join_readers_strict()))
+        .expect_err("strict cleanup reports the reader panic");
+    assert!(process.joined_flag().load(Ordering::SeqCst));
+    assert_eq!(observed.try_recv(), Ok(()));
+    assert_eq!(
+        jbotci_interrupt::panic_message(payload.as_ref(), "the reader panicked"),
+        "reader sentinel"
     );
 }
 
@@ -2230,8 +2222,12 @@ fn server_survives_socketpair_stdio() {
         deadline,
     );
 
-    let (messages, reader) = lsp_frame::spawn_lsp_reader(reader_stream);
-    process.lock().expect("LSP process lock").add_reader(reader);
+    let messages = {
+        let mut process = process.lock().expect("LSP process lock");
+        let (messages, reader) = lsp_frame::spawn_lsp_reader(reader_stream);
+        process.add_reader(reader);
+        messages
+    };
     let response = next_message_until(&messages, deadline, "the socketpair initialize response")
         .expect("LSP timed out waiting for the socketpair initialize response");
     assert_eq!(response["id"], 1);

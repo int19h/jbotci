@@ -745,10 +745,10 @@ impl PackServer {
     #[requires(root.is_dir())]
     #[ensures(ret.worker.is_some())]
     fn start(root: PathBuf) -> Self {
-        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
+        let listener = xtask_common::stub_io::scan_local_port(0, 0, |port| {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         })
-        .unwrap_or_else(|error| panic!("{error}"));
+        .expect("bind the pack server to a free loopback port");
         listener.set_nonblocking(true).unwrap_or_else(|error| {
             panic!("the pack server socket accepts nonblocking mode: {error}")
         });
@@ -965,12 +965,7 @@ impl PackServer {
     }
 
     /// Stop the worker and return its result.
-    /// The accept loop reads the stop flag.
-    /// A side thread joins the worker.
-    /// If that join does not finish in 60 seconds, return an error.
-    /// The error says that this limit only stops a hang.
-    /// On that failure the side thread keeps waiting until the process exits.
-    /// This path does not open a wakeup connection.
+    /// The listener and each socket read and write return control to the stop flag.
     #[requires(true)]
     #[ensures(self.worker.is_none())]
     fn shutdown(&mut self) -> Result<(), String> {
@@ -978,24 +973,7 @@ impl PackServer {
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        let (result_tx, result_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = match worker.join() {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error),
-                Err(payload) => Err(pack_server_panic_message(payload)),
-            };
-            let _ = result_tx.send(result);
-        });
-        match result_rx.recv_timeout(PACK_HANG_LIMIT) {
-            Ok(result) => result,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                Err("this limit only stops a hang".to_owned())
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                Err("the hang limit thread stopped".to_owned())
-            }
-        }
+        worker.join().map_err(pack_server_panic_message)?
     }
 }
 
@@ -1057,39 +1035,39 @@ fn wait_for_pack_milestone(
 ) {
     let started = std::time::Instant::now();
     let mut guard = progress.lock().expect("the pack server milestone is open");
-    loop {
+    let failure = loop {
         if started.elapsed() >= limit {
             if still_waiting(&guard) {
                 if let Some(result) = guard.worker_result.clone() {
-                    panic!("{}", pack_wait_failure_text(&result));
+                    break pack_wait_failure_text(&result);
                 }
             }
-            panic!("this limit only stops a hang");
+            break "this limit only stops a hang".to_owned();
         }
         if !still_waiting(&guard) {
             return;
         }
         if let Some(result) = guard.worker_result.clone() {
-            panic!("{}", pack_wait_failure_text(&result));
+            break pack_wait_failure_text(&result);
         }
         before_sleep(&mut guard);
         if started.elapsed() >= limit {
             if still_waiting(&guard) {
                 if let Some(result) = guard.worker_result.clone() {
-                    panic!("{}", pack_wait_failure_text(&result));
+                    break pack_wait_failure_text(&result);
                 }
             }
-            panic!("this limit only stops a hang");
+            break "this limit only stops a hang".to_owned();
         }
         if !still_waiting(&guard) {
             return;
         }
         if let Some(result) = guard.worker_result.clone() {
-            panic!("{}", pack_wait_failure_text(&result));
+            break pack_wait_failure_text(&result);
         }
         let remaining = limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            panic!("this limit only stops a hang");
+            break "this limit only stops a hang".to_owned();
         }
         PACK_WAIT_ENTRIES.with(|count| count.set(count.get().saturating_add(1)));
         let (next, waited) = wake
@@ -1099,7 +1077,10 @@ fn wait_for_pack_milestone(
             PACK_WAIT_TIMEOUTS.with(|count| count.set(count.get().saturating_add(1)));
         }
         guard = next;
-    }
+    };
+    // Release the mutex before the worker publishes its result during cleanup.
+    drop(guard);
+    panic!("{failure}");
 }
 
 #[requires(true)]
@@ -1125,6 +1106,31 @@ fn pack_server_shutdown_joins_without_a_client() {
     server
         .shutdown()
         .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn pack_server_joins_during_milestone_timeout() {
+    let root = setup_test_dir();
+    let server = PackServer::start(root.path().to_owned());
+    wait_until_pack_accept_is_ready(&server);
+    let progress = Arc::clone(&server.progress);
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let server = server;
+        wait_for_pack_milestone(
+            &server.progress,
+            &server.wake,
+            std::time::Duration::from_millis(1),
+            |state| state.requests.is_empty(),
+            |_| {},
+        );
+    }));
+
+    let message = panic_payload_text(caught.expect_err("the request wait expires"));
+    assert_eq!(message, "this limit only stops a hang");
+    assert_eq!(progress.lock().unwrap().worker_result, Some(Ok(())));
 }
 
 #[test]
@@ -1166,6 +1172,7 @@ fn pack_worker_panic_wakes_a_milestone_wait() {
             },
         );
     }));
+    publisher.join().expect("the publisher finishes");
     let (entries, timeouts) = take_pack_wait_counts();
     assert_eq!(
         timeouts, 0,
@@ -1177,7 +1184,6 @@ fn pack_worker_panic_wakes_a_milestone_wait() {
         !message.contains("this limit only stops a hang"),
         "{message}"
     );
-    publisher.join().expect("the publisher finishes");
 }
 
 #[test]
@@ -1309,27 +1315,15 @@ fn pack_server_read_error_wakes_the_request_wait() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     close_with_reset(&client);
     drop(client);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            wait_for_pack_request(&server);
-        }));
-        let _ = sender.send(caught);
-    });
-    // A wall clock of 60 seconds waits for the worker error.
-    // When the error arrives, a correct run returns.
-    // When the error does not come, the clock fires.
-    // The failure text says that this limit only stops a hang.
-    let caught = receiver
-        .recv_timeout(PACK_HANG_LIMIT)
-        .expect("the request wait observes the worker error");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for_pack_request(&server);
+    }));
     let message = panic_payload_text(caught.expect_err("the worker error reaches the wait"));
     assert!(message.contains("the pack server read failed"), "{message}");
     assert!(
         !message.contains("this limit only stops a hang"),
         "{message}"
     );
-    waiter.join().expect("the waiter finishes");
 }
 
 /// True for the root user.
@@ -1560,7 +1554,6 @@ fn pack_server_reports_an_unreadable_file() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(!text.contains("404"), "{text}");
     // The worker has already failed. Shutdown joins that thread.
-    // The pack server join already owns its hang limit.
     let error = server
         .shutdown()
         .expect_err("the pack server reports the file error");
@@ -1828,6 +1821,309 @@ fn current_fixture(root: &Path, spec: &EmbeddingModelSpec) -> EmbeddingPackManif
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn skip_validation_with_always_installs_a_pack_that_search_accepts() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec(DEFAULT_MODEL_KEY).unwrap();
+    let desired = current_fixture(remote.path(), &spec);
+    let old_id = format!("{}-old", desired.pack_id);
+    let mut old = serde_json::to_value(&desired).unwrap();
+    old["pack_id"] = serde_json::json!(old_id);
+    old.as_object_mut().unwrap().remove("vector_space").unwrap();
+    let old_manifest_path = pack_root(index.path(), &spec.model_key, &old_id).join("manifest.json");
+    ensure_parent_dir(&old_manifest_path).unwrap();
+    write_catalog(index.path(), &spec, &old_id).unwrap();
+
+    let model = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&model).unwrap();
+    File::create(&model)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let options = SetupOptions {
+        force: false,
+        use_precomputed: UsePrecomputed::Always,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    for (contents, diagnostic) in tests::corrupt_historical_manifest_cases(&old) {
+        fs::write(&old_manifest_path, &contents).unwrap();
+        let before = tests::snapshot_pack_files(index.path());
+        let error = native::setup_embeddings(&options).unwrap_err();
+        assert!(matches!(error, EmbeddingError::Json { .. }));
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(tests::snapshot_pack_files(index.path()), before);
+        assert!(server.progress.lock().unwrap().requests.is_empty());
+    }
+    write_json_file(&old_manifest_path, &old).unwrap();
+    let report = native::setup_embeddings(&options).unwrap();
+    assert_eq!(report.index_source, SetupIndexSource::DownloadedPrecomputed);
+    assert_eq!(report.pack_id, desired.pack_id);
+    let (installed, manifest) = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap();
+    assert_eq!(manifest, desired);
+    validate_pack_dir(&installed).unwrap();
+    load_model_pack_for_search(index.path(), &spec).unwrap();
+    server
+        .shutdown()
+        .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn auto_setup_does_not_build_after_a_catalog_switch() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let desired = current_fixture(remote.path(), &spec);
+    let model = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&model).unwrap();
+    File::create(&model)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let catalog = catalog_path(index.path()).unwrap();
+    let brotli = sibling_path_with_suffix(&catalog, FileSuffix::Brotli).unwrap();
+    fs::create_dir_all(&brotli).unwrap();
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    let error = native::setup_embeddings(&options).unwrap_err();
+    assert!(matches!(error, EmbeddingError::Io { .. }));
+    assert!(error.to_string().contains("catalog.json.br"), "{error}");
+    let (installed, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+    assert_eq!(manifest, desired);
+    validate_pack_dir(&installed).unwrap();
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn skip_validation_without_a_precomputed_pack_is_refused_before_any_write() {
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    fs::write(index.path().join("keep"), b"index").unwrap();
+    fs::write(models.path().join("keep"), b"model").unwrap();
+    let before_index = tests::snapshot_pack_files(index.path());
+    let before_models = tests::snapshot_pack_files(models.path());
+    let mut options = SetupOptions {
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        use_precomputed: UsePrecomputed::Never,
+        ..SetupOptions::default()
+    };
+    let never = native::setup_embeddings(&options).unwrap_err();
+    assert!(matches!(
+        never,
+        EmbeddingError::SkipValidationRequiresPrecomputed
+    ));
+    assert_eq!(tests::snapshot_pack_files(index.path()), before_index);
+    assert_eq!(tests::snapshot_pack_files(models.path()), before_models);
+
+    options.use_precomputed = UsePrecomputed::Auto;
+    options.reuse_index_dir = Some(index.path().to_owned());
+    let reuse = native::setup_embeddings(&options).unwrap_err();
+    assert!(matches!(
+        reuse,
+        EmbeddingError::SkipValidationRequiresPrecomputed
+    ));
+    assert_eq!(tests::snapshot_pack_files(index.path()), before_index);
+    assert_eq!(tests::snapshot_pack_files(models.path()), before_models);
+
+    options.reuse_index_dir = None;
+    let spec = model_spec(&options.model_key).unwrap();
+    let mut backend = tests::FakeBackend {
+        dimensions: spec.dimensions,
+        calls: 0,
+    };
+    let supplied = setup_embeddings_with_backend(&mut backend, &options).unwrap_err();
+    assert!(matches!(
+        supplied,
+        EmbeddingError::SkipValidationRequiresPrecomputed
+    ));
+    assert_eq!(backend.calls, 0);
+    assert_eq!(tests::snapshot_pack_files(index.path()), before_index);
+    assert_eq!(tests::snapshot_pack_files(models.path()), before_models);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn skip_validation_with_auto_compares_the_hash_before_a_local_build() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let path = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&path).unwrap();
+    File::create(&path)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let mut server = PackServer::start(remote.path().to_owned());
+    let options = SetupOptions {
+        model_key: spec.model_key,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    let mut phases = Vec::new();
+    let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+        phases.push(update.phase);
+    })
+    .unwrap_err();
+    assert!(!phases.contains(&SetupProgressPhase::LoadingModel));
+    assert!(
+        matches!(error, EmbeddingError::InvalidModel { .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("SHA-256"), "{error}");
+    assert_eq!(server.progress.lock().unwrap().requests, ["catalog.json"]);
+    assert!(tests::snapshot_pack_files(index.path()).is_empty());
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn explicit_setup_reuse_does_not_replace_a_rejected_destination() {
+    let source = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let manifest = current_fixture(source.path(), &spec);
+    let path = pack_root(index.path(), &spec.model_key, &manifest.pack_id).join("manifest.json");
+    ensure_parent_dir(&path).unwrap();
+    fs::write(path.with_file_name("sentinel"), b"destination bytes").unwrap();
+    write_catalog(index.path(), &spec, &manifest.pack_id).unwrap();
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        reuse_index_dir: Some(source.path().to_owned()),
+        use_precomputed: UsePrecomputed::Never,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        ..SetupOptions::default()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: spec.dimensions,
+        calls: 0,
+    };
+    for historical in [false, true] {
+        for field in ["model_key", "pack_id", "dimensions"] {
+            let mut corrupt = serde_json::to_value(&manifest).unwrap();
+            if historical {
+                corrupt.as_object_mut().unwrap().remove("vector_space");
+            }
+            corrupt[field] = serde_json::json!("broken");
+            write_json_file(&path, &corrupt).unwrap();
+            let before = tests::snapshot_pack_files(index.path());
+            let error = native::setup_embeddings(&options).unwrap_err();
+            let backend_error = setup_embeddings_with_backend(&mut backend, &options).unwrap_err();
+            assert_eq!(backend_error.to_string(), error.to_string(), "{field}");
+            assert_eq!(backend.calls, 0);
+            if field == "dimensions" {
+                assert!(matches!(error, EmbeddingError::Json { .. }), "{error}");
+            } else {
+                assert!(
+                    matches!(error, EmbeddingError::InvalidIndex { .. }),
+                    "{error}"
+                );
+                assert!(error.to_string().contains("identity differ"), "{error}");
+            }
+            assert_eq!(tests::snapshot_pack_files(index.path()), before, "{field}");
+            assert!(fs::read_dir(models.path()).unwrap().next().is_none());
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn setup_installs_into_empty_catalog_and_keeps_other_models() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let selected = [
+        model_spec("f2llm-v2-80m-q4-k-m-320").unwrap(),
+        model_spec("f2llm-v2-160m-q4-k-m-640").unwrap(),
+    ];
+    for spec in &selected {
+        current_fixture(remote.path(), spec);
+        let path = model_file_path(models.path(), spec);
+        ensure_parent_dir(&path).unwrap();
+        File::create(path)
+            .unwrap()
+            .set_len(spec.native_size_bytes)
+            .unwrap();
+    }
+    let path = catalog_path(index.path()).unwrap();
+    write_json_file(
+        &path,
+        &EmbeddingCatalog {
+            schema_version: INDEX_SCHEMA_VERSION,
+            models: vec![],
+        },
+    )
+    .unwrap();
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let mut options = SetupOptions {
+        force: false,
+        use_precomputed: UsePrecomputed::Always,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    for spec in &selected {
+        options.model_key.clone_from(&spec.model_key);
+        let error = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap_err();
+        assert!(matches!(
+            error,
+            EmbeddingError::MissingCompatiblePack { .. }
+        ));
+        assert_eq!(
+            native::setup_embeddings(&options).unwrap().index_source,
+            SetupIndexSource::DownloadedPrecomputed
+        );
+    }
+    let (first_dir, first) =
+        read_latest_pack_manifest(index.path(), &selected[0].model_key).unwrap();
+    validate_pack_dir(&first_dir).unwrap();
+    remove_cached_embedding_index(index.path(), &selected[1]).unwrap();
+    assert_eq!(
+        native::setup_embeddings(&options).unwrap().index_source,
+        SetupIndexSource::DownloadedPrecomputed
+    );
+    assert_eq!(
+        read_latest_pack_manifest(index.path(), &selected[0].model_key)
+            .unwrap()
+            .1,
+        first
+    );
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn public_setup_updates_one_corpus_without_force_and_repairs_damaged_candidates() {
     let remote = setup_test_dir();
     let spec = model_spec(DEFAULT_MODEL_KEY).unwrap();
@@ -1909,12 +2205,11 @@ fn public_setup_updates_one_corpus_without_force_and_repairs_damaged_candidates(
             if changed == VLACKU_CORPUS_ID && !damaged {
                 let path = catalog_path(index.path()).unwrap();
                 let original: EmbeddingCatalog = read_json_file(&path).unwrap();
-                for corruption in ["schema", "model", "path", "missing", "identity"] {
+                for corruption in ["schema", "path", "missing", "identity"] {
                     let mut catalog = original.clone();
                     let mut manifest = old.clone();
                     match corruption {
                         "schema" => catalog.schema_version += 1,
-                        "model" => catalog.models.clear(),
                         "path" => catalog.models[0].manifest_url = "../manifest.json".to_owned(),
                         "identity" => manifest.pack_id.push_str("-wrong"),
                         "missing" => {}
@@ -1981,4 +2276,942 @@ fn public_setup_updates_one_corpus_without_force_and_repairs_damaged_candidates(
     server
         .shutdown()
         .expect("the pack server thread finishes cleanly");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn every_setup_path_installs_a_pack_that_search_accepts() {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let source_index = setup_test_dir();
+    let mut backend = tests::FakeBackend {
+        dimensions: spec.dimensions,
+        calls: 0,
+    };
+    build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        source_index.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let mut remote = PackServer::start(source_index.path().join(INDEX_BASE_VERSION));
+    for path in [
+        "builder",
+        "reuse-builder",
+        "download",
+        "reuse-installed",
+        "seed",
+    ] {
+        let index = setup_test_dir();
+        let mut backend = tests::FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let reuse = validate_native_reuse_source(source_index.path(), &spec).unwrap();
+        match path {
+            "builder" => {
+                build_embedding_pack(
+                    &mut backend,
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    false,
+                )
+                .unwrap();
+            }
+            "reuse-builder" => {
+                build_embedding_pack_with_reuse(
+                    &mut backend,
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    false,
+                    Some(reuse),
+                    &mut |_| {},
+                )
+                .unwrap();
+                assert_eq!(backend.calls, 0);
+            }
+            "download" => {
+                download_precomputed_embedding_pack_with_progress(
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    &format!("http://{}", remote.address),
+                    &mut |_| {},
+                )
+                .unwrap();
+            }
+            "reuse-installed" => {
+                seed_native_reuse_index(&reuse, index.path(), &spec, false, false).unwrap();
+                let report = reuse_existing_embedding_pack_with_progress(
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    &mut |_| {},
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(report.index_source, SetupIndexSource::Reused);
+            }
+            "seed" => seed_native_reuse_index(&reuse, index.path(), &spec, false, false).unwrap(),
+            _ => unreachable!(),
+        }
+        load_model_pack_for_search(index.path(), &spec).unwrap();
+    }
+    remote.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn stop_matrix_keeps_a_selected_pack_readable() {
+    assert_install_stop_cases(
+        &[
+            "start",
+            "work",
+            "first-placed",
+            "placed",
+            "switched",
+            "partly-retired",
+            "retired",
+        ],
+        &["setup", "force", "download", "seed", "remove"],
+    );
+    for legacy in [false, true] {
+        assert_seed_restart_after_placement(legacy, "before-switch");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn same_id_replacement_keeps_the_old_slot_until_the_switch() {
+    assert_install_stop_cases(&["placed"], &["setup"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn forced_rebuild_stopped_before_the_switch_keeps_the_selected_bytes() {
+    assert_install_stop_cases(&["placed"], &["force"]);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_install_stop_cases(states: &[&str], actions: &[&str]) {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let other = EmbeddingModelSpec {
+        dimensions: 4,
+        ..model_spec("f2llm-v2-80m-q4-k-m-320").unwrap()
+    };
+    let source_index = setup_test_dir();
+    let mut backend = tests::FakeBackend {
+        dimensions: spec.dimensions,
+        calls: 0,
+    };
+    let report = build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        source_index.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (source_pack, _) = load_model_pack_for_search(source_index.path(), &spec).unwrap();
+    let fixture = tests::snapshot_pack_files(&source_pack);
+    let mut remote = PackServer::start(source_index.path().join(INDEX_BASE_VERSION));
+    let identity = native_corpus_identity(&dictionary, chunks);
+    for &state in states {
+        for &next in actions {
+            let index = setup_test_dir();
+            let mut backend = tests::FakeBackend {
+                dimensions: spec.dimensions,
+                calls: 0,
+            };
+            build_embedding_pack(
+                &mut backend,
+                &dictionary,
+                chunks,
+                index.path(),
+                &other,
+                false,
+            )
+            .unwrap();
+            let (other_pack, _) = load_model_pack_for_search(index.path(), &other).unwrap();
+            let other_bytes = tests::snapshot_pack_files(&other_pack);
+            let old = if state != "first-placed" {
+                build_embedding_pack(
+                    &mut backend,
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    false,
+                )
+                .unwrap();
+                let (root, _) = load_model_pack_for_search(index.path(), &spec).unwrap();
+                fs::write(root.join("old-marker"), b"old").unwrap();
+                Some(root)
+            } else {
+                None
+            };
+            let plan = plan_install(
+                index.path(),
+                &spec,
+                &report.pack_id,
+                Some(&identity),
+                true,
+                PackWork::Build,
+                &PackFileInventory::default(),
+            )
+            .unwrap()
+            .into_data();
+            let before = fs::read(catalog_path(index.path()).unwrap()).unwrap();
+            let old_bytes = old.as_deref().map(tests::snapshot_pack_files);
+            if state != "start" {
+                let stage = native_work_pack_root(&plan.work);
+                for (relative, bytes) in &fixture {
+                    let path = stage.join(relative);
+                    ensure_parent_dir(&path).unwrap();
+                    fs::write(path, bytes).unwrap();
+                }
+                if state != "work" {
+                    place_staged_pack(&stage, &plan.target).unwrap();
+                    assert_eq!(
+                        fs::read(catalog_path(index.path()).unwrap()).unwrap(),
+                        before
+                    );
+                    assert_eq!(old.as_deref().map(tests::snapshot_pack_files), old_bytes);
+                }
+                if matches!(state, "switched" | "partly-retired" | "retired") {
+                    switch_pack_catalog(
+                        index.path(),
+                        plan.catalog,
+                        &spec,
+                        &report.pack_id,
+                        &plan.target,
+                    )
+                    .unwrap();
+                }
+                if state == "partly-retired" {
+                    fs::remove_file(old.as_ref().unwrap().join("manifest.json")).unwrap();
+                } else if state == "retired" {
+                    retire_pack_slot(plan.retire.as_deref()).unwrap();
+                }
+            }
+            if state == "first-placed" {
+                assert!(matches!(
+                    load_model_pack_for_search(index.path(), &spec),
+                    Err(EmbeddingError::MissingCompatiblePack { .. })
+                ));
+            } else {
+                let (path, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+                validate_pack_files(&path, &manifest).unwrap();
+            }
+
+            match next {
+                "setup" | "force" => {
+                    backend.calls = 0;
+                    build_embedding_pack(
+                        &mut backend,
+                        &dictionary,
+                        chunks,
+                        index.path(),
+                        &spec,
+                        next == "force",
+                    )
+                    .unwrap();
+                    if next == "setup" {
+                        assert_eq!(backend.calls, 0);
+                    }
+                }
+                "download" => {
+                    download_precomputed_embedding_pack_with_progress(
+                        &dictionary,
+                        chunks,
+                        index.path(),
+                        &spec,
+                        &format!("http://{}", remote.address),
+                        &mut |_| {},
+                    )
+                    .unwrap();
+                }
+                "seed" => {
+                    let reuse = validate_native_reuse_source(source_index.path(), &spec).unwrap();
+                    seed_native_reuse_index(&reuse, index.path(), &spec, false, false).unwrap();
+                }
+                "remove" => remove_cached_embedding_index(index.path(), &spec).unwrap(),
+                _ => unreachable!(),
+            }
+            assert_eq!(tests::snapshot_pack_files(&other_pack), other_bytes);
+            if next == "remove" {
+                assert!(matches!(
+                    load_model_pack_for_search(index.path(), &spec),
+                    Err(EmbeddingError::MissingCompatiblePack { .. })
+                ));
+                assert!(!model_packs_root(index.path(), &spec.model_key).exists());
+            } else {
+                let (path, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+                validate_pack_files(&path, &manifest).unwrap();
+                let primary = pack_root(index.path(), &spec.model_key, &report.pack_id);
+                let alternate = primary.with_file_name(format!("{}.alt", report.pack_id));
+                assert_ne!(primary.exists(), alternate.exists(), "{state} then {next}");
+            }
+        }
+    }
+    remote.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn first_install_stopped_before_the_switch_is_selected_without_a_build() {
+    assert_install_stop_cases(&["first-placed"], &["setup"]);
+
+    let source = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let fixture = current_fixture(source.path(), &spec);
+    let (stage, _) = read_latest_pack_manifest(source.path(), &spec.model_key).unwrap();
+    let target = pack_root(index.path(), &spec.model_key, &fixture.pack_id);
+    place_staged_pack(&stage, &target).unwrap();
+    let model = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&model).unwrap();
+    File::create(&model)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let mut server = PackServer::start(source.path().join(INDEX_BASE_VERSION));
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        skip_validation: true,
+        ..SetupOptions::default()
+    };
+    assert_eq!(
+        native::setup_embeddings(&options).unwrap().index_source,
+        SetupIndexSource::Reused
+    );
+    assert!(server.progress.lock().unwrap().requests.is_empty());
+    load_model_pack_for_search(index.path(), &spec).unwrap();
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn stale_catalog_temp_file_does_not_affect_readers() {
+    let index = setup_test_dir();
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: 4,
+        calls: 0,
+    };
+    let report = build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        index.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let catalog = catalog_path(index.path()).unwrap();
+    let temp = sibling_path_with_suffix(&catalog, FileSuffix::Temporary).unwrap();
+    fs::write(&temp, b"{").unwrap();
+    let (_, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+    assert_eq!(manifest.pack_id, report.pack_id);
+    write_catalog(index.path(), &spec, &report.pack_id).unwrap();
+    assert!(!temp.exists());
+    load_model_pack_for_search(index.path(), &spec).unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn removal_updates_the_catalog_before_it_removes_files() {
+    let index = setup_test_dir();
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: 4,
+        calls: 0,
+    };
+    build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        index.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (root, _) = load_model_pack_for_search(index.path(), &spec).unwrap();
+    let before = tests::snapshot_pack_files(&root);
+    let mut catalog = read_index_catalog(index.path()).unwrap();
+    unselect_model(index.path(), &mut catalog, &spec.model_key).unwrap();
+    assert_eq!(tests::snapshot_pack_files(&root), before);
+    assert!(matches!(
+        load_model_pack_for_search(index.path(), &spec),
+        Err(EmbeddingError::MissingCompatiblePack { .. })
+    ));
+    remove_cached_embedding_index(index.path(), &spec).unwrap();
+    assert!(!root.exists());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn removal_accepts_a_damaged_selected_pack() {
+    let index = setup_test_dir();
+    let spec = model_spec(DEFAULT_MODEL_KEY).unwrap();
+    let root = pack_root(index.path(), &spec.model_key, "broken");
+    let path = root.join("manifest.json");
+    ensure_parent_dir(&path).unwrap();
+    fs::write(path, b"{").unwrap();
+    write_catalog(index.path(), &spec, "broken").unwrap();
+    remove_cached_embedding_index(index.path(), &spec).unwrap();
+    assert!(!root.exists());
+    assert!(matches!(
+        load_model_pack_for_search(index.path(), &spec),
+        Err(EmbeddingError::MissingCompatiblePack { .. })
+    ));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn target_slot_avoids_files_of_the_selected_pack() {
+    let index = setup_test_dir();
+    let fixture_index = setup_test_dir();
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: 4,
+        calls: 0,
+    };
+    let report = build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        fixture_index.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (fixture, mut manifest) = load_model_pack_for_search(fixture_index.path(), &spec).unwrap();
+    let primary = pack_root(index.path(), &spec.model_key, &report.pack_id);
+    let model = primary.parent().unwrap().parent().unwrap();
+    for remote in native_pack_remote_paths(&manifest).unwrap() {
+        let path = primary.join(&remote);
+        ensure_parent_dir(&path).unwrap();
+        fs::copy(fixture.join(&remote), path).unwrap();
+    }
+    for corpus in &mut manifest.corpora {
+        corpus.items_url = format!("packs/{}/{}", report.pack_id, corpus.items_url);
+        for shard in &mut corpus.shards {
+            shard.url = format!("packs/{}/{}", report.pack_id, shard.url);
+        }
+    }
+    write_json_file(&model.join("manifest.json"), &manifest).unwrap();
+    write_index_catalog_entry_at(
+        index.path(),
+        read_index_catalog(index.path()).unwrap(),
+        &spec,
+        &report.pack_id,
+        format!("models/{}/manifest.json", spec.model_key),
+    )
+    .unwrap();
+    let items = model.join(&manifest.corpora[0].items_url);
+    let valid_items = fs::read(&items).unwrap();
+    let before = tests::snapshot_pack_files(index.path());
+    fs::write(&items, b"bad hash").unwrap();
+    let corrupt = tests::snapshot_pack_files(index.path());
+    let error = build_embedding_pack_with_reuse(
+        &mut backend,
+        &dictionary,
+        chunks,
+        index.path(),
+        &spec,
+        false,
+        None,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("SHA-256"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(index.path()), corrupt);
+    fs::write(&items, valid_items).unwrap();
+    assert_eq!(tests::snapshot_pack_files(index.path()), before);
+    let selected_bytes = tests::snapshot_pack_files(&primary);
+    let identity = native_corpus_identity(&dictionary, chunks);
+    let plan = plan_install(
+        index.path(),
+        &spec,
+        &report.pack_id,
+        Some(&identity),
+        true,
+        PackWork::Build,
+        &PackFileInventory::default(),
+    )
+    .unwrap()
+    .into_data();
+    assert_eq!(
+        plan.target,
+        primary.with_file_name(format!("{}.alt", report.pack_id))
+    );
+    let stage = plan.work.join("pack");
+    for (relative, bytes) in tests::snapshot_pack_files(&fixture) {
+        let path = stage.join(relative);
+        ensure_parent_dir(&path).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    place_staged_pack(&stage, &plan.target).unwrap();
+    assert_eq!(tests::snapshot_pack_files(&primary), selected_bytes);
+    assert_eq!(
+        load_model_pack_for_search(index.path(), &spec).unwrap().0,
+        model
+    );
+    switch_pack_catalog(
+        index.path(),
+        plan.catalog,
+        &spec,
+        &report.pack_id,
+        &plan.target,
+    )
+    .unwrap();
+    assert_eq!(
+        load_model_pack_for_search(index.path(), &spec).unwrap().0,
+        plan.target
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn seed_replaces_a_selected_pack_with_the_same_id() {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: 4,
+        calls: 0,
+    };
+    for legacy in [false, true] {
+        let source = setup_test_dir();
+        let index = setup_test_dir();
+        build_embedding_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            source.path(),
+            &spec,
+            false,
+        )
+        .unwrap();
+        build_embedding_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            false,
+        )
+        .unwrap();
+        let (root, mut manifest) =
+            read_latest_pack_manifest(source.path(), &spec.model_key).unwrap();
+        if legacy {
+            manifest.model_sha256 = None;
+            write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+        }
+        let reuse =
+            validate_native_reuse_source_with_adoption(source.path(), &spec, legacy).unwrap();
+        let source_bytes = tests::snapshot_pack_files(source.path());
+        seed_native_reuse_index(&reuse, index.path(), &spec, false, legacy).unwrap();
+        let (installed, result) = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap();
+        assert!(installed.ends_with(format!("{}.alt", manifest.pack_id)));
+        assert!(!pack_root(index.path(), &spec.model_key, &manifest.pack_id).exists());
+        assert_eq!(result, manifest);
+        assert_eq!(tests::snapshot_pack_files(source.path()), source_bytes);
+        if legacy {
+            // A restart can seed again after the catalog selects the first copy.
+            seed_native_reuse_index(&reuse, index.path(), &spec, false, true).unwrap();
+            let (selected, _) = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap();
+            assert_eq!(
+                selected,
+                pack_root(index.path(), &spec.model_key, &manifest.pack_id)
+            );
+            assert!(!installed.exists());
+            assert_eq!(tests::snapshot_pack_files(source.path()), source_bytes);
+            let reuse =
+                validate_native_reuse_source_with_adoption(index.path(), &spec, true).unwrap();
+            build_native_pack(
+                &mut backend,
+                &dictionary,
+                chunks,
+                index.path(),
+                &spec,
+                false,
+                Some(reuse),
+                true,
+                PackFileInventory::default(),
+                &mut |_| {},
+            )
+            .unwrap();
+            load_model_pack_for_search(index.path(), &spec).unwrap();
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn seed_restarts_in_either_slot_with_or_without_a_catalog_entry() {
+    for legacy in [false, true] {
+        for state in ["no-catalog", "other-model", "after-switch"] {
+            assert_seed_restart_after_placement(legacy, state);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn seed_protects_its_named_source_after_the_source_catalog_changes() {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let source = setup_test_dir();
+    let index = setup_test_dir();
+    build_embedding_pack(
+        &mut tests::FakeBackend {
+            dimensions: 4,
+            calls: 0,
+        },
+        &dictionary,
+        chunks,
+        source.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let reuse = validate_native_reuse_source(source.path(), &spec).unwrap();
+    write_catalog_file(
+        &catalog_path(source.path()).unwrap(),
+        &EmbeddingCatalog {
+            schema_version: INDEX_SCHEMA_VERSION,
+            models: vec![],
+        },
+    )
+    .unwrap();
+    let work = pack_root(index.path(), &spec.model_key, &reuse.manifest.pack_id)
+        .with_file_name(format!("{}.downloadInProgress", reuse.manifest.pack_id));
+    ensure_parent_dir(&work).unwrap();
+    std::os::unix::fs::symlink(&reuse.pack_dir, &work).unwrap();
+    let before = tests::snapshot_pack_files(source.path());
+
+    let error = seed_native_reuse_index(&reuse, index.path(), &spec, false, false).unwrap_err();
+    assert!(error.to_string().contains("must not overlap"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(source.path()), before);
+    assert_eq!(fs::read_link(&work).unwrap(), reuse.pack_dir);
+    assert!(!catalog_path(index.path()).unwrap().exists());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn export_preflight_accepts_an_unselected_seed_with_the_current_pack_id() {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let input = setup_test_dir();
+    build_embedding_pack(
+        &mut tests::FakeBackend {
+            dimensions: 4,
+            calls: 0,
+        },
+        &dictionary,
+        chunks,
+        input.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (root, mut manifest) = read_latest_pack_manifest(input.path(), &spec.model_key).unwrap();
+    manifest.pack_id = native_pack_id(&spec, current_native_corpus_identity().unwrap());
+    switch_pack_catalog(
+        input.path(),
+        read_index_catalog(input.path()).unwrap(),
+        &spec,
+        &manifest.pack_id,
+        &root,
+    )
+    .unwrap();
+    manifest.input_format_version.push_str("-old");
+    for corpus in &mut manifest.corpora {
+        corpus.input_format_version = manifest.input_format_version.clone();
+    }
+    write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+    let reuse = validate_native_reuse_source(input.path(), &spec).unwrap();
+    let dest = setup_test_dir();
+    let stage = dest.path().join("stage");
+    for (relative, bytes) in tests::snapshot_pack_files(&root) {
+        let path = stage.join(relative);
+        ensure_parent_dir(&path).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let placed = pack_root(dest.path(), &spec.model_key, &manifest.pack_id);
+    place_staged_pack(&stage, &placed).unwrap();
+    let before = tests::snapshot_pack_files(dest.path());
+    let models = setup_test_dir();
+    preflight_native_export_setup(
+        dest.path(),
+        models.path(),
+        &spec,
+        Some(&reuse),
+        false,
+        false,
+        &PackFileInventory::default(),
+    )
+    .unwrap();
+    assert_eq!(tests::snapshot_pack_files(dest.path()), before);
+    assert!(!catalog_path(dest.path()).unwrap().exists());
+
+    let mut external = PackFileInventory::default();
+    let alternate = placed.with_file_name(format!("{}.alt", manifest.pack_id));
+    let held = alternate.join("kept-items.json");
+    ensure_parent_dir(&held).unwrap();
+    fs::write(&held, b"keep items").unwrap();
+    external.protect(&held).unwrap();
+    let before = tests::snapshot_pack_files(dest.path());
+    let error = preflight_native_export_setup(
+        dest.path(),
+        models.path(),
+        &spec,
+        Some(&reuse),
+        false,
+        false,
+        &external,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("must not overlap"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(dest.path()), before);
+
+    manifest
+        .input_format_version
+        .clone_from(&spec.input_format_version);
+    for corpus in &mut manifest.corpora {
+        corpus
+            .input_format_version
+            .clone_from(&spec.input_format_version);
+    }
+    write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+    let reuse = validate_native_reuse_source(input.path(), &spec).unwrap();
+    let error = preflight_native_export_setup(
+        dest.path(),
+        models.path(),
+        &spec,
+        Some(&reuse),
+        false,
+        false,
+        &PackFileInventory::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("fingerprint"), "{error}");
+    assert_eq!(tests::snapshot_pack_files(dest.path()), before);
+}
+
+#[expensive_requires(["no-catalog", "other-model", "before-switch", "after-switch"].contains(&state))]
+#[ensures(true)]
+fn assert_seed_restart_after_placement(legacy: bool, state: &str) {
+    let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+    let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+    let spec = EmbeddingModelSpec {
+        dimensions: 4,
+        ..EmbeddingModelSpec::default_f2llm()
+    };
+    let other = EmbeddingModelSpec {
+        dimensions: 4,
+        ..model_spec("f2llm-v2-80m-q4-k-m-320").unwrap()
+    };
+    let mut backend = tests::FakeBackend {
+        dimensions: 4,
+        calls: 0,
+    };
+    let input = setup_test_dir();
+    build_embedding_pack(
+        &mut backend,
+        &dictionary,
+        chunks,
+        input.path(),
+        &spec,
+        false,
+    )
+    .unwrap();
+    let (input_pack, mut manifest) =
+        read_latest_pack_manifest(input.path(), &spec.model_key).unwrap();
+    if legacy {
+        manifest.model_sha256 = None;
+    } else {
+        manifest.input_format_version.push_str("-old");
+        for corpus in &mut manifest.corpora {
+            corpus.input_format_version = manifest.input_format_version.clone();
+        }
+    }
+    write_json_file(&input_pack.join("manifest.json"), &manifest).unwrap();
+    let seed = validate_native_reuse_source_with_adoption(input.path(), &spec, legacy).unwrap();
+    let seed_bytes = tests::snapshot_pack_files(&input_pack);
+    let source_bytes = tests::snapshot_pack_files(input.path());
+
+    for alternate in [false, true] {
+        let index = setup_test_dir();
+        let index = index.path();
+        let other_pack = if state != "no-catalog" {
+            build_embedding_pack(&mut backend, &dictionary, chunks, index, &other, false).unwrap();
+            let (path, _) = load_model_pack_for_search(index, &other).unwrap();
+            Some(path)
+        } else {
+            None
+        };
+        let other_bytes = other_pack.as_deref().map(tests::snapshot_pack_files);
+        let primary = pack_root(index, &spec.model_key, &manifest.pack_id);
+        let alternate_path = primary.with_file_name(format!("{}.alt", manifest.pack_id));
+        let (placed, opposite) = if alternate {
+            (&alternate_path, &primary)
+        } else {
+            (&primary, &alternate_path)
+        };
+        if state == "before-switch" {
+            build_embedding_pack(&mut backend, &dictionary, chunks, index, &spec, false).unwrap();
+            if opposite != &primary {
+                fs::rename(&primary, opposite).unwrap();
+                switch_pack_catalog(
+                    index,
+                    read_index_catalog(index).unwrap(),
+                    &spec,
+                    &manifest.pack_id,
+                    opposite,
+                )
+                .unwrap();
+            }
+        }
+
+        let catalog_before = fs::read(catalog_path(index).unwrap()).ok();
+        let selected_before =
+            (state == "before-switch").then(|| tests::snapshot_pack_files(opposite));
+        let stage = primary.with_file_name(format!("{}.downloadInProgress", manifest.pack_id));
+        for (relative, bytes) in &seed_bytes {
+            let path = stage.join(relative);
+            ensure_parent_dir(&path).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        InstallPackReader::Seed {
+            adopt_legacy_pack: legacy,
+        }
+        .require_staged_pack(index, &stage, &spec, &manifest.pack_id)
+        .unwrap();
+        place_staged_pack(&stage, placed).unwrap();
+        assert_eq!(fs::read(catalog_path(index).unwrap()).ok(), catalog_before);
+        if let Some(bytes) = selected_before {
+            assert_eq!(tests::snapshot_pack_files(opposite), bytes);
+            let (path, pack) = load_model_pack_for_search(index, &spec).unwrap();
+            assert_eq!(&path, opposite);
+            validate_pack_files(&path, &pack).unwrap();
+        }
+        if state == "after-switch" {
+            switch_pack_catalog(
+                index,
+                read_index_catalog(index).unwrap(),
+                &spec,
+                &manifest.pack_id,
+                placed,
+            )
+            .unwrap();
+        }
+        if legacy {
+            let before = tests::snapshot_pack_files(index);
+            let error = seed_native_reuse_index(&seed, index, &spec, false, false).unwrap_err();
+            assert!(error.to_string().contains("--adopt-legacy-pack"), "{error}");
+            assert_eq!(tests::snapshot_pack_files(index), before);
+        }
+
+        seed_native_reuse_index(&seed, index, &spec, false, legacy).unwrap();
+        let installed = validate_native_reuse_source_with_adoption(index, &spec, legacy).unwrap();
+        assert_eq!(installed.manifest, manifest);
+        if state == "after-switch" {
+            assert_eq!(&installed.pack_dir, opposite);
+            assert!(!placed.exists());
+        }
+        assert!(load_model_pack_for_search(index, &spec).is_err());
+        assert_eq!(
+            other_pack.as_deref().map(tests::snapshot_pack_files),
+            other_bytes
+        );
+        assert_eq!(tests::snapshot_pack_files(input.path()), source_bytes);
+        backend.calls = 0;
+        build_native_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index,
+            &spec,
+            false,
+            Some(installed),
+            true,
+            PackFileInventory::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let (path, pack) = load_model_pack_for_search(index, &spec).unwrap();
+        validate_pack_files(&path, &pack).unwrap();
+        assert_eq!(backend.calls, 0);
+        assert_eq!(
+            other_pack.as_deref().map(tests::snapshot_pack_files),
+            other_bytes
+        );
+    }
 }

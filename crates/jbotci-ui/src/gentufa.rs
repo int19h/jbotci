@@ -254,7 +254,7 @@ pub(super) fn GentufaPage(
     parsed_dialect: Signal<String>,
     url_write_intent: Signal<GentufaUrlWriteIntent>,
     result: GentufaWebResult,
-    request: Option<GentufaWebRequest>,
+    source: Option<IndexedSource<'static>>,
     diagnostics_open: Signal<bool>,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     input_diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
@@ -281,6 +281,7 @@ pub(super) fn GentufaPage(
         )
     });
     let snapshot = snapshot.read().clone();
+    let empty_source = IndexedSource::borrowed("");
     #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
     let desktop_mount = use_desktop_mount_id();
     #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -318,7 +319,7 @@ pub(super) fn GentufaPage(
                         { render_gentufa_input(
                             input_text,
                             &result,
-                            request.as_ref(),
+                            source.as_ref(),
                             snapshot.active_diagnostic,
                             active_diagnostic,
                             input_diagnostic_tooltip,
@@ -353,7 +354,7 @@ pub(super) fn GentufaPage(
                 div { class: "gentufa-result-stack",
                     { render_result(
                         &result,
-                        request.as_ref(),
+                        source.as_ref().unwrap_or(&empty_source),
                         diagnostics_open,
                         snapshot.diagnostics_open,
                         active_diagnostic,
@@ -383,7 +384,7 @@ pub(super) fn GentufaPage(
 pub(super) fn render_gentufa_input(
     mut input_text: Signal<String>,
     result: &GentufaWebResult,
-    request: Option<&GentufaWebRequest>,
+    source: Option<&IndexedSource<'static>>,
     active_diagnostic: Option<ActiveDiagnosticTarget>,
     mut active_diagnostic_signal: Signal<Option<ActiveDiagnosticTarget>>,
     mut diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
@@ -394,17 +395,19 @@ pub(super) fn render_gentufa_input(
 ) -> Element {
     let text = input_text.read().clone();
     let content_sizer_text = gentufa_textarea_content_sizer_text(&text);
-    let diagnostics = current_gentufa_input_diagnostics(&text, result, request);
+    let diagnostics = current_gentufa_input_diagnostics(&text, result, source);
     rsx! {
         div { class: "gentufa-input-editor",
             div { class: "gentufa-text-sizer", aria_hidden: "true", "{content_sizer_text}" }
             div { class: "gentufa-text-sizer", aria_hidden: "true", "{DEFAULT_GENTUFA_TEXT}" }
-            { render_gentufa_diagnostic_overlay(
-                &text,
-                diagnostics,
-                active_diagnostic,
-                diagnostic_tooltip,
-            ) }
+            if let Some(source) = source {
+                { render_gentufa_diagnostic_overlay(
+                    source,
+                    diagnostics,
+                    active_diagnostic,
+                    diagnostic_tooltip,
+                ) }
+            }
             textarea {
                 id: "gentufa-text",
                 aria_label: "Lojban text",
@@ -418,15 +421,17 @@ pub(super) fn render_gentufa_input(
                     schedule_gentufa_textarea_resize();
                 },
             }
-            { render_gentufa_diagnostic_input_tooltip(
-                diagnostic_tooltip_value,
-                diagnostics,
-                &text,
-                active_diagnostic_signal,
-                pending_cukta_scroll,
-                base_path,
-                script,
-            ) }
+            if let Some(source) = source {
+                { render_gentufa_diagnostic_input_tooltip(
+                    diagnostic_tooltip_value,
+                    diagnostics,
+                    source,
+                    active_diagnostic_signal,
+                    pending_cukta_scroll,
+                    base_path,
+                    script,
+                ) }
+            }
         }
     }
 }
@@ -446,7 +451,7 @@ pub(super) fn gentufa_textarea_content_sizer_text(source: &str) -> String {
 #[ensures(true)]
 pub(super) fn render_result(
     result: &GentufaWebResult,
-    request: Option<&GentufaWebRequest>,
+    source: &IndexedSource<'_>,
     diagnostics_open: Signal<bool>,
     diagnostics_open_value: bool,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
@@ -469,7 +474,7 @@ pub(super) fn render_result(
         GentufaWebResult::Blank => rsx! {},
         GentufaWebResult::Error(error) => render_error(
             error,
-            request,
+            source,
             diagnostics_open,
             diagnostics_open_value,
             active_diagnostic,
@@ -480,7 +485,7 @@ pub(super) fn render_result(
         ),
         GentufaWebResult::Success(success) => render_success(
             success,
-            request,
+            source,
             diagnostics_open,
             diagnostics_open_value,
             active_diagnostic,
@@ -506,7 +511,7 @@ pub(super) fn render_result(
 #[ensures(true)]
 pub(super) fn render_error(
     error: &GentufaError,
-    request: Option<&GentufaWebRequest>,
+    source: &IndexedSource<'_>,
     diagnostics_open: Signal<bool>,
     diagnostics_open_value: bool,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
@@ -515,7 +520,6 @@ pub(super) fn render_error(
     script: GentufaScript,
     page_find: &PageFindContext,
 ) -> Element {
-    let source = gentufa_request_source(request);
     rsx! {
         section { class: "result-section error-section",
             { render_diagnostics_pane(
@@ -538,7 +542,7 @@ pub(super) fn render_error(
 #[ensures(true)]
 pub(super) fn render_success(
     success: &GentufaSuccess,
-    request: Option<&GentufaWebRequest>,
+    source: &IndexedSource<'_>,
     diagnostics_open: Signal<bool>,
     diagnostics_open_value: bool,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
@@ -559,7 +563,6 @@ pub(super) fn render_success(
 ) -> Element {
     let reference_hover_value = reference_hover.read().clone();
     let toolbar_layout_value = *toolbar_layout.read();
-    let source = gentufa_request_source(request);
     rsx! {
         section { class: "result-section",
             { render_reference_overlay(&reference_hover_value) }

@@ -44,7 +44,7 @@ use jbotci_syntax::fixture_test_support::parse_syntax_tree_with_recovery_and_ver
 use jbotci_syntax::{ParseOptions, RecoveredSyntaxParse, SyntaxRecoveryParseData, generated_model};
 use jbotci_web_core::{
     GentufaBlocksProjectionOptions, GentufaWebOptions, GentufaWebRequest, GentufaWebResult,
-    generated_model_gentufa_blocks_projection, parse_gentufa_for_web,
+    generated_model_gentufa_blocks_projection, parse_gentufa_indexed_for_web,
     recovered_gentufa_blocks_projection,
 };
 use rayon::prelude::*;
@@ -253,13 +253,19 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
     let is_blank = source.trim().is_empty();
     let blank_count = usize::from(is_blank);
     if is_blank {
-        let web_res = parse_gentufa_for_web(&GentufaWebRequest {
-            text: source.clone(),
-            options: GentufaWebOptions {
-                dialect: test_case.dialect.clone(),
-                ..GentufaWebOptions::default()
-            },
-        });
+        let web_res = {
+            let request = GentufaWebRequest {
+                text: source.clone(),
+                options: GentufaWebOptions {
+                    dialect: test_case.dialect.clone(),
+                    ..GentufaWebOptions::default()
+                },
+            };
+            parse_gentufa_indexed_for_web(
+                &jbotci_source::IndexedSource::borrowed(&request.text),
+                &request.options,
+            )
+        };
         if !matches!(web_res, GentufaWebResult::Blank) {
             return Err(format!(
                 "blank fixture {source:?} produced {web_res:?} instead of GentufaWebResult::Blank"
@@ -578,12 +584,18 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
         );
     }
 
-    // Small representative set of full `parse_gentufa_for_web` requests for web wiring and tooltips (`design.md:177`).
+    // Small representative set of full `parse_gentufa_indexed_for_web` requests for web wiring and tooltips (`design.md:177`).
     assert!(matches!(
-        parse_gentufa_for_web(&GentufaWebRequest {
-            text: String::new(),
-            options: GentufaWebOptions::default(),
-        }),
+        {
+            let request = GentufaWebRequest {
+                text: String::new(),
+                options: GentufaWebOptions::default(),
+            };
+            parse_gentufa_indexed_for_web(
+                &jbotci_source::IndexedSource::borrowed(&request.text),
+                &request.options,
+            )
+        },
         GentufaWebResult::Blank
     ));
     for (src, dialect) in [
@@ -599,16 +611,22 @@ fn corpus_tree_json_and_blocks_projections_preserve_grammar_order_and_ownership(
     ] {
         for show_elided in [false, true] {
             for show_compounds in [false, true] {
-                let res = parse_gentufa_for_web(&GentufaWebRequest {
-                    text: src.to_owned(),
-                    options: GentufaWebOptions {
-                        show_elided,
-                        show_compounds,
-                        show_glosses: true,
-                        dialect: dialect.map(str::to_owned),
-                        ..GentufaWebOptions::default()
-                    },
-                });
+                let res = {
+                    let request = GentufaWebRequest {
+                        text: src.to_owned(),
+                        options: GentufaWebOptions {
+                            show_elided,
+                            show_compounds,
+                            show_glosses: true,
+                            dialect: dialect.map(str::to_owned),
+                            ..GentufaWebOptions::default()
+                        },
+                    };
+                    parse_gentufa_indexed_for_web(
+                        &jbotci_source::IndexedSource::borrowed(&request.text),
+                        &request.options,
+                    )
+                };
                 let GentufaWebResult::Success(succ) = res else {
                     panic!("expected full web success on {src:?}");
                 };

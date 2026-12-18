@@ -1582,6 +1582,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "VerifiedCorpus already proves identity and bytes and owns a validated LoadedCorpus. The variant adds no further constraint.",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Current",
+        "This variant carries decoded metadata for a later decision about compatibility.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Outdated",
+        "This variant records the identifiers and file names of a decoded historical manifest.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::Backend",
         "embedding error variant carries only an already formatted backend diagnostic message",
     ),
@@ -1616,6 +1624,58 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::MissingCompatiblePack",
         "embedding error variant carries the requested model key for rendering",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SkipValidationRequiresPrecomputed",
+        "this unit variant reports a setup option conflict",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SymlinkCopySource",
+        "This variant records the path where the copy found a symbolic link.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Temporary",
+        "This unit variant selects the temporary file suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Brotli",
+        "This unit variant selects the Brotli file suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Download",
+        "This unit variant selects the partial download suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Primary",
+        "This unit variant selects the primary pack directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Alternate",
+        "This unit variant selects the alternate pack directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Reuse",
+        "This unit variant selects an existing pack without building it.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Rebuild",
+        "This unit variant selects a local build even when the candidate is ready.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Build",
+        "This unit variant selects the builder work directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Download",
+        "This unit variant selects work for a download or seed copy.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:InstallPackReader::Current",
+        "The current reader can use a corpus identity, a row source, or both.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:InstallPackReader::Seed",
+        "The seed reader accepts both values of the adoption flag.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::UnsupportedModel",

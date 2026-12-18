@@ -244,9 +244,9 @@ fn recovered_morphology_preserves_strict_first_error_for_failure_fixtures()
 #[ensures(diagnostics.is_empty() -> ret.is_empty())]
 #[ensures(!diagnostics.is_empty() -> !ret.is_empty())]
 fn render_fixture_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> String {
-    jbotci_output::render_diagnostics(
+    jbotci_output::render_indexed_diagnostics_with_limit(
         "<fixture>",
-        source,
+        &jbotci_source::IndexedSource::borrowed(source),
         diagnostics,
         new!(struct jbotci_output::DiagnosticRenderOptions {
             color: false,
@@ -254,6 +254,7 @@ fn render_fixture_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Strin
             glyphs: jbotci_output::GlyphStyle::Unicode,
             terminal_width: jbotci_output::DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
         }),
+        jbotci_output::budget::ByteLimit::new(usize::MAX).unwrap(),
     )
     .expect("fixture diagnostics should render")
 }

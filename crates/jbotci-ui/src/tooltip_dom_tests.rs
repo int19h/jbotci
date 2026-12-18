@@ -320,8 +320,10 @@ fn CardLinkPage() -> Element {
         text: "mi klama".to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("mi klama parses");
     };
     let hover = use_signal(ReferenceInteractionState::default);
@@ -780,8 +782,10 @@ fn LabelCardsPage() -> Element {
         text: "lo sampli lifri cu sepi'o pindi".to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("the label card fixture parses");
     };
     let hover_state = state.read().clone();
@@ -940,8 +944,10 @@ fn label_fixture_markers() -> (HoveredReference, HoveredReference) {
         text: "lo sampli lifri cu sepi'o pindi".to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("the label card fixture parses");
     };
     let with_cards = success

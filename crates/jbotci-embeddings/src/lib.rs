@@ -1,6 +1,19 @@
 //! Native and web embedding model, vector-pack, and semantic search support.
 
 mod client_corpus;
+mod pack_install;
+mod pack_inventory;
+
+use pack_install::{
+    InstallPackReader, PackWork, ProjectedSeed, catalog_selecting_pack, place_staged_pack,
+    plan_install, plan_install_after_seed, plan_install_with_reader, plan_seed_install,
+    retire_pack_slot, switch_pack_catalog,
+};
+pub use pack_install::{
+    copy_native_pack_for_export, refuse_pack_copy_links, seed_native_reuse_index,
+    seed_native_reuse_index_with_inventory, validate_native_export,
+};
+pub use pack_inventory::PackFileInventory;
 #[cfg(all(test, feature = "native-llama"))]
 mod setup_tests;
 
@@ -15,8 +28,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[allow(unused_imports)]
 use bityzba::{
-    contract_trait, data, ensures, expensive_invariant, expensive_requires, invariant, new,
-    requires,
+    contract_trait, data, ensures, expensive_ensures, expensive_invariant, expensive_requires,
+    invariant, new, requires,
 };
 use directories::ProjectDirs;
 use jbotci_cll::{
@@ -142,6 +155,8 @@ static CLL_CORPUS_CACHE: OnceLock<
 #[invariant(::InvalidModel { .. } => true)]
 #[invariant(::InvalidIndex { .. } => true)]
 #[invariant(::UnsupportedModel { .. } => true)]
+#[invariant(::SkipValidationRequiresPrecomputed => true)]
+#[invariant(::SymlinkCopySource { .. } => true)]
 #[invariant(::MissingCompatiblePack { .. } => true)]
 #[invariant(::DimensionMismatch { .. } => true)]
 #[invariant(::Backend { .. } => true)]
@@ -168,6 +183,10 @@ pub enum EmbeddingError {
     InvalidIndex { message: String },
     #[error("unsupported embedding model `{model_key}`")]
     UnsupportedModel { model_key: String },
+    #[error("--skip-validation requires precomputed setup without --reuse-index-dir")]
+    SkipValidationRequiresPrecomputed,
+    #[error("pack copy source contains a symbolic link at `{path}`")]
+    SymlinkCopySource { path: PathBuf },
     #[error(
         "no compatible embedding vector pack found for `{model_key}`; run `jbotci setup --embedding`"
     )]
@@ -351,6 +370,7 @@ pub struct CorpusRowCounts {
     pub resumed: usize,
 }
 
+// A new mandatory field requires a new historical format in the cached reader.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct EmbeddingPackManifest {
@@ -516,10 +536,12 @@ pub trait EmbeddingBackend {
 #[invariant(true)]
 pub struct SetupOptions {
     pub reuse_index_dir: Option<PathBuf>,
+    pub protected_index_dirs: Vec<PathBuf>,
     pub adopt_legacy_pack: bool,
     pub model_key: String,
     pub force: bool,
     pub use_precomputed: UsePrecomputed,
+    /// Skip the GGUF hash comparison when setup installs or reuses a precomputed pack.
     pub skip_validation: bool,
     pub index_dir: Option<PathBuf>,
     pub model_dir: Option<PathBuf>,
@@ -532,6 +554,7 @@ impl Default for SetupOptions {
     fn default() -> Self {
         Self {
             reuse_index_dir: None,
+            protected_index_dirs: Vec::new(),
             adopt_legacy_pack: false,
             model_key: DEFAULT_MODEL_KEY.to_owned(),
             force: false,
@@ -763,6 +786,36 @@ fn non_empty_env_path(name: &str) -> Option<PathBuf> {
 #[ensures(!ret.as_os_str().is_empty())]
 pub fn model_file_path(root: &Path, spec: &EmbeddingModelSpec) -> PathBuf {
     root.join(&spec.model_key).join(&spec.native_hf_file)
+}
+
+/// Remove the installed model and its partial download.
+#[requires(!spec.model_key.is_empty() && !spec.native_hf_file.is_empty())]
+#[ensures(true)]
+pub fn remove_cached_embedding_model(
+    root: &Path,
+    spec: &EmbeddingModelSpec,
+) -> Result<(), EmbeddingError> {
+    let model = model_file_path(root, spec);
+    let partial = sibling_path_with_suffix(&model, FileSuffix::Download)?;
+    let mut protected = PackFileInventory::default();
+    protected.protect_other_models(root, spec)?;
+    protected.refuse_overlap(&model)?;
+    protected.refuse_overlap(&partial)?;
+    remove_file_if_exists(&model)?;
+    remove_file_if_exists(&partial)
+}
+
+#[requires(!path.as_os_str().is_empty())]
+#[ensures(true)]
+fn remove_file_if_exists(path: &Path) -> Result<(), EmbeddingError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(EmbeddingError::Io {
+            context: format!("failed to remove `{}`", path.display()),
+            source,
+        }),
+    }
 }
 
 #[requires(!model_key.is_empty())]
@@ -1052,18 +1105,8 @@ pub fn write_json_file<T: Serialize>(path: &Path, value: &T) -> Result<(), Embed
 #[ensures(true)]
 fn write_json_file_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), EmbeddingError> {
     ensure_parent_dir(path)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| EmbeddingError::Io {
-            context: format!("failed to create temporary name for `{}`", path.display()),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name"),
-        })?;
-    let temp_path = path.with_file_name(format!("{file_name}.tmp"));
-    let file = File::create(&temp_path).map_err(|source| EmbeddingError::Io {
-        context: format!("failed to create `{}`", temp_path.display()),
-        source,
-    })?;
+    let temp_path = sibling_path_with_suffix(path, FileSuffix::Temporary)?;
+    let file = create_temporary_file(&temp_path)?;
     let mut writer = BufWriter::new(file);
     serde_json::to_writer_pretty(&mut writer, value).map_err(|source| EmbeddingError::Json {
         context: format!("failed to serialize `{}`", temp_path.display()),
@@ -1193,19 +1236,13 @@ pub fn read_json_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Em
 #[requires(path.is_file())]
 #[ensures(true)]
 pub fn write_brotli_sibling(path: &Path) -> Result<(), EmbeddingError> {
-    let br_path = sibling_path_with_suffix(path, "br")?;
-    let temp_path = sibling_path_with_suffix(&br_path, "tmp")?;
+    let br_path = sibling_path_with_suffix(path, FileSuffix::Brotli)?;
+    let temp_path = sibling_path_with_suffix(&br_path, FileSuffix::Temporary)?;
     let mut input = BufReader::new(File::open(path).map_err(|source| EmbeddingError::Io {
         context: format!("failed to open `{}`", path.display()),
         source,
     })?);
-    let mut output =
-        BufWriter::new(
-            File::create(&temp_path).map_err(|source| EmbeddingError::Io {
-                context: format!("failed to create `{}`", temp_path.display()),
-                source,
-            })?,
-        );
+    let mut output = BufWriter::new(create_temporary_file(&temp_path)?);
     let parameters = brotli::enc::BrotliEncoderParams {
         quality: 5,
         lgwin: 22,
@@ -1227,11 +1264,21 @@ pub fn write_brotli_sibling(path: &Path) -> Result<(), EmbeddingError> {
     rename_file_durably(&temp_path, &br_path)
 }
 
+#[requires(!path.as_os_str().is_empty())]
+#[ensures(true)]
+fn create_temporary_file(path: &Path) -> Result<File, EmbeddingError> {
+    remove_file_if_exists(path)?;
+    File::create_new(path).map_err(|source| EmbeddingError::Io {
+        context: format!("failed to create `{}`", path.display()),
+        source,
+    })
+}
+
 /// Compare a compressed sibling with its original before selecting it for export.
 #[requires(path.is_file())]
 #[ensures(true)]
 pub fn validate_brotli_sibling(path: &Path) -> Result<(), EmbeddingError> {
-    let br_path = sibling_path_with_suffix(path, "br")?;
+    let br_path = sibling_path_with_suffix(path, FileSuffix::Brotli)?;
     if !br_path.is_file() {
         return Ok(());
     }
@@ -1435,13 +1482,20 @@ pub fn read_vector_shards(
         .chunks_exact(4)
         .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
         .collect::<Vec<_>>();
-    if values.len() != corpus.row_count * dimensions {
+    let expected_len =
+        corpus
+            .row_count
+            .checked_mul(dimensions)
+            .ok_or_else(|| EmbeddingError::InvalidIndex {
+                message: format!("vector matrix for `{}` is too large", corpus.corpus_id),
+            })?;
+    if values.len() != expected_len {
         return Err(EmbeddingError::InvalidIndex {
             message: format!(
                 "vector matrix for `{}` has {} f32 values, expected {}",
                 corpus.corpus_id,
                 values.len(),
-                corpus.row_count * dimensions
+                expected_len
             ),
         });
     }
@@ -1554,26 +1608,28 @@ fn rename_replacing(source: &Path, destination: &Path) -> Result<(), EmbeddingEr
     }
 }
 
+#[invariant(::Temporary => true)]
+#[invariant(::Brotli => true)]
+#[invariant(::Download => true)]
+enum FileSuffix {
+    Temporary,
+    Brotli,
+    Download,
+}
+
 #[requires(!path.as_os_str().is_empty())]
-#[requires(!suffix.is_empty())]
-#[requires(
-    suffix
-        .chars()
-        .all(|character| !std::path::is_separator(character)),
-    "sibling path suffix must not contain platform path separators"
-)]
-#[ensures(
-    ret.as_ref().is_ok_and(|sibling| {
-        sibling.parent() == path.parent() && sibling.as_path() != path
-    }) || ret.is_err()
-)]
-fn sibling_path_with_suffix(path: &Path, suffix: &str) -> Result<PathBuf, EmbeddingError> {
+#[expensive_ensures(ret.as_ref().is_ok_and(|sibling| sibling.parent() == path.parent() && sibling.as_path() != path) || ret.is_err())]
+fn sibling_path_with_suffix(path: &Path, suffix: FileSuffix) -> Result<PathBuf, EmbeddingError> {
     let file_name = path.file_name().ok_or_else(|| EmbeddingError::Io {
         context: format!("failed to create sibling path for `{}`", path.display()),
         source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name"),
     })?;
     let mut sibling_name = file_name.to_os_string();
-    sibling_name.push(format!(".{suffix}"));
+    sibling_name.push(match suffix {
+        FileSuffix::Temporary => ".tmp",
+        FileSuffix::Brotli => ".br",
+        FileSuffix::Download => ".downloadInProgress",
+    });
     Ok(path.with_file_name(sibling_name))
 }
 
@@ -2153,7 +2209,7 @@ pub fn download_model_file_with_progress(
         "Downloading model",
         "Downloading embedding model.",
     ));
-    let partial_path = sibling_path_with_suffix(path, "downloadInProgress")?;
+    let partial_path = sibling_path_with_suffix(path, FileSuffix::Download)?;
     let mut request = ureq::get(&url);
     if let Ok(token) = env::var(HF_TOKEN_ENV)
         && !token.trim().is_empty()
@@ -2218,17 +2274,12 @@ pub fn build_embedding_pack_with_progress<B: EmbeddingBackend>(
     force: bool,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
-    let source = load_reusable_native_source(index_root, spec)?;
+    let source = match load_reusable_native_source(index_root, spec) {
+        Err(_) if force => None,
+        result => result?,
+    };
     build_embedding_pack_with_reuse(
-        backend,
-        dictionary,
-        cll_chunks,
-        index_root,
-        spec,
-        force,
-        source,
-        Some(spec.native_sha256.clone()),
-        progress,
+        backend, dictionary, cll_chunks, index_root, spec, force, source, progress,
     )
 }
 
@@ -2236,8 +2287,7 @@ pub fn build_embedding_pack_with_progress<B: EmbeddingBackend>(
 /// Model bytes and vector format define identity. Backend versions and hardware
 /// remain provenance. The identity records model bytes and processing rules.
 #[requires(spec.dimensions > 0)]
-#[requires(reusable_source.is_none() || model_sha256.as_deref() == Some(spec.native_sha256.as_str()))]
-#[requires(reusable_source.as_ref().is_none_or(|source| source.manifest.model_key == spec.model_key && source.manifest.model_revision == spec.model_revision && source.manifest.dimensions == spec.dimensions))]
+#[expensive_requires(reusable_source.as_ref().is_none_or(|source| source.manifest.model_key == spec.model_key && source.manifest.model_revision == spec.model_revision && source.manifest.dimensions == spec.dimensions))]
 #[ensures(true)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
@@ -2248,30 +2298,43 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
     spec: &EmbeddingModelSpec,
     force: bool,
     reusable_source: Option<NativeReuseSource>,
-    model_sha256: Option<String>,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
-    if let Some(hash) = &model_sha256
-        && hash != &spec.native_sha256
-    {
-        return Err(EmbeddingError::InvalidModel {
-            message: "build GGUF SHA-256 differs from the pinned model".to_owned(),
-        });
-    }
+    build_native_pack(
+        backend,
+        dictionary,
+        cll_chunks,
+        index_root,
+        spec,
+        force,
+        reusable_source,
+        false,
+        PackFileInventory::default(),
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[requires(spec.dimensions > 0)]
+#[expensive_requires(reusable_source.as_ref().is_none_or(|source| source.manifest.model_key == spec.model_key && source.manifest.model_revision == spec.model_revision && source.manifest.dimensions == spec.dimensions))]
+#[ensures(true)]
+fn build_native_pack<B: EmbeddingBackend>(
+    backend: &mut B,
+    dictionary: &Dictionary<'_>,
+    cll_chunks: &[CllSearchChunk],
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    force: bool,
+    reusable_source: Option<NativeReuseSource>,
+    rebuild: bool,
+    mut inputs: PackFileInventory,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<SetupReport, EmbeddingError> {
     if let Some(source) = &reusable_source {
-        if model_sha256.as_deref() != Some(spec.native_sha256.as_str()) {
-            return Err(EmbeddingError::InvalidIndex {
-                message: "row reuse requires the pinned GGUF SHA-256".to_owned(),
-            });
-        }
         let manifest = &source.manifest;
         let dictionary = manifest_corpus(manifest, VLACKU_CORPUS_ID)?;
         let cll = manifest_corpus(manifest, CUKTA_CORPUS_ID)?;
-        let purpose = if manifest.model_sha256.is_none() || manifest.vector_parameters.is_none() {
-            NativePackValidation::LegacyRows
-        } else {
-            NativePackValidation::ReusableRows
-        };
+        let purpose = native_reuse_validation(manifest, true)?;
         validate_native_pack_manifest(
             manifest,
             spec,
@@ -2290,32 +2353,31 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
             actual: dimensions,
         });
     }
-    let dictionary_fingerprint = dictionary_fingerprint(dictionary);
-    let cll_fingerprint = cll_fingerprint(cll_chunks);
-    let pack_id = deterministic_pack_id(
-        &spec.input_format_version,
-        &spec.model_revision,
-        &spec.native_sha256,
-        &dictionary_fingerprint,
-        &cll_fingerprint,
-    );
-    let final_pack_root = pack_root(index_root, &spec.model_key, &pack_id);
-    let dictionary_rows = dictionary.entries().len();
-    let cll_rows = cll_chunks.len();
+    let identity = native_corpus_identity(dictionary, cll_chunks);
+    let dictionary_fingerprint = &identity.dictionary_fingerprint;
+    let cll_fingerprint = &identity.cll_fingerprint;
+    let pack_id = native_pack_id(spec, &identity);
+    let dictionary_rows = identity.dictionary_rows;
+    let cll_rows = identity.cll_rows;
     let total_rows = (dictionary_rows + cll_rows) as u64;
-    if final_pack_root.join("manifest.json").is_file() && !force {
-        let manifest = read_json_file(&final_pack_root.join("manifest.json"))?;
-        validate_native_pack_manifest(
-            &manifest,
-            spec,
-            &pack_id,
-            &dictionary_fingerprint,
-            dictionary_rows,
-            &cll_fingerprint,
-            cll_rows,
-            NativePackValidation::CurrentCorpus,
-        )?;
-        validate_pack_dir(&final_pack_root)?;
+    if let Some(source) = &reusable_source {
+        source.protect_if_separate(index_root, &mut inputs)?;
+    }
+    let workspace = if rebuild {
+        PackWork::Rebuild
+    } else {
+        PackWork::Build
+    };
+    let reader = InstallPackReader::Current {
+        identity: Some(&identity),
+        row_source: reusable_source.as_ref(),
+    };
+    let destination = plan_install_with_reader(
+        index_root, spec, &pack_id, force, workspace, &inputs, reader,
+    )?
+    .into_data();
+    retire_pack_slot(destination.stale.as_deref())?;
+    if !rebuild && let Some(root) = destination.reusable {
         progress(SetupProgress::determinate(
             SetupProgressPhase::ReusingIndex,
             "index",
@@ -2324,7 +2386,7 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
             total_rows,
             total_rows,
         ));
-        write_catalog(index_root, spec, &pack_id)?;
+        switch_pack_catalog(index_root, destination.catalog, spec, &pack_id, &root)?;
         progress(SetupProgress::determinate(
             SetupProgressPhase::Complete,
             "complete",
@@ -2343,31 +2405,31 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
             index_source: SetupIndexSource::Reused,
         });
     }
-    let work_root = sibling_path_with_suffix(&final_pack_root, "tmp")?;
+    let work_root = destination.work;
     let work_pack_root = native_work_pack_root(&work_root);
     let checkpoint_path = native_partial_checkpoint_path(&work_root);
     let mut checkpoint = load_compatible_native_partial_checkpoint(
         &work_root,
         &work_pack_root,
         spec,
-        model_sha256.as_deref(),
+        Some(&spec.native_sha256),
         &pack_id,
         dimensions,
-        &dictionary_fingerprint,
+        dictionary_fingerprint,
         dictionary_rows,
-        &cll_fingerprint,
+        cll_fingerprint,
         cll_rows,
     );
     if checkpoint.is_none() {
         remove_dir_all_if_exists(&work_root)?;
         checkpoint = Some(initial_native_partial_checkpoint(
             spec,
-            model_sha256.as_deref(),
+            Some(&spec.native_sha256),
             &pack_id,
             dimensions,
-            &dictionary_fingerprint,
+            dictionary_fingerprint,
             dictionary_rows,
-            &cll_fingerprint,
+            cll_fingerprint,
             cll_rows,
         ));
     }
@@ -2396,7 +2458,7 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
     }
     let legacy_adoption = checkpoint.legacy_adoption.clone();
     write_native_partial_checkpoint(&checkpoint_path, &checkpoint)?;
-    let reusable_rows = reusable_source.map(|source| source.into_data().rows);
+    let reusable_rows = reusable_source.as_ref().map(|source| &source.rows);
     let mut dictionary_counts = CorpusRowCounts {
         corpus_id: VLACKU_CORPUS_ID.to_owned(),
         ..Default::default()
@@ -2416,8 +2478,8 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
         &mut checkpoint,
         &pack_id,
         dimensions,
-        &dictionary_fingerprint,
-        reusable_rows.as_ref().map(|rows| &rows.dictionary),
+        dictionary_fingerprint,
+        reusable_rows.map(|rows| &rows.dictionary),
         &mut dictionary_counts,
         &mut completed_rows,
         total_rows,
@@ -2432,8 +2494,8 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
         &mut checkpoint,
         &pack_id,
         dimensions,
-        &cll_fingerprint,
-        reusable_rows.as_ref().map(|rows| &rows.cll),
+        cll_fingerprint,
+        reusable_rows.map(|rows| &rows.cll),
         &mut cll_counts,
         &mut completed_rows,
         total_rows,
@@ -2448,7 +2510,7 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
     let row_counts = vec![dictionary_counts, cll_counts];
     let manifest = EmbeddingPackManifest {
         vector_space: native_vector_space_key(),
-        model_sha256,
+        model_sha256: Some(spec.native_sha256.clone()),
         build_provenance: Some(NativeBuildProvenance {
             llama_backend: if cfg!(feature = "metal") {
                 "metal"
@@ -2477,23 +2539,17 @@ pub fn build_embedding_pack_with_reuse<B: EmbeddingBackend>(
         corpora: vec![dictionary_corpus, cll_corpus],
     };
     write_json_file(&work_pack_root.join("manifest.json"), &manifest)?;
-    validate_pack_dir(&work_pack_root)?;
-    if final_pack_root.exists() {
-        fs::remove_dir_all(&final_pack_root).map_err(|source| EmbeddingError::Io {
-            context: format!("failed to remove `{}`", final_pack_root.display()),
-            source,
-        })?;
-    }
-    ensure_parent_dir(&final_pack_root)?;
-    fs::rename(&work_pack_root, &final_pack_root).map_err(|source| EmbeddingError::Io {
-        context: format!(
-            "failed to publish `{}` as `{}`",
-            work_pack_root.display(),
-            final_pack_root.display()
-        ),
-        source,
-    })?;
-    write_catalog(index_root, spec, &pack_id)?;
+    reader.require_staged_pack(index_root, &work_pack_root, spec, &pack_id)?;
+    publish_native_pack(
+        &work_pack_root,
+        index_root,
+        spec,
+        &pack_id,
+        force,
+        workspace,
+        &inputs,
+        reader,
+    )?;
     let _ = fs::remove_dir_all(&work_root);
     progress(SetupProgress::determinate(
         SetupProgressPhase::Complete,
@@ -2774,48 +2830,49 @@ pub fn reuse_existing_embedding_pack_with_progress(
     spec: &EmbeddingModelSpec,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<Option<SetupReport>, EmbeddingError> {
-    let dictionary_fingerprint = dictionary_fingerprint(dictionary);
-    let cll_fingerprint = cll_fingerprint(cll_chunks);
-    let pack_id = deterministic_pack_id(
-        &spec.input_format_version,
-        &spec.model_revision,
-        &spec.native_sha256,
-        &dictionary_fingerprint,
-        &cll_fingerprint,
-    );
-    let expected_dir = pack_root(index_root, &spec.model_key, &pack_id);
-    let pack_dir = if expected_dir.join("manifest.json").is_file() {
-        expected_dir
-    } else if catalog_path(index_root)?.is_file() {
-        let (latest_dir, latest_manifest) = read_latest_pack_manifest(index_root, &spec.model_key)?;
-        // A valid older catalog is a source for file reuse, not a failed current installation.
-        // Read it first so a corrupt catalog still reports its integrity error.
-        if latest_manifest.pack_id != pack_id {
-            return Ok(None);
-        }
-        latest_dir
-    } else {
-        return Ok(None);
-    };
+    reuse_existing_native_pack(
+        dictionary,
+        cll_chunks,
+        index_root,
+        spec,
+        &PackFileInventory::default(),
+        progress,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn reuse_existing_native_pack(
+    dictionary: &Dictionary<'_>,
+    cll_chunks: &[CllSearchChunk],
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    inputs: &PackFileInventory,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<Option<SetupReport>, EmbeddingError> {
+    let identity = native_corpus_identity(dictionary, cll_chunks);
+    let pack_id = native_pack_id(spec, &identity);
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::ValidatingIndex,
         "validate",
         "Validating embedding index",
         "Checking existing embedding vector pack.",
     ));
-    let manifest: EmbeddingPackManifest = read_json_file(&pack_dir.join("manifest.json"))?;
-    validate_native_pack_manifest(
-        &manifest,
+    let destination = plan_install(
+        index_root,
         spec,
         &pack_id,
-        &dictionary_fingerprint,
-        dictionary.entries().len(),
-        &cll_fingerprint,
-        cll_chunks.len(),
-        NativePackValidation::CurrentCorpus,
-    )?;
-    validate_pack_dir(&pack_dir)?;
-    write_catalog(index_root, spec, &pack_id)?;
+        Some(&identity),
+        false,
+        PackWork::Reuse,
+        inputs,
+    )?
+    .into_data();
+    let Some(root) = destination.reusable else {
+        return Ok(None);
+    };
+    retire_pack_slot(destination.stale.as_deref())?;
+    switch_pack_catalog(index_root, destination.catalog, spec, &pack_id, &root)?;
     let total_rows = (dictionary.entries().len() + cll_chunks.len()) as u64;
     progress(SetupProgress::determinate(
         SetupProgressPhase::ReusingIndex,
@@ -2854,15 +2911,44 @@ pub fn download_precomputed_embedding_pack_with_progress(
     base_url: &str,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
-    let dictionary_fingerprint = dictionary_fingerprint(dictionary);
-    let cll_fingerprint = cll_fingerprint(cll_chunks);
-    let expected_pack_id = deterministic_pack_id(
-        &spec.input_format_version,
-        &spec.model_revision,
-        &spec.native_sha256,
-        &dictionary_fingerprint,
-        &cll_fingerprint,
-    );
+    download_precomputed_native_pack(
+        dictionary,
+        cll_chunks,
+        index_root,
+        spec,
+        base_url,
+        false,
+        &PackFileInventory::default(),
+        progress,
+    )
+}
+
+#[requires(!base_url.trim().is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|report| report.index_source == SetupIndexSource::DownloadedPrecomputed) || ret.is_err())]
+#[allow(clippy::too_many_arguments)]
+fn download_precomputed_native_pack(
+    dictionary: &Dictionary<'_>,
+    cll_chunks: &[CllSearchChunk],
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    base_url: &str,
+    force: bool,
+    inputs: &PackFileInventory,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<SetupReport, EmbeddingError> {
+    let identity = native_corpus_identity(dictionary, cll_chunks);
+    let expected_pack_id = native_pack_id(spec, &identity);
+    let destination = plan_install(
+        index_root,
+        spec,
+        &expected_pack_id,
+        Some(&identity),
+        force,
+        PackWork::Download,
+        inputs,
+    )?
+    .into_data();
+    let work_pack_root = destination.work;
     let catalog_url = remote_pack_url(base_url, "catalog.json")?;
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::DownloadingIndex,
@@ -2898,9 +2984,9 @@ pub fn download_precomputed_embedding_pack_with_progress(
         &manifest,
         spec,
         &expected_pack_id,
-        &dictionary_fingerprint,
+        &identity.dictionary_fingerprint,
         dictionary.entries().len(),
-        &cll_fingerprint,
+        &identity.cll_fingerprint,
         cll_chunks.len(),
         NativePackValidation::CurrentCorpus,
     )?;
@@ -2913,8 +2999,7 @@ pub fn download_precomputed_embedding_pack_with_progress(
         });
     }
 
-    let final_pack_root = pack_root(index_root, &spec.model_key, &manifest.pack_id);
-    let work_pack_root = sibling_path_with_suffix(&final_pack_root, "downloadInProgress")?;
+    retire_pack_slot(destination.stale.as_deref())?;
     remove_dir_all_if_exists(&work_pack_root)?;
     fs::create_dir_all(&work_pack_root).map_err(|source| EmbeddingError::Io {
         context: format!("failed to create `{}`", work_pack_root.display()),
@@ -2946,20 +3031,21 @@ pub fn download_precomputed_embedding_pack_with_progress(
         "Validating embedding index",
         "Checking downloaded embedding vector pack.",
     ));
-    validate_pack_dir(&work_pack_root)?;
-    if final_pack_root.exists() {
-        remove_dir_all_if_exists(&final_pack_root)?;
-    }
-    ensure_parent_dir(&final_pack_root)?;
-    fs::rename(&work_pack_root, &final_pack_root).map_err(|source| EmbeddingError::Io {
-        context: format!(
-            "failed to publish `{}` as `{}`",
-            work_pack_root.display(),
-            final_pack_root.display()
-        ),
-        source,
-    })?;
-    write_catalog(index_root, spec, &manifest.pack_id)?;
+    let reader = InstallPackReader::Current {
+        identity: Some(&identity),
+        row_source: None,
+    };
+    reader.require_staged_pack(index_root, &work_pack_root, spec, &manifest.pack_id)?;
+    publish_native_pack(
+        &work_pack_root,
+        index_root,
+        spec,
+        &manifest.pack_id,
+        force,
+        PackWork::Download,
+        inputs,
+        reader,
+    )?;
     let total_rows = (dictionary.entries().len() + cll_chunks.len()) as u64;
     progress(SetupProgress::determinate(
         SetupProgressPhase::Complete,
@@ -3150,8 +3236,9 @@ fn local_pack_file_candidates(index_root: &Path) -> HashMap<String, Vec<PathBuf>
             if !pack.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            let Ok(manifest) =
-                read_json_file::<EmbeddingPackManifest>(&pack.path().join("manifest.json"))
+            let pack_dir = pack.path();
+            let Ok(CachedPackManifest::Current { manifest }) =
+                read_cached_pack_manifest(&pack_dir.join("manifest.json"))
             else {
                 continue;
             };
@@ -3168,7 +3255,7 @@ fn local_pack_file_candidates(index_root: &Path) -> HashMap<String, Vec<PathBuf>
                         candidates
                             .entry(digest.clone())
                             .or_default()
-                            .push(pack.path().join(relative));
+                            .push(pack_dir.join(relative));
                     }
                 }
             }
@@ -3233,28 +3320,10 @@ fn validate_native_pack_manifest(
             ),
         });
     }
-    let input_format = if purpose == NativePackValidation::CurrentCorpus {
-        &spec.input_format_version
-    } else {
-        &manifest.input_format_version
-    };
     let dictionary = manifest_corpus(manifest, VLACKU_CORPUS_ID)?;
-    validate_native_corpus_manifest(
-        dictionary,
-        dictionary_fingerprint,
-        dictionary_rows,
-        spec.dimensions,
-        input_format,
-    )?;
+    validate_native_corpus_identity(dictionary, dictionary_fingerprint, dictionary_rows)?;
     let cll = manifest_corpus(manifest, CUKTA_CORPUS_ID)?;
-    validate_native_corpus_manifest(
-        cll,
-        cll_fingerprint,
-        cll_rows,
-        spec.dimensions,
-        input_format,
-    )?;
-    Ok(())
+    validate_native_corpus_identity(cll, cll_fingerprint, cll_rows)
 }
 
 #[requires(spec.dimensions > 0)]
@@ -3336,6 +3405,10 @@ fn validate_native_model_manifest(
             message: "legacy reuse runtime differs".to_owned(),
         });
     }
+    for corpus_id in [VLACKU_CORPUS_ID, CUKTA_CORPUS_ID] {
+        let corpus = manifest_corpus(manifest, corpus_id)?;
+        validate_native_corpus_layout(corpus, spec.dimensions, &manifest.input_format_version)?;
+    }
     Ok(())
 }
 
@@ -3346,39 +3419,27 @@ pub(crate) fn load_model_pack_for_search(
     index_root: &Path,
     spec: &EmbeddingModelSpec,
 ) -> Result<(PathBuf, EmbeddingPackManifest), EmbeddingError> {
-    let (pack_dir, manifest) = read_latest_pack_manifest(index_root, &spec.model_key)?;
+    let (pack_dir, manifest) =
+        read_catalog_pack_manifest(index_root, &spec.model_key, read_cached_pack_manifest)?
+            .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
+                model_key: spec.model_key.clone(),
+            })?;
     validate_native_model_manifest(&manifest, spec, NativePackValidation::CurrentCorpus)?;
     Ok((pack_dir, manifest))
 }
 
 #[requires(dimensions > 0)]
-#[requires(!input_format_version.is_empty())]
 #[ensures(true)]
-fn validate_native_corpus_manifest(
+fn validate_native_corpus_layout(
     corpus: &CorpusManifest,
-    fingerprint: &str,
-    rows: usize,
     dimensions: usize,
     input_format_version: &str,
 ) -> Result<(), EmbeddingError> {
-    if corpus.input_format_version != input_format_version {
+    if input_format_version.is_empty() || corpus.input_format_version != input_format_version {
         return Err(EmbeddingError::InvalidIndex {
             message: format!(
                 "corpus `{}` input format `{}` is unsupported",
                 corpus.corpus_id, corpus.input_format_version
-            ),
-        });
-    }
-    if corpus.fingerprint != fingerprint {
-        return Err(EmbeddingError::InvalidIndex {
-            message: format!("corpus `{}` fingerprint mismatch", corpus.corpus_id),
-        });
-    }
-    if corpus.row_count != rows {
-        return Err(EmbeddingError::InvalidIndex {
-            message: format!(
-                "corpus `{}` has {} rows, expected {rows}",
-                corpus.corpus_id, corpus.row_count
             ),
         });
     }
@@ -3391,6 +3452,29 @@ fn validate_native_corpus_manifest(
     let _ = safe_pack_data_relative_path(&corpus.items_url)?;
     for shard in &corpus.shards {
         let _ = safe_pack_data_relative_path(&shard.url)?;
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn validate_native_corpus_identity(
+    corpus: &CorpusManifest,
+    fingerprint: &str,
+    rows: usize,
+) -> Result<(), EmbeddingError> {
+    if corpus.fingerprint != fingerprint {
+        return Err(EmbeddingError::InvalidIndex {
+            message: format!("corpus `{}` fingerprint mismatch", corpus.corpus_id),
+        });
+    }
+    if corpus.row_count != rows {
+        return Err(EmbeddingError::InvalidIndex {
+            message: format!(
+                "corpus `{}` has {} rows, expected {rows}",
+                corpus.corpus_id, corpus.row_count
+            ),
+        });
     }
     Ok(())
 }
@@ -3448,7 +3532,7 @@ fn download_url_to_file_with_progress(
         .get("content-length")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    let temp_path = sibling_path_with_suffix(destination, "downloadInProgress")?;
+    let temp_path = sibling_path_with_suffix(destination, FileSuffix::Download)?;
     let mut reader = response.into_body().into_reader();
     stream_reader_to_file_with_progress(
         &mut reader,
@@ -3465,23 +3549,72 @@ fn download_url_to_file_with_progress(
     Ok(())
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
-pub fn write_catalog(
+fn write_catalog(
     index_root: &Path,
     spec: &EmbeddingModelSpec,
     pack_id: &str,
 ) -> Result<(), EmbeddingError> {
+    let catalog = read_index_catalog(index_root)?;
+    let url = format!("models/{}/packs/{}/manifest.json", spec.model_key, pack_id);
+    write_index_catalog_entry_at(index_root, catalog, spec, pack_id, url)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|catalog| catalog.schema_version == INDEX_SCHEMA_VERSION) || ret.is_err())]
+fn read_index_catalog(index_root: &Path) -> Result<EmbeddingCatalog, EmbeddingError> {
     let path = catalog_path(index_root)?;
-    let mut catalog = if path.is_file() {
-        read_json_file::<EmbeddingCatalog>(&path)?
-    } else {
-        EmbeddingCatalog {
-            schema_version: INDEX_SCHEMA_VERSION,
-            models: Vec::new(),
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(EmbeddingCatalog {
+                schema_version: INDEX_SCHEMA_VERSION,
+                models: Vec::new(),
+            });
         }
-    };
-    let manifest_url = format!("models/{}/packs/{}/manifest.json", spec.model_key, pack_id);
+        Err(source) => {
+            return Err(EmbeddingError::Io {
+                context: format!("failed to inspect `{}`", path.display()),
+                source,
+            });
+        }
+    }
+    let catalog: EmbeddingCatalog = read_json_file(&path)?;
+    if catalog.schema_version != INDEX_SCHEMA_VERSION {
+        return Err(EmbeddingError::InvalidIndex {
+            message: "unsupported embedding catalog schema version".to_owned(),
+        });
+    }
+    Ok(catalog)
+}
+
+#[cfg(test)]
+#[requires(catalog.schema_version == INDEX_SCHEMA_VERSION)]
+#[ensures(true)]
+fn write_index_catalog_entry_at(
+    index_root: &Path,
+    catalog: EmbeddingCatalog,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    manifest_url: String,
+) -> Result<(), EmbeddingError> {
+    let path = catalog_path(index_root)?;
+    write_catalog_file(
+        &path,
+        &select_catalog_entry(catalog, spec, pack_id, manifest_url),
+    )
+}
+
+#[requires(catalog.schema_version == INDEX_SCHEMA_VERSION)]
+#[ensures(ret.schema_version == INDEX_SCHEMA_VERSION)]
+fn select_catalog_entry(
+    mut catalog: EmbeddingCatalog,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    manifest_url: String,
+) -> EmbeddingCatalog {
     if let Some(model) = catalog
         .models
         .iter_mut()
@@ -3496,7 +3629,35 @@ pub fn write_catalog(
             manifest_url,
         });
     }
-    write_json_file(&path, &catalog)
+    catalog
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn catalog_write_paths(path: &Path) -> Result<[PathBuf; 4], EmbeddingError> {
+    let compressed = sibling_path_with_suffix(path, FileSuffix::Brotli)?;
+    Ok([
+        path.to_owned(),
+        sibling_path_with_suffix(path, FileSuffix::Temporary)?,
+        sibling_path_with_suffix(&compressed, FileSuffix::Temporary)?,
+        compressed,
+    ])
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn write_native_export_catalog<T: Serialize>(
+    root: &Path,
+    catalog: &T,
+) -> Result<(), EmbeddingError> {
+    write_catalog_file(&root.join("catalog.json"), catalog)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn write_catalog_file<T: Serialize>(path: &Path, catalog: &T) -> Result<(), EmbeddingError> {
+    write_json_file_atomically(path, catalog)?;
+    write_brotli_sibling(path)
 }
 
 #[requires(path.is_dir())]
@@ -3505,6 +3666,15 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
     let manifest_path = path.join("manifest.json");
     require_index_file(&manifest_path, "embedding pack manifest")?;
     let manifest: EmbeddingPackManifest = read_json_file(&manifest_path)?;
+    validate_pack_files(path, &manifest)
+}
+
+#[requires(path.is_dir())]
+#[ensures(true)]
+fn validate_pack_files(
+    path: &Path,
+    manifest: &EmbeddingPackManifest,
+) -> Result<(), EmbeddingError> {
     validate_native_vector_space(&manifest.vector_space)?;
     if manifest.schema_version != INDEX_SCHEMA_VERSION {
         return Err(EmbeddingError::InvalidIndex {
@@ -3514,19 +3684,21 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
             ),
         });
     }
-    let remote_paths = native_pack_remote_paths(&manifest)?;
+    if manifest.dimensions == 0 {
+        return Err(EmbeddingError::InvalidIndex {
+            message: "embedding pack dimensions must be positive".to_owned(),
+        });
+    }
+    let remote_paths = native_pack_remote_paths(manifest)?;
     for corpus in &manifest.corpora {
-        let items_path = path.join(&corpus.items_url);
-        require_index_file(&items_path, "embedding corpus items file")?;
-        let items_sha256 = sha256_hex_file(&items_path)?;
-        if items_sha256 != corpus.items_sha256 {
-            return Err(EmbeddingError::InvalidIndex {
-                message: format!("items file `{}` SHA-256 mismatch", items_path.display()),
-            });
+        match corpus.corpus_id.as_str() {
+            VLACKU_CORPUS_ID => drop(read_corpus_items::<DictionaryEmbeddingItem>(path, corpus)?),
+            CUKTA_CORPUS_ID => drop(read_corpus_items::<CllEmbeddingItem>(path, corpus)?),
+            _ => validate_corpus_items_file(&path.join(&corpus.items_url), corpus)?,
         }
         let _ = read_vector_shards(path, corpus, manifest.dimensions)?;
     }
-    validate_brotli_sibling(&manifest_path)?;
+    validate_brotli_sibling(&path.join("manifest.json"))?;
     for relative in remote_paths {
         validate_brotli_sibling(&path.join(relative))?;
     }
@@ -3555,6 +3727,245 @@ fn native_corpus_identity(
         cll_fingerprint: cll_fingerprint(chunks),
         cll_rows: chunks.len(),
     })
+}
+
+#[requires(!spec.input_format_version.is_empty())]
+#[ensures(!ret.is_empty())]
+fn native_pack_id(spec: &EmbeddingModelSpec, identity: &NativeCorpusIdentity) -> String {
+    deterministic_pack_id(
+        &spec.input_format_version,
+        &spec.model_revision,
+        &spec.native_sha256,
+        &identity.dictionary_fingerprint,
+        &identity.cll_fingerprint,
+    )
+}
+
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[requires(work_pack_root.is_dir())]
+#[ensures(true)]
+#[allow(clippy::too_many_arguments)]
+fn publish_native_pack(
+    work_pack_root: &Path,
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    force: bool,
+    workspace: PackWork,
+    inputs: &PackFileInventory,
+    reader: InstallPackReader<'_>,
+) -> Result<(), EmbeddingError> {
+    let operation = if workspace == PackWork::Build {
+        PackWork::Rebuild
+    } else {
+        workspace
+    };
+    let plan =
+        plan_install_with_reader(index_root, spec, pack_id, force, operation, inputs, reader)?
+            .into_data();
+    place_staged_pack(work_pack_root, &plan.target)?;
+    if workspace != PackWork::Download {
+        reader.require_staged_pack(index_root, &plan.target, spec, pack_id)?;
+        let mut installed = PackFileInventory::default();
+        installed.protect_manifest(&plan.target.join("manifest.json"))?;
+        installed.refuse_overlap(&plan.work)?;
+        if let Some(old) = &plan.retire {
+            installed.refuse_overlap(old)?;
+        }
+    }
+    switch_pack_catalog(index_root, plan.catalog, spec, pack_id, &plan.target)?;
+    retire_pack_slot(plan.retire.as_deref())
+}
+
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+#[allow(clippy::too_many_arguments)]
+fn preflight_native_setup(
+    index: &Path,
+    model_root: &Path,
+    spec: &EmbeddingModelSpec,
+    identity: &NativeCorpusIdentity,
+    options: &SetupOptions,
+    inputs: &PackFileInventory,
+    build_reader: InstallPackReader<'_>,
+    seed: Option<&ProjectedSeed<'_>>,
+) -> Result<Option<PathBuf>, EmbeddingError> {
+    let pack_id = native_pack_id(spec, identity);
+    let path = model_file_path(model_root, spec);
+    let write_model = !path.is_file() || (options.force && options.reuse_index_dir.is_none());
+    let mut protected = inputs.clone();
+    if write_model {
+        protected.protect_index(index)?;
+        if let Some(seed) = seed {
+            let manifest = seed.target.join("manifest.json");
+            protected.protect(&manifest)?;
+            protected.protect_pack_data(&manifest, &seed.source.manifest.corpora)?;
+        }
+        protected.protect_other_models(model_root, spec)?;
+        protected.refuse_overlap(&path)?;
+        protected.protect(&path)?;
+        protected.refuse_overlap(&sibling_path_with_suffix(&path, FileSuffix::Download)?)?;
+    }
+    let mut pack_inputs = inputs.clone();
+    pack_inputs.protect_models(model_root)?;
+    pack_inputs.protect(&path)?;
+    if !options.force
+        && options.reuse_index_dir.is_none()
+        && let Some(root) = plan_install(
+            index,
+            spec,
+            &pack_id,
+            Some(identity),
+            false,
+            PackWork::Reuse,
+            &pack_inputs,
+        )?
+        .into_data()
+        .reusable
+    {
+        return Ok(Some(root));
+    }
+    let mut target = None;
+    if options.use_precomputed != UsePrecomputed::Always || options.reuse_index_dir.is_some() {
+        let plan = if let Some(seed) = seed {
+            plan_install_after_seed(
+                index,
+                spec,
+                &pack_id,
+                options.force,
+                &pack_inputs,
+                build_reader,
+                seed,
+            )?
+        } else {
+            plan_install_with_reader(
+                index,
+                spec,
+                &pack_id,
+                options.force,
+                PackWork::Rebuild,
+                &pack_inputs,
+                build_reader,
+            )?
+        };
+        target = Some(plan.into_data().target);
+    }
+    if options.use_precomputed != UsePrecomputed::Never && options.reuse_index_dir.is_none() {
+        plan_install(
+            index,
+            spec,
+            &pack_id,
+            Some(identity),
+            options.force,
+            PackWork::Download,
+            &pack_inputs,
+        )?;
+    }
+    Ok(target)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn setup_index_inputs(
+    index: &Path,
+    options: &SetupOptions,
+) -> Result<PackFileInventory, EmbeddingError> {
+    let mut inputs = PackFileInventory::default();
+    inputs.protect_setup_indexes(
+        Some(index),
+        std::iter::once(index)
+            .chain(options.reuse_index_dir.as_deref())
+            .chain(options.protected_index_dirs.iter().map(PathBuf::as_path)),
+    )?;
+    Ok(inputs)
+}
+
+/// Check all cache paths used by the local setup subprocess before export starts.
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+pub fn preflight_native_export_setup(
+    index: &Path,
+    model_root: &Path,
+    spec: &EmbeddingModelSpec,
+    reuse: Option<&NativeReuseSource>,
+    force: bool,
+    adopt_legacy_pack: bool,
+    external: &PackFileInventory,
+) -> Result<PathBuf, EmbeddingError> {
+    let options = SetupOptions {
+        reuse_index_dir: reuse.map(|_| index.to_owned()),
+        use_precomputed: UsePrecomputed::Never,
+        force,
+        adopt_legacy_pack,
+        ..SetupOptions::default()
+    };
+    let mut protected = external.clone();
+    protected.protect_index(index)?;
+    protected.protect_models(model_root)?;
+    protected.protect(&model_file_path(model_root, spec))?;
+    let identity = current_native_corpus_identity()?;
+    let pack_id = native_pack_id(spec, identity);
+    let seed = if let Some(source) = reuse {
+        let mut inputs = external.clone();
+        inputs.protect_models(model_root)?;
+        inputs.protect(&model_file_path(model_root, spec))?;
+        let plan = plan_seed_install(source, index, spec, force, adopt_legacy_pack, &mut inputs)?
+            .into_data();
+        let catalog = catalog_selecting_pack(
+            index,
+            plan.catalog,
+            spec,
+            &source.manifest.pack_id,
+            &plan.target,
+        )?;
+        let manifest = plan.target.join("manifest.json");
+        protected.protect(&manifest)?;
+        protected.protect_pack_data(&manifest, &source.manifest.corpora)?;
+        Some(new!(ProjectedSeed {
+            catalog,
+            target: plan.target,
+            source
+        }))
+    } else {
+        None
+    };
+    for suffix in [
+        "setup-report.json",
+        "setup-report.json.br",
+        "setup-report.json.br.tmp",
+    ] {
+        protected.refuse_overlap(&index.join(suffix))?;
+    }
+    let target = preflight_native_setup(
+        index,
+        model_root,
+        spec,
+        identity,
+        &options,
+        external,
+        InstallPackReader::Current {
+            identity: Some(identity),
+            row_source: None,
+        },
+        seed.as_ref(),
+    )?;
+    if reuse.is_none() && !force {
+        if let Some(root) = plan_install(
+            index,
+            spec,
+            &pack_id,
+            Some(identity),
+            false,
+            PackWork::Reuse,
+            external,
+        )?
+        .into_data()
+        .reusable
+        {
+            refuse_pack_copy_links(&root)?;
+        }
+    }
+    Ok(target.expect("export setup always selects or builds a local pack"))
 }
 
 // The embedded corpora cannot change while this process runs. Hash them once.
@@ -3652,42 +4063,314 @@ pub fn read_latest_pack_manifest(
     index_root: &Path,
     model_key: &str,
 ) -> Result<(PathBuf, EmbeddingPackManifest), EmbeddingError> {
-    let catalog_path = catalog_path(index_root)?;
-    if !catalog_path.is_file() {
-        return Err(EmbeddingError::MissingCompatiblePack {
-            model_key: model_key.to_owned(),
-        });
-    }
-    let catalog: EmbeddingCatalog = read_json_file(&catalog_path)?;
-    if catalog.schema_version != INDEX_SCHEMA_VERSION {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "unsupported embedding catalog schema version".to_owned(),
-        });
-    }
-    let model = catalog
+    read_catalog_pack_manifest(index_root, model_key, |path| {
+        read_json_file(path).map(|manifest| CachedPackManifest::Current { manifest })
+    })?
+    .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
+        model_key: model_key.to_owned(),
+    })
+}
+
+// This is the manifest format before f59547a451 added `vector_space`.
+// Serde still reads fields that the cache does not use.
+#[invariant(*schema_version == 1)]
+#[invariant(*dimensions > 0, "historical pack dimensions must be positive")]
+#[invariant(element_type == "f32le", "historical pack element type must be f32le")]
+#[invariant(*normalized, "historical pack vectors must be normalized")]
+#[invariant(distance == "dot", "historical pack distance must be dot")]
+#[invariant(corpora.iter().all(|corpus| corpus.dimensions == *dimensions), "historical corpus dimensions must match the pack")]
+#[derive(Deserialize)]
+struct HistoricalPackManifest {
+    #[serde(default, rename = "model_sha256")]
+    _model_sha256: Option<String>,
+    #[serde(default, rename = "build_provenance")]
+    _build_provenance: Option<NativeBuildProvenance>,
+    #[serde(default, rename = "legacy_adoption")]
+    _legacy_adoption: Option<LegacyPackAdoption>,
+    #[serde(default, rename = "vector_parameters")]
+    _vector_parameters: Option<NativeVectorParameters>,
+    schema_version: u32,
+    model_key: String,
+    #[serde(rename = "model_revision")]
+    _model_revision: String,
+    pack_id: String,
+    #[serde(rename = "input_format_version")]
+    _input_format_version: String,
+    #[serde(rename = "built_by")]
+    _built_by: EmbeddingRuntime,
+    dimensions: usize,
+    element_type: String,
+    normalized: bool,
+    distance: String,
+    #[serde(rename = "compatible_query_runtimes")]
+    _compatible_query_runtimes: Vec<EmbeddingRuntime>,
+    corpora: Vec<CorpusManifest>,
+}
+
+#[invariant(::Current { .. } => true)]
+#[invariant(::Outdated { .. } => true)]
+enum CachedPackManifest {
+    Current {
+        manifest: EmbeddingPackManifest,
+    },
+    Outdated {
+        model_key: String,
+        pack_id: String,
+        corpora: Vec<CorpusManifest>,
+    },
+}
+
+#[requires(!path.as_os_str().is_empty())]
+#[ensures(true)]
+fn read_cached_pack_manifest(path: &Path) -> Result<CachedPackManifest, EmbeddingError> {
+    let bytes = fs::read(path).map_err(|source| EmbeddingError::Io {
+        context: format!("failed to read `{}`", path.display()),
+        source,
+    })?;
+    let manifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => Ok(CachedPackManifest::Current { manifest }),
+        Err(source)
+            if source.is_data()
+                && serde_json::from_slice::<HashMap<String, serde::de::IgnoredAny>>(&bytes)
+                    .is_ok_and(|fields| !fields.contains_key("vector_space")) =>
+        {
+            // Decode the original bytes so Serde can still reject duplicate fields.
+            serde_json::from_slice::<HistoricalPackManifest>(&bytes).map(|historical| {
+                let data!(HistoricalPackManifest {
+                    model_key,
+                    pack_id,
+                    corpora,
+                    ..
+                }) = historical.into_data();
+                CachedPackManifest::Outdated {
+                    model_key,
+                    pack_id,
+                    corpora,
+                }
+            })
+        }
+        Err(source) => Err(source),
+    };
+    manifest.map_err(|source| EmbeddingError::Json {
+        context: format!("failed to parse `{}`", path.display()),
+        source,
+    })
+}
+
+#[requires(!model_key.is_empty())]
+#[ensures(ret.as_ref().ok().and_then(Option::as_ref).is_none_or(|(path, _)| !path.as_os_str().is_empty()))]
+#[expensive_ensures(ret.as_ref().ok().and_then(Option::as_ref).is_none_or(|(_, manifest)| manifest.model_key == model_key))]
+fn read_catalog_pack_manifest(
+    index_root: &Path,
+    model_key: &str,
+    read_manifest: impl FnOnce(&Path) -> Result<CachedPackManifest, EmbeddingError>,
+) -> Result<Option<(PathBuf, EmbeddingPackManifest)>, EmbeddingError> {
+    let catalog = read_index_catalog(index_root)?;
+    let Some(model) = catalog
         .models
         .iter()
         .find(|model| model.model_key == model_key)
-        .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
-            model_key: model_key.to_owned(),
-        })?;
-    let pack_dir = index_root
+    else {
+        return Ok(None);
+    };
+    let path = catalog_manifest_path(index_root, model)?;
+    require_index_file(&path, "embedding pack manifest")?;
+    let manifest =
+        read_identified_pack_manifest(&path, model_key, &model.latest_pack_id, read_manifest)?;
+    Ok(manifest.map(|manifest| {
+        (
+            path.parent().expect("manifest has a parent").to_owned(),
+            manifest,
+        )
+    }))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|path| path.ends_with("manifest.json") && path.parent().is_some()) || ret.is_err())]
+fn catalog_manifest_path(
+    index_root: &Path,
+    model: &EmbeddingCatalogModel,
+) -> Result<PathBuf, EmbeddingError> {
+    let manifest_url = index_root
         .join(INDEX_BASE_VERSION)
         .join(safe_pack_relative_path(&model.manifest_url)?);
-    let pack_dir = pack_dir
+    let pack_dir = manifest_url
         .parent()
         .ok_or_else(|| EmbeddingError::InvalidIndex {
             message: format!("manifest URL `{}` has no parent", model.manifest_url),
         })?;
-    let manifest_path = pack_dir.join("manifest.json");
-    require_index_file(&manifest_path, "embedding pack manifest")?;
-    let manifest: EmbeddingPackManifest = read_json_file(&manifest_path)?;
-    if manifest.model_key != model_key || manifest.pack_id != model.latest_pack_id {
+    Ok(pack_dir.join("manifest.json"))
+}
+
+#[requires(!path.as_os_str().is_empty())]
+#[expensive_ensures(ret.as_ref().ok().and_then(Option::as_ref).is_none_or(|manifest| manifest.model_key == model_key && manifest.pack_id == pack_id))]
+fn read_identified_pack_manifest(
+    path: &Path,
+    model_key: &str,
+    pack_id: &str,
+    read_manifest: impl FnOnce(&Path) -> Result<CachedPackManifest, EmbeddingError>,
+) -> Result<Option<EmbeddingPackManifest>, EmbeddingError> {
+    let decoded = read_manifest(path)?;
+    let (manifest_model_key, manifest_pack_id) = match &decoded {
+        CachedPackManifest::Current { manifest } => (&manifest.model_key, &manifest.pack_id),
+        CachedPackManifest::Outdated {
+            model_key, pack_id, ..
+        } => (model_key, pack_id),
+    };
+    if manifest_model_key != model_key || manifest_pack_id != pack_id {
         return Err(EmbeddingError::InvalidIndex {
             message: "embedding catalog and manifest identity differ".to_owned(),
         });
     }
-    Ok((pack_dir.to_owned(), manifest))
+    Ok(match decoded {
+        CachedPackManifest::Current { manifest } => Some(manifest),
+        CachedPackManifest::Outdated { .. } => None,
+    })
+}
+
+#[requires(!path.as_os_str().is_empty())]
+#[ensures(true)]
+fn read_cached_manifest_if_present(
+    path: &Path,
+    model_key: &str,
+    pack_id: &str,
+) -> Result<Option<EmbeddingPackManifest>, EmbeddingError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => read_identified_pack_manifest(path, model_key, pack_id, read_cached_pack_manifest),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(EmbeddingError::Io {
+            context: format!("failed to inspect `{}`", path.display()),
+            source,
+        }),
+    }
+}
+
+#[requires(path.parent().is_some())]
+#[requires(spec.dimensions > 0)]
+#[ensures(ret.as_ref().ok().and_then(Option::as_ref).is_none_or(|manifest| manifest.dimensions == spec.dimensions))]
+fn read_validated_cached_pack(
+    path: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    identity: Option<&NativeCorpusIdentity>,
+) -> Result<Option<EmbeddingPackManifest>, EmbeddingError> {
+    let Some(manifest) = read_cached_manifest_if_present(path, &spec.model_key, pack_id)? else {
+        return Ok(None);
+    };
+    validate_current_pack_identity(&manifest, spec, pack_id, identity)?;
+    validate_pack_files(path.parent().expect("manifest has a parent"), &manifest)?;
+    Ok(Some(manifest))
+}
+
+#[requires(spec.dimensions > 0)]
+#[ensures(true)]
+fn validate_current_pack_identity(
+    manifest: &EmbeddingPackManifest,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    identity: Option<&NativeCorpusIdentity>,
+) -> Result<(), EmbeddingError> {
+    if let Some(identity) = identity {
+        validate_native_pack_manifest(
+            manifest,
+            spec,
+            pack_id,
+            &identity.dictionary_fingerprint,
+            identity.dictionary_rows,
+            &identity.cll_fingerprint,
+            identity.cll_rows,
+            NativePackValidation::CurrentCorpus,
+        )
+    } else {
+        validate_native_model_manifest(manifest, spec, NativePackValidation::CurrentCorpus)
+    }
+}
+
+#[cfg(test)]
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+fn validate_cached_pack_destination(
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    force: bool,
+) -> Result<(), EmbeddingError> {
+    plan_install(
+        index_root,
+        spec,
+        pack_id,
+        None,
+        force,
+        PackWork::Download,
+        &PackFileInventory::default(),
+    )?;
+    Ok(())
+}
+
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+pub fn remove_cached_embedding_index(
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+) -> Result<(), EmbeddingError> {
+    remove_cached_embedding_setup(index_root, None, spec)
+}
+
+#[requires(spec.dimensions > 0 && !spec.model_key.is_empty())]
+#[ensures(true)]
+pub fn remove_cached_embedding_setup(
+    index_root: &Path,
+    model_root: Option<&Path>,
+    spec: &EmbeddingModelSpec,
+) -> Result<(), EmbeddingError> {
+    let mut catalog = read_index_catalog(index_root)?;
+    let packs_root = model_packs_root(index_root, &spec.model_key);
+    let model_dir = packs_root
+        .parent()
+        .expect("pack directory has a model directory");
+    let mut protected = PackFileInventory::default();
+    let catalog_file = catalog_path(index_root)?;
+    for entry in catalog
+        .models
+        .iter()
+        .filter(|entry| entry.model_key != spec.model_key)
+    {
+        protected.protect_manifest(&catalog_manifest_path(index_root, entry)?)?;
+    }
+    if let Some(model_root) = model_root {
+        protected.protect_other_models(model_root, spec)?;
+    }
+    protected.refuse_catalog_write(&catalog_file)?;
+    for path in catalog_write_paths(&catalog_file)? {
+        protected.protect(&path)?;
+    }
+    protected.refuse_overlap(model_dir)?;
+    if let Some(model_root) = model_root {
+        let model = model_file_path(model_root, spec);
+        protected.refuse_overlap(&model)?;
+        protected.refuse_overlap(&sibling_path_with_suffix(&model, FileSuffix::Download)?)?;
+    }
+    unselect_model(index_root, &mut catalog, &spec.model_key)?;
+    remove_dir_all_if_exists(model_dir)?;
+    if let Some(model_root) = model_root {
+        remove_cached_embedding_model(model_root, spec)?;
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn unselect_model(
+    index: &Path,
+    catalog: &mut EmbeddingCatalog,
+    model_key: &str,
+) -> Result<(), EmbeddingError> {
+    let old_count = catalog.models.len();
+    catalog.models.retain(|model| model.model_key != model_key);
+    if catalog.models.len() != old_count {
+        write_catalog_file(&catalog_path(index)?, catalog)?;
+    }
+    Ok(())
 }
 
 /// A source whose metadata and stored rows passed the native reuse checks.
@@ -3696,14 +4379,40 @@ pub fn read_latest_pack_manifest(
 #[derive(Debug)]
 pub struct NativeReuseSource {
     pub pack_dir: PathBuf,
+    index_root: PathBuf,
     pub manifest: EmbeddingPackManifest,
     rows: ReusablePackRows,
+}
+
+impl NativeReuseSource {
+    #[requires(true)]
+    #[ensures(true)]
+    fn protect_inputs(&self, inventory: &mut PackFileInventory) -> Result<(), EmbeddingError> {
+        inventory.protect_index(&self.index_root)?;
+        let path = self.pack_dir.join("manifest.json");
+        inventory.protect(&path)?;
+        inventory.protect_pack_data(&path, &self.manifest.corpora)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn protect_if_separate(
+        &self,
+        destination: &Path,
+        inventory: &mut PackFileInventory,
+    ) -> Result<(), EmbeddingError> {
+        if !pack_inventory::same_root(destination, &self.index_root)? {
+            self.protect_inputs(inventory)?;
+        }
+        Ok(())
+    }
 }
 
 /// Validate an explicit reuse source without requiring its corpus to match today's corpus.
 /// Model bytes identify the vector function. Legacy packs require runtime attestation.
 #[requires(spec.dimensions > 0)]
-#[ensures(ret.as_ref().is_ok_and(|source| source.manifest.model_key == spec.model_key && source.manifest.dimensions == spec.dimensions) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|source| source.manifest.dimensions == spec.dimensions) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|source| source.manifest.model_key == spec.model_key) || ret.is_err())]
 pub fn validate_native_reuse_source(
     index_root: &Path,
     spec: &EmbeddingModelSpec,
@@ -3719,6 +4428,37 @@ pub fn validate_native_reuse_source_with_adoption(
     adopt_legacy_pack: bool,
 ) -> Result<NativeReuseSource, EmbeddingError> {
     let (pack_dir, manifest) = read_latest_pack_manifest(index_root, &spec.model_key)?;
+    validate_native_reuse_pack(index_root, pack_dir, manifest, spec, adopt_legacy_pack)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|purpose| *purpose != NativePackValidation::CurrentCorpus) || ret.is_err())]
+fn native_reuse_validation(
+    manifest: &EmbeddingPackManifest,
+    adopt_legacy_pack: bool,
+) -> Result<NativePackValidation, EmbeddingError> {
+    if manifest.model_sha256.is_some() && manifest.vector_parameters.is_some() {
+        Ok(NativePackValidation::ReusableRows)
+    } else if adopt_legacy_pack {
+        Ok(NativePackValidation::LegacyRows)
+    } else {
+        Err(EmbeddingError::InvalidIndex {
+            message: "legacy pack requires --adopt-legacy-pack".to_owned(),
+        })
+    }
+}
+
+#[requires(!pack_dir.as_os_str().is_empty())]
+#[requires(spec.dimensions > 0)]
+#[ensures(ret.as_ref().is_ok_and(|source| source.manifest.dimensions == spec.dimensions) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|source| source.manifest.model_key == spec.model_key) || ret.is_err())]
+fn validate_native_reuse_pack(
+    index_root: &Path,
+    pack_dir: PathBuf,
+    manifest: EmbeddingPackManifest,
+    spec: &EmbeddingModelSpec,
+    adopt_legacy_pack: bool,
+) -> Result<NativeReuseSource, EmbeddingError> {
     if safe_pack_relative_path(&manifest.pack_id)?
         .components()
         .count()
@@ -3732,19 +4472,8 @@ pub fn validate_native_reuse_source_with_adoption(
     }
     let dictionary = manifest_corpus(&manifest, VLACKU_CORPUS_ID)?;
     let cll = manifest_corpus(&manifest, CUKTA_CORPUS_ID)?;
-    if (manifest.model_sha256.is_none() || manifest.vector_parameters.is_none())
-        && !adopt_legacy_pack
-    {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "legacy pack requires --adopt-legacy-pack".to_owned(),
-        });
-    }
     // Exact row hashes identify inputs independently of export format versions.
-    let purpose = if manifest.model_sha256.is_some() && manifest.vector_parameters.is_some() {
-        NativePackValidation::ReusableRows
-    } else {
-        NativePackValidation::LegacyRows
-    };
+    let purpose = native_reuse_validation(&manifest, adopt_legacy_pack)?;
     validate_native_pack_manifest(
         &manifest,
         spec,
@@ -3783,6 +4512,7 @@ pub fn validate_native_reuse_source_with_adoption(
     }
     Ok(new!(NativeReuseSource {
         pack_dir,
+        index_root: index_root.to_owned(),
         manifest,
         rows: ReusablePackRows { dictionary, cll }
     }))
@@ -3794,10 +4524,34 @@ fn load_reusable_native_source(
     index_root: &Path,
     spec: &EmbeddingModelSpec,
 ) -> Result<Option<NativeReuseSource>, EmbeddingError> {
-    if !catalog_path(index_root)?.is_file() {
+    let catalog = read_index_catalog(index_root)?;
+    let Some(model) = catalog
+        .models
+        .iter()
+        .find(|model| model.model_key == spec.model_key)
+    else {
         return Ok(None);
-    }
-    validate_native_reuse_source(index_root, spec).map(Some)
+    };
+    let path = catalog_manifest_path(index_root, model)?;
+    read_cached_native_reuse_pack(index_root, &path, spec, &model.latest_pack_id, false)
+}
+
+#[requires(path.parent().is_some() && spec.dimensions > 0)]
+#[ensures(true)]
+fn read_cached_native_reuse_pack(
+    index_root: &Path,
+    path: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    adopt_legacy_pack: bool,
+) -> Result<Option<NativeReuseSource>, EmbeddingError> {
+    let manifest = read_cached_manifest_if_present(path, &spec.model_key, pack_id)?;
+    manifest
+        .map(|manifest| {
+            let pack_dir = path.parent().expect("manifest has a parent").to_owned();
+            validate_native_reuse_pack(index_root, pack_dir, manifest, spec, adopt_legacy_pack)
+        })
+        .transpose()
 }
 
 #[requires(dimensions > 0)]
@@ -3952,14 +4706,25 @@ fn load_corpus_from_disk<T>(
 where
     T: DeserializeOwned,
 {
+    let items = read_corpus_items(pack_dir, corpus)?;
+    let values = read_vector_shards(pack_dir, corpus, dimensions)?;
+    Ok(new!(LoadedCorpus {
+        items: items,
+        values: values,
+        row_count: corpus.row_count,
+        dimensions: dimensions,
+    }))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|items| items.len() == corpus.row_count) || ret.is_err())]
+fn read_corpus_items<T: DeserializeOwned>(
+    pack_dir: &Path,
+    corpus: &CorpusManifest,
+) -> Result<Vec<T>, EmbeddingError> {
     let items_path = pack_dir.join(&corpus.items_url);
-    require_index_file(&items_path, "embedding corpus items file")?;
+    validate_corpus_items_file(&items_path, corpus)?;
     let items: Vec<T> = read_json_file(&items_path)?;
-    if sha256_hex_file(&items_path)? != corpus.items_sha256 {
-        return Err(EmbeddingError::InvalidIndex {
-            message: format!("items file `{}` SHA-256 mismatch", items_path.display()),
-        });
-    }
     if items.len() != corpus.row_count {
         return Err(EmbeddingError::InvalidIndex {
             message: format!(
@@ -3970,13 +4735,19 @@ where
             ),
         });
     }
-    let values = read_vector_shards(pack_dir, corpus, dimensions)?;
-    Ok(new!(LoadedCorpus {
-        items: items,
-        values: values,
-        row_count: corpus.row_count,
-        dimensions: dimensions,
-    }))
+    Ok(items)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn validate_corpus_items_file(path: &Path, corpus: &CorpusManifest) -> Result<(), EmbeddingError> {
+    require_index_file(path, "embedding corpus items file")?;
+    if sha256_hex_file(path)? != corpus.items_sha256 {
+        return Err(EmbeddingError::InvalidIndex {
+            message: format!("items file `{}` SHA-256 mismatch", path.display()),
+        });
+    }
+    Ok(())
 }
 
 #[requires(dimensions > 0)]
@@ -4325,6 +5096,9 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
     options: &SetupOptions,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
+    if options.skip_validation {
+        return Err(EmbeddingError::SkipValidationRequiresPrecomputed);
+    }
     let spec = model_spec(&options.model_key).ok_or_else(|| EmbeddingError::UnsupportedModel {
         model_key: options.model_key.clone(),
     })?;
@@ -4338,11 +5112,6 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
         jbotci_cll::embedded_cll_site().map_err(|error| EmbeddingError::InvalidIndex {
             message: error.to_string(),
         })?;
-    if options.reuse_index_dir.is_some() && options.skip_validation {
-        return Err(EmbeddingError::InvalidIndex {
-            message: "--reuse-index-dir conflicts with --skip-validation".to_owned(),
-        });
-    }
     let source = options
         .reuse_index_dir
         .as_ref()
@@ -4350,15 +5119,18 @@ pub fn setup_embeddings_with_backend_and_progress<B: EmbeddingBackend>(
             validate_native_reuse_source_with_adoption(root, &spec, options.adopt_legacy_pack)
         })
         .transpose()?;
-    build_embedding_pack_with_reuse(
+    let rebuild = source.is_some();
+    let inputs = setup_index_inputs(&index_root, options)?;
+    build_native_pack(
         backend,
         dictionary,
         cll_search_all_chunks(cll_site),
         &index_root,
         &spec,
-        options.force || source.is_some(),
+        options.force,
         source,
-        (!options.skip_validation).then(|| spec.native_sha256.clone()),
+        rebuild,
+        inputs,
         progress,
     )
 }
@@ -4372,9 +5144,9 @@ mod tests {
 
     #[derive(Debug)]
     #[invariant(true)]
-    struct FakeBackend {
-        dimensions: usize,
-        calls: usize,
+    pub(super) struct FakeBackend {
+        pub(super) dimensions: usize,
+        pub(super) calls: usize,
     }
 
     #[derive(Debug)]
@@ -4880,7 +5652,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn stale_native_vector_spaces_cannot_supply_rows() {
+    fn conflicting_native_vector_space_requires_force() {
         let dir = tempfile::tempdir().unwrap();
         let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
         let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
@@ -4897,45 +5669,840 @@ mod tests {
             false,
         )
         .unwrap();
-        let (root, original) = read_latest_pack_manifest(dir.path(), &spec.model_key).unwrap();
+        let (root, mut manifest) = read_latest_pack_manifest(dir.path(), &spec.model_key).unwrap();
         let identity = native_corpus_identity(&dictionary, chunks);
         load_pack_for_identity(dir.path(), &spec, &identity).unwrap();
         validate_native_reuse_source(dir.path(), &spec).unwrap();
-        for key in [Some("jbotci-native-f2llm-q4-k-m-windowed-2048-v2"), None] {
-            let mut manifest = serde_json::to_value(&original).unwrap();
-            if let Some(key) = key {
-                manifest["vector_space"] = serde_json::json!(key);
-            } else {
-                manifest.as_object_mut().unwrap().remove("vector_space");
+        manifest.vector_space =
+            NativeVectorSpaceKey("jbotci-native-f2llm-q4-k-m-windowed-2048-v2".to_owned());
+        write_json_file(&root.join("manifest.json"), &manifest).unwrap();
+        assert!(load_pack_for_identity(dir.path(), &spec, &identity).is_err());
+        assert!(validate_pack_dir(&root).is_err());
+        for adopt in [false, true] {
+            assert!(validate_native_reuse_source_with_adoption(dir.path(), &spec, adopt).is_err());
+        }
+        let search_error = load_model_pack_for_search(dir.path(), &spec).unwrap_err();
+        assert!(search_error.to_string().contains("--force"));
+        let setup_error = reuse_existing_embedding_pack_with_progress(
+            &dictionary,
+            chunks,
+            dir.path(),
+            &spec,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(setup_error.to_string().contains("--force"));
+        let mut backend = FakeBackend {
+            dimensions: 4,
+            calls: 0,
+        };
+        let build_error =
+            build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false)
+                .unwrap_err();
+        assert!(build_error.to_string().contains("--force"));
+        assert_eq!(backend.calls, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn meaning_search_and_local_builder_treat_old_manifest_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let identity = native_corpus_identity(&dictionary, chunks);
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let missing = load_model_pack_for_search(dir.path(), &spec).unwrap_err();
+        build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false).unwrap();
+        let (pack_dir, manifest) = read_latest_pack_manifest(dir.path(), &spec.model_key).unwrap();
+        let path = pack_dir.join("manifest.json");
+        let mut old = serde_json::to_value(&manifest).unwrap();
+        old["vector_space"] = serde_json::Value::Null;
+        write_json_file(&path, &old).unwrap();
+        assert!(matches!(
+            load_model_pack_for_search(dir.path(), &spec),
+            Err(EmbeddingError::Json { .. })
+        ));
+        old.as_object_mut().unwrap().remove("vector_space").unwrap();
+        backend.calls = 0;
+        for (contents, diagnostic) in corrupt_historical_manifest_cases(&old) {
+            fs::write(&path, &contents).unwrap();
+            let before = snapshot_pack_files(dir.path());
+            let search_error = load_model_pack_for_search(dir.path(), &spec).unwrap_err();
+            assert!(matches!(search_error, EmbeddingError::Json { .. }));
+            assert!(
+                search_error.to_string().contains(diagnostic),
+                "{search_error}"
+            );
+
+            let setup_error = reuse_existing_embedding_pack_with_progress(
+                &dictionary,
+                chunks,
+                dir.path(),
+                &spec,
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(matches!(setup_error, EmbeddingError::Json { .. }));
+            assert!(
+                setup_error.to_string().contains(diagnostic),
+                "{setup_error}"
+            );
+
+            let build_error =
+                build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false)
+                    .unwrap_err();
+            assert!(matches!(build_error, EmbeddingError::Json { .. }));
+            assert!(
+                build_error.to_string().contains(diagnostic),
+                "{build_error}"
+            );
+
+            let direct_build_error = build_embedding_pack_with_reuse(
+                &mut backend,
+                &dictionary,
+                chunks,
+                dir.path(),
+                &spec,
+                false,
+                None,
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(matches!(direct_build_error, EmbeddingError::Json { .. }));
+            assert!(
+                direct_build_error.to_string().contains(diagnostic),
+                "{direct_build_error}"
+            );
+            assert_eq!(snapshot_pack_files(dir.path()), before);
+        }
+        assert_eq!(backend.calls, 0);
+        for field in ["model_key", "pack_id"] {
+            let mut mismatched = old.clone();
+            mismatched[field] = serde_json::json!("different");
+            write_json_file(&path, &mismatched).unwrap();
+            let error = load_model_pack_for_search(dir.path(), &spec).unwrap_err();
+            assert!(matches!(error, EmbeddingError::InvalidIndex { .. }));
+            assert_eq!(
+                error.to_string(),
+                "embedding catalog and manifest identity differ"
+            );
+        }
+        write_json_file(&path, &old).unwrap();
+        assert!(matches!(
+            read_latest_pack_manifest(dir.path(), &spec.model_key),
+            Err(EmbeddingError::Json { .. })
+        ));
+        assert!(validate_pack_dir(&pack_dir).is_err());
+        for adopt in [false, true] {
+            assert!(validate_native_reuse_source_with_adoption(dir.path(), &spec, adopt).is_err());
+        }
+        let search_error = semantic_vlacku_hits_window_filtered_with_identity(
+            &mut backend,
+            "grammar",
+            0,
+            1,
+            dir.path(),
+            &spec,
+            &identity,
+            |_| true,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            search_error,
+            EmbeddingError::MissingCompatiblePack { .. }
+        ));
+        assert_eq!(search_error.to_string(), missing.to_string());
+        assert_eq!(backend.calls, 0);
+        assert_eq!(
+            client_corpus::cll(dir.path(), &spec, &identity).availability(),
+            CorpusAvailability::Absent
+        );
+        assert!(
+            reuse_existing_embedding_pack_with_progress(
+                &dictionary,
+                chunks,
+                dir.path(),
+                &spec,
+                &mut |_| {},
+            )
+            .unwrap()
+            .is_none()
+        );
+        let report =
+            build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false)
+                .unwrap();
+        assert_eq!(report.index_source, SetupIndexSource::BuiltLocal);
+        assert_eq!(report.pack_id, manifest.pack_id);
+        assert!(backend.calls > 0);
+        let (installed, _) = load_model_pack_for_search(dir.path(), &spec).unwrap();
+        validate_pack_dir(&installed).unwrap();
+        assert!(!pack_dir.exists());
+    }
+
+    #[requires(manifest.as_object().is_some_and(|fields| fields.contains_key("dimensions") && !fields.contains_key("vector_space")))]
+    #[requires(manifest["corpora"].as_array().is_some_and(|corpora| !corpora.is_empty()))]
+    #[ensures(true)]
+    pub(super) fn corrupt_historical_manifest_cases(
+        manifest: &serde_json::Value,
+    ) -> Vec<(String, &'static str)> {
+        let mut wrong_type = manifest.clone();
+        wrong_type["dimensions"] = serde_json::json!("broken");
+        let complete = manifest.to_string();
+        let duplicate = format!(
+            r#"{{"dimensions":0,{}"#,
+            complete.strip_prefix('{').unwrap()
+        );
+        let mut cases = vec![
+            (r#"{"schema_version":1}"#.to_owned(), "missing field"),
+            (wrong_type.to_string(), "expected usize"),
+            (duplicate, "duplicate field `dimensions`"),
+        ];
+        for (field, value, message) in [
+            (
+                "dimensions",
+                serde_json::json!(0),
+                "dimensions must be positive",
+            ),
+            (
+                "element_type",
+                serde_json::json!("f16le"),
+                "element type must be f32le",
+            ),
+            (
+                "normalized",
+                serde_json::json!(false),
+                "vectors must be normalized",
+            ),
+            (
+                "distance",
+                serde_json::json!("cosine"),
+                "distance must be dot",
+            ),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid[field] = value;
+            cases.push((invalid.to_string(), message));
+        }
+        let mut invalid = manifest.clone();
+        invalid["corpora"][0]["dimensions"] = serde_json::json!(0);
+        cases.push((invalid.to_string(), "corpus dimensions must match the pack"));
+        cases
+    }
+
+    #[requires(root.is_dir())]
+    #[ensures(true)]
+    pub(super) fn snapshot_pack_files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut directories = vec![root.to_owned()];
+        while let Some(dir) = directories.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    directories.push(path);
+                } else {
+                    files.insert(
+                        path.strip_prefix(root).unwrap().to_owned(),
+                        fs::read(path).unwrap(),
+                    );
+                }
             }
-            write_json_file(&root.join("manifest.json"), &manifest).unwrap();
-            assert!(load_pack_for_identity(dir.path(), &spec, &identity).is_err());
-            assert!(validate_pack_dir(&root).is_err());
-            for adopt in [false, true] {
+        }
+        files
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn current_manifest_requires_each_serialized_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = sample_pack_manifest();
+        let spec = test_embedding_spec();
+        let current = serde_json::to_value(&sample).unwrap();
+        let path = pack_root(dir.path(), &spec.model_key, &sample.pack_id).join("manifest.json");
+        write_catalog(dir.path(), &spec, &sample.pack_id).unwrap();
+        for key in current.as_object().unwrap().keys() {
+            let mut missing = current.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            write_json_file(&path, &missing).unwrap();
+            assert!(
+                matches!(
+                    read_latest_pack_manifest(dir.path(), &spec.model_key),
+                    Err(EmbeddingError::Json { .. })
+                ),
+                "{key}"
+            );
+            if key == "vector_space" {
+                assert!(matches!(
+                    read_cached_pack_manifest(&path),
+                    Ok(CachedPackManifest::Outdated { .. })
+                ));
+            } else {
                 assert!(
-                    validate_native_reuse_source_with_adoption(dir.path(), &spec, adopt).is_err()
+                    matches!(
+                        read_cached_pack_manifest(&path),
+                        Err(EmbeddingError::Json { .. })
+                    ),
+                    "{key}"
                 );
             }
-            assert!(
-                reuse_existing_embedding_pack_with_progress(
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rejected_destinations_keep_pack_and_catalog_bytes() {
+        let index = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let initial = build_embedding_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            false,
+        )
+        .unwrap();
+        backend.calls = 0;
+        let root = pack_root(index.path(), &spec.model_key, &initial.pack_id);
+        let manifest_path = root.join("manifest.json");
+        let catalog_path = catalog_path(index.path()).unwrap();
+        let current: serde_json::Value = read_json_file(&manifest_path).unwrap();
+        let items_path = root.join(current["corpora"][0]["items_url"].as_str().unwrap());
+        let items_bytes = fs::read(&items_path).unwrap();
+        let catalog: EmbeddingCatalog = read_json_file(&catalog_path).unwrap();
+        for historical in [false, true] {
+            let defects = [
+                "catalog-json",
+                "catalog-schema",
+                "catalog-model-key",
+                "catalog-pack-id",
+                "model_key",
+                "pack_id",
+                "manifest-json",
+            ];
+            let current_only = [
+                "vector_space",
+                "schema_version",
+                "model_sha256",
+                "pooling",
+                "normalized",
+                "dimensions",
+                "corpora",
+                "corpus-id",
+                "corpus-dimensions",
+                "corpus-input-format",
+                "corpus-items",
+            ];
+            for defect in defects
+                .into_iter()
+                .chain(current_only.into_iter().filter(|_| !historical))
+            {
+                let mut manifest = current.clone();
+                if historical {
+                    manifest.as_object_mut().unwrap().remove("vector_space");
+                }
+                let mut candidate_catalog = catalog.clone();
+                match defect {
+                    "catalog-schema" => candidate_catalog.schema_version += 1,
+                    "catalog-model-key" => {
+                        candidate_catalog.models[0].model_key = "other".to_owned()
+                    }
+                    "catalog-pack-id" => {
+                        candidate_catalog.models[0].latest_pack_id = "other".to_owned()
+                    }
+                    "model_key" | "pack_id" | "vector_space" => {
+                        manifest[defect] = serde_json::json!("other")
+                    }
+                    "schema_version" => manifest[defect] = serde_json::json!(2),
+                    "model_sha256" => manifest[defect] = serde_json::json!("a".repeat(64)),
+                    "pooling" => manifest["vector_parameters"][defect] = serde_json::json!("mean"),
+                    "normalized" => manifest[defect] = serde_json::json!(false),
+                    "dimensions" => manifest[defect] = serde_json::json!(0),
+                    "corpora" => manifest[defect] = serde_json::json!([]),
+                    "corpus-id" => manifest["corpora"][0]["corpus_id"] = serde_json::json!("other"),
+                    "corpus-dimensions" => {
+                        manifest["corpora"][0]["dimensions"] = serde_json::json!(0)
+                    }
+                    "corpus-input-format" => {
+                        manifest["corpora"][0]["input_format_version"] = serde_json::json!("other")
+                    }
+                    "corpus-items" => {
+                        let invalid = br#"[{"unexpected":"field"}]"#;
+                        fs::write(&items_path, invalid).unwrap();
+                        manifest["corpora"][0]["items_sha256"] =
+                            serde_json::json!(sha256_hex_bytes(invalid));
+                    }
+                    _ => {}
+                }
+                write_json_file(&manifest_path, &manifest).unwrap();
+                write_json_file(&catalog_path, &candidate_catalog).unwrap();
+                if defect == "catalog-json" {
+                    fs::write(&catalog_path, "{").unwrap();
+                }
+                if defect == "manifest-json" {
+                    fs::write(&manifest_path, "{").unwrap();
+                }
+                let before = snapshot_pack_files(index.path());
+                let setup = reuse_existing_embedding_pack_with_progress(
                     &dictionary,
                     chunks,
-                    dir.path(),
+                    index.path(),
                     &spec,
                     &mut |_| {},
                 )
-                .is_err()
+                .unwrap_err();
+                assert_eq!(snapshot_pack_files(index.path()), before, "setup: {defect}");
+                let builder = build_embedding_pack_with_reuse(
+                    &mut backend,
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    false,
+                    None,
+                    &mut |_| {},
+                )
+                .unwrap_err();
+                assert_eq!(
+                    snapshot_pack_files(index.path()),
+                    before,
+                    "builder: {defect}"
+                );
+                let download = download_precomputed_embedding_pack_with_progress(
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    "http://127.0.0.1:1",
+                    &mut |_| {},
+                )
+                .unwrap_err();
+                assert_eq!(
+                    snapshot_pack_files(index.path()),
+                    before,
+                    "download: {defect}"
+                );
+                assert!(
+                    matches!(
+                        setup,
+                        EmbeddingError::InvalidIndex { .. }
+                            | EmbeddingError::Json { .. }
+                            | EmbeddingError::DimensionMismatch { .. }
+                    ),
+                    "{defect}: {setup}"
+                );
+                assert_eq!(builder.to_string(), setup.to_string(), "{defect}");
+                assert_eq!(download.to_string(), setup.to_string(), "{defect}");
+                assert!(
+                    validate_cached_pack_destination(index.path(), &spec, &initial.pack_id, false,)
+                        .is_err()
+                );
+                assert_eq!(snapshot_pack_files(index.path()), before, "seed: {defect}");
+                if matches!(
+                    defect,
+                    "catalog-json" | "catalog-schema" | "catalog-model-key"
+                ) {
+                    assert!(remove_cached_embedding_index(index.path(), &spec).is_err());
+                    assert_eq!(
+                        snapshot_pack_files(index.path()),
+                        before,
+                        "remove: {defect}"
+                    );
+                }
+                if defect == "dimensions" {
+                    let error = validate_pack_dir(&root).unwrap_err();
+                    assert!(
+                        matches!(error, EmbeddingError::InvalidIndex { .. }),
+                        "{error}"
+                    );
+                    assert!(
+                        error.to_string().contains("dimensions must be positive"),
+                        "{error}"
+                    );
+                    assert_eq!(snapshot_pack_files(index.path()), before, "file validation");
+                }
+                if defect == "corpus-items" {
+                    assert!(matches!(setup, EmbeddingError::Json { .. }), "{setup}");
+                    fs::write(&items_path, &items_bytes).unwrap();
+                }
+                assert_eq!(backend.calls, 0, "{defect}");
+            }
+        }
+        let rebuilt = build_embedding_pack_with_reuse(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            true,
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(rebuilt.index_source, SetupIndexSource::BuiltLocal);
+        let (installed, _) = load_model_pack_for_search(index.path(), &spec).unwrap();
+        validate_pack_dir(&installed).unwrap();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn replacement_validates_catalog_pack_at_each_selected_path() {
+        let index = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let report = build_embedding_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            false,
+        )
+        .unwrap();
+        let pack = pack_root(index.path(), &spec.model_key, &report.pack_id);
+        let files = snapshot_pack_files(&pack);
+        let mut catalog: EmbeddingCatalog =
+            read_json_file(&catalog_path(index.path()).unwrap()).unwrap();
+        for placement in [
+            "canonical",
+            "custom",
+            "nested",
+            "external",
+            "tmp",
+            "work-pack",
+            "download",
+        ] {
+            let index = tempfile::tempdir().unwrap();
+            let canonical = pack_root(index.path(), &spec.model_key, &report.pack_id);
+            let packs = model_packs_root(index.path(), &spec.model_key);
+            let version = index.path().join(INDEX_BASE_VERSION);
+            let build_work = packs.join(format!("{}.tmp", report.pack_id));
+            let selected = match placement {
+                "canonical" => canonical.clone(),
+                "custom" => packs.with_file_name("custom").join(&report.pack_id),
+                "nested" => canonical.join("nested"),
+                "external" => version.join("external").join(&report.pack_id),
+                "tmp" => build_work.clone(),
+                "work-pack" => native_work_pack_root(&build_work),
+                "download" => packs.join(format!("{}.downloadInProgress", report.pack_id)),
+                _ => unreachable!(),
+            };
+            for (relative, bytes) in &files {
+                let file = selected.join(relative);
+                ensure_parent_dir(&file).unwrap();
+                fs::write(file, bytes).unwrap();
+            }
+            let manifest = selected.join("manifest.json");
+            catalog.models[0].manifest_url = manifest
+                .strip_prefix(&version)
+                .unwrap()
+                .components()
+                .map(|part| part.as_os_str().to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
+            write_json_file(&catalog_path(index.path()).unwrap(), &catalog).unwrap();
+            let manifest: EmbeddingPackManifest = read_json_file(&manifest).unwrap();
+            let items = selected.join(&manifest.corpora[0].items_url);
+            fs::remove_file(&items).unwrap();
+            let before = snapshot_pack_files(index.path());
+            let error =
+                validate_cached_pack_destination(index.path(), &spec, &report.pack_id, false)
+                    .unwrap_err();
+            assert!(error.to_string().contains("corpus items file"), "{error}");
+            assert_eq!(
+                snapshot_pack_files(index.path()),
+                before,
+                "selected at {placement}"
             );
+            if matches!(placement, "nested" | "tmp" | "work-pack") {
+                let error = build_embedding_pack_with_reuse(
+                    &mut backend,
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    false,
+                    None,
+                    &mut |_| {},
+                )
+                .unwrap_err();
+                assert!(error.to_string().contains("corpus items file"), "{error}");
+                assert_eq!(snapshot_pack_files(index.path()), before, "builder staging");
+            }
+            if matches!(placement, "nested" | "download") {
+                let error = download_precomputed_embedding_pack_with_progress(
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    "http://127.0.0.1:1",
+                    &mut |_| {},
+                )
+                .unwrap_err();
+                assert!(error.to_string().contains("corpus items file"), "{error}");
+                assert_eq!(
+                    snapshot_pack_files(index.path()),
+                    before,
+                    "download staging"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn removal_preserves_another_models_relative_shard() {
+        let index = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let other = EmbeddingModelSpec {
+            dimensions: spec.dimensions,
+            ..model_spec("f2llm-v2-80m-q4-k-m-320").unwrap()
+        };
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        for spec in [&spec, &other] {
+            build_embedding_pack(&mut backend, &dictionary, chunks, index.path(), spec, false)
+                .unwrap();
+        }
+        let (other_pack, mut manifest) = load_model_pack_for_search(index.path(), &other).unwrap();
+        let version = index.path().join(INDEX_BASE_VERSION);
+        for path in native_pack_remote_paths(&manifest).unwrap() {
+            let destination = version.join(&path);
+            ensure_parent_dir(&destination).unwrap();
+            fs::copy(other_pack.join(&path), destination).unwrap();
+        }
+        let cll = manifest
+            .corpora
+            .iter_mut()
+            .find(|corpus| corpus.corpus_id == CUKTA_CORPUS_ID)
+            .unwrap();
+        let shard = &mut cll.shards[0];
+        let under_removed_model = format!("models/{}/shared.f32", spec.model_key);
+        fs::rename(version.join(&shard.url), version.join(&under_removed_model)).unwrap();
+        shard.url = under_removed_model;
+        write_json_file(&version.join("manifest.json"), &manifest).unwrap();
+        write_index_catalog_entry_at(
+            index.path(),
+            read_index_catalog(index.path()).unwrap(),
+            &other,
+            &manifest.pack_id,
+            "manifest.json".to_owned(),
+        )
+        .unwrap();
+        validate_pack_dir(&version).unwrap();
+        let before = snapshot_pack_files(index.path());
+        let error = remove_cached_embedding_index(index.path(), &spec).unwrap_err();
+        assert!(error.to_string().contains("must not overlap"), "{error}");
+        assert_eq!(snapshot_pack_files(index.path()), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn builder_and_downloader_preserve_files_that_resolve_into_work() {
+        use std::os::unix::fs::symlink;
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        for workspace in [PackWork::Build, PackWork::Download] {
+            let index = tempfile::tempdir().unwrap();
             let mut backend = FakeBackend {
-                dimensions: 4,
+                dimensions: spec.dimensions,
                 calls: 0,
             };
-            assert!(
-                build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false,)
-                    .is_err()
-            );
-            assert_eq!(backend.calls, 0);
+            build_embedding_pack(
+                &mut backend,
+                &dictionary,
+                chunks,
+                index.path(),
+                &spec,
+                false,
+            )
+            .unwrap();
+            let (selected, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+            let work = model_packs_root(index.path(), &spec.model_key).join(match workspace {
+                PackWork::Build => format!("{}.tmp", manifest.pack_id),
+                PackWork::Download => format!("{}.downloadInProgress", manifest.pack_id),
+                _ => unreachable!(),
+            });
+            let items = selected.join(&manifest.corpora[0].items_url);
+            let moved = work.join("items.json");
+            ensure_parent_dir(&moved).unwrap();
+            fs::rename(&items, &moved).unwrap();
+            symlink(&moved, &items).unwrap();
+            validate_pack_dir(&selected).unwrap();
+            let before = snapshot_pack_files(index.path());
+            let link = fs::read_link(&items).unwrap();
+            let error = match workspace {
+                PackWork::Build => build_embedding_pack_with_reuse(
+                    &mut backend,
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    true,
+                    None,
+                    &mut |_| {},
+                ),
+                PackWork::Download => download_precomputed_embedding_pack_with_progress(
+                    &dictionary,
+                    chunks,
+                    index.path(),
+                    &spec,
+                    "http://127.0.0.1:1",
+                    &mut |_| {},
+                ),
+                _ => unreachable!(),
+            }
+            .unwrap_err();
+            assert!(error.to_string().contains("must not overlap"), "{error}");
+            assert_eq!(snapshot_pack_files(index.path()), before);
+            assert_eq!(fs::read_link(&items).unwrap(), link);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn builder_protects_pack_files_reached_through_linked_work_directories() {
+        use std::os::unix::fs::symlink;
+        let index = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let report = build_embedding_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            false,
+        )
+        .unwrap();
+        let (selected, _) = load_model_pack_for_search(index.path(), &spec).unwrap();
+        let work =
+            model_packs_root(index.path(), &spec.model_key).join(format!("{}.tmp", report.pack_id));
+        let work_pack = native_work_pack_root(&work);
+        let external = index.path().join("other-work");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        let file_link = external.join("manifest.json");
+        symlink(selected.join("manifest.json"), &file_link).unwrap();
+        symlink(&external, &work_pack).unwrap();
+        let pack_bytes = snapshot_pack_files(&selected);
+        let catalog = catalog_path(index.path()).unwrap();
+        let catalog_bytes = fs::read(&catalog).unwrap();
+        let error = build_embedding_pack_with_reuse(
+            &mut backend,
+            &dictionary,
+            chunks,
+            index.path(),
+            &spec,
+            true,
+            None,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("must not overlap"), "{error}");
+        assert_eq!(snapshot_pack_files(&selected), pack_bytes);
+        assert_eq!(fs::read(catalog).unwrap(), catalog_bytes);
+        assert_eq!(fs::read_link(work_pack).unwrap(), external);
+        assert_eq!(
+            fs::read_link(file_link).unwrap(),
+            selected.join("manifest.json")
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn model_file_removal_preserves_an_index_inside_the_model_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let spec = test_embedding_spec();
+        let model = model_file_path(root.path(), &spec);
+        let partial = sibling_path_with_suffix(&model, FileSuffix::Download).unwrap();
+        let index = model.with_file_name("index");
+        let pack = pack_root(&index, &spec.model_key, "cached-pack");
+        ensure_parent_dir(&pack.join("manifest.json")).unwrap();
+        fs::write(pack.join("manifest.json"), b"unreadable manifest").unwrap();
+        write_catalog(&index, &spec, "cached-pack").unwrap();
+        fs::write(&model, b"model").unwrap();
+        fs::write(&partial, b"partial model").unwrap();
+        let before = snapshot_pack_files(&index);
+
+        remove_cached_embedding_model(root.path(), &spec).unwrap();
+        assert!(!model.exists());
+        assert!(!partial.exists());
+        assert_eq!(snapshot_pack_files(&index), before);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_destination_directory_without_a_manifest_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dictionary = Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let spec = test_embedding_spec();
+        let identity = native_corpus_identity(&dictionary, chunks);
+        let pack_id = native_pack_id(&spec, &identity);
+        let destination = pack_root(dir.path(), &spec.model_key, &pack_id);
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("partial"), b"partial pack").unwrap();
+        write_catalog(dir.path(), &spec, &pack_id).unwrap();
+        let before = snapshot_pack_files(dir.path());
+        assert!(
+            reuse_existing_embedding_pack_with_progress(
+                &dictionary,
+                chunks,
+                dir.path(),
+                &spec,
+                &mut |_| {},
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(snapshot_pack_files(dir.path()), before);
+        let mut backend = FakeBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+        };
+        let report =
+            build_embedding_pack(&mut backend, &dictionary, chunks, dir.path(), &spec, false)
+                .unwrap();
+        assert_eq!(report.index_source, SetupIndexSource::BuiltLocal);
+        assert_eq!(report.pack_id, pack_id);
+        validate_pack_dir(&destination).unwrap();
     }
 
     #[test]
@@ -5050,7 +6617,6 @@ mod tests {
             &spec,
             true,
             Some(source),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -5232,7 +6798,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let destination = dir.path().join("download.bin");
         let partial_path =
-            sibling_path_with_suffix(&destination, "downloadInProgress").expect("partial path");
+            sibling_path_with_suffix(&destination, FileSuffix::Download).expect("partial path");
         let input = (0..(2 * DOWNLOAD_CHUNK_BYTES + 17))
             .map(|index| (index % 251) as u8)
             .collect::<Vec<_>>();
@@ -5289,7 +6855,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let destination = dir.path().join("short-reads.bin");
         let partial_path =
-            sibling_path_with_suffix(&destination, "downloadInProgress").expect("partial path");
+            sibling_path_with_suffix(&destination, FileSuffix::Download).expect("partial path");
         let input = b"abcdefghij".to_vec();
         let mut reader = new!(ScriptedReader {
             cursor: std::cell::RefCell::new(std::io::Cursor::new(input.clone())),
@@ -5338,7 +6904,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let destination = dir.path().join("indeterminate.bin");
         let partial_path =
-            sibling_path_with_suffix(&destination, "downloadInProgress").expect("partial path");
+            sibling_path_with_suffix(&destination, FileSuffix::Download).expect("partial path");
         let input = b"no content length".to_vec();
         let mut reader = std::io::Cursor::new(input.as_slice());
         let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
@@ -5371,7 +6937,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let destination = dir.path().join("published.bin");
         let partial_path =
-            sibling_path_with_suffix(&destination, "downloadInProgress").expect("partial path");
+            sibling_path_with_suffix(&destination, FileSuffix::Download).expect("partial path");
         std::fs::write(&destination, b"previous publication").expect("existing destination");
         let mut reader = new!(ScriptedReader {
             cursor: std::cell::RefCell::new(std::io::Cursor::new(b"partial data".to_vec())),
@@ -5428,7 +6994,10 @@ mod tests {
             &dictionary_fingerprint(dictionary),
             &cll_fingerprint(cll_chunks),
         );
-        sibling_path_with_suffix(&pack_root(index_root, &spec.model_key, &pack_id), "tmp")
+        sibling_path_with_suffix(
+            &pack_root(index_root, &spec.model_key, &pack_id),
+            FileSuffix::Temporary,
+        )
     }
 
     #[requires(true)]
@@ -5498,20 +7067,11 @@ mod tests {
     #[ensures(true)]
     fn temporary_sibling_paths_preserve_dotted_pack_ids() {
         let path = Path::new("models/f2llm-v2-0.6b-q4-k-m-1024/packs/f2llm-v2-0.6b-pack");
-        let sibling = sibling_path_with_suffix(path, "tmp").expect("sibling path");
+        let sibling = sibling_path_with_suffix(path, FileSuffix::Temporary).expect("sibling path");
         assert_eq!(
             sibling,
             PathBuf::from("models/f2llm-v2-0.6b-q4-k-m-1024/packs/f2llm-v2-0.6b-pack.tmp")
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "sibling path suffix must not contain platform path separators")]
-    #[requires(true)]
-    #[ensures(true)]
-    fn temporary_sibling_paths_reject_platform_separator_suffix() {
-        let suffix = format!("tmp{}nested", std::path::MAIN_SEPARATOR);
-        let _ = sibling_path_with_suffix(Path::new("models/test-pack"), &suffix);
     }
 
     #[test]
@@ -6040,7 +7600,7 @@ mod tests {
             .next()
             .unwrap();
         let original = full_pack.join(&shard.url);
-        let compressed = sibling_path_with_suffix(&original, "br").unwrap();
+        let compressed = sibling_path_with_suffix(&original, FileSuffix::Brotli).unwrap();
         fs::write(&compressed, b"truncated").unwrap();
         assert!(validate_pack_dir(&full_pack).is_err());
         write_brotli_sibling(&original).unwrap();
@@ -6323,7 +7883,6 @@ mod tests {
                 &spec,
                 true,
                 None,
-                (change != "unverified").then(|| spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .expect_err("interruption");
@@ -6332,6 +7891,7 @@ mod tests {
             let mut checkpoint: NativePartialBuildCheckpoint = read_json_file(&path).unwrap();
             match change {
                 "model_sha256" => checkpoint.model_sha256 = Some("other-model".to_owned()),
+                "unverified" => checkpoint.model_sha256 = None,
                 "native_sha256" => checkpoint.native_sha256 = "other-pinned-model".to_owned(),
                 "layout" => checkpoint.chunk_rows += 1,
                 "window" => {
@@ -6378,7 +7938,6 @@ mod tests {
                 &spec,
                 true,
                 None,
-                (change != "unverified").then(|| spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap();
@@ -6403,7 +7962,6 @@ mod tests {
                 &spec,
                 true,
                 None,
-                (change != "unverified").then(|| spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap();
@@ -6455,7 +8013,6 @@ mod tests {
             &spec,
             true,
             None,
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -6473,7 +8030,6 @@ mod tests {
             &spec,
             true,
             Some(reuse),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .expect_err("interrupt second shard");
@@ -6490,7 +8046,6 @@ mod tests {
             &spec,
             true,
             Some(reuse),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -6511,7 +8066,6 @@ mod tests {
             &spec,
             true,
             None,
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -7033,7 +8587,6 @@ mod tests {
                 &spec,
                 false,
                 None,
-                Some(spec.native_sha256.clone()),
                 &mut |_| {},
             )
             .unwrap_err();
@@ -7097,7 +8650,6 @@ mod tests {
                 &other,
                 true,
                 Some(reusable),
-                Some(other.native_sha256.clone()),
                 &mut |_| {}
             )
             .is_err()
@@ -7181,7 +8733,7 @@ mod tests {
                 }
                 "checkpoint-write" => {}
                 "brotli" => {
-                    let compressed = sibling_path_with_suffix(&path, "br").unwrap();
+                    let compressed = sibling_path_with_suffix(&path, FileSuffix::Brotli).unwrap();
                     let mut bytes = fs::read(&compressed).unwrap();
                     bytes.truncate(bytes.len() / 2);
                     fs::write(compressed, bytes).unwrap();

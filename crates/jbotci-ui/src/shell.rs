@@ -356,7 +356,7 @@ pub(super) fn AppShell() -> Element {
     let document_meta_value = document_meta.read().clone();
     let document_title = document_title_from_meta(&document_meta_value);
     let result = gentufa_page_value.result.clone();
-    let gentufa_request = gentufa_page_value.request.clone();
+    let gentufa_source = gentufa_page_value.source.clone();
     let cukta_committed_state_value = cukta_committed_state.read().clone();
     let cukta_page_value = cukta_page.read().clone();
     let vlacku_committed_state_value = vlacku_committed_state.read().clone();
@@ -383,7 +383,7 @@ pub(super) fn AppShell() -> Element {
             &gimfihi_committed_state_value,
             &gimfihi_result_value,
             &result,
-            gentufa_request.as_ref(),
+            gentufa_source.as_ref(),
             view_mode_value,
             gentufa_output_value,
             gentufa_display_value,
@@ -640,8 +640,8 @@ pub(super) fn AppShell() -> Element {
         };
         let mut page_signal = gentufa_page;
         page_signal.with_mut(|page| {
+            // Keep the shown result and its source together until the reply arrives.
             page.state = Some(state.clone());
-            page.request = Some(request.clone());
             page.loading = true;
             page.error = None;
         });
@@ -667,7 +667,7 @@ pub(super) fn AppShell() -> Element {
                     Ok(WebComputeResponse::GentufaPage { result, meta }) => {
                         result_signal.set(GentufaAsyncPageState {
                             state: Some(state),
-                            request: Some(request),
+                            source: Some(IndexedSource::owned(request.text.into())),
                             result,
                             meta: Some(meta),
                             loading: false,
@@ -1160,7 +1160,7 @@ pub(super) fn AppShell() -> Element {
                                     parsed_dialect,
                                     url_write_intent: gentufa_url_write_intent,
                                     result: result.clone(),
-                                    request: gentufa_request.clone(),
+                                    source: gentufa_source.clone(),
                                     diagnostics_open: gentufa_diagnostics_open,
                                     active_diagnostic: gentufa_active_diagnostic,
                                     input_diagnostic_tooltip: gentufa_input_diagnostic_tooltip,

@@ -614,7 +614,7 @@ mod tests {
     use super::*;
     use jbotci_web_core::{
         GentufaBlocksLayout, GentufaWebOptions, GentufaWebRequest, GentufaWebResult,
-        parse_gentufa_for_web,
+        parse_gentufa_indexed_for_web,
     };
 
     /// The layout the CLI renders for `args`, produced by the CLI's own parse
@@ -699,7 +699,10 @@ mod tests {
                             ..GentufaWebOptions::default()
                         },
                     };
-                    let GentufaWebResult::Success(web) = parse_gentufa_for_web(&request) else {
+                    let GentufaWebResult::Success(web) = parse_gentufa_indexed_for_web(
+                        &jbotci_source::IndexedSource::borrowed(&request.text),
+                        &request.options,
+                    ) else {
                         panic!("web projection succeeds for {source}");
                     };
                     let context =
