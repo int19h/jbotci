@@ -14,6 +14,8 @@ pub enum RecoveryTreeItem {
 
 #[contract_trait]
 impl RecoveryItemState for RecoveryTreeItem {
+    type JsonWord = ();
+
     fn recovery_item_kind(&self) -> RecoveryItemKind {
         RecoveryItemKind::Missing
     }

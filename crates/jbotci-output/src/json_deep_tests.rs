@@ -1,12 +1,16 @@
 use std::time::Instant;
 
 #[allow(unused_imports)]
-use bityzba::{ensures, requires};
-use jbotci_morphology::segment_words_with_modifiers;
+use bityzba::{ensures, invariant, requires};
+use jbotci_morphology::{
+    MorphologyOptions, segment_words_with_modifiers,
+    segment_words_with_modifiers_with_options_and_source_id,
+};
 use jbotci_syntax::{
-    ParseOptions, parse_syntax_tree_generated_model_with_source_and_options,
+    ParseOptions, WithIndicatorsData, parse_syntax_tree_generated_model_with_source_and_options,
     parse_syntax_tree_recovered_with_source_and_options,
 };
+use jbotci_tree::TreeVisitor;
 use serde::Deserialize;
 
 use crate::budget::ByteLimit;
@@ -22,6 +26,47 @@ enum DeepFamily {
     I,
 }
 
+#[invariant(true)]
+#[derive(Debug, Default)]
+struct SyntaxShapeCounts {
+    quotes: usize,
+    emphasized_with_extra_bahe: usize,
+    indicators: usize,
+}
+
+impl<'tree> TreeVisitor<'tree> for SyntaxShapeCounts {
+    type Node = jbotci_syntax::generated_model::NodeRef<'tree>;
+    type Atom = jbotci_syntax::generated_model::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_node(&mut self, node: Self::Node) {
+        if node.constructor_name() == "TextQuoteSyntax" {
+            self.quotes += 1;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_atom(&mut self, atom: Self::Atom) {
+        let jbotci_syntax::generated_model::AtomRef::Token(token) = atom;
+        let mut current = token.as_indicators();
+        loop {
+            match current.as_data() {
+                WithIndicatorsData::Plain(_) => break,
+                WithIndicatorsData::Emphasized { extra_bahe, .. } => {
+                    self.emphasized_with_extra_bahe += usize::from(!extra_bahe.is_empty());
+                    break;
+                }
+                WithIndicatorsData::WithIndicator { base, .. } => {
+                    self.indicators += 1;
+                    current = base;
+                }
+            }
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn deep_text(family: DeepFamily, copies: usize) -> String {
@@ -29,6 +74,132 @@ fn deep_text(family: DeepFamily, copies: usize) -> String {
         DeepFamily::K => format!("{}broda", "ke ".repeat(copies)),
         DeepFamily::L => format!("mi klama {}ku", "lo nu mi klama ".repeat(copies)),
         DeepFamily::I => format!("a{}", " ui".repeat(copies)),
+    }
+}
+
+#[test]
+#[cfg_attr(
+    feature = "expensive_contracts",
+    ignore = "parsing a 4x-cap input with expensive contracts is recovery-scaling work owned by #1086"
+)]
+#[requires(true)]
+#[ensures(true)]
+fn nested_syntax_words_stay_on_two_mib_stack() {
+    for (text, quotes, bu, zei, emphasized, indicators, expected_size) in [
+        (
+            format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
+            215,
+            1117,
+            0,
+            0,
+            0,
+            Some(162_545),
+        ),
+        (format!("mi{}", " bu".repeat(5328)), 0, 5328, 0, 0, 0, None),
+        (
+            format!(
+                "{}ba'e ba'e mi{}{} ui nai",
+                "lu ".repeat(80),
+                " zei do".repeat(240),
+                " bu".repeat(500)
+            ),
+            80,
+            500,
+            240,
+            1,
+            1,
+            None,
+        ),
+    ] {
+        std::thread::Builder::new()
+            .name("nested-syntax-word-parent".to_owned())
+            .stack_size(DEEP_STACK)
+            .spawn(move || {
+                let words = segment_words_with_modifiers(&text).expect("nested syntax morphology");
+                let tree = parse_syntax_tree_generated_model_with_source_and_options(
+                    &words,
+                    &text,
+                    &ParseOptions::default(),
+                )
+                .expect("nested strict syntax");
+                let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    &text,
+                    &ParseOptions::default(),
+                )
+                .expect("nested recovered syntax");
+                let mut counts = SyntaxShapeCounts::default();
+                jbotci_syntax::generated_model::TreeNode::visit_in_order(&tree, &mut counts);
+                assert_eq!(counts.quotes, quotes);
+                assert_eq!(counts.emphasized_with_extra_bahe, emphasized);
+                assert_eq!(counts.indicators, indicators);
+
+                let unlimited = ByteLimit::new(usize::MAX).unwrap();
+                let expected = [false, true].map(|show_elided| {
+                    let options = JsonRenderOptions {
+                        indent: crate::Indentation::compact(),
+                        show_elided,
+                        ..JsonRenderOptions::default()
+                    };
+                    let strict = crate::render_generated_json_document(
+                        JsonDocument::from_serde(&tree).expect("strict Serde reference"),
+                        options,
+                        unlimited,
+                    )
+                    .expect("strict reference rendering");
+                    let recovered = crate::render_generated_json_document(
+                        JsonDocument::from_serde(recovered.parse_tree.as_ref())
+                            .expect("recovered Serde reference"),
+                        options,
+                        unlimited,
+                    )
+                    .expect("recovered reference rendering");
+                    [strict, recovered]
+                });
+                // The expensive Serde oracle shares this thread and needs more stack than the product path.
+                let render_stack = if cfg!(feature = "expensive_contracts") {
+                    DEEP_STACK
+                } else {
+                    2 * 1024 * 1024
+                };
+                let actual = std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name("nested-syntax-word-render".to_owned())
+                        .stack_size(render_stack)
+                        .spawn_scoped(scope, || {
+                            [false, true].map(|show_elided| {
+                                let options = JsonRenderOptions {
+                                    indent: crate::Indentation::compact(),
+                                    show_elided,
+                                    ..JsonRenderOptions::default()
+                                };
+                                let strict = compact_generated_model_json_string_with_limits(
+                                    &tree, options, unlimited, unlimited,
+                                )
+                                .expect("nested strict JSON");
+                                let recovered =
+                                    crate::compact_recovered_syntax_json_string_with_limits(
+                                        &recovered, options, unlimited, unlimited,
+                                    )
+                                    .expect("nested recovered JSON");
+                                [strict, recovered]
+                            })
+                        })
+                        .expect("spawn scoped nested syntax renderer")
+                        .join()
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                });
+                assert_eq!(actual, expected);
+                let strict = &actual[0][0];
+                assert_eq!(strict.matches("\"LerfuWord\"").count(), bu);
+                assert_eq!(strict.matches("\"ZeiCompound\"").count(), zei);
+                if let Some(expected_size) = expected_size {
+                    assert_eq!(strict.len(), expected_size);
+                }
+            })
+            .expect("spawn nested syntax parent")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
     }
 }
 
@@ -340,6 +511,7 @@ fn visitor_raw_documents_match_serde_on_recovery_and_nested_inputs() {
         "ke broda toi",
         "mi klama ku'o ui ui",
         "ku ui ui ui",
+        "lo'u y bu le'ai",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -383,6 +555,35 @@ fn visitor_raw_documents_match_serde_on_recovery_and_nested_inputs() {
                 .expect("Serde recovered reference"),
         );
     }
+
+    let dialect = jbotci_dialect::parse_dialect_definition("((ko'oi -> lo ba'e mlatu ku))")
+        .expect("dialect definition");
+    let options = MorphologyOptions::default().with_dialect_definition(&dialect);
+    let source = "mi viska ko'oi";
+    let words = segment_words_with_modifiers_with_options_and_source_id(source, &options, None)
+        .expect("dialect morphology");
+    let tree = parse_syntax_tree_generated_model_with_source_and_options(
+        &words,
+        source,
+        &ParseOptions::default(),
+    )
+    .expect("dialect syntax");
+    let actual = crate::json_builder::generated_json_document(&tree, unlimited)
+        .expect("dialect raw document");
+    actual.assert_json_equal(&JsonDocument::from_serde(&tree).expect("dialect Serde reference"));
+    let recovered = parse_syntax_tree_recovered_with_source_and_options(
+        &words,
+        source,
+        &ParseOptions::default(),
+    )
+    .expect("recovered dialect syntax");
+    let actual =
+        crate::json_builder::recovered_json_document(recovered.parse_tree.as_ref(), unlimited)
+            .expect("recovered dialect raw document");
+    actual.assert_json_equal(
+        &JsonDocument::from_serde(recovered.parse_tree.as_ref())
+            .expect("recovered dialect Serde reference"),
+    );
 }
 
 #[test]

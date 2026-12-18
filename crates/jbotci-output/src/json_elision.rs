@@ -66,7 +66,7 @@ pub(crate) fn insert_elided_terminators(
                     && is_prefixed_field_object(document, fields)
                 {
                     if let Some(prefix) = object_field(fields, "prefix") {
-                        advance(document, &summaries, &mut previous_end, prefix);
+                        advance(&summaries, &mut previous_end, prefix);
                     }
                     if let Some(value) = object_field(fields, "value") {
                         steps.push(InsertStep::CleanField {
@@ -80,11 +80,11 @@ pub(crate) fn insert_elided_terminators(
             }
             InsertStep::CleanField { handle, schema } => {
                 if is_error_object(document, handle) {
-                    advance(document, &summaries, &mut previous_end, handle);
+                    advance(&summaries, &mut previous_end, handle);
                     continue;
                 }
                 if matches!(document.node(handle), JsonNode::Null) && schema.is_optional {
-                    if let Some(spec) = elided_field_value(schema, previous_end, options) {
+                    if let Some(spec) = elided_field_value(schema, previous_end) {
                         actions.replace.insert(handle, spec);
                     }
                     continue;
@@ -108,7 +108,7 @@ pub(crate) fn insert_elided_terminators(
                             });
                         }
                     } else {
-                        advance(document, &summaries, &mut previous_end, handle);
+                        advance(&summaries, &mut previous_end, handle);
                     }
                     continue;
                 }
@@ -122,7 +122,7 @@ pub(crate) fn insert_elided_terminators(
                             });
                         }
                     } else {
-                        advance(document, &summaries, &mut previous_end, handle);
+                        advance(&summaries, &mut previous_end, handle);
                     }
                     continue;
                 }
@@ -158,21 +158,21 @@ pub(crate) fn insert_elided_terminators(
                 }
             }
             InsertStep::MissingField { handle, schema } => {
-                if let Some(spec) = elided_field_value(schema, previous_end, options) {
+                if let Some(spec) = elided_field_value(schema, previous_end) {
                     actions.insert.insert((handle, schema.name), spec);
                 }
             }
             InsertStep::TupleMissingField { handle, schema } => {
-                if let Some(spec) = elided_field_value(schema, previous_end, options) {
+                if let Some(spec) = elided_field_value(schema, previous_end) {
                     actions.tuple_insert.insert(handle, (schema.name, spec));
                 }
             }
             InsertStep::Advance { handle } => {
-                advance(document, &summaries, &mut previous_end, handle);
+                advance(&summaries, &mut previous_end, handle);
             }
             InsertStep::SchemaFields { handle, schema } => {
                 let JsonNode::Object(fields) = document.node(handle) else {
-                    advance(document, &summaries, &mut previous_end, handle);
+                    advance(&summaries, &mut previous_end, handle);
                     continue;
                 };
                 actions.named.insert(handle, schema);
@@ -261,12 +261,12 @@ fn insert_value(
     expected_struct: Option<&'static str>,
 ) {
     if is_error_object(document, handle) {
-        advance(document, summaries, previous_end, handle);
+        advance(summaries, previous_end, handle);
         return;
     }
     if let Some(constructor) = expected_struct {
         let Some(schema) = crate::json::find_generated_struct_schema(constructor) else {
-            advance(document, summaries, previous_end, handle);
+            advance(summaries, previous_end, handle);
             return;
         };
         match schema.shape {
@@ -501,7 +501,6 @@ fn push_elided_token(
 fn elided_field_value(
     field: &GeneratedModelFieldSchema,
     previous_end: Option<usize>,
-    options: JsonRenderOptions,
 ) -> Option<ElidedSpec> {
     let field_ref = if field.positional {
         FieldRef::positional_with_name(field.name, field.model_index, field.primary)
@@ -509,7 +508,6 @@ fn elided_field_value(
         FieldRef::new(Some(field.name), field.model_index, field.primary)
     };
     let cmavo = elidable_terminator_for_absent_field_ref(field_ref)?;
-    let _ = options;
     Some(ElidedSpec {
         cmavo,
         char_end: previous_end?,
@@ -564,19 +562,13 @@ fn direct_span_char_end(
 
 #[requires(true)]
 #[ensures(true)]
-fn advance(
-    document: &JsonDocument,
-    summaries: &[SpanSummary],
-    previous_end: &mut Option<usize>,
-    handle: JsonHandle,
-) {
+fn advance(summaries: &[SpanSummary], previous_end: &mut Option<usize>, handle: JsonHandle) {
     let summary = summaries[handle.0];
     if summary.independent {
         *previous_end = summary.advance;
     } else {
         *previous_end = (*previous_end).max(summary.advance);
     }
-    let _ = document;
 }
 
 #[requires(document.root.0 < document.nodes.len())]

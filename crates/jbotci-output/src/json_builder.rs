@@ -7,7 +7,7 @@ use jbotci_syntax::Token;
 use jbotci_syntax::generated_model::{
     GeneratedModelConstructorSchema, GeneratedModelConstructorShape,
 };
-use jbotci_tree::{FieldRef, TreeVisitor};
+use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 use serde::Serialize;
 
 use crate::budget::{ByteLimit, OutputBudget};
@@ -63,6 +63,23 @@ struct FlatJsonBuilder<'doc> {
 #[::bityzba::contract_trait]
 impl jbotci_tree::RecoveryItemJsonVisitor for FlatJsonBuilder<'_> {
     type Handle = JsonHandle;
+    type Word = WordLike;
+
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|handle| handle.0 < self.document.nodes.len()))]
+    #[ensures(old(self.error.is_some()) <= self.error.is_some())]
+    fn word(&mut self, word: &Self::Word) -> Option<Self::Handle> {
+        if self.error.is_some() {
+            return None;
+        }
+        match append_word(self.document, word, self.phonemes) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
+    }
 
     #[requires(true)]
     #[ensures(ret.is_none_or(|handle| handle.0 < self.document.nodes.len()))]
@@ -172,10 +189,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
 
     #[requires(true)]
     #[ensures(ret.is_none_or(|handle| handle.0 < self.document.nodes.len()))]
-    fn error_handle<E: jbotci_tree::RecoveryItemState + Serialize>(
-        &mut self,
-        item: &E,
-    ) -> Option<JsonHandle> {
+    fn error_handle(&mut self, item: &jbotci_syntax::SyntaxRecoveryItem) -> Option<JsonHandle> {
         if self.error.is_some() {
             return None;
         }
@@ -183,7 +197,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
         if self.error.is_some() {
             return None;
         }
-        let payload = payload.or_else(|| self.serialized_handle(item))?;
+        let payload = payload.expect("a syntax recovery item has a JSON payload");
         Some(
             self.document
                 .push(JsonNode::Object(vec![("Error".to_owned(), payload)])),
@@ -192,7 +206,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_error<E: jbotci_tree::RecoveryItemState + Serialize>(&mut self, item: &E) {
+    fn push_error(&mut self, item: &jbotci_syntax::SyntaxRecoveryItem) {
         if let Some(error) = self.error_handle(item) {
             self.push_value(error);
         }
@@ -525,7 +539,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_prefix<E: jbotci_tree::RecoveryItemState + Serialize>(&mut self, item: &E) {
+    fn visit_prefix(&mut self, item: &jbotci_syntax::SyntaxRecoveryItem) {
         if let Some(error) = self.error_handle(item) {
             let Some(JsonFrame::Field { prefix, .. }) = self.stack.last_mut() else {
                 panic!("a field prefix error needs a field frame")
@@ -536,7 +550,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_trailing<E: jbotci_tree::RecoveryItemState + Serialize>(&mut self, item: &E) {
+    fn visit_trailing(&mut self, item: &jbotci_syntax::SyntaxRecoveryItem) {
         if let Some(error) = self.error_handle(item) {
             let Some(JsonFrame::Node { trailing, .. }) = self.stack.last_mut() else {
                 panic!("a trailing error needs a node frame")
@@ -577,7 +591,16 @@ macro_rules! forward_json_visitor {
     (@exit_node $this:ident $field:tt $node:ident, $method:ident) => {
         $this.$method($node)
     };
-    ($builder:ty, $field:tt, $node:ty, $atom:ty, $atom_method:ident $(, $enter_node:ident, $should_descend:ident, $exit_node:ident)?) => {
+    ($builder:ty, $field:tt, $node:ty, $atom:ty, $atom_method:ident) => {
+        forward_json_visitor!(@impl $builder, $field, $node, $atom, $atom_method, [], []);
+    };
+    ($builder:ty, $field:tt, $node:ty, $atom:ty, $atom_method:ident, recovery $recovery:ident) => {
+        forward_json_visitor!(@impl $builder, $field, $node, $atom, $atom_method, [$recovery], []);
+    };
+    ($builder:ty, $field:tt, $node:ty, $atom:ty, $atom_method:ident, $enter_node:ident, $should_descend:ident, $exit_node:ident) => {
+        forward_json_visitor!(@impl $builder, $field, $node, $atom, $atom_method, [], [$enter_node $should_descend $exit_node]);
+    };
+    (@impl $builder:ty, $field:tt, $node:ty, $atom:ty, $atom_method:ident, [$($recovery:ident)?], [$($enter_node:ident $should_descend:ident $exit_node:ident)?]) => {
         impl<'tree, 'doc> TreeVisitor<'tree> for $builder {
             type Node = $node;
             type Atom = $atom;
@@ -661,34 +684,37 @@ macro_rules! forward_json_visitor {
                 self.$field.$atom_method(atom);
             }
 
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_recovered_error(
-                &mut self,
-                item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
-            ) {
-                self.$field.push_error(item);
-            }
+            $(
+                #[requires(true)]
+                #[ensures(true)]
+                fn visit_recovered_error(
+                    &mut self,
+                    item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+                ) {
+                    let _ = stringify!($recovery);
+                    self.$field.push_error(item);
+                }
 
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_field_prefix_error(
-                &mut self,
-                _index: usize,
-                item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
-            ) {
-                self.$field.visit_prefix(item);
-            }
+                #[requires(true)]
+                #[ensures(true)]
+                fn visit_field_prefix_error(
+                    &mut self,
+                    _index: usize,
+                    item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+                ) {
+                    self.$field.visit_prefix(item);
+                }
 
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_node_trailing_error(
-                &mut self,
-                _index: usize,
-                item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
-            ) {
-                self.$field.visit_trailing(item);
-            }
+                #[requires(true)]
+                #[ensures(true)]
+                fn visit_node_trailing_error(
+                    &mut self,
+                    _index: usize,
+                    item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+                ) {
+                    self.$field.visit_trailing(item);
+                }
+            )?
         }
     };
 }
@@ -780,7 +806,8 @@ forward_json_visitor!(
     0,
     jbotci_syntax::generated_model::recovered::NodeRef<'tree>,
     jbotci_syntax::generated_model::recovered::AtomRef<'tree>,
-    visit_recovered_atom
+    visit_recovered_atom,
+    recovery syntax
 );
 
 impl<'doc> RecoveredJsonBuilder<'doc> {

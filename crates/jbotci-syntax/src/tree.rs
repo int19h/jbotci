@@ -45,6 +45,8 @@ pub enum SyntaxRecoveryItem {
 
 #[contract_trait]
 impl jbotci_tree::RecoveryItemState for SyntaxRecoveryItem {
+    type JsonWord = WordLike;
+
     #[requires(true)]
     #[ensures(true)]
     fn recovery_item_kind(&self) -> jbotci_tree::RecoveryItemKind {
@@ -75,10 +77,10 @@ impl jbotci_tree::RecoveryItemState for SyntaxRecoveryItem {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_json_payload<V: jbotci_tree::RecoveryItemJsonVisitor>(
-        &self,
-        visitor: &mut V,
-    ) -> Option<V::Handle> {
+    fn visit_json_payload<V>(&self, visitor: &mut V) -> Option<V::Handle>
+    where
+        V: jbotci_tree::RecoveryItemJsonVisitor<Word = Self::JsonWord>,
+    {
         let mut fields = Vec::new();
         match self.as_data() {
             data!(SyntaxRecoveryItem::SkippedTokens {
@@ -882,10 +884,10 @@ impl Token {
     /// Visit the derived JSON representation without recursive serializer calls.
     #[requires(true)]
     #[ensures(true)]
-    pub fn visit_json_payload<V: jbotci_tree::RecoveryItemJsonVisitor>(
-        &self,
-        visitor: &mut V,
-    ) -> Option<V::Handle> {
+    pub fn visit_json_payload<V>(&self, visitor: &mut V) -> Option<V::Handle>
+    where
+        V: jbotci_tree::RecoveryItemJsonVisitor<Word = WordLike>,
+    {
         let mut layers = vec![self.as_indicators()];
         while let WithIndicatorsData::WithIndicator { base, .. } =
             layers.last().expect("one indicator layer").as_data()
@@ -894,7 +896,7 @@ impl Token {
         }
         let mut value = match layers.last().expect("one indicator layer").as_data() {
             WithIndicatorsData::Plain(word) => {
-                let payload = visitor.serialize(word)?;
+                let payload = visitor.word(word)?;
                 visitor.object(vec![("Plain".to_owned(), payload)])
             }
             WithIndicatorsData::Emphasized {
@@ -904,7 +906,7 @@ impl Token {
             } => {
                 let bahe = visitor.serialize(bahe)?;
                 let extra_bahe = Self::visit_json_words(extra_bahe, visitor)?;
-                let word_like = visitor.serialize(word_like)?;
+                let word_like = visitor.word(word_like)?;
                 let payload = visitor.object(vec![
                     ("bahe".to_owned(), bahe),
                     ("extra_bahe".to_owned(), extra_bahe),
