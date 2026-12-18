@@ -6281,6 +6281,7 @@ mod tests {
                 format!("{}broda", "ke ".repeat(1331)),
                 format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
                 format!("a{}", " ui".repeat(1333)),
+                format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
             ];
             for text in texts {
                 assert!((3986..=4000).contains(&text.len()));
@@ -6304,14 +6305,31 @@ mod tests {
                         }),
                     )
                     .await;
-                    assert!(matches!(
-                        response.status(),
-                        StatusCode::OK | StatusCode::UNPROCESSABLE_ENTITY
-                    ));
+                    let status = response.status();
+                    let error_header = response.headers().get("x-jbotci-error").cloned();
                     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                         .await
                         .expect("API response body");
-                    assert!(!body.is_empty());
+                    match status {
+                        StatusCode::OK => {
+                            let result: GentufaWebResult =
+                                serde_json::from_slice(&body).expect("decoded gentufa result");
+                            assert!(matches!(result, GentufaWebResult::Success(_)));
+                        }
+                        StatusCode::UNPROCESSABLE_ENTITY => {
+                            assert_eq!(
+                                error_header.expect("typed error header"),
+                                "output_limit_exceeded"
+                            );
+                            assert_eq!(
+                                body.as_ref(),
+                                crate::error::ServerErrorCode::OutputLimit
+                                    .message()
+                                    .as_bytes()
+                            );
+                        }
+                        other => panic!("unexpected gentufa API status: {other}"),
+                    }
                 }
             }
             std::fs::remove_dir_all(public_dir).unwrap();

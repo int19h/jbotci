@@ -204,6 +204,167 @@ fn nested_syntax_words_stay_on_two_mib_stack() {
 }
 
 #[test]
+#[requires(true)]
+#[ensures(true)]
+fn emphasized_mixed_clean_word_stays_on_two_mib_stack() {
+    let text = format!("ba'e ba'e mi{}{}", " zei do".repeat(240), " bu".repeat(500));
+    std::thread::Builder::new()
+        .name("emphasized-mixed-clean-parent".to_owned())
+        .stack_size(DEEP_STACK)
+        .spawn(move || {
+            let words = segment_words_with_modifiers(&text).expect("mixed clean morphology");
+            assert_eq!(words.len(), 3);
+            let unlimited = ByteLimit::new(usize::MAX).unwrap();
+            let options = JsonRenderOptions {
+                indent: crate::Indentation::compact(),
+                ..JsonRenderOptions::default()
+            };
+            let mut document = JsonDocument::from_serde(&words)
+                .expect("mixed clean Serde reference")
+                .compact(false);
+            crate::json_elision::render_phoneme_fields(&mut document, options.phonemes);
+            let expected =
+                crate::json_writer::render_document(&document, 0, options, true, unlimited)
+                    .expect("mixed clean reference rendering");
+            // The expensive Serde oracle shares this thread and needs more stack than the product path.
+            let render_stack = if cfg!(feature = "expensive_contracts") {
+                DEEP_STACK
+            } else {
+                2 * 1024 * 1024
+            };
+            let actual = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .name("emphasized-mixed-clean-render".to_owned())
+                    .stack_size(render_stack)
+                    .spawn_scoped(scope, || {
+                        crate::compact_morphology_json_string_with_limits(
+                            &words, options, unlimited, unlimited,
+                        )
+                        .expect("mixed clean JSON")
+                    })
+                    .expect("spawn mixed clean renderer")
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            });
+            assert_eq!(actual, expected);
+            assert_eq!(actual.matches("\"ZeiCompound\"").count(), 240);
+            assert_eq!(actual.matches("\"LerfuWord\"").count(), 500);
+        })
+        .expect("spawn emphasized mixed clean parent")
+        .join()
+        .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn nested_recovered_morphology_json_stays_on_two_mib_stack() {
+    for (text, expected_words, bu, zei, expected_size) in [
+        (
+            format!("mi{} zoi gy", " bu".repeat(1330)),
+            1,
+            1330,
+            0,
+            Some(99_226),
+        ),
+        (
+            format!(
+                "ba'e ba'e mi{}{} zoi gy",
+                " zei do".repeat(240),
+                " bu".repeat(500)
+            ),
+            3,
+            500,
+            240,
+            None,
+        ),
+    ] {
+        std::thread::Builder::new()
+            .name("nested-recovered-morphology-parent".to_owned())
+            .stack_size(DEEP_STACK)
+            .spawn(move || {
+                let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(&text);
+                assert_eq!(recovered.words.len(), expected_words);
+                assert_eq!(recovered.errors.len(), 1);
+                assert_eq!(recovered.error_regions.len(), 1);
+                let unlimited = ByteLimit::new(usize::MAX).unwrap();
+                let expected = [false, true].map(|show_elided| {
+                    let options = JsonRenderOptions {
+                        indent: crate::Indentation::compact(),
+                        show_elided,
+                        ..JsonRenderOptions::default()
+                    };
+                    crate::recovered::compact_recovered_morphology_json_string_with_serde_for_test(
+                        &recovered, &text, options, unlimited, unlimited,
+                    )
+                    .expect("recovered morphology Serde reference")
+                });
+                // The expensive Serde oracle shares this thread and needs more stack than the product path.
+                let render_stack = if cfg!(feature = "expensive_contracts") {
+                    DEEP_STACK
+                } else {
+                    2 * 1024 * 1024
+                };
+                let actual = std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name("nested-recovered-morphology-render".to_owned())
+                        .stack_size(render_stack)
+                        .spawn_scoped(scope, || {
+                            [false, true].map(|show_elided| {
+                                let options = JsonRenderOptions {
+                                    indent: crate::Indentation::compact(),
+                                    show_elided,
+                                    ..JsonRenderOptions::default()
+                                };
+                                crate::compact_recovered_morphology_json_string_with_limits(
+                                    &recovered, &text, options, unlimited, unlimited,
+                                )
+                                .expect("nested recovered morphology JSON")
+                            })
+                        })
+                        .expect("spawn scoped recovered morphology renderer")
+                        .join()
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                });
+                assert_eq!(actual, expected);
+                let rendered = &actual[0];
+                assert_eq!(rendered.matches("\"LerfuWord\"").count(), bu);
+                assert_eq!(rendered.matches("\"ZeiCompound\"").count(), zei);
+                if let Some(expected_size) = expected_size {
+                    assert_eq!(rendered.len(), expected_size);
+                    let mut deserializer = serde_json::Deserializer::from_str(rendered);
+                    deserializer.disable_recursion_limit();
+                    let value = serde_json::Value::deserialize(serde_stacker::Deserializer::new(
+                        &mut deserializer,
+                    ))
+                    .expect("decoded recovered morphology");
+                    let items = value.as_array().expect("morphology sequence");
+                    assert_eq!(items.len(), 2);
+                    let error = items[1]["Error"].as_object().expect("typed error");
+                    assert_eq!(
+                        error.keys().map(String::as_str).collect::<Vec<_>>(),
+                        ["span", "text", "expected", "error_index", "diagnostic_code"]
+                    );
+                    assert_eq!(error["span"], serde_json::json!([3993, 3999]));
+                    assert_eq!(error["text"], "zoi gy");
+                    assert_eq!(
+                        error["expected"],
+                        serde_json::json!(["closing delimiter `gy`"])
+                    );
+                    assert_eq!(error["error_index"], 0);
+                    assert_eq!(
+                        error["diagnostic_code"],
+                        "morphology.unterminated-zoi-quote"
+                    );
+                }
+            })
+            .expect("spawn recovered morphology parent")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+}
+
+#[test]
 #[cfg_attr(
     feature = "expensive_contracts",
     ignore = "parsing a 4x-cap input with expensive contracts is recovery-scaling work owned by #1086"

@@ -461,7 +461,7 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
         // 2. A repetition (`terms`) with an interior replacement error;
         // 3. A twice-visited pointer-shared `Arc` child (`TextSyntax.free_modifiers` sharing the
         //    same `Arc<Recovered<TextSyntax>>` parenthetical payload across two visits!).
-        let deep_source = format!("mi{}", " bu".repeat(1117));
+        let deep_source = format!("mi{}", " bu".repeat(5328));
         let source = deep_source.as_str();
         let marker_source = "toi lu to coi toi to do cadzu toi ku mi klama ku'o kei";
         let words = segment_words_with_modifiers(marker_source).expect("segment synthetic tokens");

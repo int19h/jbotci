@@ -604,6 +604,7 @@ pub(crate) fn variant_wraps_elidable_newtype(constructor: &str) -> bool {
     false
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn render_phoneme_fields_in_json_value(

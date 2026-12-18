@@ -5767,6 +5767,7 @@ fn gentufa_cap_inputs_render_every_text_format_and_svg() {
             format!("{}broda", "ke ".repeat(1331)),
             format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
             format!("a{}", " ui".repeat(1333)),
+            format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
         ];
         for text in texts {
             assert!((3986..=4000).contains(&text.len()));

@@ -2482,6 +2482,7 @@ mod tests {
                 format!("{}broda", "ke ".repeat(1331)),
                 format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
                 format!("a{}", " ui".repeat(1333)),
+                format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
             ];
             for source in texts {
                 assert!((3986..=4000).contains(&source.len()));
@@ -2506,7 +2507,11 @@ mod tests {
                                 assert_eq!(outcome.diagram.is_some(), include_diagram);
                             }
                             Err(OperationError::Work(WorkError::OutputLimit)) => {}
-                            Err(OperationError::Diagram(_)) if include_diagram => {}
+                            Err(OperationError::Diagram(
+                                DiagramError::TooComplex { .. }
+                                | DiagramError::TooLarge { .. }
+                                | DiagramError::TooManyBytes { .. },
+                            )) if include_diagram => {}
                             other => panic!("unexpected Discord outcome: {other:?}"),
                         }
                     }

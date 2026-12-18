@@ -1140,6 +1140,24 @@ impl MorphologyJsonSequenceBuilder {
     }
 
     #[requires(true)]
+    #[ensures(ret.as_ref().is_ok() == (self.roots.len() == old(self.roots.len()) + 1) || ret.is_err())]
+    pub(crate) fn push_error(
+        &mut self,
+        error: &crate::recovered::MorphologyErrorConstructor,
+    ) -> Result<(), OutputError> {
+        self.start_item()?;
+        let mut writer = self.budget.writer();
+        serde_json::to_writer(&mut writer, error)
+            .map_err(|error| OutputError::from_json(error, self.limit))?;
+        let bytes = writer.into_bytes();
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|error| OutputError::from_json(error, self.limit))?;
+        let root = self.document.append_value(value);
+        self.roots.push(root);
+        Ok(())
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     fn start_item(&mut self) -> Result<(), OutputError> {
         charge_bytes(

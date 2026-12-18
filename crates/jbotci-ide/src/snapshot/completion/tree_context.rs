@@ -9,7 +9,6 @@ use jbotci_syntax::{
     elidable_terminator_for_absent_field_ref, generated_model,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
-use serde::Serialize;
 
 /// One legal closer contributed by a snapshot-tree construct covering the cut.
 #[invariant(!construct.is_empty())]
@@ -370,10 +369,7 @@ impl TreeContextCollector {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error(
-        &mut self,
-        item: &<Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
-    ) {
+    fn visit_recovered_error(&mut self, item: &SyntaxRecoveryItem) {
         let mut saw_suffix_span = false;
         item.visit_source_spans(&mut |span| {
             self.include_bounds(TreeBounds::from_span(span));

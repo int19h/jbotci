@@ -1466,6 +1466,7 @@ mod budget_integration_tests {
                 format!("{}broda", "ke ".repeat(1331)),
                 format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
                 format!("a{}", " ui".repeat(1333)),
+                format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
             ];
             let tools = services(crate::ServerPolicy::default().with_data(data! {
                 deadline: std::time::Duration::from_secs(if cfg!(feature = "expensive_contracts") {

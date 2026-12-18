@@ -329,10 +329,7 @@ impl<'index> TreeRegionCollector<'index> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error(
-        &self,
-        item: &<Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
-    ) {
+    fn visit_recovered_error(&self, item: &SyntaxRecoveryItem) {
         item.visit_source_spans(&mut |span| {
             if span.byte_start < span.byte_end {
                 self.include_bounds(ByteBounds::new(span.byte_start, span.byte_end));
