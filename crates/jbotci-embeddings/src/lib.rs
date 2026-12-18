@@ -4033,6 +4033,25 @@ pub enum CorpusAvailability {
     Stale,
 }
 
+/// Warm each valid native search corpus before request accounting starts.
+/// Each query still proves its own corpus, so an absent or stale peer does not
+/// disable a valid corpus or the model.
+#[requires(!model_key.is_empty())]
+#[ensures(true)]
+pub fn preload_native_search_corpora(
+    index_root: &Path,
+    model_key: &str,
+) -> Result<(), EmbeddingError> {
+    let spec = model_spec(model_key).ok_or_else(|| EmbeddingError::UnsupportedModel {
+        model_key: model_key.to_owned(),
+    })?;
+    let identity = current_native_corpus_identity()?;
+    let _dictionary =
+        client_corpus::dictionary(index_root, &spec, identity).require_current(model_key);
+    let _cll = client_corpus::cll(index_root, &spec, identity).require_current(model_key);
+    Ok(())
+}
+
 #[requires(!model_key.is_empty())]
 #[ensures(ret.as_ref().map_or(true, |states| states.len() == 2))]
 pub fn corpus_availability(

@@ -93,11 +93,11 @@ impl Default for PayloadInterner {
             groups: Vec::new(),
             group_ids: FxHashMap::default(),
             group_sequences: vec![Rc::from(Vec::<GroupId>::new())],
-            group_sequence_ids: FxHashMap::default(),
+            group_sequence_ids: [(Vec::new(), GroupSequenceId(0))].into_iter().collect(),
             context_paths: vec![None],
             context_path_ids: FxHashMap::default(),
             context_path_sets: vec![Rc::from(Vec::<ContextPathId>::new())],
-            context_path_set_ids: FxHashMap::default(),
+            context_path_set_ids: [(Vec::new(), ContextPathSetId(0))].into_iter().collect(),
         }
     }
 }
@@ -707,8 +707,11 @@ fn common_innermost_prefix_len(interner: &PayloadInterner, id: ContextPathSetId)
     let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
     let mut len = 0;
     for index in 0..shortest_path_len {
-        let candidate = &paths[0][index];
-        if paths.iter().all(|path| path.get(index) == Some(candidate)) {
+        let candidate = &paths[0][paths[0].len() - 1 - index];
+        if paths
+            .iter()
+            .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
+        {
             len += 1;
         } else {
             break;
@@ -907,8 +910,14 @@ fn materialize_context_prefix(
     path: ContextPathId,
     prefix_len: usize,
 ) -> Vec<SyntaxConstructContext> {
+    let path_len = context_path_len(interner, path);
     let mut contexts = Vec::with_capacity(prefix_len);
     let mut current = Some(path);
+    for _ in 0..(path_len - prefix_len) {
+        current = current
+            .and_then(|id| interner.context_paths[id.0].as_ref())
+            .and_then(|node| node.previous);
+    }
     while let Some(id) = current {
         if contexts.len() == prefix_len {
             break;
@@ -1097,6 +1106,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["sumti", "text"]
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn merged_empty_payloads_keep_their_canonical_identity() {
+        let mut groups = ExpectationGroups::empty();
+        groups.append_unique(ExpectationGroups::empty());
+        assert_eq!(groups, ExpectationGroups::empty());
+
+        let mut paths = ContextPaths::empty();
+        paths.append_unique(ContextPaths::empty());
+        assert_eq!(paths, ContextPaths::empty());
     }
 
     #[test]

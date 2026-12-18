@@ -2037,6 +2037,7 @@ mod context_vector_oracle_tests {
     use bityzba::{ensures, requires};
 
     use super::*;
+    use crate::{ParseOptions, SyntaxError, SyntaxRecoveryParseData};
 
     #[requires(!construct.is_empty())]
     #[ensures(true)]
@@ -2233,6 +2234,13 @@ mod context_vector_oracle_tests {
     fn linked_contexts_match_all_vector_selectors() {
         let cases: Vec<(&str, Vec<Vec<SyntaxConstructContext>>)> = vec![
             (
+                "inner prefix survives a root and an empty outer suffix",
+                vec![
+                    vec![context("text", 0), context("ek", 1), context("term", 2)],
+                    vec![context("text", 0), context("ek", 1), context("sumti", 2)],
+                ],
+            ),
+            (
                 "divergent suffix stops at first mismatch",
                 vec![
                     vec![
@@ -2337,6 +2345,57 @@ mod context_vector_oracle_tests {
                 );
             }
         }
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn real_context_failure_preserves_main_spans() {
+        let source = "mi se mi .e";
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let attempt = crate::parse_syntax_entry_with_recovery_indexed(
+            crate::SyntaxParseEntry::Text,
+            &words,
+            &jbotci_source::IndexedSource::borrowed(source),
+            &ParseOptions::default().with_error_context_depth(8),
+        );
+        let data!(SyntaxRecoveryParse::Recovered { parse }) = attempt.result.into_data() else {
+            panic!("the input should recover");
+        };
+        let spans = parse
+            .errors
+            .iter()
+            .map(|error| {
+                let SyntaxError::Parse { contexts, .. } = error else {
+                    panic!("expected syntax parse errors");
+                };
+                contexts
+                    .iter()
+                    .take(3)
+                    .map(|context| {
+                        (
+                            context.construct.as_str(),
+                            context.byte_start,
+                            context.byte_end,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                vec![
+                    ("ek", 3, 8),
+                    ("sumti connective", 3, 8),
+                    ("sumti connection", 3, 8)
+                ],
+                vec![
+                    ("sumti connective", 10, 11),
+                    ("ek", 3, 11),
+                    ("sumti connection", 3, 11),
+                ],
+            ]
+        );
     }
 }
 

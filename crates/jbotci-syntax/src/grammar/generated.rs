@@ -6749,11 +6749,32 @@ pub mod generated_model {
     }
 
     #[bityzba::invariant(true)]
+    pub(in crate::grammar) struct RecognitionOnlyTrial {
+        accepted_prefix_len: usize,
+        last_directive: RecoveryDirective,
+    }
+
+    impl RecognitionOnlyTrial {
+        #[bityzba::requires(self.accepted_prefix_len < current_directives.len())]
+        #[bityzba::ensures(ret.len() == self.accepted_prefix_len + 1)]
+        #[bityzba::ensures(ret[..self.accepted_prefix_len] == current_directives[..self.accepted_prefix_len])]
+        pub(in crate::grammar) fn directives_from(
+            &self,
+            current_directives: &[RecoveryDirective],
+        ) -> Vec<RecoveryDirective> {
+            let mut directives = current_directives[..self.accepted_prefix_len].to_vec();
+            directives.push(self.last_directive.clone());
+            directives
+        }
+    }
+
+    #[bityzba::invariant(true)]
     pub(in crate::grammar) struct GeneratedRecoveryParseSession<'tokens> {
         memo_session: SyntaxRecoveryMemoSession<'tokens>,
         parser: BoxedParser<'tokens, generated_runtime::SharedSyntaxOutput<recovered::TextSyntax>>,
         continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
+        recognition_only_trials: std::collections::VecDeque<RecognitionOnlyTrial>,
         shared_tokens: Option<std::rc::Rc<[Token]>>,
         shared_source: Option<Option<jbotci_source::IndexedSource<'tokens>>>,
     }
@@ -6770,6 +6791,7 @@ pub mod generated_model {
                 parser: recovered_generated_entry_parser_with_eof(entry),
                 continuation_cut: None,
                 continuation_time_limit,
+                recognition_only_trials: std::collections::VecDeque::new(),
                 shared_tokens: None,
                 shared_source: None,
             }
@@ -6788,14 +6810,59 @@ pub mod generated_model {
                 parser: recovered_generated_entry_parser_with_eof(entry),
                 continuation_cut: Some(cut),
                 continuation_time_limit,
+                recognition_only_trials: std::collections::VecDeque::new(),
                 shared_tokens: None,
                 shared_source: None,
             }
         }
 
+        #[bityzba::requires(!directives.is_empty())]
+        #[bityzba::ensures(self.recognition_only_trials.len() == old(self.recognition_only_trials.len()) + 1)]
+        pub(in crate::grammar) fn queue_recognition_only(
+            &mut self,
+            directives: &[RecoveryDirective],
+        ) {
+            self.recognition_only_trials
+                .push_back(RecognitionOnlyTrial {
+                    accepted_prefix_len: directives.len() - 1,
+                    last_directive: directives
+                        .last()
+                        .expect("a recovery trial has a directive")
+                        .clone(),
+                });
+        }
+
+        #[bityzba::requires(!directives.is_empty() && !self.recognition_only_trials.is_empty())]
+        #[bityzba::ensures(self.recognition_only_trials.len() + 1 == old(self.recognition_only_trials.len()))]
+        pub(in crate::grammar) fn discard_current_recognition_only(
+            &mut self,
+            directives: &[RecoveryDirective],
+        ) {
+            let current = self
+                .recognition_only_trials
+                .pop_back()
+                .expect("the current recognition trial is queued");
+            debug_assert_eq!(current.accepted_prefix_len, directives.len() - 1);
+            debug_assert_eq!(current.last_directive, *directives.last().unwrap());
+        }
+
         #[bityzba::requires(true)]
-        #[bityzba::ensures(true)]
+        #[bityzba::ensures(ret.is_some() == !old(self.recognition_only_trials.is_empty()))]
+        #[bityzba::ensures(self.recognition_only_trials.len() + usize::from(ret.is_some()) == old(self.recognition_only_trials.len()))]
+        pub(in crate::grammar) fn pop_recognition_only(&mut self) -> Option<RecognitionOnlyTrial> {
+            self.recognition_only_trials.pop_front()
+        }
+
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(ret == self.continuation_time_limit)]
+        pub(in crate::grammar) fn continuation_time_limit(&self) -> Option<ContinuationTimeLimit> {
+            self.continuation_time_limit
+        }
+
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(self.recognition_only_trials.is_empty())]
         pub(in crate::grammar) fn clear_memo(&mut self) {
+            self.recognition_only_trials.clear();
             self.memo_session.clear();
         }
     }

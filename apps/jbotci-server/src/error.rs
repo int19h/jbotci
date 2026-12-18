@@ -9,14 +9,16 @@ pub(crate) enum ServerErrorCode {
     Failed,
     OutputLimit,
     OperationLimit,
+    MemoryLimit,
 }
 impl ServerErrorCode {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Busy,
         Self::Deadline,
         Self::Failed,
         Self::OutputLimit,
         Self::OperationLimit,
+        Self::MemoryLimit,
     ];
     #[requires(true)]
     #[ensures(!ret.is_empty())]
@@ -27,6 +29,7 @@ impl ServerErrorCode {
             Self::Failed => "work_failed",
             Self::OutputLimit => "output_limit_exceeded",
             Self::OperationLimit => "operation_limit_exceeded",
+            Self::MemoryLimit => "memory_limit_exceeded",
         }
     }
     #[requires(true)]
@@ -38,7 +41,13 @@ impl ServerErrorCode {
             Self::Failed => "The operation failed.",
             Self::OutputLimit => "The generated output exceeds the server limit.",
             Self::OperationLimit => "The requested operation exceeds the server limit.",
+            Self::MemoryLimit => "The operation exceeds the server memory limit.",
         }
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn uses_refusal_grace(self) -> bool {
+        matches!(self, Self::Busy | Self::Deadline | Self::MemoryLimit)
     }
     #[requires(true)]
     #[ensures(ret.is_client_error() || ret.is_server_error())]
@@ -48,7 +57,9 @@ impl ServerErrorCode {
             Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Deadline => StatusCode::GATEWAY_TIMEOUT,
             Self::Failed => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::OutputLimit | Self::OperationLimit => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::OutputLimit | Self::OperationLimit | Self::MemoryLimit => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
         }
     }
 }
@@ -61,6 +72,7 @@ impl From<&crate::work::WorkError> for ServerErrorCode {
             WorkError::OutputLimit => Self::OutputLimit,
             WorkError::Overloaded { .. } | WorkError::WaitTimedOut { .. } => Self::Busy,
             WorkError::TimedOut { .. } => Self::Deadline,
+            WorkError::MemoryLimit { .. } => Self::MemoryLimit,
             WorkError::Panicked { .. } => Self::Failed,
         }
     }
@@ -92,6 +104,35 @@ mod tests {
                 ServerErrorCode::from(&WorkError::Panicked { lane }),
                 ServerErrorCode::Failed
             );
+            if lane != WorkLane::Fetch {
+                let error = WorkError::MemoryLimit { lane };
+                let code = ServerErrorCode::from(&error);
+                assert_eq!(code, ServerErrorCode::MemoryLimit);
+                assert_eq!(code.as_str(), "memory_limit_exceeded");
+                assert_eq!(code.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(code.uses_refusal_grace());
+                assert_eq!(
+                    error.to_string(),
+                    "The operation exceeds the server memory limit."
+                );
+            }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn all_contains_every_public_error_exactly_once() {
+        let mut codes = ServerErrorCode::ALL;
+        codes.sort_by_key(|code| code.as_str());
+        assert!(
+            codes
+                .windows(2)
+                .all(|pair| pair[0].as_str() != pair[1].as_str())
+        );
+        assert_eq!(ServerErrorCode::ALL.len(), 6);
+        assert!(!ServerErrorCode::Failed.uses_refusal_grace());
+        assert!(!ServerErrorCode::OutputLimit.uses_refusal_grace());
+        assert!(!ServerErrorCode::OperationLimit.uses_refusal_grace());
     }
 }

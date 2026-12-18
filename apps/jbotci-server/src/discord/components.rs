@@ -1524,3 +1524,82 @@ impl serde::Serialize for AttachmentText<'_> {
         sequence.end()
     }
 }
+
+/// What a published message says, apart from what Discord assigns.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn message_fingerprint(message: &Value) -> Vec<String> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk(value: &Value, into: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                if let Some(kind) = object.get("type").and_then(Value::as_u64) {
+                    into.push(format!("type={kind}"));
+                }
+                if let Some(content) = object.get("content").and_then(Value::as_str) {
+                    into.push(format!("content={content}"));
+                }
+                if let Some(custom_id) = object.get("custom_id").and_then(Value::as_str) {
+                    into.push(format!("custom_id={custom_id}"));
+                }
+                for key in ["file", "media"] {
+                    if let Some(url) = object
+                        .get(key)
+                        .and_then(|nested| nested.get("url"))
+                        .and_then(Value::as_str)
+                    {
+                        into.push(format!("{key}={}", attachment_name_of(url)));
+                    }
+                }
+                for (key, nested) in object {
+                    if matches!(
+                        key.as_str(),
+                        "components" | "component" | "accessory" | "items"
+                    ) {
+                        walk(nested, into);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, into);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut fingerprint = Vec::new();
+    if let Some(components) = message.get("components") {
+        walk(components, &mut fingerprint);
+    }
+    let mut names = message
+        .get("attachments")
+        .and_then(Value::as_array)
+        .map(|attachments| {
+            attachments
+                .iter()
+                .filter_map(|attachment| attachment.get("filename").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    names.sort();
+    fingerprint.extend(names.into_iter().map(|name| format!("attachment={name}")));
+    fingerprint
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn payload_fingerprint(payload: &MessagePayload) -> Vec<String> {
+    message_fingerprint(&payload.to_json())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn attachment_name_of(url: &str) -> String {
+    url.rsplit('/')
+        .next()
+        .map(|name| name.split('?').next().unwrap_or(name).to_owned())
+        .unwrap_or_default()
+}

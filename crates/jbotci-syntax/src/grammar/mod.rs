@@ -57,6 +57,10 @@ mod rank;
 pub(crate) mod replacement;
 mod sumti_operand_tier;
 pub(crate) mod tokens;
+use generated::generated_model::{
+    GeneratedParsedTextDetailedAttemptData, GeneratedRecoveredParsedTextAttemptData,
+    GeneratedRecoveredTextRecognitionAttemptData,
+};
 #[cfg(test)]
 use location::FailureSite;
 use location::{CompletionCut, RuleInstance, TokenLocation};
@@ -4445,34 +4449,19 @@ impl<'tokens> ParserState<'tokens> {
             if !self.syntax_memo_rule_blocks_memo_replay() {
                 {
                     let store = trial.memo_trial.store.borrow();
-                    insensitive = store
-                        .insensitive_successes
-                        .get(&instance)
-                        .filter(|memo| {
-                            self.memo_range_is_reusable(memo.start_location, memo.end_location)
-                                && self.syntax_rule_observations_are_insensitive(
-                                    memo.rule_observation_node
-                                        .as_ref()
-                                        .expect("recovery memo entries record rule observations"),
-                                )
-                        })
-                        .cloned();
+                    insensitive = store.insensitive_successes.get(&instance).cloned();
                 }
                 if insensitive.is_none() && !shared_memo_lookups_disabled() {
-                    insensitive = trial
-                        .memo_trial
-                        .shared_view
-                        .successes(&instance)
-                        .filter(|memo| {
-                            self.memo_range_is_reusable(memo.start_location, memo.end_location)
-                                && self.syntax_rule_observations_are_insensitive(
-                                    memo.rule_observation_node
-                                        .as_ref()
-                                        .expect("recovery memo entries record rule observations"),
-                                )
-                        })
-                        .cloned();
+                    insensitive = trial.memo_trial.shared_view.successes(&instance).cloned();
                 }
+                insensitive = insensitive.filter(|memo| {
+                    self.memo_range_is_reusable(memo.start_location, memo.end_location)
+                        && self.syntax_rule_observations_are_insensitive(
+                            memo.rule_observation_node
+                                .as_ref()
+                                .expect("recovery memo entries record rule observations"),
+                        )
+                });
             }
             if let Some(memo) = insensitive {
                 (memo, false)
@@ -4554,40 +4543,20 @@ impl<'tokens> ParserState<'tokens> {
             if !self.syntax_memo_rule_blocks_memo_replay() {
                 {
                     let store = trial.memo_trial.store.borrow();
-                    insensitive = store
-                        .insensitive_failures
-                        .get(&instance)
-                        .filter(|failure| {
-                            self.memo_range_is_reusable(
-                                failure.start_location,
-                                failure.end_location,
-                            ) && self.syntax_rule_observations_are_insensitive(
-                                failure
-                                    .rule_observation_node
-                                    .as_ref()
-                                    .expect("recovery memo entries record rule observations"),
-                            )
-                        })
-                        .cloned();
+                    insensitive = store.insensitive_failures.get(&instance).cloned();
                 }
                 if insensitive.is_none() && !shared_memo_lookups_disabled() {
-                    insensitive = trial
-                        .memo_trial
-                        .shared_view
-                        .failures(&instance)
-                        .filter(|failure| {
-                            self.memo_range_is_reusable(
-                                failure.start_location,
-                                failure.end_location,
-                            ) && self.syntax_rule_observations_are_insensitive(
-                                failure
-                                    .rule_observation_node
-                                    .as_ref()
-                                    .expect("recovery memo entries record rule observations"),
-                            )
-                        })
-                        .cloned();
+                    insensitive = trial.memo_trial.shared_view.failures(&instance).cloned();
                 }
+                insensitive = insensitive.filter(|failure| {
+                    self.memo_range_is_reusable(failure.start_location, failure.end_location)
+                        && self.syntax_rule_observations_are_insensitive(
+                            failure
+                                .rule_observation_node
+                                .as_ref()
+                                .expect("recovery memo entries record rule observations"),
+                        )
+                });
             }
             let hit = insensitive.map(|failure| (failure, false)).or_else(|| {
                 let trial_id = context
@@ -6393,7 +6362,7 @@ pub(crate) fn expected_continuations(
             &tokens, options, cut, time_limit,
         )
     };
-    let data!(struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
+    let data!(GeneratedParsedTextDetailedAttempt {
         result,
         trace,
         mut continuation_expectations,
@@ -6585,13 +6554,11 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         ));
         generated::generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, options)
     };
-    let data!(
-        struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
-            result,
-            trace,
-            continuation_expectations: _,
-        }
-    ) = tracked_attempt.into_data();
+    let data!(GeneratedParsedTextDetailedAttempt {
+        result,
+        trace,
+        continuation_expectations: _,
+    }) = tracked_attempt.into_data();
     if matches!(
         parse_stop_exit(&options.cancellation, None),
         ParseStop::Cancelled
@@ -7261,7 +7228,7 @@ fn replay_winning_continuation_expectations<'tokens>(
         continuation_cut,
         continuation_time_limit,
     );
-    let data!(struct generated::generated_model::GeneratedRecoveredParsedTextAttempt {
+    let data!(GeneratedRecoveredParsedTextAttempt {
         result,
         mut continuation_expectations,
         unconsumed_directives,
@@ -7324,16 +7291,14 @@ fn replay_winning_continuation_success_expectations<'tokens>(
         continuation_cut,
         continuation_time_limit,
     );
-    let data!(
-        struct generated::generated_model::GeneratedRecoveredParsedTextAttempt {
-            result,
-            continuation_expectations,
-            unconsumed_directives,
-            recovery_directives,
-            effective_fail_token_indices,
-            ..
-        }
-    ) = attempt.into_data();
+    let data!(GeneratedRecoveredParsedTextAttempt {
+        result,
+        continuation_expectations,
+        unconsumed_directives,
+        recovery_directives,
+        effective_fail_token_indices,
+        ..
+    }) = attempt.into_data();
     (result.is_ok()
         && unconsumed_directives == expected_unconsumed_directives
         && recovery_directives == directives
@@ -7376,6 +7341,7 @@ fn replay_winning_continuation_attempt<'tokens>(
 struct RecoveryWorkState {
     work: crate::RecoveryWork,
     trial_depth: usize,
+    catch_up_depth: usize,
     grammar_keys: HashSet<(RuleInstance, usize)>,
     grammar_keys_per_position: FxHashMap<(TokenLocation, usize), usize>,
 }
@@ -7408,6 +7374,17 @@ fn update_trial_recovery_work(update: impl FnOnce(&mut crate::RecoveryWork)) {
 }
 
 #[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn update_catch_up_recovery_work(update: impl FnOnce(&mut crate::RecoveryWork)) {
+    RECOVERY_WORK.with_borrow_mut(|state| {
+        if let Some(state) = state.as_mut().filter(|state| state.catch_up_depth > 0) {
+            update(&mut state.work);
+        }
+    });
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
 #[invariant(true)]
 struct RecoveryTrialMeasurementScope;
 
@@ -7433,6 +7410,37 @@ impl Drop for RecoveryTrialMeasurementScope {
         RECOVERY_WORK.with_borrow_mut(|state| {
             if let Some(state) = state {
                 state.trial_depth -= 1;
+            }
+        });
+    }
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[invariant(true)]
+struct RecoveryCatchUpMeasurementScope;
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+impl RecoveryCatchUpMeasurementScope {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new() -> Self {
+        RECOVERY_WORK.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.catch_up_depth += 1;
+            }
+        });
+        Self
+    }
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+impl Drop for RecoveryCatchUpMeasurementScope {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        RECOVERY_WORK.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.catch_up_depth -= 1;
             }
         });
     }
@@ -7485,6 +7493,7 @@ fn note_recovery_observation_edges(nodes: usize, edges: usize) {
 #[ensures(true)]
 fn note_recovery_observation_replay_visit() {
     update_recovery_work(|work| work.observation_replay_visits += 1);
+    update_catch_up_recovery_work(|work| work.catch_up_observation_replay_visits += 1);
 }
 
 #[cfg(any(test, feature = "parser_work_counters"))]
@@ -7623,7 +7632,10 @@ fn note_recovery_trial() {
 #[ensures(true)]
 fn note_recovery_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    RECOVERY_MEMO_STORES.with(jbotci_budget::WorkCounter::charge);
+    {
+        RECOVERY_MEMO_STORES.with(jbotci_budget::WorkCounter::charge);
+        update_catch_up_recovery_work(|work| work.catch_up_recovery_memo_stores += 1);
+    }
 }
 
 /// Record one syntax-memo store in strict or recovered mode.
@@ -7661,6 +7673,54 @@ pub fn with_parser_work_budget<R>(
         syntax_memo_stores: syntax.count(),
     });
     crate::ParserWorkRun { result, work }
+}
+
+/// Recognition-only trials can be the first writers of entries that a later full parse must
+/// reuse. Restore those writes in trial order before the current detailed parse.
+#[requires(!trial_directives.is_empty())]
+#[ensures(true)]
+fn drain_recognition_only_trials<'tokens>(
+    tokens: &[Token],
+    parser_tokens: &'tokens [SpannedToken],
+    source: Option<&IndexedSource<'tokens>>,
+    options: &ParseOptions,
+    trial_directives: &[RecoveryDirective],
+    recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
+) -> bool {
+    while let Some(trial) = recovery_session.pop_recognition_only() {
+        let directives = trial.directives_from(trial_directives);
+        note_recovery_trial();
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        update_recovery_work(|work| {
+            work.detail_passes += 1;
+            work.catch_up_passes += 1;
+        });
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        let _trial_measurement = RecoveryTrialMeasurementScope::new();
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        let _catch_up_measurement = RecoveryCatchUpMeasurementScope::new();
+        let attempt = generated::generated_model::parse_recovered_text_recognition_with_session(
+            tokens,
+            parser_tokens,
+            source,
+            options,
+            &directives,
+            recovery_session,
+            FailureReporting::Full,
+        );
+        drop(attempt);
+        if !matches!(
+            parse_stop(
+                &options.cancellation,
+                recovery_session.continuation_time_limit(),
+            ),
+            ParseStop::Continue
+        ) {
+            recovery_session.clear_memo();
+            return false;
+        }
+    }
+    true
 }
 
 #[requires(!trial_directives.is_empty())]
@@ -7705,6 +7765,7 @@ fn run_recovery_trial<'tokens>(
             previous_reported_location,
         );
     }
+    recovery_session.queue_recognition_only(trial_directives);
     let attempt = generated::generated_model::parse_recovered_text_recognition_with_session(
         tokens,
         parser_tokens,
@@ -7714,16 +7775,14 @@ fn run_recovery_trial<'tokens>(
         recovery_session,
         FailureReporting::Recognition,
     );
-    let data!(
-        generated::generated_model::GeneratedRecoveredTextRecognitionAttempt {
-            result,
-            trace,
-            unconsumed_directives,
-            recovery_directives,
-            effective_fail_token_indices,
-            completed_recovery_boundary_location: _,
-        }
-    ) = attempt.into_data();
+    let data!(GeneratedRecoveredTextRecognitionAttempt {
+        result,
+        trace,
+        unconsumed_directives,
+        recovery_directives,
+        effective_fail_token_indices,
+        completed_recovery_boundary_location: _,
+    }) = attempt.into_data();
     #[cfg(test)]
     if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
         let outcome = match &result {
@@ -7769,6 +7828,17 @@ fn run_recovery_trial<'tokens>(
             #[cfg(any(test, feature = "parser_work_counters"))]
             update_recovery_work(|work| work.detail_passes += 1);
             debug_assert!(failure.primary_location <= failure.observed_upper_bound);
+            recovery_session.discard_current_recognition_only(trial_directives);
+            if !drain_recognition_only_trials(
+                tokens,
+                parser_tokens,
+                source,
+                options,
+                trial_directives,
+                recovery_session,
+            ) {
+                return RecoveryTrialClassification::Rejected { trace };
+            }
             let attempt = generated::generated_model::parse_recovered_text_attempt_with_session(
                 tokens,
                 parser_tokens,
@@ -7814,16 +7884,14 @@ fn run_success_only_recovery_trial<'tokens>(
         recovery_session,
         FailureReporting::SuccessOnly,
     );
-    let data!(
-        generated::generated_model::GeneratedRecoveredTextRecognitionAttempt {
-            result,
-            trace,
-            unconsumed_directives,
-            recovery_directives,
-            effective_fail_token_indices,
-            completed_recovery_boundary_location: _,
-        }
-    ) = attempt.into_data();
+    let data!(GeneratedRecoveredTextRecognitionAttempt {
+        result,
+        trace,
+        unconsumed_directives,
+        recovery_directives,
+        effective_fail_token_indices,
+        completed_recovery_boundary_location: _,
+    }) = attempt.into_data();
     match result {
         Ok(parsed) if unconsumed_directives == 0 => {
             let fired_left_of_declared_failure = recovery_directives
@@ -7853,17 +7921,15 @@ fn classify_recovery_trial(
     global_hard_cap: usize,
     previous_reported_location: TokenLocation,
 ) -> RecoveryTrialClassification {
-    let data!(
-        struct generated::generated_model::GeneratedRecoveredParsedTextAttempt {
-            result,
-            trace,
-            unconsumed_directives,
-            recovery_directives,
-            effective_fail_token_indices,
-            completed_recovery_boundary_location,
-            continuation_expectations: _,
-        }
-    ) = attempt.into_data();
+    let data!(GeneratedRecoveredParsedTextAttempt {
+        result,
+        trace,
+        unconsumed_directives,
+        recovery_directives,
+        effective_fail_token_indices,
+        completed_recovery_boundary_location,
+        continuation_expectations: _,
+    }) = attempt.into_data();
     let fired_left_of_declared_failure = recovery_directives
         .last()
         .zip(effective_fail_token_indices.last())
@@ -10061,6 +10127,170 @@ mod tests {
         )
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    fn memo_success_for_test(
+        start_location: TokenLocation,
+        end_location: TokenLocation,
+        node: &Rc<SyntaxRuleObservationNode>,
+    ) -> SyntaxMemoSuccess<'static> {
+        new!(SyntaxMemoSuccess {
+            start_location,
+            end_location,
+            observed_failure_upper_bound: end_location,
+            recovery_index: 0,
+            consumed_recovery_directives: 0,
+            effective_fail_token_indices: Vec::new(),
+            value: SyntaxMemoValue::from_shared(Rc::new(())),
+            side_effects: SyntaxMemoSideEffects {
+                warnings: WarningSegment::from_vec(Vec::new()),
+                accepted_construction_trace: MemoAcceptedConstructionTrace::default(),
+                recovery_checkpoint_observations: None,
+                caller_rules: SharedStack::empty(),
+                diagnostic_observations: None,
+            },
+            rule_observation_node: Some(Rc::clone(node)),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn memo_failure_for_test(
+        start_location: TokenLocation,
+        end_location: TokenLocation,
+        node: &Rc<SyntaxRuleObservationNode>,
+    ) -> SyntaxMemoFailure<'static> {
+        new!(SyntaxMemoFailure {
+            start_location,
+            end_location,
+            observed_failure_upper_bound: end_location,
+            exit_location: end_location,
+            caller_rules: SharedStack::empty(),
+            error: synthetic_failure((1..2).into(), "newest memo", start_location),
+            recovery_checkpoint_observations: None,
+            diagnostic_observations: None,
+            rule_observation_node: Some(Rc::clone(node)),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.recovery_trial.is_some())]
+    fn state_with_newer_ineligible_memos() -> ParserState<'static> {
+        let (mut state, store) = boundary_recovery_test_state();
+        let node = Rc::new(new!(SyntaxRuleObservationNode {
+            id: SyntaxRuleObservationNodeId(NonZeroUsize::MIN),
+            observation: RuleInstance::new("shared", synthetic_location(1)),
+            observed_bounds: RuleObservationBounds::new(
+                synthetic_location(1),
+                synthetic_location(1),
+            ),
+            children: SyntaxRuleObservationChildren::from_vec(Vec::new()),
+        }));
+        let instance = RuleInstance::new("shared", synthetic_location(1));
+        let mut shared = SyntaxSharedMemoTable::default();
+        shared.insensitive_successes.insert(
+            instance,
+            memo_success_for_test(synthetic_location(1), synthetic_location(2), &node),
+        );
+        shared.insensitive_failures.insert(
+            instance,
+            memo_failure_for_test(synthetic_location(1), synthetic_location(2), &node),
+        );
+        state
+            .recovery_trial
+            .as_mut()
+            .expect("the test state is a recovery trial")
+            .memo_trial
+            .shared_view = SyntaxSharedMemoView::Full(Rc::new(shared));
+        store.borrow_mut().insensitive_successes.insert(
+            instance,
+            memo_success_for_test(synthetic_location(1), synthetic_location(4), &node),
+        );
+        store.borrow_mut().insensitive_failures.insert(
+            instance,
+            memo_failure_for_test(synthetic_location(1), synthetic_location(4), &node),
+        );
+        let trial = state
+            .recovery_trial
+            .as_mut()
+            .expect("the test state is a recovery trial");
+        trial.consumed_directives = 1;
+        trial
+            .effective_fail_token_indices
+            .push(TokenLocation::eof(0));
+        trial.abandoned_ranges.push(BoundaryAbandonedRange::new(
+            synthetic_location(2),
+            synthetic_location(3),
+        ));
+        state.begin_syntax_memo_rule_frame();
+        state
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn success_lookup_does_not_fall_back_to_an_older_shared_entry() {
+        let mut state = state_with_newer_ineligible_memos();
+        let context = state.syntax_memo_context();
+        assert!(
+            state
+                .syntax_memo_success("shared", synthetic_location(1), context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn failure_lookup_does_not_fall_back_to_an_older_shared_entry() {
+        let mut state = state_with_newer_ineligible_memos();
+        let context = state.syntax_memo_context();
+        assert!(
+            state
+                .syntax_memo_failure("shared", synthetic_location(1), context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recognition_history_reconstructs_prefixes_and_discards_the_tail() {
+        let directive = |rule: &'static str, index| {
+            RecoveryDirective::new(
+                RuleInstance::new(rule, synthetic_location(index)),
+                synthetic_location(index),
+                synthetic_location(index),
+                0,
+                0,
+                SyntaxError::NotImplemented,
+            )
+        };
+        let first = directive("first", 0);
+        let second = directive("second", 1);
+        let third = directive("third", 2);
+        let current = vec![first.clone(), second.clone(), third.clone()];
+        let mut session =
+            generated::generated_model::GeneratedRecoveryParseSession::new_with_continuation_time_limit(
+                SyntaxParseEntry::Text,
+                None,
+            );
+        session.queue_recognition_only(&current[..1]);
+        session.queue_recognition_only(&current[..2]);
+        session.queue_recognition_only(&current);
+        session.discard_current_recognition_only(&current);
+
+        let first_history = session.pop_recognition_only().expect("first queued trial");
+        assert_eq!(first_history.directives_from(&current), current[..1]);
+        let second_history = session.pop_recognition_only().expect("second queued trial");
+        assert_eq!(second_history.directives_from(&current), current[..2]);
+        assert!(session.pop_recognition_only().is_none());
+
+        session.queue_recognition_only(&current);
+        session.clear_memo();
+        assert!(session.pop_recognition_only().is_none());
+    }
+
     /// The frame ranks with each order replaced by its place among the distinct orders. Only
     /// comparisons of orders are meaningful, and the walk numbers a memo hit with one order
     /// where the parse without memo lookups numbers each of its candidates.
@@ -10362,12 +10592,8 @@ mod tests {
                         &tokens,
                         &options,
                     );
-                    let data!(
-                        struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
-                            result,
-                            ..
-                        }
-                    ) = attempt.into_data();
+                    let data!(GeneratedParsedTextDetailedAttempt { result, .. }) =
+                        attempt.into_data();
                     let Err(failure) = result else {
                         panic!("the text has a syntax error");
                     };
@@ -10468,12 +10694,8 @@ mod tests {
                         &tokens,
                         &ParseOptions::default(),
                     );
-                    let data!(
-                        generated::generated_model::GeneratedParsedTextDetailedAttempt {
-                            result,
-                            ..
-                        }
-                    ) = attempt.into_data();
+                    let data!(GeneratedParsedTextDetailedAttempt { result, .. }) =
+                        attempt.into_data();
                     assert!(result.is_err(), "expected a syntax error: {source}");
                 }
             });
@@ -13054,13 +13276,11 @@ mod tests {
                         &options,
                     ),
                 };
-                let data!(
-                    struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
-                        result,
-                        trace,
-                        continuation_expectations: _,
-                    }
-                ) = tracked.into_data();
+                let data!(GeneratedParsedTextDetailedAttempt {
+                    result,
+                    trace,
+                    continuation_expectations: _,
+                }) = tracked.into_data();
                 let failure = match result {
                     Ok(_) => panic!("the prefix fails the strict root parser"),
                     Err(failure) => failure,
