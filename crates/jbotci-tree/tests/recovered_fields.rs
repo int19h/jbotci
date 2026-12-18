@@ -416,26 +416,29 @@ impl<'tree> TreeVisitor<'tree> for BreakAtEvent {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, _item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        _item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.record("visit_recovered_error");
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         _index: usize,
-        _item: &'tree E,
+        _item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.record("visit_field_prefix_error");
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         _index: usize,
-        _item: &'tree E,
+        _item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.record("visit_node_trailing_error");
     }
