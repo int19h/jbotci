@@ -1778,6 +1778,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "builder state starts empty and gains handles through checked document methods",
     ),
     (
+        "crates/jbotci-output/src/json_builder.rs:WordLayerJsonBuilder",
+        "builder state starts empty and gains handles through checked document methods",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:FailingSerialize",
+        "the test serializer always returns its declared error and carries no state",
+    ),
+    (
+        "crates/jbotci-output/src/json_deep_tests.rs:SyntaxShapeCounts",
+        "the test counters are independent nonnegative counts from one syntax visit",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItems",
+        "the iterator borrows a segmentation whose error and region counts match at construction",
+    ),
+    (
         "crates/jbotci-output/src/json_document.rs:JsonDocument",
         "document nodes are built in postorder and every root or handle is checked on access",
     ),

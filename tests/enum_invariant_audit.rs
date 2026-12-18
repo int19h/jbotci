@@ -222,6 +222,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "visitor frames carry generated field references and handles created by the same builder",
     ),
     (
+        "crates/jbotci-output/src/json_builder.rs:WordContinuation::LerfuWord",
+        "continuations borrow a proper BU base and its bounded suffix word",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:WordContinuation::ZeiCompound",
+        "continuations borrow a proper ZEI left part and its bounded suffix words",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Word",
+        "the item borrows a valid word from the recovered segmentation",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Error",
+        "the item borrows an error with its original index and span from the recovered segmentation",
+    ),
+    (
         "crates/jbotci-output/src/json_document.rs:Frame::Array",
         "iterative frames own valid JSON values and handles created in postorder",
     ),
