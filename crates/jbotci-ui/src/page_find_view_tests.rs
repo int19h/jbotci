@@ -40,7 +40,7 @@ fn ViewCasePage() -> Element {
         scroll_request: 0,
     });
     let presentation = present_page_find_view(view, &route_state);
-    let count = presentation.paint.match_count();
+    let count = presentation.paint().match_count();
     rsx! {
         span { "data-index-matches": "{count}" }
         { render_page_find_presentation(&presentation) }
@@ -833,7 +833,7 @@ pub(crate) fn render_cll_test_block(
         scroll_request: 0,
     });
     if present_page_find_view(view.clone(), &route_state)
-        .paint
+        .paint()
         .match_count()
         > 0
     {
@@ -845,7 +845,7 @@ pub(crate) fn render_cll_test_block(
         });
     }
     let presentation = present_page_find_view(view, &route_state);
-    let count = presentation.paint.match_count();
+    let count = presentation.paint().match_count();
     rsx! {
         div { "data-match-count": "{count}",
             { render_page_find_presentation(&presentation) }
@@ -1057,7 +1057,7 @@ fn FindHost() -> Element {
         }
         freeze_page_find_view(page_find_seq(leaves))
     });
-    let count = find.paint.match_count();
+    let count = find.paint().match_count();
     rsx! {
         span { "data-index-matches": "{count}" }
         { render_page_find_presentation(&find) }

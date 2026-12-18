@@ -418,7 +418,7 @@ pub(super) fn AppShell() -> Element {
     let route_find = use_page_find_presentation(route, page_find_state, move || {
         route_find_view(*route.read(), route_pages, &route_view_base_path)
     });
-    let page_find_paint = route_find.paint.clone();
+    let page_find_paint = route_find.paint().clone();
     let committed_gentufa_state = gentufa_state_from_parts(
         &parsed_text_value,
         &parsed_dialect_value,

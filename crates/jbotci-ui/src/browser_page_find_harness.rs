@@ -659,7 +659,7 @@ fn Host() -> Element {
     });
     LEAVES.with_borrow_mut(|leaves| {
         leaves.clear();
-        if let Some(index) = &find.paint.index {
+        if let Some(index) = &find.paint().index {
             leaves.extend(
                 index
                     .content
@@ -673,7 +673,7 @@ fn Host() -> Element {
     rsx! {
         div { class: "spa-shell",
             div { class: "app-topbar page-find-host-topbar",
-                { render_page_find_control(route_value, page_find_state, &find.paint) }
+                { render_page_find_control(route_value, page_find_state, find.paint()) }
             }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",

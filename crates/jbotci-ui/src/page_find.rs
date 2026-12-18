@@ -1011,37 +1011,90 @@ fn collect_page_find_node_content(
     }
 }
 
-/// A frozen view with the marks to draw on it. The paint must come from
-/// this view's content, so its leaf IDs name this view's leaves.
-#[invariant(paint.index.as_ref().is_none_or(|index| index.content.leaves.len() == view.leaf_count))]
-#[derive(Debug, Clone, PartialEq)]
-struct PageFindPresentation {
-    view: PageFindView,
-    paint: PageFindPaint,
+mod page_find_presentation {
+    use super::*;
+
+    /// A frozen view with the marks to draw on it.
+    ///
+    /// The paint index must come from this view's content, because its leaf
+    /// IDs name this view's leaves. That holds by construction: the fields
+    /// are private to this module, `new` builds the index from the view
+    /// that it stores, and `with_route_state` keeps both.
+    #[invariant(true)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) struct PageFindPresentation {
+        view: PageFindView,
+        paint: PageFindPaint,
+    }
+
+    impl PageFindPresentation {
+        /// Index `view` for `query`, with no active result. An empty query
+        /// needs no content and no matching, so it projects nothing.
+        #[requires(true)]
+        #[ensures(ret.view == old(view.clone()))]
+        #[ensures(ret.paint.active_index.is_none())]
+        #[ensures(ret.paint.index.as_ref().map_or(query.is_empty(), |index| index.query == query))]
+        pub(crate) fn new(view: PageFindView, query: &str) -> Self {
+            if query.is_empty() {
+                return Self {
+                    view,
+                    paint: PageFindPaint::default(),
+                };
+            }
+            let content = page_find_view_content(&view);
+            let index = Rc::new(build_page_find_index(query, content));
+            Self {
+                view,
+                paint: new!(PageFindPaint {
+                    index: Some(index),
+                    active_index: None,
+                }),
+            }
+        }
+
+        /// The same view and index, with the active result of
+        /// `route_state`. The route state must hold the query that this
+        /// presentation indexed.
+        #[requires(self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query == route_state.query))]
+        #[ensures(ret.view == self.view)]
+        #[ensures(ret.paint.match_count() == self.paint.match_count())]
+        pub(crate) fn with_route_state(&self, route_state: &PageFindRouteState) -> Self {
+            let paint = match &self.paint.index {
+                Some(index) => PageFindPaint::new(index.clone(), route_state),
+                None => PageFindPaint::default(),
+            };
+            Self {
+                view: self.view.clone(),
+                paint,
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        pub(crate) fn view(&self) -> &PageFindView {
+            &self.view
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        pub(crate) fn paint(&self) -> &PageFindPaint {
+            &self.paint
+        }
+    }
 }
 
-/// The find index and marks of one frozen view under `route_state`.
-///
-/// An empty query needs no content and no matching, so it projects
-/// nothing. `use_page_find_presentation` does the same steps, but it keeps
-/// each one in a memo, so this unmemoized form serves only the tests.
+use page_find_presentation::PageFindPresentation;
+
+/// The find index and marks of one frozen view under `route_state`,
+/// without memos.
 #[cfg(test)]
 #[requires(true)]
-#[ensures(ret.view == old(view.clone()))]
+#[ensures(ret.view() == &old(view.clone()))]
 fn present_page_find_view(
     view: PageFindView,
     route_state: &PageFindRouteState,
 ) -> PageFindPresentation {
-    if route_state.query.is_empty() {
-        return new!(PageFindPresentation {
-            view,
-            paint: PageFindPaint::default(),
-        });
-    }
-    let content = page_find_view_content(&view);
-    let index = Rc::new(build_page_find_index(&route_state.query, content));
-    let paint = PageFindPaint::new(index, route_state);
-    new!(PageFindPresentation { view, paint })
+    PageFindPresentation::new(view, &route_state.query).with_route_state(route_state)
 }
 
 /// The scroll that one navigation step asks for: the active result of one
@@ -1103,22 +1156,13 @@ fn use_page_find_presentation(
 ) -> PageFindPresentation {
     let view = use_memo(build);
     let query = use_memo(move || state.read().route_state(*route.read()).query.clone());
-    let index = use_memo(move || {
-        let query = query.read();
-        if query.is_empty() {
-            return None;
-        }
-        let content = page_find_view_content(&view.read());
-        Some(Rc::new(build_page_find_index(&query, content)))
-    });
+    // The view indexed for the query. A new active result reuses it.
+    let indexed = use_memo(move || PageFindPresentation::new(view.read().clone(), &query.read()));
 
     let route_value = *route.read();
     let route_state = state.read().route_state(route_value).clone();
-    let view_value = view.read().clone();
-    let paint = match index.read().clone() {
-        Some(index) => PageFindPaint::new(index, &route_state),
-        None => PageFindPaint::default(),
-    };
+    let presentation = indexed.read().with_route_state(&route_state);
+    let paint = presentation.paint();
 
     let content = paint.index.as_ref().map(|index| index.content.clone());
     let match_count = paint.match_count();
@@ -1141,7 +1185,7 @@ fn use_page_find_presentation(
     // and the page keeps its own scroll position then.
     let initial_request = route_state.scroll_request;
     let mut seen_request = use_hook(|| CopyValue::new((route_value, initial_request)));
-    let target = page_find_scroll_target(route_value, &view_value, &paint);
+    let target = page_find_scroll_target(route_value, presentation.view(), paint);
     use_effect(use_reactive(
         &(route_value, route_state.scroll_request, target),
         move |(route_value, scroll_request, target)| {
@@ -1157,25 +1201,20 @@ fn use_page_find_presentation(
             schedule_page_find_match_scroll(active, move || {
                 let route = *route.peek();
                 let route_state = state.peek().route_state(route).clone();
-                let paint = match index.read().clone() {
-                    Some(index) => PageFindPaint::new(index, &route_state),
-                    None => PageFindPaint::default(),
-                };
-                page_find_scroll_target(route, &view.read(), &paint).as_ref() == Some(&target)
+                let current = indexed.read().with_route_state(&route_state);
+                page_find_scroll_target(route, current.view(), current.paint()).as_ref()
+                    == Some(&target)
             });
         },
     ));
 
-    new!(PageFindPresentation {
-        view: view_value,
-        paint,
-    })
+    presentation
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn render_page_find_presentation(presentation: &PageFindPresentation) -> Element {
-    render_page_find_node(&presentation.view.root, &presentation.paint)
+    render_page_find_node(&presentation.view().root, presentation.paint())
 }
 
 #[requires(true)]

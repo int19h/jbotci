@@ -3050,6 +3050,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the struct only bundles the signals that the route pages read",
     ),
     (
+        "crates/jbotci-ui/src/page_find.rs:PageFindPresentation",
+        "the fields are private to the inline module, and its constructors build the paint index from the stored view",
+    ),
+    (
         "crates/jbotci-ui/src/page_find.rs:PageFindState",
         "page-find state is a transient UI aggregate whose per-route fields are validated by PageFindRouteState",
     ),

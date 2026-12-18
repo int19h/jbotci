@@ -11,9 +11,11 @@
 //
 // The expected results come from the fixtures and from the unmarked page:
 // each case names the regions that find covers, the regions that it skips
-// and the elements whose text forms one run. A test never reads the leaf IDs
-// of the product. A result that crosses elements has one mark per element,
-// all with the same index.
+// and the elements whose text forms one run. The leaf IDs of the product are
+// never the source of an expected count or of membership. Only the keyed
+// repaint case reads them, to check that a repaint keeps them the same. A
+// result that crosses elements has one mark per element, all with the same
+// index.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
