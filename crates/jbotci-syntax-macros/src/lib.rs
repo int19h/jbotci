@@ -620,13 +620,13 @@ impl SyntaxGrammar {
 
     #[requires(true)]
     #[ensures(true)]
-    fn generates_model_output(&self, output: &Type) -> bool {
+    fn generates_model_output(&self, output: &Type) -> ::core::primitive::bool {
         output_is_generated_model(self.generate_model, &self.resolved_model_outputs(), output)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn generates_model_output_name(&self, output: &str) -> bool {
+    fn generates_model_output_name(&self, output: &str) -> ::core::primitive::bool {
         self.generate_model
             && self
                 .resolved_model_outputs()
@@ -636,7 +636,7 @@ impl SyntaxGrammar {
 
     #[requires(true)]
     #[ensures(true)]
-    fn rule_has_local_parser(&self, output: &Type) -> bool {
+    fn rule_has_local_parser(&self, output: &Type) -> ::core::primitive::bool {
         !self.generate_model || self.model_outputs.is_none() || self.generates_model_output(output)
     }
 
@@ -1131,13 +1131,13 @@ fn push_generated_variant(
 
 #[requires(true)]
 #[ensures(true)]
-fn token_streams_match(left: &TokenStream2, right: &TokenStream2) -> bool {
+fn token_streams_match(left: &TokenStream2, right: &TokenStream2) -> ::core::primitive::bool {
     token_key(left.clone()) == token_key(right.clone())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn type_token_streams_match(left: &TokenStream2, right: &TokenStream2) -> bool {
+fn type_token_streams_match(left: &TokenStream2, right: &TokenStream2) -> ::core::primitive::bool {
     if token_streams_match(left, right) {
         return true;
     }
@@ -1737,7 +1737,7 @@ fn generated_field_tree_child_flags(attrs: &[Attribute]) -> (bool, bool) {
 
 #[requires(!targets.is_empty())]
 #[ensures(true)]
-fn generated_type_outer_wrapper_is(ty: &Type, targets: &[&str]) -> bool {
+fn generated_type_outer_wrapper_is(ty: &Type, targets: &[&str]) -> ::core::primitive::bool {
     match ty {
         Type::Paren(paren) => generated_type_outer_wrapper_is(&paren.elem, targets),
         Type::Group(group) => generated_type_outer_wrapper_is(&group.elem, targets),
@@ -1754,7 +1754,7 @@ fn generated_type_outer_wrapper_is(ty: &Type, targets: &[&str]) -> bool {
 
 #[requires(!wrapper.is_empty())]
 #[ensures(true)]
-fn generated_type_mentions_wrapper(ty: &Type, wrapper: &str) -> bool {
+fn generated_type_mentions_wrapper(ty: &Type, wrapper: &str) -> ::core::primitive::bool {
     match ty {
         Type::Paren(paren) => generated_type_mentions_wrapper(&paren.elem, wrapper),
         Type::Group(group) => generated_type_mentions_wrapper(&group.elem, wrapper),
@@ -4215,7 +4215,7 @@ impl NodeRule {
                 quote!({
                     #(#let_bindings)*
                     #containment_bindings
-                    bityzba::new!(#output_tokens { #(#assignments)* })
+                    bityzba::new!(struct #output_tokens { #(#assignments)* })
                 })
             }
         } else {
@@ -4565,7 +4565,7 @@ impl StrictParserFlavor {
 
     #[requires(true)]
     #[ensures(ret == matches!(self, Self::RecoveryCheckpoint))]
-    fn records_recovery_checkpoints(self) -> bool {
+    fn records_recovery_checkpoints(self) -> ::core::primitive::bool {
         matches!(self, Self::RecoveryCheckpoint)
     }
 }
@@ -4597,13 +4597,13 @@ struct StrictParserGeneration<'a> {
 impl StrictParserGeneration<'_> {
     #[requires(true)]
     #[ensures(true)]
-    fn rule_has_local_parser(&self, name: &str) -> bool {
+    fn rule_has_local_parser(&self, name: &str) -> ::core::primitive::bool {
         self.model_all_rules_local || self.rule_is_generated_model(name)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn rule_is_generated_model(&self, name: &str) -> bool {
+    fn rule_is_generated_model(&self, name: &str) -> ::core::primitive::bool {
         self.type_env.rules.get(name).is_some_and(|output| {
             output_is_generated_model(self.generate_model, self.model_outputs, output)
         })
@@ -4611,13 +4611,13 @@ impl StrictParserGeneration<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn recursive_has_local_parser(&self, name: &str) -> bool {
+    fn recursive_has_local_parser(&self, name: &str) -> ::core::primitive::bool {
         self.model_all_rules_local || self.recursive_is_generated_model(name)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn recursive_is_generated_model(&self, name: &str) -> bool {
+    fn recursive_is_generated_model(&self, name: &str) -> ::core::primitive::bool {
         self.type_env.recursive.get(name).is_some_and(|output| {
             output_is_generated_model(self.generate_model, self.model_outputs, output)
         })
@@ -4667,13 +4667,13 @@ impl RecoveredParserGeneration<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn rule_has_local_parser(&self, name: &str) -> bool {
+    fn rule_has_local_parser(&self, name: &str) -> ::core::primitive::bool {
         self.model_all_rules_local || self.rule_is_generated_model(name)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn rule_is_generated_model(&self, name: &str) -> bool {
+    fn rule_is_generated_model(&self, name: &str) -> ::core::primitive::bool {
         self.type_env
             .rules
             .get(name)
@@ -4682,13 +4682,13 @@ impl RecoveredParserGeneration<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn recursive_has_local_parser(&self, name: &str) -> bool {
+    fn recursive_has_local_parser(&self, name: &str) -> ::core::primitive::bool {
         self.model_all_rules_local || self.recursive_is_generated_model(name)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn recursive_is_generated_model(&self, name: &str) -> bool {
+    fn recursive_is_generated_model(&self, name: &str) -> ::core::primitive::bool {
         self.type_env
             .recursive
             .get(name)
@@ -4889,7 +4889,11 @@ impl GrammarTypeEnv {
 
     #[requires(true)]
     #[ensures(true)]
-    fn rule_known_for_recovery(&self, name: &str, arguments: &BTreeSet<String>) -> bool {
+    fn rule_known_for_recovery(
+        &self,
+        name: &str,
+        arguments: &BTreeSet<String>,
+    ) -> ::core::primitive::bool {
         arguments.contains(name)
             || (self.grammar_rules.contains(name) && self.rules.contains_key(name))
     }
@@ -4902,7 +4906,7 @@ impl GrammarTypeEnv {
 
     #[requires(true)]
     #[ensures(true)]
-    fn is_struct_rule(&self, rule: &str) -> bool {
+    fn is_struct_rule(&self, rule: &str) -> ::core::primitive::bool {
         self.rules
             .get(rule)
             .and_then(simple_type_ident)
@@ -9102,7 +9106,7 @@ fn recovered_field_type_tokens(
 
 #[requires(true)]
 #[ensures(true)]
-fn is_wrapper_ident(ident: &Ident) -> bool {
+fn is_wrapper_ident(ident: &Ident) -> ::core::primitive::bool {
     matches!(
         unraw(ident).to_string().as_str(),
         "Arc"
@@ -9207,7 +9211,7 @@ fn output_is_generated_model(
     generate_model: bool,
     model_outputs: &Option<BTreeSet<String>>,
     output: &Type,
-) -> bool {
+) -> ::core::primitive::bool {
     if !generate_model {
         return false;
     }
@@ -9216,7 +9220,10 @@ fn output_is_generated_model(
 
 #[requires(true)]
 #[ensures(true)]
-fn type_mentions_generated_model(ty: &Type, model_outputs: &Option<BTreeSet<String>>) -> bool {
+fn type_mentions_generated_model(
+    ty: &Type,
+    model_outputs: &Option<BTreeSet<String>>,
+) -> ::core::primitive::bool {
     match ty {
         Type::Path(path) => {
             if path.qself.is_none()
@@ -9253,13 +9260,13 @@ fn type_mentions_generated_model(ty: &Type, model_outputs: &Option<BTreeSet<Stri
 
 #[requires(true)]
 #[ensures(true)]
-fn is_path_type(output: &Type) -> bool {
+fn is_path_type(output: &Type) -> ::core::primitive::bool {
     matches!(output, Type::Path(_))
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn is_unit_type(output: &Type) -> bool {
+fn is_unit_type(output: &Type) -> ::core::primitive::bool {
     matches!(output, Type::Tuple(tuple) if tuple.elems.is_empty())
 }
 
@@ -11361,7 +11368,7 @@ fn anchor_origin_for_non_literal_expr(expr: &RecoveryExpr) -> AnchorRunOrigin {
 
 #[requires(true)]
 #[ensures(true)]
-fn expr_is_rule_reference(expr: &RecoveryExpr, rule_name: &str) -> bool {
+fn expr_is_rule_reference(expr: &RecoveryExpr, rule_name: &str) -> ::core::primitive::bool {
     match expr {
         RecoveryExpr::Rule(rule) => rule == rule_name,
         RecoveryExpr::Boxed(inner)

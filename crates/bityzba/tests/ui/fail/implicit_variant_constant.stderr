@@ -1,0 +1,8 @@
+error[E0530]: match bindings cannot shadow constants
+ --> tests/ui/fail/implicit_variant_constant.rs:8:13
+  |
+4 | const gate: u8 = 7;
+  | ------------------- the constant `gate` is defined here
+...
+8 |     Named { gate: u8 },
+  |             ^^^^ cannot be named the same as a constant

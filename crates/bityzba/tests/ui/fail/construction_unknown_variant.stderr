@@ -1,0 +1,8 @@
+error[E0599]: no variant, associated function, or constant named `Absent` found for enum `thingData` in the current scope
+  --> tests/ui/fail/construction_unknown_variant.rs:10:29
+   |
+ 4 | #[invariant(::Pair(n) => *n > 0)]
+   | --------------------------------- variant, associated function, or constant `Absent` not found for this enum
+...
+10 |     let _ = try_new!(thing::Absent);
+   |                             ^^^^^^ variant, associated function, or constant not found in `thingData`

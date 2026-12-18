@@ -17,12 +17,12 @@ mod model {
 }
 
 fn main() {
-    let span = new!(model::Span {
+    let span = new!(struct model::Span {
         start: 0,
         end: 4,
     });
 
-    let data!(model::Span { start, end }) = span.as_data();
+    let data!(struct model::Span { start, end }) = span.as_data();
     assert_eq!((*start, *end), (0, 4));
 
     let choice = new!(model::Choice::Named {
