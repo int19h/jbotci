@@ -1010,16 +1010,25 @@ pub(super) fn cukta_toc_expansion_with_node_state(
     })
 }
 
+/// The CLL search form. It is excluded from page find, and it draws the
+/// live draft, not the frozen view: the view keeps only committed results,
+/// so a find step that redraws the page must not draw an older draft. The
+/// form reads the draft in its own render scope, so typing redraws only the
+/// form. Each handler starts from the draft at the time of the event.
+#[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_cukta_search_controls(
-    mut cukta_draft_state: Signal<CuktaWebState>,
+#[component]
+pub(super) fn CuktaSearchControls(
+    cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    state: &CuktaWebSearchState,
-    mode_options: &[CuktaModeOption],
-    target_options: &[CuktaTargetOption],
+    committed: CuktaWebSearchState,
 ) -> Element {
-    let state_for_input = state.clone();
+    let state = cukta_search_draft_for_page(&cukta_draft_state.read(), &committed);
+    let mode_options = cukta_draft_mode_options(state.mode);
+    let target_options = cukta_draft_target_options(&state.targets);
+    let committed_for_input = committed.clone();
+    let mut draft_for_input = cukta_draft_state;
     rsx! {
         div { class: "dictionary-form cll-search-form",
             div { class: "dictionary-controls cll-search-controls",
@@ -1032,7 +1041,7 @@ pub(super) fn render_cukta_search_controls(
                             }
                             div { class: "mode-toggle-group", role: "group", aria_label: "CLL search mode",
                                 for option in mode_options.iter() {
-                                    { render_cukta_mode_button(cukta_draft_state, cukta_committed_state, state, option) }
+                                    { render_cukta_mode_button(cukta_draft_state, cukta_committed_state, &committed, option) }
                                 }
                             }
                         }
@@ -1041,7 +1050,7 @@ pub(super) fn render_cukta_search_controls(
                 div { class: "cll-target-control",
                     div { class: "cll-target-grid", aria_label: "CLL search targets",
                         for option in target_options.iter() {
-                            { render_cukta_target_check(cukta_draft_state, cukta_committed_state, state, option) }
+                            { render_cukta_target_check(cukta_draft_state, cukta_committed_state, &committed, option) }
                         }
                     }
                 }
@@ -1056,11 +1065,13 @@ pub(super) fn render_cukta_search_controls(
                     value: "{state.query}",
                     oninput: move |event| {
                         let query = event.value();
-                        let next = cukta_search_state_with_query(&state_for_input, &query);
+                        let current =
+                            cukta_search_draft_for_page(&draft_for_input.peek(), &committed_for_input);
+                        let next = cukta_search_state_with_query(&current, &query);
                         let next_state = CuktaWebState {
                             view: CuktaWebView::Search(next),
                         };
-                        cukta_draft_state.set(next_state.clone());
+                        draft_for_input.set(next_state.clone());
                         schedule_cukta_search_commit(
                             cukta_committed_state,
                             next_state,
@@ -1073,15 +1084,17 @@ pub(super) fn render_cukta_search_controls(
     }
 }
 
+/// A search mode button. The click starts from the draft at the time of the
+/// click.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_cukta_mode_button(
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    state: &CuktaWebSearchState,
+    committed: &CuktaWebSearchState,
     option: &CuktaModeOption,
 ) -> Element {
-    let state_for_click = state.clone();
+    let committed = committed.clone();
     let option_disabled = option.disabled;
     let option_selected = option.selected;
     let option_label = option.label.clone();
@@ -1099,7 +1112,7 @@ pub(super) fn render_cukta_mode_button(
             aria_pressed: pressed_attr(option_selected),
             onclick: move |_| {
                 if !option_disabled {
-                    let mut next = state_for_click.clone();
+                    let mut next = cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
                     next.mode = mode;
                     next.count = CUKTA_WEB_DEFAULT_COUNT;
                     set_cukta_state_immediate(
@@ -1116,15 +1129,17 @@ pub(super) fn render_cukta_mode_button(
     }
 }
 
+/// A search target checkbox. The change starts from the draft at the time
+/// of the change.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_cukta_target_check(
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    state: &CuktaWebSearchState,
+    committed: &CuktaWebSearchState,
     option: &CuktaTargetOption,
 ) -> Element {
-    let state_for_change = state.clone();
+    let committed = committed.clone();
     let class_name = if option.selected {
         "compact-check is-selected"
     } else {
@@ -1137,7 +1152,7 @@ pub(super) fn render_cukta_target_check(
                 r#type: "checkbox",
                 checked: option.selected,
                 onchange: move |_| {
-                    let mut next = state_for_change.clone();
+                    let mut next = cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
                     next.targets = toggle_cukta_target_selection(&next.targets, &value);
                     next.count = CUKTA_WEB_DEFAULT_COUNT;
                     set_cukta_state_immediate(
@@ -2021,14 +2036,13 @@ pub(super) fn cukta_main_view(
             has_more,
             ..
         } => {
-            // Keep CLL search results out of the draft-query dependency path;
-            // the focused input already reflects keystrokes until debounce commits.
-            let draft_search = cukta_search_draft_for_page(&cukta_draft_state.peek(), state);
+            // The view keeps only the committed search. The form reads the
+            // live draft in its own scope, so the view never holds a draft.
             cukta_search_view(
                 context,
                 cukta_draft_state,
                 cukta_committed_state,
-                draft_search,
+                state.clone(),
                 results,
                 message.as_deref(),
                 *has_more,
@@ -2224,22 +2238,20 @@ fn cukta_search_view(
     context: CllViewContext<'_>,
     cukta_draft_state: Signal<CuktaWebState>,
     cukta_committed_state: Signal<CuktaWebState>,
-    draft_state: CuktaWebSearchState,
+    committed: CuktaWebSearchState,
     results: &[CuktaSearchResultCard],
     message: Option<&str>,
     has_more: bool,
 ) -> PageFindNode {
-    let mode_options = cukta_draft_mode_options(draft_state.mode);
-    let target_options = cukta_draft_target_options(&draft_state.targets);
-    let controls_state = draft_state.clone();
+    let committed_for_controls = committed.clone();
     let mut children = vec![page_find_excluded(PageFindExclusion::Control, move || {
-        render_cukta_search_controls(
-            cukta_draft_state,
-            cukta_committed_state,
-            &controls_state,
-            &mode_options,
-            &target_options,
-        )
+        rsx! {
+            CuktaSearchControls {
+                cukta_draft_state,
+                cukta_committed_state,
+                committed: committed_for_controls.clone(),
+            }
+        }
     })];
     if let Some(message) = message {
         children.push(semantic_search_message_view(
@@ -2258,14 +2270,16 @@ fn cukta_search_view(
     ));
     if has_more {
         children.push(page_find_wrap(page_find_text("Load more"), move |children| {
-            let state_for_load_more = draft_state.clone();
+            let committed = committed.clone();
             rsx! {
                 div { class: "load-more-wrap",
                     button {
                         class: "btn-parse load-more-link",
                         r#type: "button",
                         onclick: move |_| {
-                            let mut next = state_for_load_more.clone();
+                            // Start from the draft at the time of the click.
+                            let mut next =
+                                cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
                             next.count = next.count.saturating_mul(2).clamp(1, CUKTA_WEB_MAX_COUNT);
                             set_cukta_state_immediate(
                                 cukta_draft_state,
