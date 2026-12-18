@@ -586,6 +586,105 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn a_page_find_step_runs_only_in_the_current_result_set() {
+    let content = page_find_test_content(&["broda broda"]);
+    let index = build_page_find_index("broda", content.clone());
+    let mut state = PageFindState::default();
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "broda".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    // The control can draw before the sync effect records the content.
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&index),
+    ));
+    assert_eq!(state.cukta.active_index, None);
+
+    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(content.clone()), 2);
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Previous,
+        Some(&index),
+    ));
+    assert_eq!(state.cukta.active_index, Some(1));
+
+    // A new query keeps the content, so the new result set can step at once.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "BRODA".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    assert_eq!(state.cukta.result_content, Some(content.clone()));
+    // The control still holds the old index: the query no longer owns it.
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&index),
+    ));
+    assert_eq!(state, before);
+    let renamed = build_page_find_index("BRODA", content.clone());
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&renamed),
+    ));
+    assert_eq!(state.cukta.active_index, Some(0));
+
+    // A clear followed by Enter before the page draws again. The old count
+    // must not set an active result on the empty query.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        String::new(),
+        PageFindRouteQueryUpdate::Clear,
+    );
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&renamed),
+    ));
+    assert_eq!(state, before);
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        None
+    ));
+
+    // Other results under the same query own the route after the sync.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "broda".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    let other = page_find_test_content(&["broda"]);
+    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(other), 1);
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&index),
+    ));
+    assert_eq!(state, before);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn topbar_layout_resolver_prefers_full_nav_then_compact_settings_then_carousel() {
     let layout =
         topbar_layout_from_probe_fits(|selector| selector == ".app-topbar-fit-probe-both-full");

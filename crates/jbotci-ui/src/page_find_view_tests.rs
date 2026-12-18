@@ -1142,7 +1142,9 @@ fn active_mark_indexes(html: &str) -> Vec<usize> {
 fn page_find_work_grows_linearly_and_a_highlight_keeps_the_view() {
     // The page find of the base scanned every earlier entry for each new
     // leaf: 0, 120, 2,016 and 32,640 visits for these sizes. Each leaf is
-    // now read once to project it and once to index it.
+    // now read once to project it and once to index it, and each result
+    // goes into the list of its leaf once. The counts are taken at the
+    // reads and at the insertions, so a scan there would show.
     for count in [1_usize, 16, 64, 256] {
         take_page_find_work();
         let (mut dom, signals) = find_host(count, "");
@@ -1177,6 +1179,7 @@ fn page_find_work_grows_linearly_and_a_highlight_keeps_the_view() {
                 projections: 1,
                 projected_leaves: count,
                 indexed_leaves: count,
+                piece_insertions: count,
                 matcher_calls: count,
             },
             "a new query keeps the view and visits no leaf twice, N = {count}"
@@ -1279,4 +1282,32 @@ fn a_child_only_rerender_keeps_the_ids_and_the_active_mark() {
         let child = &html[html.find("data-repaint").expect("the child")..];
         assert_eq!(page_find_mark_indexes(child), vec![1]);
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_new_query_with_the_same_results_still_steps() {
+    let (mut dom, signals) = find_host(2, "x");
+    let mut state = signals.state;
+    dom.in_runtime(|| {
+        state.with_mut(|state| {
+            set_page_find_query(
+                state,
+                AppRoute::Settings,
+                "X".to_owned(),
+                PageFindRouteQueryUpdate::Replace,
+            );
+        })
+    });
+    settle_find_host(&mut dom);
+    dom.in_runtime(|| {
+        state.with_mut(|state| {
+            update_page_find_active(state, AppRoute::Settings, PageFindDirection::Next, 2)
+        })
+    });
+    settle_find_host(&mut dom);
+    let html = dioxus::ssr::render(&dom);
+    assert_eq!(page_find_mark_indexes(&html), vec![0, 1], "{html}");
+    assert_eq!(active_mark_indexes(&html), vec![0], "{html}");
 }

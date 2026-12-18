@@ -43,7 +43,8 @@ impl PageFindState {
 }
 
 #[requires(true)]
-#[ensures(state.route_state(route).query != old(state.route_state(route).query.clone()) -> state.route_state(route).active_index.is_none())]
+#[ensures(update == PageFindRouteQueryUpdate::Clear -> state.route_state(route).query.is_empty() && state.route_state(route).active_index.is_none())]
+#[expensive_ensures(state.route_state(route).query != old(state.route_state(route).query.clone()) -> state.route_state(route).active_index.is_none())]
 fn set_page_find_query(
     state: &mut PageFindState,
     route: AppRoute,
@@ -52,12 +53,15 @@ fn set_page_find_query(
 ) {
     let route_state = state.route_state_mut(route);
     match update {
+        // A new query keeps `result_content`: it names the content of the
+        // view, and the view does not change with the query. The sync effect
+        // runs again only when the content or the count changes, so a
+        // cleared value would stay cleared, and no later step would show.
         PageFindRouteQueryUpdate::Replace => {
             if route_state.query != query {
                 *route_state = route_state.clone().with_data(data! {
                     query: query,
                     active_index: None,
-                    result_content: None,
                 });
             }
         }
@@ -71,6 +75,37 @@ fn set_page_find_query(
             }
         }
     }
+}
+
+/// Step the active result of `route` in `index`, the result set that the
+/// control drew. Enter and both buttons come here.
+///
+/// An event can arrive before the page draws a new query or new results,
+/// and then `index` no longer belongs to the route. A step with its count
+/// could set an active result on an empty query, or one past the end of
+/// the new results. A stale step therefore changes nothing. The return
+/// value tells whether the step ran.
+#[requires(true)]
+#[ensures(ret -> index.is_some_and(|index| state.route_state(route).active_index.is_some_and(|active| active < index.matches.len())))]
+#[expensive_ensures(!ret -> *state == old(state.clone()))]
+fn step_page_find(
+    state: &mut PageFindState,
+    route: AppRoute,
+    direction: PageFindDirection,
+    index: Option<&PageFindIndex>,
+) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    let route_state = state.route_state(route);
+    if index.matches.is_empty()
+        || route_state.query != index.query
+        || route_state.result_content.as_ref() != Some(&index.content)
+    {
+        return false;
+    }
+    update_page_find_active(state, route, direction, index.matches.len());
+    true
 }
 
 #[requires(true)]
@@ -287,7 +322,8 @@ impl PageFindPaint {
 
     /// The pieces of results inside one leaf, ordered and disjoint.
     #[requires(true)]
-    #[ensures(ret.iter().all(|piece| Some(piece.leaf) == leaf))]
+    #[ensures(leaf.is_none() -> ret.is_empty())]
+    #[expensive_ensures(ret.iter().all(|piece| Some(piece.leaf) == leaf))]
     fn pieces(&self, leaf: Option<PageFindLeafId>) -> &[PageFindMatch] {
         match (&self.index, leaf) {
             (Some(index), Some(leaf)) => index
@@ -313,8 +349,11 @@ struct PageFindWork {
     projections: usize,
     /// Leaves read by `page_find_view_content`.
     projected_leaves: usize,
-    /// Leaves read by `build_page_find_index`.
+    /// Leaves read by `build_page_find_index`, counted at each read.
     indexed_leaves: usize,
+    /// Pieces that `build_page_find_index` puts into the lists of their
+    /// leaves, counted at each insertion.
+    piece_insertions: usize,
     /// Calls of the text matcher.
     matcher_calls: usize,
 }
@@ -360,8 +399,10 @@ enum PageFindRouteQueryUpdate {
 }
 
 #[requires(true)]
-#[ensures(ret.query == query)]
-#[ensures(ret.content == old(content.clone()))]
+#[ensures(ret.query.len() == query.len())]
+#[ensures(ret.content.leaves.len() == old(content.leaves.len()))]
+#[expensive_ensures(ret.query == query)]
+#[expensive_ensures(ret.content == old(content.clone()))]
 fn build_page_find_index(query: &str, content: PageFindContent) -> PageFindIndex {
     let mut matches = Vec::<PageFindMatch>::new();
     let mut pieces_by_leaf = vec![Vec::<PageFindMatch>::new(); content.leaves.len()];
@@ -393,8 +434,8 @@ fn index_page_find_run(
     matches: &mut Vec<PageFindMatch>,
     pieces_by_leaf: &mut [Vec<PageFindMatch>],
 ) {
-    count_page_find_work!(indexed_leaves += run.len());
     if let [leaf] = run {
+        count_page_find_work!(indexed_leaves += 1);
         if !leaf.crossing_only {
             for range in page_find_match_ranges(&leaf.text, query) {
                 let index = matches.len();
@@ -403,6 +444,7 @@ fn index_page_find_run(
                     range,
                     index,
                 });
+                count_page_find_work!(piece_insertions += 1);
                 pieces_by_leaf[leaf.id.0].push(page_match.clone());
                 matches.push(page_match);
             }
@@ -414,6 +456,7 @@ fn index_page_find_run(
     let mut starts = Vec::with_capacity(run.len() + 1);
     let mut contained = Vec::new();
     for leaf in run {
+        count_page_find_work!(indexed_leaves += 1);
         let start = text.len();
         starts.push(start);
         text.push_str(&leaf.text);
@@ -478,6 +521,7 @@ fn index_page_find_run(
             if matches.len() == index {
                 matches.push(piece.clone());
             }
+            count_page_find_work!(piece_insertions += 1);
             pieces_by_leaf[leaf.id.0].push(piece);
         }
     }
@@ -679,8 +723,11 @@ enum PageFindNode {
 #[invariant(text.is_empty() -> id.is_none())]
 #[invariant(match &form {
     PageFindLeafForm::Composite(fragments) => fragments.last().is_some_and(|last| last.byte_end == text.len())
-        && fragments.first().is_some_and(|first| first.byte_end > 0)
-        && fragments.windows(2).all(|pair| pair[0].byte_end < pair[1].byte_end)
+        && fragments.first().is_some_and(|first| first.byte_end > 0),
+    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) => true,
+})]
+#[expensive_invariant(match &form {
+    PageFindLeafForm::Composite(fragments) => fragments.windows(2).all(|pair| pair[0].byte_end < pair[1].byte_end)
         && fragments.iter().all(|fragment| text.is_char_boundary(fragment.byte_end)),
     PageFindLeafForm::Plain | PageFindLeafForm::Math(_) => true,
 })]
@@ -1033,7 +1080,8 @@ mod page_find_presentation {
         #[requires(true)]
         #[ensures(ret.view == old(view.clone()))]
         #[ensures(ret.paint.active_index.is_none())]
-        #[ensures(ret.paint.index.as_ref().map_or(query.is_empty(), |index| index.query == query))]
+        #[ensures(ret.paint.index.as_ref().map_or(query.is_empty(), |index| index.query.len() == query.len()))]
+        #[expensive_ensures(ret.paint.index.as_ref().map_or(query.is_empty(), |index| index.query == query))]
         pub(crate) fn new(view: PageFindView, query: &str) -> Self {
             if query.is_empty() {
                 return Self {
@@ -1055,7 +1103,8 @@ mod page_find_presentation {
         /// The same view and index, with the active result of
         /// `route_state`. The route state must hold the query that this
         /// presentation indexed.
-        #[requires(self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query == route_state.query))]
+        #[requires(self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query.len() == route_state.query.len()))]
+        #[expensive_requires(self.paint.index.as_ref().map_or(route_state.query.is_empty(), |index| index.query == route_state.query))]
         #[ensures(ret.view == self.view)]
         #[ensures(ret.paint.match_count() == self.paint.match_count())]
         pub(crate) fn with_route_state(&self, route_state: &PageFindRouteState) -> Self {
@@ -1176,9 +1225,10 @@ fn use_page_find_presentation(
     ));
 
     // A navigation step bumps `scroll_request`. The scroll runs after the
-    // page draws the new active mark. It runs only if the page still shows
-    // the same presentation with the same active result: a newer step, a
-    // new query, new results or another route make it stale.
+    // page draws the new active mark. It runs only if the request is still
+    // the newest one and the page still shows the same presentation with the
+    // same active result: a newer step, a new query, new results or another
+    // route make it stale.
     // The effect also sees a new target when the page is rebuilt for an
     // unrelated reason. Only a new request on the same route scrolls: the
     // saved request of a route that the user returns to is not a new step,
@@ -1201,6 +1251,11 @@ fn use_page_find_presentation(
             schedule_page_find_match_scroll(active, move || {
                 let route = *route.peek();
                 let route_state = state.peek().route_state(route).clone();
+                // A later step can come back to the same mark, for example
+                // after a wrap. Only the newest request scrolls.
+                if route_state.scroll_request != scroll_request {
+                    return false;
+                }
                 let current = indexed.read().with_route_state(&route_state);
                 page_find_scroll_target(route, current.view(), current.paint()).as_ref()
                     == Some(&target)
@@ -1284,6 +1339,7 @@ fn render_page_find_leaf(leaf: &PageFindLeaf, paint: &PageFindPaint) -> Element 
 /// `cursor` is the first piece that can still reach `start`; the draw of
 /// one leaf moves it forward only.
 #[requires(start <= end && end <= text.len())]
+#[requires(text.is_char_boundary(start) && text.is_char_boundary(end), "both slice endpoints must be character boundaries")]
 #[requires(*cursor <= pieces.len())]
 #[ensures(*cursor >= old(*cursor))]
 fn render_page_find_text_range(

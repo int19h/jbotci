@@ -1607,6 +1607,11 @@ pub(super) fn render_page_find_control(
     let counter = page_find_counter_text(page_find.active_index, match_count, !query.is_empty());
     let controls_disabled = match_count == 0;
     let query_for_keydown = query.clone();
+    // Each handler steps in the result set that this control drew. The
+    // shared boundary rejects the step if that set is no longer current.
+    let index_for_keydown = page_find.index.clone();
+    let index_for_previous = page_find.index.clone();
+    let index_for_next = page_find.index.clone();
     rsx! {
         div { class: "page-find-control", role: "search",
             span { class: "page-find-icon", aria_hidden: "true",
@@ -1644,7 +1649,7 @@ pub(super) fn render_page_find_control(
                             PageFindDirection::Next
                         };
                         page_find_state.with_mut(|state| {
-                            update_page_find_active(state, route, direction, match_count);
+                            step_page_find(state, route, direction, index_for_keydown.as_deref());
                         });
                     } else if key == Key::Escape && !query_for_keydown.is_empty() {
                         event.prevent_default();
@@ -1698,11 +1703,11 @@ pub(super) fn render_page_find_control(
                     disabled: controls_disabled,
                     onclick: move |_| {
                         page_find_state.with_mut(|state| {
-                            update_page_find_active(
+                            step_page_find(
                                 state,
                                 route,
                                 PageFindDirection::Previous,
-                                match_count,
+                                index_for_previous.as_deref(),
                             );
                         });
                     },
@@ -1731,11 +1736,11 @@ pub(super) fn render_page_find_control(
                     disabled: controls_disabled,
                     onclick: move |_| {
                         page_find_state.with_mut(|state| {
-                            update_page_find_active(
+                            step_page_find(
                                 state,
                                 route,
                                 PageFindDirection::Next,
-                                match_count,
+                                index_for_next.as_deref(),
                             );
                         });
                     },
