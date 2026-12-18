@@ -844,6 +844,9 @@ fn quoted_text_leaf(
 ) -> Result<sexpr::SExpr, OutputError> {
     // A tab stays a tab. The charge is the terminal escaped length.
     let trimmed = verbatim.text.trim();
+    if trimmed.is_empty() {
+        return Ok(sexpr::empty_node());
+    }
     source.admit_separator(trimmed)?;
     let Some(bytes) =
         crate::styled::escaped_byte_len_within(trimmed, source.leaf_budget.remaining())
@@ -1209,6 +1212,177 @@ mod streaming_tests {
                 } else {
                     assert!(matches!(result, Err(OutputError::Limit { .. })));
                 }
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_exact_and_one_byte_short(
+        render: impl Fn(ByteLimit) -> Result<String, OutputError>,
+        expected: &str,
+    ) {
+        assert_eq!(
+            render(ByteLimit::new(expected.len()).unwrap()).unwrap(),
+            expected
+        );
+        assert!(matches!(
+            render(ByteLimit::new(expected.len() - 1).unwrap()),
+            Err(OutputError::Limit { .. })
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_quote_bodies_use_emission_visibility_at_exact_limits() {
+        for recovered in [false, true] {
+            for (source, plain, groups) in [
+                ("zoi gy.  .gy.", "zoĭ gy gy", "(zoĭ gy gy)"),
+                (
+                    "zoi gy.  .gy. .i zoi gy.  .gy.",
+                    "zoĭ gy gy .i zoĭ gy gy",
+                    "([zoĭ gy gy] [.i {zoĭ gy gy}])",
+                ),
+            ] {
+                let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
+                let options = jbotci_syntax::ParseOptions::default();
+                let valid =
+                    jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                        &words, source, &options,
+                    )
+                    .unwrap();
+                let damaged = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words, source, &options,
+                )
+                .unwrap();
+                for (layout, expected) in [(TextLayout::Plain, plain), (TextLayout::Groups, groups)]
+                {
+                    assert_exact_and_one_byte_short(
+                        |limit| {
+                            if recovered {
+                                crate::pretty_recovered_syntax_text_with_limit(
+                                    &damaged,
+                                    source,
+                                    layout,
+                                    BracketRenderOptions::default(),
+                                    limit,
+                                    &jbotci_interrupt::CancellationToken::never(),
+                                )
+                            } else {
+                                pretty_generated_model_text_with_limit(
+                                    &valid,
+                                    source,
+                                    layout,
+                                    BracketRenderOptions::default(),
+                                    limit,
+                                    &jbotci_interrupt::CancellationToken::never(),
+                                )
+                            }
+                        },
+                        expected,
+                    );
+                }
+            }
+        }
+
+        let source = "zoi gy.  .gy.";
+        let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
+        assert_exact_and_one_byte_short(
+            |limit| {
+                pretty_morphology_brackets_with_limit(
+                    &words,
+                    source,
+                    BracketRenderOptions::default(),
+                    limit,
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+            },
+            "(zoĭ gy gy)",
+        );
+
+        let quote = WordLike::single_word_quote(
+            Word::from_kind(
+                jbotci_morphology::WordKind::Cmavo,
+                Phonemes::from_canonical("zo'oi".to_owned()).unwrap(),
+                jbotci_source::SourceSpan::new(None, 0, 5, 0, 5).unwrap(),
+            ),
+            jbotci_morphology::Verbatim::new(
+                jbotci_source::SourceSpan::new(None, 0, 3, 0, 3).unwrap(),
+                "   ".to_owned(),
+            ),
+        );
+        let expected = pretty_morphology_brackets_with_limit(
+            std::slice::from_ref(&quote),
+            "zo'oi   ",
+            BracketRenderOptions::default(),
+            ByteLimit::new(usize::MAX).unwrap(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap();
+        assert_exact_and_one_byte_short(
+            |limit| {
+                pretty_morphology_brackets_with_limit(
+                    std::slice::from_ref(&quote),
+                    "zo'oi   ",
+                    BracketRenderOptions::default(),
+                    limit,
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+            },
+            &expected,
+        );
+
+        assert_exact_and_one_byte_short(
+            |limit| {
+                render_word_brackets(
+                    vec![sexpr::error_leaf_with_range(String::new(), None)],
+                    BracketRenderOptions::default(),
+                    limit,
+                    &jbotci_interrupt::CancellationToken::never(),
+                    crate::budget::OutputBudget::unlimited(),
+                    |item, _context| Ok(item),
+                )
+            },
+            "‼‼",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_quote_children_keep_their_positions_at_exact_limits() {
+        for source in ["zoi gy.  .gy. .i mi", "mi .i zoi gy.  .gy."] {
+            let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
+            let valid = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                &words,
+                source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .unwrap();
+            for layout in [TextLayout::Plain, TextLayout::Groups] {
+                let expected = pretty_generated_model_text_with_limit(
+                    &valid,
+                    source,
+                    layout,
+                    BracketRenderOptions::default(),
+                    ByteLimit::new(usize::MAX).unwrap(),
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .unwrap();
+                assert_exact_and_one_byte_short(
+                    |limit| {
+                        pretty_generated_model_text_with_limit(
+                            &valid,
+                            source,
+                            layout,
+                            BracketRenderOptions::default(),
+                            limit,
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    },
+                    &expected,
+                );
             }
         }
     }

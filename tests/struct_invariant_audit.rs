@@ -450,10 +450,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test display has no state and writes two chunks.",
     ),
     (
-        "crates/jbotci-output/src/diagnostics.rs:VisibleSegmentWidth",
-        "The counter holds the display width measured so far.",
-    ),
-    (
         "crates/jbotci-output/src/styled.rs:EscapedWidth",
         "The counter holds the escaped display width measured so far.",
     ),

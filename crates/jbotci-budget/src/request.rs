@@ -130,6 +130,48 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn failed_pieces_cannot_move_into_another_document() {
+        for early in [false, true] {
+            let source = RequestOutput::for_text(ByteLimit::new(2).unwrap());
+            let destination = RequestOutput::for_text(ByteLimit::new(6).unwrap());
+            let source_scope = source.text_scope();
+            let destination_scope = destination.text_scope();
+            let mut source_buffer = source_scope.buffer_with("ab");
+            let mut destination_buffer = destination_scope.buffer_with("Q");
+            let piece = if early {
+                let piece = source_buffer.take_text_piece();
+                source_buffer.push_str("x");
+                piece
+            } else {
+                source_buffer.push_str("x");
+                source_buffer.into_text_piece()
+            };
+            destination_buffer.append(piece);
+            assert!(destination_scope.is_exceeded());
+            assert_eq!(&*destination_buffer, "Q");
+            assert!(
+                destination_scope
+                    .finish_piece(destination_buffer.into_text_piece())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    #[requires(true)]
+    #[ensures(true)]
+    fn failed_piece_cannot_convert_to_output() {
+        let request = RequestOutput::for_text(ByteLimit::new(2).unwrap());
+        let scope = request.text_scope();
+        let mut buffer = scope.buffer_with("ab");
+        buffer.push_str("x");
+        let _ = buffer.into_text_piece().into_output();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn zero_remaining_accepts_an_empty_piece_and_rejects_a_nonempty_one() {
         let request = RequestOutput::for_text(ByteLimit::new(1).unwrap());
         let mut output = request.text().writer();

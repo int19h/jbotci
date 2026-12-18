@@ -442,10 +442,15 @@ fn push_soft_run(
     wrap_width: usize,
 ) -> std::io::Result<()> {
     let whitespace = text.chars().all(char::is_whitespace);
-    let run_width = visible_segment_width(role, text, color);
-    if whitespace && *line_width > 0 && *line_width + run_width > wrap_width {
-        return push_auto_break(rendered, line_width, line_text);
+    if whitespace {
+        let run_width = visible_segment_width(role, text, color);
+        if *line_width > 0 && *line_width + run_width > wrap_width {
+            return push_auto_break(rendered, line_width, line_text);
+        }
     }
+    let visible_text = visible_segment_text(role, text, color, usize::MAX)?;
+    let escaped = crate::styled::escape_terminal_controls(visible_text.as_ref());
+    let run_width = UnicodeWidthStr::width(escaped.as_ref());
     if !whitespace
         && *line_width > 0
         && *line_width + run_width > wrap_width
@@ -453,14 +458,11 @@ fn push_soft_run(
     {
         push_auto_break(rendered, line_width, line_text)?;
     }
-    let visible_text = visible_segment_text(role, text, color, rendered.remaining())?;
     let blank = visible_text.chars().all(char::is_whitespace);
     if crate::styled::escaped_byte_len_within(visible_text.as_ref(), rendered.remaining()).is_none()
     {
         return Err(note_byte_limit());
     }
-    let escaped = crate::styled::escape_terminal_controls(visible_text.as_ref());
-    debug_assert_eq!(run_width, UnicodeWidthStr::width(escaped.as_ref()));
     push_visible_run(
         rendered,
         line_width,
@@ -547,35 +549,12 @@ fn push_auto_break(
     Ok(())
 }
 
-#[invariant(true)]
-#[derive(Default)]
-struct VisibleSegmentWidth {
-    width: usize,
-}
-
-impl Write for VisibleSegmentWidth {
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|written| *written == buf.len()) || ret.is_err())]
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let text = std::str::from_utf8(buf).expect("visible segment chunks are UTF-8");
-        self.width += crate::styled::escaped_display_width(text);
-        Ok(buf.len())
-    }
-
-    #[requires(true)]
-    #[ensures(ret.is_ok())]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[requires(!text.is_empty())]
 #[ensures(true)]
 fn visible_segment_width(role: DiagnosticTextRole, text: &str, color: bool) -> usize {
-    let mut measurement = VisibleSegmentWidth::default();
-    write_visible_segment(&mut measurement, role, text, color)
-        .expect("width measurement cannot fail");
-    measurement.width
+    let visible = visible_segment_text(role, text, color, usize::MAX)
+        .expect("unlimited visible segment measurement");
+    crate::styled::escaped_display_width(visible.as_ref())
 }
 
 #[requires(!text.is_empty())]
@@ -1117,6 +1096,59 @@ mod tests {
                 UnicodeWidthStr::width(escaped.as_ref())
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn display_width_uses_the_whole_transformed_run() {
+        let note = DiagnosticStyledNote::new(
+            DiagnosticNoteMode::Always,
+            vec![
+                DiagnosticTextSegment::new(
+                    DiagnosticTextRole::Plain,
+                    format!("{} ", "x".repeat(37)),
+                ),
+                DiagnosticTextSegment::new(
+                    DiagnosticTextRole::WordCategory,
+                    "👩\u{200d}💻".to_owned(),
+                ),
+            ],
+        );
+        let diagnostic = Diagnostic::new(
+            DiagnosticSeverity::Error,
+            DiagnosticPhase::Syntax,
+            "c".to_owned(),
+            "msg".to_owned(),
+            vec![DiagnosticLabel::new(
+                source_span_from_byte_offsets(None, "x", 0, 1).unwrap(),
+                "label".to_owned(),
+                true,
+            )],
+            vec![],
+            None,
+        )
+        .with_styled_notes(vec![note]);
+        let options = new!(DiagnosticRenderOptions {
+            color: true,
+            detail: DiagnosticDetailMode::Summary,
+            glyphs: GlyphStyle::default(),
+            terminal_width: 40,
+        });
+        let rendered = render_diagnostics_with_limit(
+            "src",
+            "x",
+            &[diagnostic],
+            options,
+            ByteLimit::new(2_000).unwrap(),
+        )
+        .unwrap();
+        assert!(rendered.contains(" \u{1b}[92m👩\u{200d}💻\u{1b}[39m\n"));
+        assert!(!rendered.contains("\n            \u{1b}[92m"));
+        assert_eq!(
+            visible_segment_width(DiagnosticTextRole::WordCategory, "👩\u{200d}💻", true),
+            2
+        );
     }
 
     #[test]

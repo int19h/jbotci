@@ -55,6 +55,7 @@ impl TextScope {
                 text: String::new(),
                 charge: self.budget.guard(),
                 reservation: None,
+                failed: Arc::clone(&self.failed),
             }))),
         }
     }
@@ -141,7 +142,7 @@ impl TextScope {
     #[requires(piece.charge.same_account(&self.budget.guard()))]
     #[ensures(true)]
     pub fn finish_piece(&self, piece: TextPiece) -> Result<TextPiece, OutputLimitError> {
-        if self.is_exceeded() {
+        if self.is_exceeded() || piece.is_failed() {
             Err(OutputLimitError {
                 limit: self.limit(),
             })
@@ -169,9 +170,16 @@ pub struct TextPiece {
     text: String,
     charge: ChargeGuard,
     reservation: Option<CapacityReservation>,
+    failed: Arc<AtomicBool>,
 }
 
 impl TextPiece {
+    #[requires(true)]
+    #[ensures(ret == self.failed.load(Ordering::Acquire))]
+    fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub fn as_str(&self) -> &str {
@@ -198,7 +206,7 @@ impl TextPiece {
         data.text
     }
 
-    #[requires(true)]
+    #[requires(!self.failed.load(Ordering::Acquire))]
     #[ensures(true)]
     pub fn into_output(self) -> OutputPiece {
         let data = self.into_data();
@@ -262,6 +270,10 @@ impl TextBuffer {
     #[ensures(true)]
     pub fn append(&mut self, incoming: TextPiece) {
         if self.scope.failed.load(Ordering::Acquire) {
+            return;
+        }
+        if incoming.is_failed() {
+            self.scope.reject();
             return;
         }
         let Some(piece) = self.piece.take() else {
@@ -423,6 +435,7 @@ impl TextBuffer {
                 text: String::new(),
                 charge: self.scope.budget.guard(),
                 reservation: None,
+                failed: Arc::clone(&self.scope.failed),
             }))
         })
     }
