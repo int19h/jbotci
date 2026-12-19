@@ -689,6 +689,15 @@ fn with_indicators_brackets(
     word: &WithIndicators<WordLike>,
     source: &BracketContext,
 ) -> Result<sexpr::SExpr, OutputError> {
+    jbotci_tree::with_tree_stack(|| with_indicators_brackets_step(word, source))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn with_indicators_brackets_step(
+    word: &WithIndicators<WordLike>,
+    source: &BracketContext,
+) -> Result<sexpr::SExpr, OutputError> {
     match word.as_data() {
         data!(WithIndicators::Plain(word_like)) => word_like_brackets(word_like, source),
         data!(WithIndicators::Emphasized {
@@ -738,6 +747,16 @@ pub(crate) fn word_like_brackets(
 #[requires(true)]
 #[ensures(true)]
 fn word_like_brackets_in_context(
+    word_like: &WordLike,
+    source: &BracketContext,
+    context: LeadingPauseContext,
+) -> Result<sexpr::SExpr, OutputError> {
+    jbotci_tree::with_tree_stack(|| word_like_brackets_in_context_step(word_like, source, context))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_like_brackets_in_context_step(
     word_like: &WordLike,
     source: &BracketContext,
     context: LeadingPauseContext,
@@ -1245,6 +1264,83 @@ mod streaming_tests {
             render(ByteLimit::new(expected.len() - 1).unwrap()),
             Err(OutputError::Limit { .. })
         ));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn render_lu_bu_chain(
+        suffixes: usize,
+        layout: TextLayout,
+        limit: ByteLimit,
+    ) -> (
+        Result<String, OutputError>,
+        crate::measurement::ProjectionCounts,
+        crate::budget::CapacitySnapshot,
+    ) {
+        let source = format!("lu mi{}", " bu".repeat(suffixes));
+        let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+        let tree = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            &source,
+            &jbotci_syntax::ParseOptions::default(),
+        )
+        .unwrap();
+        let request = crate::budget::RequestOutput::for_text(limit);
+        let options = BracketRenderOptions::default();
+        let cancellation = jbotci_interrupt::CancellationToken::never();
+        let (result, counts) = crate::measurement::measure(|| {
+            let expr = generated_model_bracket_sexpr(
+                &tree,
+                &source,
+                options,
+                &request.projection(),
+                &cancellation,
+            )?;
+            let flat = sexpr::flatten(expr);
+            sexpr::charge_projection_shape(&flat, 0, layout, options, &request.projection())?;
+            sexpr::render_text_with_request(&flat, layout, options, &request, &cancellation)
+        });
+        (result, counts, request.capacity())
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lu_bu_refusal_stops_at_the_next_separator_and_releases_the_base() {
+        let (plain_full, _, _) =
+            render_lu_bu_chain(600, TextLayout::Plain, ByteLimit::new(usize::MAX).unwrap());
+        let refusal_limit = ByteLimit::new(plain_full.unwrap().len()).unwrap();
+        for layout in [TextLayout::Plain, TextLayout::Groups] {
+            let (full, full_counts, full_capacity) =
+                render_lu_bu_chain(600, layout, ByteLimit::new(usize::MAX).unwrap());
+            let full = full.unwrap();
+            assert_eq!(full_capacity.current, 0);
+            let exact = ByteLimit::new(full.len()).unwrap();
+            let (fitted, _, fitted_capacity) = render_lu_bu_chain(600, layout, exact);
+            assert_eq!(fitted.unwrap(), full);
+            assert_eq!(fitted_capacity.current, 0);
+
+            let short = ByteLimit::new(full.len() - 1).unwrap();
+            let (refused, _, refused_capacity) = render_lu_bu_chain(600, layout, short);
+            assert!(matches!(refused, Err(OutputError::Limit { .. })));
+            assert_eq!(refused_capacity.current, 0);
+
+            let (next, next_counts, next_capacity) = render_lu_bu_chain(601, layout, refusal_limit);
+            assert!(matches!(next, Err(OutputError::Limit { .. })));
+            assert_eq!(next_capacity.current, 0);
+            assert_eq!(
+                next_counts.phoneme_conversions,
+                full_counts.phoneme_conversions + 1
+            );
+            let (later, later_counts, later_capacity) =
+                render_lu_bu_chain(602, layout, refusal_limit);
+            assert!(matches!(later, Err(OutputError::Limit { .. })));
+            assert_eq!(later_capacity.current, 0);
+            assert_eq!(
+                later_counts.phoneme_conversions, next_counts.phoneme_conversions,
+                "{layout:?}: next={next_counts:?} later={later_counts:?} full={full_counts:?}"
+            );
+        }
     }
 
     #[test]

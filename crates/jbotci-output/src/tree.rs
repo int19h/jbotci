@@ -426,6 +426,12 @@ fn project_text_tree(value: TreeValue) -> TreeValue {
 #[requires(true)]
 #[ensures(!matches!(&ret, TreeValue::Node(node) if node.constructor == "TextBody"))]
 fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
+    jbotci_tree::with_tree_stack(|| project_text_names_and_fields_step(value))
+}
+
+#[requires(true)]
+#[ensures(!matches!(&ret, TreeValue::Node(node) if node.constructor == "TextBody"))]
+fn project_text_names_and_fields_step(value: TreeValue) -> TreeValue {
     match value {
         TreeValue::Node(mut node) => {
             // This alias is for tree output. Recovered JSON uses the model name.
@@ -434,20 +440,7 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
             }
             node.entries = std::mem::take(&mut node.entries)
                 .into_iter()
-                .map(|entry| {
-                    let label = entry.label();
-                    let value = project_text_names_and_fields(entry.value);
-                    let value = if label == Some("text") {
-                        generated_singleton_collection_projection(value)
-                    } else {
-                        value
-                    };
-                    TreeEntry {
-                        field: entry.field,
-                        provenance_item: entry.provenance_item,
-                        value,
-                    }
-                })
+                .map(project_text_entry)
                 .collect();
             TreeValue::Node(node)
         }
@@ -465,6 +458,29 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
         | TreeValue::Error { .. }
         | TreeValue::Text(..)
         | TreeValue::Span { .. } => value,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn project_text_entry(entry: TreeEntry) -> TreeEntry {
+    jbotci_tree::with_tree_stack(|| project_text_entry_step(entry))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn project_text_entry_step(entry: TreeEntry) -> TreeEntry {
+    let label = entry.label();
+    let value = project_text_names_and_fields(entry.value);
+    let value = if label == Some("text") {
+        generated_singleton_collection_projection(value)
+    } else {
+        value
+    };
+    TreeEntry {
+        field: entry.field,
+        provenance_item: entry.provenance_item,
+        value,
     }
 }
 
@@ -807,6 +823,23 @@ pub(crate) fn with_indicators_tree_value(
 #[requires(true)]
 #[ensures(true)]
 fn with_indicators_tree_value_with_provenance(
+    word: &WithIndicators<WordLike>,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: Option<(
+        &mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
+) -> Result<TreeValue, OutputError> {
+    jbotci_tree::with_tree_stack(|| {
+        with_indicators_tree_value_step(word, source, options, leaf_budget, provenance)
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn with_indicators_tree_value_step(
     word: &WithIndicators<WordLike>,
     source: &str,
     options: TreeRenderOptions,
@@ -4375,6 +4408,67 @@ mod tests {
         }]);
         assert_eq!(project_text_tree(nested), inner);
         assert_eq!(project_text_tree(with_empty_ids), inner);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_text_projection_completes_on_a_small_stack() {
+        let mut value = TreeValue::Text("mi".into());
+        for _ in 0..4_096 {
+            value = TreeValue::Node(TreeNode {
+                constructor: "TextBody",
+                provenance_node: None,
+                entries: vec![TreeEntry {
+                    field: None,
+                    provenance_item: None,
+                    value,
+                }],
+            });
+        }
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || project_text_tree(value))
+            .expect("spawn deep text projection")
+            .join()
+            .expect("deep text projection completes");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_indicator_projection_completes_on_a_small_stack() {
+        let mi = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("mi".to_owned()).unwrap(),
+            SourceSpan::new(None, 0, 2, 0, 2).unwrap(),
+        );
+        let ui = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("ui".to_owned()).unwrap(),
+            SourceSpan::new(None, 3, 5, 3, 5).unwrap(),
+        );
+        let mut value = WithIndicators::bare(WordLike::bare(mi));
+        for _ in 0..4_096 {
+            value = WithIndicators::with_indicator(value, ui.clone(), None);
+        }
+        let request = crate::budget::RequestOutput::for_text(
+            crate::budget::ByteLimit::new(usize::MAX).unwrap(),
+        );
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                with_indicators_tree_value(
+                    &value,
+                    "mi ui",
+                    TreeRenderOptions::default(),
+                    &request.projection(),
+                )
+            })
+            .expect("spawn deep indicator projection")
+            .join()
+            .expect("deep indicator projection completes")
+            .expect("deep indicator projection succeeds");
     }
 
     #[test]

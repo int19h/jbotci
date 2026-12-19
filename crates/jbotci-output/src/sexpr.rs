@@ -41,6 +41,22 @@ pub(crate) enum SExpr {
     },
 }
 
+impl Drop for SExpr {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        if let SExpr::Node { children, .. } = self {
+            pending.append(children);
+        }
+        while let Some(mut expr) = pending.pop() {
+            if let SExpr::Node { children, .. } = &mut expr {
+                pending.append(children);
+            }
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(matches!(&ret, SExpr::Node { children, .. } if children.is_empty()))]
 pub(crate) fn empty_node() -> SExpr {
@@ -154,21 +170,26 @@ pub(crate) fn flatten(expr: SExpr) -> SExpr {
     let mut next = Some(expr);
     let mut completed = None;
     loop {
-        if let Some(expr) = next.take() {
-            match expr {
+        if let Some(mut expr) = next.take() {
+            match &mut expr {
                 SExpr::Leaf { text, range, role } => {
-                    completed = Some(SExpr::Leaf { text, range, role });
+                    completed = Some(SExpr::Leaf {
+                        text: std::mem::take(text),
+                        range: *range,
+                        role: *role,
+                    });
                 }
                 SExpr::Node {
-                    mut children,
+                    children,
                     range,
                     constructs,
                 } => {
+                    let mut children = std::mem::take(children);
                     children.reverse();
                     frames.push(FlattenFrame {
                         remaining: children,
-                        range,
-                        constructs,
+                        range: *range,
+                        constructs: std::mem::take(constructs),
                         flattened: Vec::new(),
                     });
                     continue;
@@ -293,6 +314,12 @@ fn write_document(
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn has_text(expr: &SExpr) -> bool {
+    jbotci_tree::with_tree_stack(|| has_text_step(expr))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn has_text_step(expr: &SExpr) -> bool {
     match expr {
         SExpr::Leaf { text, role, .. } => !text.is_empty() || *role == LeafRole::Error,
         SExpr::Node { children, .. } => children.iter().any(has_text),
@@ -698,6 +725,20 @@ pub(crate) fn charge_projection_shape(
     options: BracketRenderOptions,
     budget: &crate::budget::OutputBudget,
 ) -> Result<(), crate::OutputError> {
+    jbotci_tree::with_tree_stack(|| {
+        charge_projection_shape_step(expr, depth, layout, options, budget)
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn charge_projection_shape_step(
+    expr: &SExpr,
+    depth: usize,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    budget: &crate::budget::OutputBudget,
+) -> Result<(), crate::OutputError> {
     let SExpr::Node { children, .. } = expr else {
         return Ok(());
     };
@@ -756,6 +797,22 @@ fn style_at_depth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_sexpr_teardown_does_not_use_the_native_stack() {
+        let mut expr = empty_node();
+        for _ in 0..4_096 {
+            expr = node(vec![expr]);
+        }
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || drop(expr))
+            .expect("spawn deep teardown")
+            .join()
+            .expect("deep teardown completes");
+    }
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
 
