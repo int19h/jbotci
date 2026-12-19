@@ -252,6 +252,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/execution.rs:ResponseStorage::Output",
         "Every JSON output value is valid response storage.",
+    ),
+    (
         "crates/jbotci-output/src/json_builder.rs:JsonFrame::Chain",
         "visitor frames carry generated field references and handles created by the same builder",
     ),
