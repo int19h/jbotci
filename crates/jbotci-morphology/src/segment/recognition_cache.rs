@@ -455,7 +455,7 @@ pub(crate) struct RecognitionStorage {
     lujvo_from: RefCell<HashMap<LujvoQuery, bool>>,
     brivla_word: RefCell<HashMap<RecognitionSpan, bool>>,
     lujvo_slice: RefCell<HashMap<RecognitionSpan, bool>>,
-    fuhivla_shape_y: RefCell<HashMap<FuhivlaShapeQuery, bool>>,
+    fuhivla_shape_y: RefCell<HashMap<FuhivlaShapeQuery, Result<(), super::BorrowingShapeFailure>>>,
     fuhivla_shape: RefCell<HashMap<RecognitionSpan, bool>>,
     fuhivla_head_policy: RefCell<HashMap<FuhivlaHeadQuery, bool>>,
     experimental_cgv: RefCell<HashMap<RecognitionSpan, bool>>,
@@ -1029,7 +1029,12 @@ impl MorphologyRecognitionCache {
 
     #[requires(start <= end && end <= self.char_count())]
     #[ensures(true)]
-    pub(crate) fn fuhivla_shape_y(&self, start: usize, end: usize, allows_y: bool) -> Option<bool> {
+    pub(crate) fn fuhivla_shape_y(
+        &self,
+        start: usize,
+        end: usize,
+        allows_y: bool,
+    ) -> Option<Result<(), super::BorrowingShapeFailure>> {
         let key = FuhivlaShapeQuery {
             span: RecognitionSpan::new(start, end),
             y_policy: YPolicy::from_permission(allows_y),
@@ -1044,7 +1049,7 @@ impl MorphologyRecognitionCache {
         start: usize,
         end: usize,
         allows_y: bool,
-        value: bool,
+        value: Result<(), super::BorrowingShapeFailure>,
     ) {
         let key = FuhivlaShapeQuery {
             span: RecognitionSpan::new(start, end),

@@ -43,21 +43,25 @@ mod dialect;
 mod grammar;
 mod lujvo;
 mod segment;
+pub use lujvo::{SingleWordFailure, SingleWordFailureData};
 pub(crate) use segment::rafsi::ordinary_rafsi_form;
 #[cfg(test)]
 use segment::rafsi::parse_name_rafsi_plans;
 pub use segment::rafsi::{
-    BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointContextFailure, JointDecision,
-    JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
-    NameHyphenConstraint, NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape,
-    OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
-    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiSpellingSession,
-    RafsiStressEvidence, RafsiUse, RecognizedRafsi,
+    BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointBlockReasonData, JointContextFailure,
+    JointContextFailureData, JointDecision, JointDecisionData, JointEvidence, NameBoundaryProof,
+    NameEnding, NameFinalKind, NameHyphenConstraint, NameJoint, NameLink, NameLongShape,
+    NameNonFinalKind, NameOrdinaryShape, OwnedRafsiPlan, RafsiCandidate, RafsiContext,
+    RafsiFailure, RafsiFormKind, RafsiOnset, RafsiOrigin, RafsiProof, RafsiRecognitionSession,
+    RafsiSelection, RafsiSpellingSession, RafsiStressEvidence, RafsiUse, RecognizedRafsi,
 };
 pub use segment::rafsi::{
-    RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
-    find_name_rafsi_plan, recognize_rafsi_plan, visit_rafsi_realizations,
+    JointRefusal, ParsedPart, PlanPartKind, PlanRejection, PlanRejectionData, RafsiDomain,
+    RafsiLayout, RafsiPlan, RafsiProposalError, RafsiProposalErrorData, RealizationError,
+    RealizationOutcome, RecognizedRafsiPlan, brivla_rafsi_plan_from_word, find_name_rafsi_plan,
+    recognize_rafsi_plan, role_permitted_at, visit_rafsi_realizations,
 };
+pub use segment::{BorrowingShapeFailure, BorrowingShapeRule};
 mod surface;
 mod syntax_eq;
 mod trace;

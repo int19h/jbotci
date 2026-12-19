@@ -314,6 +314,10 @@ fn choose_best_lujvo_candidate_from_parts<S>(
         let candidate = score_rafsi_plan(&recognized);
         best = Some(select_better_candidate(mode, best.take(), candidate));
         Ok::<_, crate::MorphologyError>(())
+    })
+    .map_err(|error| match error {
+        crate::RealizationError::Interrupted => crate::MorphologyError::Interrupted,
+        crate::RealizationError::Visitor(error) => error,
     })?;
     Ok(best)
 }
@@ -443,6 +447,38 @@ pub(crate) fn single_bare_word_with_cache(
     cancellation: &CancellationToken,
     cache: Option<crate::segment::MorphologyRecognitionCache>,
 ) -> Result<Option<crate::Word>, crate::MorphologyError> {
+    Ok(single_bare_word_detailed_with_cache(text, cancellation, cache)?.ok())
+}
+
+/// Why a text is not one bare word. Offsets are character offsets in the text.
+#[invariant(::Invalid { .. } => true)]
+#[invariant(::UnitCount { count, .. } => *count != 1)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleWordFailure {
+    /// The morphology rejected the text with this error at `char_start`.
+    Invalid {
+        kind: crate::MorphologyErrorKind,
+        char_start: usize,
+    },
+    /// The morphology rejected the text with an error that has no kind,
+    /// such as an unterminated quotation.
+    Unparsed,
+    /// The text is `count` units, not one. The first unit ends at
+    /// `first_unit_end`.
+    UnitCount { count: usize, first_unit_end: usize },
+    /// The text is one unit, and that unit is not a bare word.
+    NotBareWord,
+}
+
+/// The same parse as [`single_bare_word_with_cache`], with the reason when
+/// the text is not one bare word. The outer error is only an interruption.
+#[requires(true)]
+#[ensures(ret.as_ref().is_err_and(|error| error.is_interrupted()) || ret.is_ok())]
+pub(crate) fn single_bare_word_detailed_with_cache(
+    text: &str,
+    cancellation: &CancellationToken,
+    cache: Option<crate::segment::MorphologyRecognitionCache>,
+) -> Result<Result<crate::Word, SingleWordFailure>, crate::MorphologyError> {
     let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
     let words = match crate::segment_words_attempt_with_cache(text, &options, None, cache)
         .into_data()
@@ -450,12 +486,28 @@ pub(crate) fn single_bare_word_with_cache(
     {
         Ok(words) => words,
         Err(error) if error.is_interrupted() => return Err(error),
-        Err(_) => return Ok(None),
+        Err(crate::MorphologyError::Invalid {
+            kind, char_start, ..
+        }) => return Ok(Err(new!(SingleWordFailure::Invalid { kind, char_start }))),
+        Err(_) => return Ok(Err(new!(SingleWordFailure::Unparsed))),
     };
     let [word_like] = words.as_slice() else {
-        return Ok(None);
+        let first_unit_end = words.first().map_or(0, |unit| {
+            unit.source_spans()
+                .iter()
+                .map(|span| span.char_end)
+                .max()
+                .unwrap_or(0)
+        });
+        return Ok(Err(new!(SingleWordFailure::UnitCount {
+            count: words.len(),
+            first_unit_end,
+        })));
     };
-    Ok(word_like.bare_word().cloned())
+    Ok(word_like
+        .bare_word()
+        .cloned()
+        .ok_or(new!(SingleWordFailure::NotBareWord)))
 }
 
 #[cfg(test)]

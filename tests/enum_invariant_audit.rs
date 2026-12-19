@@ -10,6 +10,130 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-jvozba/src/failure.rs:CandidateFailure::Recognition",
+        "The plan rejection is a validated morphology type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:CandidateFailure::Source",
+        "The source mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::LeftProduction",
+        "The left rule type holds only the rules that a left form breaks by itself, and the role is the parsed role of that form.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::NameHyphen",
+        "The hyphen mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::NotOneWord",
+        "Every word rule is a valid reason.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::PartMismatch",
+        "Each part kind can be missing or different.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::Prescription",
+        "The hyphen mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::RightProduction",
+        "A right form in any role can break any piece rule.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::Source",
+        "Every lookup can give every kind of mismatch.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::StressOrFinalCore",
+        "The core rule type holds only the two context rules, and the role is the parsed role of the left form.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::WrongWordKind",
+        "The word kind mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:JvozbaFailure::Exhausted",
+        "The search summary is a validated type that is never empty.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:PieceRule::Body",
+        "Any borrowing rule, or none, can be the reason of a body failure.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:LeftRule::Body",
+        "Any borrowing rule, or none, can be the reason of a body failure.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:WordRule::Invalid",
+        "Every morphology error kind can reject a spelling.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::Found",
+        "A context can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::NoRoleAtPosition",
+        "The row indexes the context that the caller holds.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::NoRoleAtPosition",
+        "The row indexes the root context that the caller holds.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::Searched",
+        "A search can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:CandidateListError::Refused",
+        "The variant carries a refusal or an interruption of the candidate list.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::Rejected",
+        "The failure is a validated type, and either mode can refuse.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lujvo.rs:SingleWordFailure::Invalid",
+        "Every error kind can occur at any character offset of the text.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:JointContextFailure::RightProduction",
+        "A right form can break any rule in its context.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiFailure::Body",
+        "The borrowing failure is a validated type, or there is none.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:JointRefusal::Blocked",
+        "The block reason is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:JointRefusal::ContextFailure",
+        "The context failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::ExtraPart",
+        "The parsed part is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::Joint",
+        "The refusal is a validated type, and the index names the joint that the recognizer tested.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::NotOneWord",
+        "The single word failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/search.rs:RealizationError::Visitor",
+        "The variant carries the visitor's own error.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/search.rs:RealizationOutcome::NoRoleAtPosition",
+        "The row indexes the choices that the caller holds.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameRight::Indexed",
         "The view binds the index and the spelling.",
     ),
@@ -2124,14 +2248,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::AmbiguousFuivlaRafsi",
         "the error reports the stem from a decomposition with multiple source entries",
-    ),
-    (
-        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::CouldNotBuildCompound",
-        "jvozba error variant carries no payload beyond the discriminant",
-    ),
-    (
-        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::CouldNotBuildLujvo",
-        "jvozba error variant carries no payload beyond the discriminant",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FinalConsonant",

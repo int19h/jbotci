@@ -2012,7 +2012,7 @@ fn available_facets_include_jvozba_expectations() {
                 ],
                 output: None,
                 error: Some(TextExpectation {
-                    text: "Could not build a valid lujvo from the supplied inputs.".into(),
+                    text: "Input 2 (`u'u`) offers no nonfinal rafsi. Its form `u'u` has only a final role.".into(),
                     sha256: None,
                 }),
             }),

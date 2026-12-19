@@ -6066,6 +6066,90 @@ fn fuhivla_shape_slice_rejected_by_y_with_cache(
         && is_fuhivla_shape_slice_with_y_policy_with_cache(start, end, true, cache)
 }
 
+/// A test of the BPFK borrowing shape.
+///
+/// The variants follow the order in which
+/// `borrowing_shape_failure_with_y_policy_with_cache` runs its tests. That
+/// order matters, because some tests call back into the same grammar: a later
+/// test runs only when every earlier test passed.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BorrowingShapeRule {
+    /// A borrowing has at least four letters.
+    MinimumLength,
+    /// A borrowing ends in a vowel nucleus.
+    FinalVowel,
+    /// A borrowing has at least two vowel nuclei.
+    TwoVowelNuclei,
+    /// A borrowing has no `y`, unless the query permits one.
+    NoY,
+    /// Two vowel nuclei do not meet with nothing between them.
+    NoVowelHiatus,
+    /// The spelling matches the borrowing grammar (the BPFK `fuhivla`
+    /// production).
+    BorrowingGrammar,
+    /// The spelling does not read as a string of rafsi.
+    NoRafsiString,
+    /// The spelling is not a slinku'i: a cmavo before it would not make a
+    /// lujvo.
+    NoSlinkuhi,
+    /// No cmavo breaks off the start of the spelling.
+    NoCmavoPrefix,
+    /// The spelling does not start with a rafsi that continues as a lujvo.
+    NoInitialRafsiContinuation,
+    /// A spelling that starts with a vowel passes the vowel-initial rule.
+    VowelInitialShape,
+    /// The spelling starts with a valid word onset.
+    Onset,
+    /// A borrowing has a consonant pair.
+    ConsonantCluster,
+    /// The spelling does not end in a cmavo.
+    NoCmavoTail,
+}
+
+impl BorrowingShapeRule {
+    /// The rule, as a short phrase for a diagnostic.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::MinimumLength => "a borrowing has at least four letters",
+            Self::FinalVowel => "a borrowing ends in a vowel",
+            Self::TwoVowelNuclei => "a borrowing has at least two vowel nuclei",
+            Self::NoY => "a borrowing has no `y`",
+            Self::NoVowelHiatus => "a borrowing has no vowel hiatus",
+            Self::BorrowingGrammar => "a borrowing matches the borrowing grammar",
+            Self::NoRafsiString => "a borrowing does not read as a string of rafsi",
+            Self::NoSlinkuhi => "a borrowing is not a slinku'i",
+            Self::NoCmavoPrefix => "no cmavo breaks off the start of a borrowing",
+            Self::NoInitialRafsiContinuation => {
+                "a borrowing does not start with a rafsi that continues as a lujvo"
+            }
+            Self::VowelInitialShape => "a vowel-initial borrowing passes the vowel-initial rule",
+            Self::Onset => "a borrowing starts with a valid onset",
+            Self::ConsonantCluster => "a borrowing has a consonant pair",
+            Self::NoCmavoTail => "a borrowing does not end in a cmavo",
+        }
+    }
+}
+
+/// The first borrowing rule that a span fails. A vowel hiatus keeps the
+/// character offset of the hiatus in the spelling.
+#[invariant(offset.is_some() == (*rule == BorrowingShapeRule::NoVowelHiatus))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BorrowingShapeFailure {
+    pub rule: BorrowingShapeRule,
+    pub offset: Option<usize>,
+}
+
+impl BorrowingShapeFailure {
+    #[requires(rule != BorrowingShapeRule::NoVowelHiatus)]
+    #[ensures(ret.rule == rule && ret.offset.is_none())]
+    fn without_offset(rule: BorrowingShapeRule) -> Self {
+        new!(BorrowingShapeFailure { rule, offset: None })
+    }
+}
+
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn is_fuhivla_shape_slice_with_y_policy_with_cache(
@@ -6074,40 +6158,115 @@ fn is_fuhivla_shape_slice_with_y_policy_with_cache(
     allows_y: bool,
     cache: &MorphologyRecognitionCache,
 ) -> bool {
+    borrowing_shape_failure_with_y_policy_with_cache(start, end, allows_y, cache)
+        .is_some_and(|result| result.is_ok())
+}
+
+/// The final borrowing body test of `recognize_piece`, with the failed guard.
+///
+/// `None` means that the cache was cancelled, so no verdict exists. The
+/// caller must not report a failure then.
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(ret.is_some() || cache.is_cancelled_uninstrumented())]
+pub(crate) fn borrowing_shape_failure_with_cache(
+    start: usize,
+    end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> Option<Result<(), BorrowingShapeFailure>> {
+    borrowing_shape_failure_with_y_policy_with_cache(start, end, false, cache)
+}
+
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn borrowing_shape_failure_with_y_policy_with_cache(
+    start: usize,
+    end: usize,
+    allows_y: bool,
+    cache: &MorphologyRecognitionCache,
+) -> Option<Result<(), BorrowingShapeFailure>> {
     let chars = cache.chars();
     if cache.is_cancelled() {
-        return false;
+        return None;
     }
     let nuclei = cache.nuclei();
 
     if let Some(result) = cache.fuhivla_shape_y(start, end, allows_y) {
-        return result;
+        return Some(result);
     }
     // The checks stay in the original order. Each one can call back into this
     // cycle, so a later check must not run when an earlier check already failed.
-    let result = if end <= start
-        || end - start < 4
-        || !ends_with_vocalic_nucleus(chars, start, end)
-        || !cache.has_two_vocalic_nuclei(start, end)
-        || (!allows_y && cache.ranges().y_count(start, end) > 0)
-        || word_shape::ShapeIndex::first(cache, start, end, word_shape::ShapeEventKind::VowelHiatus)
-            .is_some()
-        || !parse_fuhivla_shape_with_cache(start, end, cache)
-        || rafsi_string_slice_for_lookahead_with_cache(start, end, end, cache)
-        || slinkuhi_slice_with_cache(start, end, cache)
-        || has_blocking_cmavo_prefix_slice_with_cache(start, end, cache)
-        || invalid_initial_rafsi_continuation(nuclei, start, end)
-        || invalid_vowel_initial_fuhivla_shape_with_cache(start, end, cache)
-        || !starts_with_valid_word_onset(chars, start)
+    let result = if end <= start || end - start < 4 {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::MinimumLength,
+        ))
+    } else if !ends_with_vocalic_nucleus(chars, start, end) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::FinalVowel,
+        ))
+    } else if !cache.has_two_vocalic_nuclei(start, end) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::TwoVowelNuclei,
+        ))
+    } else if !allows_y && cache.ranges().y_count(start, end) > 0 {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::NoY,
+        ))
+    } else if let Some(event) =
+        word_shape::ShapeIndex::first(cache, start, end, word_shape::ShapeEventKind::VowelHiatus)
     {
-        false
+        Err(new!(BorrowingShapeFailure {
+            rule: BorrowingShapeRule::NoVowelHiatus,
+            offset: Some(event.start),
+        }))
+    } else if !parse_fuhivla_shape_with_cache(start, end, cache) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::BorrowingGrammar,
+        ))
+    } else if rafsi_string_slice_for_lookahead_with_cache(start, end, end, cache) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::NoRafsiString,
+        ))
+    } else if slinkuhi_slice_with_cache(start, end, cache) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::NoSlinkuhi,
+        ))
+    } else if has_blocking_cmavo_prefix_slice_with_cache(start, end, cache) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::NoCmavoPrefix,
+        ))
+    } else if invalid_initial_rafsi_continuation(nuclei, start, end) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::NoInitialRafsiContinuation,
+        ))
+    } else if invalid_vowel_initial_fuhivla_shape_with_cache(start, end, cache) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::VowelInitialShape,
+        ))
+    } else if !starts_with_valid_word_onset(chars, start) {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::Onset,
+        ))
+    } else if !(cache.ranges().has_consonant(start, end)
+        && cache.ranges().has_consonant_pair(start, end))
+    {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::ConsonantCluster,
+        ))
+    } else if cmavo_tail::form(cache, start, end, end).is_some() {
+        Err(BorrowingShapeFailure::without_offset(
+            BorrowingShapeRule::NoCmavoTail,
+        ))
     } else {
-        cache.ranges().has_consonant(start, end)
-            && cache.ranges().has_consonant_pair(start, end)
-            && !cmavo_tail::form(cache, start, end, end).is_some()
+        Ok(())
     };
+    // A check that saw the flag can return a false failure. Such a value is
+    // not a verdict: `record_fuhivla_shape_y` does not store it, and the
+    // caller sees no result.
+    if cache.is_cancelled() {
+        return None;
+    }
     cache.record_fuhivla_shape_y(start, end, allows_y, result);
-    result
+    Some(result)
 }
 
 #[requires(start <= end && end <= cache.char_count())]

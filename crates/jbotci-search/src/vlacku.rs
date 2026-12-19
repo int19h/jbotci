@@ -3762,8 +3762,7 @@ fn decompose_query<'borrow, 'dictionary>(
             | JvozbaError::AmbiguousFuivlaRafsi { .. }
             | JvozbaError::LujvoPartWithoutSource { .. }
             | JvozbaError::TooMuchWork { .. }
-            | JvozbaError::CouldNotBuildLujvo
-            | JvozbaError::CouldNotBuildCompound
+            | JvozbaError::Rejected { .. }
             | JvozbaError::NameStemAtLujvoEnd { .. }),
         ) => {
             unreachable!("vlacku lujvo decomposition failed without the cancellation flag: {error}")

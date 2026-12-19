@@ -450,14 +450,25 @@ pub fn ordinary_rafsi_form(text: &str) -> Option<RafsiFormKind> {
     }
 }
 
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why one form does not take one role in one context.
+#[invariant(::Body { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RafsiFailure {
-    Body,
+    /// The letters do not have the shape of the role. For a final
+    /// borrowing, `borrowing` names the first borrowing test that failed.
+    /// Other roles have no finer test, so they leave it `None`.
+    Body {
+        borrowing: Option<BorrowingShapeFailure>,
+    },
     Hyphen,
     ExtendedLookahead,
     StressContext,
     FinalContext,
+}
+
+impl RafsiFailure {
+    /// A body failure with no finer borrowing test.
+    pub const BODY: Self = Self::Body { borrowing: None };
 }
 
 #[requires(std::ptr::eq(session.phonemes(), context.phonemes))]
@@ -474,12 +485,12 @@ fn recognize_piece<'a>(
         let Some(form) =
             NameNonFinalKind::from_form_kind(kind, context.start, context.body_end, nuclei)
         else {
-            return Ok(Err(RafsiFailure::Body));
+            return Ok(Err(RafsiFailure::BODY));
         };
-        return Ok(recognize_name_boundary(context, form, session)?.ok_or(RafsiFailure::Body));
+        return Ok(recognize_name_boundary(context, form, session)?.ok_or(RafsiFailure::BODY));
     }
     if let RafsiFormKind::Extended { kind } = kind {
-        return Ok(recognize_extended_rafsi_at(context, kind, session)?.ok_or(RafsiFailure::Body));
+        return Ok(recognize_extended_rafsi_at(context, kind, session)?.ok_or(RafsiFailure::BODY));
     }
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
@@ -498,6 +509,7 @@ fn recognize_piece<'a>(
     } else {
         return Ok(Err(RafsiFailure::Hyphen));
     };
+    let mut borrowing = None;
     let body_matches = match kind {
         RafsiFormKind::Cvc => cvc_rafsi_end(nuclei, start) == Some(body_end),
         RafsiFormKind::Ccv => ccv_rafsi_end(nuclei, start) == Some(body_end),
@@ -509,7 +521,18 @@ fn recognize_piece<'a>(
         }
         RafsiFormKind::Long => long_rafsi_ends(nuclei, start).contains(&body_end),
         RafsiFormKind::FinalGismu => is_gismu_slice(chars, start, body_end),
-        RafsiFormKind::FinalFuhivla => is_fuhivla_shape_slice_with_cache(start, body_end, cache),
+        RafsiFormKind::FinalFuhivla => {
+            // A cancelled test gives no verdict. The poll below reports the
+            // interruption before any failure is published.
+            match borrowing_shape_failure_with_cache(start, body_end, cache) {
+                Some(Ok(())) => true,
+                Some(Err(failure)) => {
+                    borrowing = Some(failure);
+                    false
+                }
+                None => false,
+            }
+        }
         // The supported name-final form is offered by the source-form
         // predicate. It is not a BPFK final borrowing production.
         RafsiFormKind::NameFuhivlaStem => {
@@ -524,7 +547,7 @@ fn recognize_piece<'a>(
         return Err(crate::MorphologyError::Interrupted);
     }
     if !body_matches {
-        return Ok(Err(RafsiFailure::Body));
+        return Ok(Err(RafsiFailure::Body { borrowing }));
     }
     let stress = if matches!(context.usage, RafsiUse::FinalCore | RafsiUse::NameFinal) {
         if end != chars.len() || hyphen != BondingHyphen::None {
@@ -629,20 +652,42 @@ fn recognize_piece<'a>(
     })))
 }
 
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A joint that the left form cannot make. Each variant is a local block:
+/// another form of the left piece may join.
+#[invariant(::LeftProduction { failure } => !matches!(failure, RafsiFailure::StressContext | RafsiFailure::FinalContext))]
+#[invariant(::NameHyphen { required, actual } => required != actual)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JointBlockReason {
-    LeftProduction,
+    /// The left form fails its own production with its actual hyphen.
+    LeftProduction { failure: RafsiFailure },
+    /// The name joint needs the `required` hyphen, and the left form is
+    /// spelled with the `actual` one.
+    NameHyphen {
+        required: BondingHyphen,
+        actual: BondingHyphen,
+    },
+    /// No ordinary ending can separate the left form from the extended
+    /// form or borrowing on its right.
     ExtendedSeparation,
+    /// The two consonants that meet at the joint are a forbidden pair.
     ConsonantPair,
 }
 
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A joint whose result depends on more than the left form.
+#[invariant(::RightProduction { .. } => true)]
+#[invariant(::StressOrFinalCore { failure } => matches!(failure, RafsiFailure::StressContext | RafsiFailure::FinalContext))]
+#[invariant(::Prescription { prescribed, actual } => prescribed != actual)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JointContextFailure {
-    RightProduction,
-    StressOrFinalCore,
-    Prescription,
+    /// The right form fails its own production in this spelling.
+    RightProduction { failure: RafsiFailure },
+    /// The left form fails the stress or final-core rule of its position.
+    StressOrFinalCore { failure: RafsiFailure },
+    /// The written hyphen is `prescribed`, and the joint needs `actual`.
+    Prescription {
+        prescribed: BondingHyphen,
+        actual: BondingHyphen,
+    },
 }
 
 #[invariant(left.context.hyphen_end == right.context.start)]
@@ -702,21 +747,24 @@ fn join_brivla_pieces<'a>(
     right: &RafsiContext<'a>,
     right_kind: RafsiFormKind,
 ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-    let Ok(right_evidence) = session.recognize(right, right_kind)? else {
-        return Ok(new!(JointDecision::ContextFailure {
-            reason: JointContextFailure::RightProduction
-        }));
+    let right_evidence = match session.recognize(right, right_kind)? {
+        Ok(evidence) => evidence,
+        Err(failure) => {
+            return Ok(new!(JointDecision::ContextFailure {
+                reason: new!(JointContextFailure::RightProduction { failure })
+            }));
+        }
     };
     let left_evidence = match session.recognize(left, left_kind)? {
         Ok(evidence) => evidence,
-        Err(RafsiFailure::StressContext | RafsiFailure::FinalContext) => {
+        Err(failure @ (RafsiFailure::StressContext | RafsiFailure::FinalContext)) => {
             return Ok(new!(JointDecision::ContextFailure {
-                reason: JointContextFailure::StressOrFinalCore
+                reason: new!(JointContextFailure::StressOrFinalCore { failure })
             }));
         }
-        Err(_) => {
+        Err(failure) => {
             return Ok(new!(JointDecision::Blocked {
-                reason: JointBlockReason::LeftProduction
+                reason: new!(JointBlockReason::LeftProduction { failure })
             }));
         }
     };
@@ -733,7 +781,7 @@ fn join_brivla_pieces<'a>(
     ) && !hyphen.is_y_family()
     {
         return Ok(new!(JointDecision::Blocked {
-            reason: JointBlockReason::ExtendedSeparation
+            reason: new!(JointBlockReason::ExtendedSeparation)
         }));
     }
     if hyphen == BondingHyphen::None {
@@ -749,7 +797,7 @@ fn join_brivla_pieces<'a>(
                     )))
         {
             return Ok(new!(JointDecision::Blocked {
-                reason: JointBlockReason::ConsonantPair
+                reason: new!(JointBlockReason::ConsonantPair)
             }));
         }
     }

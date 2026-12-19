@@ -10,6 +10,18 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Search",
+        "The search state borrows its parts from one request, and they have no further constraint.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:SearchRun",
+        "A test record: any search can find a word or not, after any number of refusals and placements.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PlannedInput",
+        "The ordinal is the index of the planned input in the request, and any plan can come from it.",
+    ),
+    (
         "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayBucket",
         "The three lists are independent. Their bounds depend on the event arena.",
     ),
