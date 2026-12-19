@@ -33,6 +33,7 @@ use super::{
     render_tree_value_with_writer_trace,
 };
 use crate::budget::OutputBudget;
+use crate::json_document::JsonDocument;
 use crate::{
     BracketRenderOptions, BracketSourceFragment, BracketSourceFragmentRole, BracketSourceRange,
     Indentation, JsonRenderOptions, TreeRenderOptions,
@@ -460,9 +461,12 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
         // 2. A repetition (`terms`) with an interior replacement error;
         // 3. A twice-visited pointer-shared `Arc` child (`TextSyntax.free_modifiers` sharing the
         //    same `Arc<Recovered<TextSyntax>>` parenthetical payload across two visits!).
-        let source = "toi lu to coi toi to do cadzu toi ku mi klama ku'o kei";
-        let words = segment_words_with_modifiers(source).expect("segment synthetic tokens");
-        let tok = |idx: usize| Token::bare(words[idx].clone());
+        let deep_source = format!("mi{}", " bu".repeat(5328));
+        let source = deep_source.as_str();
+        let marker_source = "toi lu to coi toi to do cadzu toi ku mi klama ku'o kei";
+        let words = segment_words_with_modifiers(marker_source).expect("segment synthetic tokens");
+        let deep_words = segment_words_with_modifiers(&deep_source).expect("segment deep token");
+        let deep_token = Token::bare(deep_words[0].clone());
         let span_of = |idx: usize| -> SourceSpan {
             match words[idx].as_data() {
                 data!(WordLike::PlainWord(w)) => (*w.span()).clone(),
@@ -471,7 +475,7 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
         };
 
         let make_skip_err = |error_index: usize, word_idx: usize| -> (Value, SyntaxError) {
-            let token = tok(word_idx);
+            let token = deep_token.clone();
             let sp = span_of(word_idx);
             let err_json = serde_json::json!({
                 "Error": {
@@ -613,6 +617,46 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
                 .expect("synthetic recovered JSON order and round-trip");
             assert!(json_stats.prefixed_fields_checked >= 3);
             assert!(json_stats.trailing_lists_checked >= 1);
+        }
+
+        for show_elided in [false, true] {
+            let options = JsonRenderOptions {
+                show_elided,
+                indent: Indentation::compact(),
+                ..JsonRenderOptions::default()
+            };
+            let unlimited = crate::budget::ByteLimit::new(usize::MAX).unwrap();
+            let expected = crate::render_generated_json_document(
+                JsonDocument::from_serde(synthetic_parse.parse_tree.as_ref())
+                    .expect("deep recovery-item Serde reference"),
+                options,
+                unlimited,
+            )
+            .expect("deep recovery-item reference rendering");
+            // The expensive Serde oracle shares this thread and needs more stack than the product path.
+            let render_stack = if cfg!(feature = "expensive_contracts") {
+                16 * 1024 * 1024
+            } else {
+                2 * 1024 * 1024
+            };
+            let actual = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .name("deep-recovery-item-render".to_owned())
+                    .stack_size(render_stack)
+                    .spawn_scoped(scope, || {
+                        crate::compact_recovered_syntax_json_string_with_limits(
+                            &synthetic_parse,
+                            options,
+                            unlimited,
+                            unlimited,
+                        )
+                        .expect("deep recovery-item JSON")
+                    })
+                    .expect("spawn deep recovery-item renderer")
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            });
+            assert_eq!(actual, expected);
         }
 
         // Also test synthetic leading spanless elision: a damaged parse whose first emitted leaf

@@ -4,6 +4,7 @@ use bityzba::{contract_trait, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel, TraceReplayOutcome};
 use jbotci_dialect::{DialectFeature, DialectFeatureCondition, DialectFeatureSet};
 use jbotci_morphology::{Cmavo, Selmaho};
+use jbotci_tree::RecoveryItemState;
 use std::{
     any::{Any, TypeId},
     rc::Rc,
@@ -2984,9 +2985,9 @@ impl<'tree> jbotci_tree::TreeVisitor<'tree> for RecoveredSourceExtentProbe {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: jbotci_tree::RecoveryItemState + serde::Serialize>(
+    fn visit_recovered_error(
         &mut self,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let mut observed = Vec::new();
         item.visit_source_spans(&mut |span| observed.push((span.byte_start, span.byte_end)));

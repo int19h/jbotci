@@ -279,7 +279,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveryOrder<'_> {
 
     #[requires(true)]
     #[ensures(self.events.len() == old(self.events.len()) + 1)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         assert_eq!(item.recovery_item_kind(), RecoveryItemKind::Missing);
         assert_eq!(
             self.fields.last().and_then(|field| field.name),

@@ -1124,10 +1124,10 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let err_val = self.build_error_json(item);
         let mut wrong_frame = false;
@@ -1153,10 +1153,10 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let err_val = self.build_error_json(item);
         let mut wrong_frame = false;
@@ -1182,7 +1182,10 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         let err_val = self.build_error_json(item);
         self.push_value(err_val);
     }
@@ -1637,10 +1640,10 @@ impl<'tree> TreeVisitor<'tree> for ModelErrorSlotExtractor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.push_slot(
             new!(WireErrorSlotRole::FieldPrefix {
@@ -1652,10 +1655,10 @@ impl<'tree> TreeVisitor<'tree> for ModelErrorSlotExtractor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.flush_top_deferred_leading_indicators();
         self.push_slot(
@@ -1668,7 +1671,10 @@ impl<'tree> TreeVisitor<'tree> for ModelErrorSlotExtractor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.push_slot(new!(WireErrorSlotRole::PayloadSlot { slot_tag: 0 }), item);
     }
 }
@@ -2060,27 +2066,30 @@ impl<'tree> TreeVisitor<'tree> for ModelRoundTripEventCollector {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.record_error_item("field_prefix_error", Some(index), item);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.record_error_item("node_trailing_error", Some(index), item);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.record_error_item("recovered_error", None, item);
     }
 }

@@ -2246,6 +2246,7 @@ where
 impl<'source, 'index, 'tree, M> TreeVisitor<'tree> for SyntaxTreeBuilder<'source, 'index, 'tree, M>
 where
     M: SyntaxRenderModel,
+    M::Node<'tree>: jbotci_tree::TreeModelNode,
 {
     type Node = M::Node<'tree>;
     type Atom = M::Atom<'tree>;
@@ -2536,10 +2537,10 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <M::Node<'tree> as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.pending_error_origin = Some(new!(PendingErrorOrigin::FieldPrefix {
             prefix_index: index,
@@ -2550,10 +2551,10 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         index: usize,
-        item: &'tree E,
+        item: &'tree <M::Node<'tree> as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         self.pending_error_origin = Some(new!(PendingErrorOrigin::NodeTrailing {
             trailing_index: index,
@@ -2564,7 +2565,10 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <M::Node<'tree> as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.emit_recovered_error(item);
     }
 }

@@ -1268,6 +1268,30 @@ mod budget_integration_tests {
     }
     #[requires(true)]
     #[ensures(true)]
+    async fn run_on_cap_stack(test: impl Future<Output = ()> + Send + 'static) {
+        if cfg!(feature = "expensive_contracts") {
+            std::thread::Builder::new()
+                .name("gentufa-cap-expensive".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .thread_stack_size(16 * 1024 * 1024)
+                        .enable_all()
+                        .build()
+                        .expect("expensive cap runtime")
+                        .block_on(test)
+                })
+                .expect("spawn expensive cap test")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        } else {
+            test.await;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn params(name: &str, arguments: Value) -> ToolCallParams {
         new!(ToolCallParams {
             name: name.to_owned(),
@@ -1624,5 +1648,49 @@ mod budget_integration_tests {
             assert_eq!(tools.execution.governor.snapshot().compute_waiting, 0);
         }
         drop(occupied);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn gentufa_cap_inputs_render_all_tool_formats() {
+        run_on_cap_stack(async {
+            let texts = [
+                format!("{}broda", "ke ".repeat(1331)),
+                format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+                format!("a{}", " ui".repeat(1333)),
+                format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
+            ];
+            let tools = services(crate::ServerPolicy::default().with_data(data! {
+                deadline: std::time::Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                    3600
+                } else {
+                    60
+                })
+            }));
+            for text in texts {
+                assert!((3986..=4000).contains(&text.len()));
+                for format in ["json", "tree", "brackets", "plain", "raw", "svg", "png"] {
+                    let arguments = if matches!(format, "json" | "tree" | "raw") {
+                        json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
+                    } else {
+                        json!({ "text": &text, "format": format, "show-defs": false })
+                    };
+                    let result = call_tool(params("gentufa", arguments), tools.clone()).await;
+                    match result.payload {
+                        ToolPayload::Output(output) => {
+                            assert!(!output.stdout.is_empty(), "{format}");
+                            assert!(output.stderr.is_empty(), "{format}: {}", output.stderr);
+                        }
+                        ToolPayload::Error {
+                            code: Some(ServerErrorCode::OutputLimit),
+                            ..
+                        } if matches!(format, "svg" | "png") => {}
+                        _ => panic!("{format} returned a tool error"),
+                    }
+                }
+            }
+        })
+        .await;
     }
 }

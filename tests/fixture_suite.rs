@@ -14,6 +14,7 @@ use bityzba::{contract_trait, data, ensures, invariant, new, requires};
 use jbotci_diagnostics::Diagnostic;
 use jbotci_output::TextLayout;
 use jbotci_source::{IndexedSource, SourceId};
+use jbotci_tree::RecoveryItemState;
 use support::fixtures::{
     BracketExpectations, CllSelector, CommandOutputExpectation, DiagnosticExpectation,
     ExpectationStatus, Expectations, Facet, FacetResult, FixtureBackend, FixtureError,
@@ -2382,10 +2383,10 @@ impl<'tree> jbotci_tree::TreeVisitor<'tree> for RecoveredSyntaxTreeExpectationVi
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E>(&mut self, item: &'tree E)
-    where
-        E: jbotci_tree::RecoveryItemState + serde::Serialize,
-    {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         if !self.recovery_projection.include(item) {
             return;
         }

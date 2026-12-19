@@ -82,10 +82,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveryStructureVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E>(&mut self, item: &'tree E)
-    where
-        E: RecoveryItemState + serde::Serialize,
-    {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         let invalid = item.recovery_item_kind() == RecoveryItemKind::Invalid;
         if invalid {
             self.invalid_recovery_event_indices
