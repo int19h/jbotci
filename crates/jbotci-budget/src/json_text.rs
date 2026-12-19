@@ -1,20 +1,47 @@
 //! Enforce raw text and wire byte limits during the same serialization pass.
-use crate::{ByteLimit, OutputBudget, OutputLimitError};
+use crate::{ByteLimit, OutputBudget, OutputLimitError, OutputPiece, RequestOutput};
 use bityzba::{invariant, requires};
 use serde::ser::*;
 use serde::{Serialize, Serializer};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[invariant(true)]
+#[derive(Debug)]
+pub struct JsonOutput {
+    body: OutputPiece,
+    _text: crate::ChargeGuard,
+}
+
+impl JsonOutput {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.body.as_bytes()
+    }
+}
 
 #[invariant(true)]
 struct TextBudget {
     output: OutputBudget,
+    charge: RefCell<crate::ChargeGuard>,
     exhausted: AtomicBool,
 }
 impl TextBudget {
     #[requires(true)]
     #[ensures(true)]
+    fn new(output: OutputBudget) -> Self {
+        Self {
+            charge: RefCell::new(output.guard()),
+            output,
+            exhausted: AtomicBool::new(false),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn charge(&self, bytes: usize) -> Result<(), OutputLimitError> {
-        self.output.charge(bytes).inspect_err(|_| {
+        self.charge.borrow_mut().grow(bytes).inspect_err(|_| {
             self.exhausted.store(true, Ordering::Release);
         })
     }
@@ -49,6 +76,46 @@ struct TextCompound<'a, C> {
     budget: &'a TextBudget,
 }
 
+#[invariant(true)]
+struct TextDisplay<'a, T: ?Sized> {
+    value: &'a T,
+    budget: &'a TextBudget,
+}
+
+impl<T: ?Sized + std::fmt::Display> std::fmt::Display for TextDisplay<'_, T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[invariant(true)]
+        struct Writer<'a, 'b> {
+            formatter: &'a mut std::fmt::Formatter<'b>,
+            budget: &'a TextBudget,
+        }
+        impl std::fmt::Write for Writer<'_, '_> {
+            #[requires(true)]
+            #[ensures(true)]
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                if self.budget.charge(text.len()).is_err() {
+                    return Err(std::fmt::Error);
+                }
+                self.formatter.write_str(text)
+            }
+        }
+        let result = std::fmt::write(
+            &mut Writer {
+                formatter,
+                budget: self.budget,
+            },
+            format_args!("{}", self.value),
+        );
+        if result.is_err() && self.budget.exhausted.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            result
+        }
+    }
+}
+
 /// Count UTF-8 string values. Field names and scalar values are protocol structure.
 #[requires(true)]
 #[ensures(true)]
@@ -56,10 +123,7 @@ pub fn check_json_text_budget<T: Serialize>(
     value: &T,
     limit: ByteLimit,
 ) -> Result<(), serde_json::Error> {
-    let budget = TextBudget {
-        output: OutputBudget::new(limit),
-        exhausted: AtomicBool::new(false),
-    };
+    let budget = TextBudget::new(OutputBudget::new(limit));
     let mut serializer = serde_json::Serializer::new(std::io::sink());
     finish_text_serialization(
         TextValue {
@@ -77,10 +141,7 @@ pub fn bounded_json_with_text_budget<T: Serialize>(
     text: ByteLimit,
     wire: ByteLimit,
 ) -> Result<Vec<u8>, serde_json::Error> {
-    let budget = TextBudget {
-        output: OutputBudget::new(text),
-        exhausted: AtomicBool::new(false),
-    };
+    let budget = TextBudget::new(OutputBudget::new(text));
     let mut writer = OutputBudget::new(wire).writer();
     let mut serializer = serde_json::Serializer::new(&mut writer);
     finish_text_serialization(
@@ -93,6 +154,52 @@ pub fn bounded_json_with_text_budget<T: Serialize>(
     )?;
     Ok(writer.into_bytes())
 }
+
+#[requires(true)]
+#[ensures(true)]
+pub fn bounded_json_with_text_budget_in_request<T: Serialize>(
+    value: &T,
+    request: &RequestOutput,
+) -> Result<JsonOutput, serde_json::Error> {
+    let budget = TextBudget::new(request.text());
+    let mut writer = request.response().writer();
+    let mut serializer = serde_json::Serializer::new(&mut writer);
+    finish_text_serialization(
+        TextValue {
+            value,
+            budget: &budget,
+        }
+        .serialize(&mut serializer),
+        &budget,
+    )?;
+    Ok(JsonOutput {
+        body: writer.into_output(),
+        _text: budget.charge.into_inner(),
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn check_json_text_budget_with_budget<T: Serialize + ?Sized>(
+    value: &T,
+    output: OutputBudget,
+) -> Result<(), serde_json::Error> {
+    let budget = TextBudget::new(output);
+    let mut serializer = serde_json::Serializer::new(std::io::sink());
+    let result = finish_text_serialization(
+        TextValue {
+            value,
+            budget: &budget,
+        }
+        .serialize(&mut serializer),
+        &budget,
+    );
+    if result.is_ok() {
+        budget.charge.into_inner().commit();
+    }
+    result
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn finish_text_serialization(
@@ -361,15 +468,17 @@ impl<'a, S: Serializer> Serializer for TextSerializer<'a, S> {
         self,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        let mut writer = self.budget.output.writer();
-        if let Err(error) = std::io::Write::write_fmt(&mut writer, format_args!("{value}")) {
-            if error.kind() == std::io::ErrorKind::FileTooLarge {
-                self.budget.exhausted.store(true, Ordering::Release);
-            }
-            return Err(S::Error::custom(error));
+        let result = self.inner.collect_str(&TextDisplay {
+            value,
+            budget: self.budget,
+        });
+        if self.budget.exhausted.load(Ordering::Acquire) {
+            Err(S::Error::custom(OutputLimitError {
+                limit: self.budget.output.limit(),
+            }))
+        } else {
+            result
         }
-        let rendered = writer.into_string().expect("formatting writes UTF-8");
-        self.inner.serialize_str(&rendered)
     }
     #[requires(true)]
     #[ensures(true)]
@@ -554,6 +663,82 @@ mod tests {
             Some(std::io::ErrorKind::FileTooLarge)
         );
     }
+    #[invariant(true)]
+    struct ThreeWrites<'a>(&'a std::cell::Cell<usize>);
+    impl std::fmt::Display for ThreeWrites<'_> {
+        #[requires(true)]
+        #[ensures(true)]
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            for _ in 0..3 {
+                self.0.set(self.0.get() + 1);
+                formatter.write_str("abc")?;
+            }
+            Ok(())
+        }
+    }
+    impl Serialize for ThreeWrites<'_> {
+        #[requires(true)]
+        #[ensures(true)]
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(self)
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn formatted_json_stops_before_the_next_chunk_and_sibling() {
+        let writes = std::cell::Cell::new(0);
+        let request = RequestOutput::new(
+            crate::RenderLimits::new(ByteLimit::new(2).unwrap(), ByteLimit::new(50).unwrap()),
+            ByteLimit::new(50).unwrap(),
+        );
+        let error = bounded_json_with_text_budget_in_request(
+            &[ThreeWrites(&writes), ThreeWrites(&writes)],
+            &request,
+        )
+        .unwrap_err();
+        assert_eq!(writes.get(), 1);
+        assert_eq!(
+            error.io_error_kind(),
+            Some(std::io::ErrorKind::FileTooLarge)
+        );
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.response().used(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn formatted_json_preserves_a_real_wire_error() {
+        let writes = std::cell::Cell::new(0);
+        let request = RequestOutput::new(
+            crate::RenderLimits::new(ByteLimit::new(50).unwrap(), ByteLimit::new(50).unwrap()),
+            ByteLimit::new(2).unwrap(),
+        );
+        let error = bounded_json_with_text_budget_in_request(&ThreeWrites(&writes), &request)
+            .expect_err("the wire limit fails");
+        assert_eq!(writes.get(), 1);
+        assert_eq!(
+            error.io_error_kind(),
+            Some(std::io::ErrorKind::FileTooLarge)
+        );
+        assert!(error.to_string().contains("2-byte limit"));
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.response().used(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn check_with_budget_commits_success_and_releases_failure() {
+        let budget = OutputBudget::new(ByteLimit::new(6).unwrap());
+        check_json_text_budget_with_budget("😀", budget.clone()).unwrap();
+        assert_eq!(budget.used(), 4);
+        assert!(check_json_text_budget_with_budget(&["a", "😀"], budget.clone()).is_err());
+        assert_eq!(budget.used(), 4);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -579,5 +764,39 @@ mod tests {
                 Some(std::io::ErrorKind::FileTooLarge)
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn json_output_drop_releases_its_two_exact_charges() {
+        let request = RequestOutput::for_text(ByteLimit::new(32).unwrap());
+        let output = bounded_json_with_text_budget_in_request(&"😀", &request).unwrap();
+        assert_eq!(request.text().used(), 4);
+        assert_eq!(request.response().used(), 6);
+        drop(output);
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.response().used(), 0);
+        assert_eq!(request.capacity().current, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn json_output_drop_preserves_a_second_text_owner() {
+        let request = RequestOutput::for_text(ByteLimit::new(32).unwrap());
+        let scope = request.text_scope();
+        let mut owner = scope.buffer();
+        owner.push_str("abc");
+        let owner = owner.into_text_piece();
+        assert_eq!(request.text().used(), 3);
+        let output = bounded_json_with_text_budget_in_request(&"😀", &request).unwrap();
+        assert_eq!(request.text().used(), 7);
+        drop(output);
+        assert_eq!(request.text().used(), 3);
+        assert_eq!(request.response().used(), 0);
+        drop(owner);
+        assert_eq!(request.text().used(), 0);
+        assert_eq!(request.capacity().current, 0);
     }
 }

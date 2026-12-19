@@ -289,6 +289,14 @@ pub(crate) fn render_word_phonemes_without_pause_with_options(
     phonemes: &Phonemes,
     options: PhonemeRenderOptions,
 ) -> String {
+    render_phonemes(phonemes, options)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn render_phonemes(phonemes: &Phonemes, options: PhonemeRenderOptions) -> String {
+    #[cfg(test)]
+    crate::measurement::phoneme_conversion();
     phonemes.render(options)
 }
 

@@ -246,6 +246,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies a refused output allocation.",
     ),
     (
+        "apps/jbotci-server/src/execution.rs:ResponseStorage::Bytes",
+        "Every byte vector is valid response storage.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ResponseStorage::Output",
+        "Every JSON output value is valid response storage.",
+    ),
+    (
         "crates/jbotci-output/src/json_builder.rs:JsonFrame::Chain",
         "visitor frames carry generated field references and handles created by the same builder",
     ),
