@@ -2253,7 +2253,7 @@ fn single_word_key(sources: &[DictionaryLujvoSource<'_>]) -> Option<StoredKey> {
 
 /// True when the fu'ivla rafsi part names exactly the word of `expected`.
 #[requires(true)]
-#[ensures(ret == fuivla_rafsi_mismatch(dictionary, part, expected).is_none())]
+#[ensures(true)]
 fn fuivla_rafsi_names_entry(dictionary: &Dictionary<'_>, part: &str, expected: EntryIndex) -> bool {
     fuivla_rafsi_mismatch(dictionary, part, expected).is_none()
 }
@@ -2271,6 +2271,8 @@ fn fuivla_rafsi_mismatch(
     part: &str,
     expected: EntryIndex,
 ) -> Option<SourceMismatchKind> {
+    #[cfg(test)]
+    failure::SOURCE_LOOKUPS.set(failure::SOURCE_LOOKUPS.get() + 1);
     let sources = fuivla_rafsi_source_set(dictionary, part);
     if sources.is_empty() {
         Some(SourceMismatchKind::Missing)
@@ -2292,7 +2294,7 @@ fn fuivla_rafsi_mismatch(
 /// entry first: `lengu` and `lenga` share the form `leng`, so `lengykla` is a
 /// valid build from `lengu`.
 #[requires(true)]
-#[ensures(ret == rafsi_part_mismatch(dictionary, surface, expected).is_none())]
+#[ensures(true)]
 fn rafsi_part_names_entry(
     dictionary: &Dictionary<'_>,
     surface: &str,
@@ -2311,6 +2313,8 @@ fn rafsi_part_mismatch(
     surface: &str,
     expected: EntryIndex,
 ) -> Option<OrdinaryMismatch> {
+    #[cfg(test)]
+    failure::SOURCE_LOOKUPS.set(failure::SOURCE_LOOKUPS.get() + 1);
     let mut rafsi_sources = dictionary
         .lookup_rafsi(&LookupKey::from_stored(surface))
         .filter(|matched| matched.source != RafsiSource::FuivlaStem)
@@ -2337,7 +2341,7 @@ fn rafsi_part_mismatch(
 
 /// Source qualification does not depend on successful joining or whole-word parsing.
 #[requires(true)]
-#[ensures(ret == form_source_mismatch(dictionary, input, kind, surface).is_none())]
+#[ensures(true)]
 fn form_names_input(
     dictionary: &Dictionary<'_>,
     input: &ExpandedInput<'_>,
@@ -2345,6 +2349,34 @@ fn form_names_input(
     surface: &str,
 ) -> bool {
     form_source_mismatch(dictionary, input, kind, surface).is_none()
+}
+
+/// How a form fails to name the source of its input: the rule, and the
+/// entry that the piece must name when it has one. It copies nothing. The
+/// witness of a group copies the headword of the entry, once per rule.
+#[invariant(*rule == SourceRule::Kept -> expected.is_none(), "a kept form with no source names no entry")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceFault {
+    pub(crate) rule: SourceRule,
+    pub(crate) expected: Option<EntryIndex>,
+}
+
+impl SourceFault {
+    /// The typed mismatch of a witness, with the headword of the entry.
+    #[requires(true)]
+    #[ensures(ret.rule == self.rule)]
+    pub(crate) fn mismatch(&self, dictionary: &Dictionary<'_>) -> SourceMismatch {
+        #[cfg(test)]
+        failure::HEADWORD_COPIES.set(failure::HEADWORD_COPIES.get() + 1);
+        new!(SourceMismatch {
+            rule: self.rule,
+            required: self
+                .expected
+                .and_then(|expected| dictionary.entry_for_index(expected))
+                .map(|entry| entry.word.to_owned())
+                .filter(|word| !word.is_empty()),
+        })
+    }
 }
 
 /// `None` when the form names the source of `input`, or else how it fails.
@@ -2355,7 +2387,7 @@ fn form_source_mismatch(
     input: &ExpandedInput<'_>,
     kind: RafsiFormKind,
     surface: &str,
-) -> Option<SourceMismatch> {
+) -> Option<SourceFault> {
     // Use the shape only to select the dictionary source index. The caller supplies the role.
     let names_entry = |expected: EntryIndex| {
         let borrowing = kind == RafsiFormKind::NameFuhivlaStem
@@ -2369,18 +2401,15 @@ fn form_source_mismatch(
                 kind: rafsi_part_mismatch(dictionary, surface, expected)?,
             }
         };
-        Some(new!(SourceMismatch {
+        Some(new!(SourceFault {
             rule,
-            required: dictionary
-                .entry_for_index(expected)
-                .map(|entry| entry.word.to_owned())
-                .filter(|word| !word.is_empty()),
+            expected: Some(expected),
         }))
     };
     let kept_differs = || {
-        Some(new!(SourceMismatch {
+        Some(new!(SourceFault {
             rule: SourceRule::Kept,
-            required: None,
+            expected: None,
         }))
     };
     match input {
@@ -2426,7 +2455,7 @@ fn first_source_mismatch(
     dictionary: &Dictionary<'_>,
     inputs: &[ExpandedInput<'_>],
     parsed: &RecognizedRafsiPlan<'_>,
-) -> Option<(usize, SourceMismatch)> {
+) -> Option<(usize, SourceFault)> {
     inputs
         .iter()
         .zip(parsed.parts())
@@ -3364,6 +3393,133 @@ mod tests {
                     assert!(gismu.contains(&"sel".to_owned()), "{gismu:?}");
                 }
             }
+        });
+    }
+
+    /// The work counters since the last call, which resets them.
+    #[requires(true)]
+    #[ensures(true)]
+    fn take_work_counts() -> (usize, usize, usize) {
+        (
+            failure::SOURCE_LOOKUPS.replace(0),
+            failure::HEADWORD_COPIES.replace(0),
+            failure::WITNESS_BUILDS.replace(0),
+        )
+    }
+
+    /// Many refused spellings in one group cost a constant amount of
+    /// diagnostic work each: at most one source lookup for each piece of a
+    /// plan in each pass, one witness for the group, and one headword copy
+    /// for a source group. The counters sit where the work happens: a
+    /// source lookup inside the ordinary and the borrowing source searches,
+    /// a headword copy inside the witness of a source group, and a witness
+    /// build inside the log. The role of a refusal is read from the plan,
+    /// so a refusal copies no roles. Before, the postcondition of each
+    /// source check ran the same search again, and every source refusal
+    /// copied its headword.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn many_refusals_in_one_group_add_constant_work_each() {
+        use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
+
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let fixed = |text: &str| JvozbaInput::FixedRafsi(text.to_owned());
+        let only_group = |error: JvozbaError| {
+            let JvozbaError::Rejected { failure, .. } = &error else {
+                panic!("{error:?}");
+            };
+            let data!(JvozbaFailure::Exhausted { summary }) = failure.as_data() else {
+                panic!("{error:?}");
+            };
+            let [group] = summary.groups() else {
+                panic!("{error:?}");
+            };
+            group.clone()
+        };
+        // A joint fails in every spelling, so no plan is recognized. The
+        // group keeps one witness.
+        take_work_counts();
+        kept_joints::take_diagnosis_passes();
+        for (copies, refused) in [(2, 8), (4, 32), (6, 128)] {
+            let mut inputs = vec![fixed("kla"), word("onji")];
+            inputs.extend(std::iter::repeat_n(word("klama"), copies));
+            let group = only_group(
+                build_best_jvozba_detailed(
+                    JvozbaMode::Lujvo,
+                    jbotci_dictionary_data::english(),
+                    &inputs,
+                    &token,
+                )
+                .unwrap_err(),
+            );
+            assert_eq!(group.count, refused, "{copies}");
+            // The candidates of `onji` make 2 lookups. Then one diagnosis
+            // pass checks each of the `copies + 1` dictionary pieces of each
+            // plan once. The search looks up nothing.
+            assert_eq!(
+                take_work_counts(),
+                (2 + (copies + 1) * refused, 0, 1),
+                "{copies}"
+            );
+            assert_eq!(kept_joints::take_diagnosis_passes(), 1, "{copies}");
+        }
+        // The first piece of every recognized plan names no single word,
+        // so each source check makes one lookup and stops. The headword is
+        // copied once, for the witness.
+        let english = jbotci_dictionary_data::english();
+        let listed = [Rafsi {
+            form: "ierx",
+            standing: RafsiClaimKind::Experimental,
+        }];
+        let bahe = DictionaryEntry {
+            rafsi: &listed,
+            ..*english
+                .lookup_word(&LookupKey::from_stored("ba'e"))
+                .unwrap()
+        };
+        let ierxi = *english
+            .lookup_word(&LookupKey::from_stored("ierxi"))
+            .unwrap();
+        let ierxa = DictionaryEntry {
+            word: "ierxa",
+            rafsi: &[],
+            ..ierxi
+        };
+        let klama = *english
+            .lookup_word(&LookupKey::from_stored("klama"))
+            .unwrap();
+        with_source_dictionary(&[bahe, ierxi, ierxa, klama], |dictionary| {
+            let mut counts = Vec::new();
+            for copies in 0..4 {
+                let mut inputs = vec![word("ba'e")];
+                inputs.extend(std::iter::repeat_n(word("klama"), copies));
+                inputs.push(fixed("kla"));
+                let group = only_group(
+                    build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
+                        .unwrap_err(),
+                );
+                assert_eq!(
+                    group.rule,
+                    FailedRule::Source {
+                        rule: SourceRule::Borrowing {
+                            kind: SourceMismatchKind::Ambiguous,
+                        },
+                    }
+                );
+                // One lookup in the search and one in the diagnosis pass
+                // for each plan. Both stop at the first piece.
+                assert_eq!(take_work_counts(), (2 * group.count, 1, 1), "{copies}");
+                assert_eq!(kept_joints::take_diagnosis_passes(), 1, "{copies}");
+                counts.push(group.count);
+            }
+            // The control: the group grows, so the counts above are not
+            // constant by accident.
+            assert!(
+                counts.windows(2).all(|pair| pair[0] < pair[1]),
+                "{counts:?}"
+            );
         });
     }
 

@@ -8,7 +8,7 @@
 use super::*;
 use jbotci_morphology::{
     BorrowingShapeRule, JointBlockReasonData, JointContextFailureData, JointRefusal,
-    MorphologyErrorKind, PlanPartKind, PlanRejection, PlanRejectionData, RafsiFailure,
+    MorphologyErrorKind, PlanPartKind, PlanRejection, PlanRejectionData, RafsiFailure, RafsiLayout,
     SingleWordFailureData,
 };
 
@@ -417,10 +417,14 @@ impl SearchSummary {
     }
 }
 
-/// The finite rule of a plan rejection.
-#[requires(true)]
+/// The finite rule of a plan rejection. It reads the role of at most one
+/// piece of `pieces`, the layout of the rejected plan.
+#[requires(match rejection.as_data() {
+    data!(PlanRejection::Joint { index, .. }) => *index + 1 < pieces.len(),
+    _ => true,
+}, "a joint has a piece on each side")]
 #[ensures(true)]
-fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedRule {
+fn rejection_rule(rejection: &PlanRejection, pieces: &[RafsiLayout]) -> FailedRule {
     match rejection.as_data() {
         data!(PlanRejection::PrescribedFinalLink { prescribed }) => {
             FailedRule::PrescribedFinalLink {
@@ -431,7 +435,7 @@ fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedR
             JointRefusal::Blocked { reason } => match reason.as_data() {
                 data!(JointBlockReason::LeftProduction { failure }) => FailedRule::LeftProduction {
                     failure: new!(LeftFailure {
-                        role: roles[*index],
+                        role: pieces[*index].kind,
                         rule: match *failure {
                             // Only a final borrowing has a finer body rule,
                             // and a left form is never final.
@@ -457,7 +461,7 @@ fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedR
             },
             JointRefusal::ContextFailure { reason } => match reason.as_data() {
                 data!(JointContextFailure::RightProduction { failure }) => {
-                    let role = roles[*index + 1];
+                    let role = pieces[*index + 1].kind;
                     let rule = match *failure {
                         RafsiFailure::Body {
                             borrowing: Some(borrowing),
@@ -479,7 +483,7 @@ fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedR
                 data!(JointContextFailure::StressOrFinalCore { failure }) => {
                     FailedRule::StressOrFinalCore {
                         failure: new!(CoreFailure {
-                            role: roles[*index],
+                            role: pieces[*index].kind,
                             rule: match failure {
                                 RafsiFailure::StressContext => CoreRule::StressContext,
                                 RafsiFailure::FinalContext => CoreRule::FinalContext,
@@ -602,6 +606,16 @@ pub(crate) fn failed_input(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Source lookups: one call of an ordinary or a borrowing source search.
+    pub(crate) static SOURCE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Copies of the required headword of a source witness.
+    pub(crate) static HEADWORD_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Witnesses built for new rule groups.
+    pub(crate) static WITNESS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The refusals of one request, shared by every searched context.
 ///
 /// A record costs one scan of the groups, which are few, and builds a
@@ -657,6 +671,8 @@ impl RejectionLog {
                 );
             }
             None => {
+                #[cfg(test)]
+                WITNESS_BUILDS.set(WITNESS_BUILDS.get() + 1);
                 data.groups.push(new!(RuleGroup {
                     rule,
                     count: 1,
@@ -678,12 +694,7 @@ impl RejectionLog {
         plan: &RafsiPlan<'_>,
         rejection: PlanRejection,
     ) {
-        let roles = plan
-            .pieces
-            .iter()
-            .map(|piece| piece.kind)
-            .collect::<Vec<_>>();
-        let rule = rejection_rule(&rejection, &roles);
+        let rule = rejection_rule(&rejection, plan.pieces);
         let piece = rejection_piece(&rejection, plan.pieces.len());
         let neighbour = match rule {
             FailedRule::RightProduction { .. } | FailedRule::FinalBorrowingShape { .. } => {
@@ -709,16 +720,16 @@ impl RejectionLog {
         context: &WitnessContext<'_, '_>,
         plan: &RafsiPlan<'_>,
         piece: usize,
-        mismatch: SourceMismatch,
+        fault: SourceFault,
     ) {
-        let rule = FailedRule::Source {
-            rule: mismatch.rule,
-        };
-        self.record(rule, Some(context.origins[piece]), || {
+        let rule = FailedRule::Source { rule: fault.rule };
+        self.record(rule, Some(piece), || {
             new!(FailureWitness {
                 spelling: Some(plan.phonemes.iter().collect()),
                 piece: Some(witness_piece(context, plan, piece, None)),
-                failure: new!(CandidateFailure::Source { mismatch }),
+                failure: new!(CandidateFailure::Source {
+                    mismatch: fault.mismatch(context.dictionary),
+                }),
             })
         });
     }
@@ -1065,23 +1076,6 @@ fn witness_clause(mode: JvozbaMode, rule: FailedRule, witness: &FailureWitness) 
     })
 }
 
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn piece_rule_phrase(role: RafsiFormKind, failure: PieceRule, form: &str, link: &str) -> String {
-    let role = role_name(role);
-    match failure {
-        PieceRule::Body => format!("fails the {role} body rule"),
-        PieceRule::Hyphen => {
-            format!("cannot take the link `{link}` after `{form}` as a {role} rafsi")
-        }
-        PieceRule::ExtendedLookahead => {
-            format!("would continue into an extended rafsi as a {role} rafsi")
-        }
-        PieceRule::StressContext => format!("fails the stress rule of a {role} rafsi"),
-        PieceRule::FinalContext => format!("fails the final-position rule of a {role} rafsi"),
-    }
-}
-
 /// The predicate that a rule proves for every refusal of its group. It names
 /// only what the rule key holds: no form, neighbour, link, source word, word
 /// split or offset of one spelling. Those vary inside a group, so only the
@@ -1178,6 +1172,23 @@ fn general_piece_rule_phrase(role: RafsiFormKind, failure: PieceRule) -> String 
     match failure {
         PieceRule::Body => format!("fails the {role} body rule"),
         PieceRule::Hyphen => format!("cannot take its link as a {role} rafsi"),
+        PieceRule::ExtendedLookahead => {
+            format!("would continue into an extended rafsi as a {role} rafsi")
+        }
+        PieceRule::StressContext => format!("fails the stress rule of a {role} rafsi"),
+        PieceRule::FinalContext => format!("fails the final-position rule of a {role} rafsi"),
+    }
+}
+
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn piece_rule_phrase(role: RafsiFormKind, failure: PieceRule, form: &str, link: &str) -> String {
+    let role = role_name(role);
+    match failure {
+        PieceRule::Body => format!("fails the {role} body rule"),
+        PieceRule::Hyphen => {
+            format!("cannot take the link `{link}` after `{form}` as a {role} rafsi")
+        }
         PieceRule::ExtendedLookahead => {
             format!("would continue into an extended rafsi as a {role} rafsi")
         }
