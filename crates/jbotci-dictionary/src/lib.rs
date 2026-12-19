@@ -4421,13 +4421,122 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn a_repeated_unread_scalar_makes_one_literal_key_of_the_same_bytes() {
+        use jbotci_morphology::{LookupConverterWork, with_lookup_converter_work};
+
+        // Expensive contracts transcribe the same text again inside the
+        // counted run: `normalize_lookup_query_cancellable` compares its
+        // result with a full transcription, and the invariant of the new key
+        // normalizes its text. Each check reads the same scalars, so the test
+        // checks the work of each transcription, and the number of
+        // transcriptions only without those contracts.
+        let check_runs = |work: LookupConverterWork| {
+            if cfg!(feature = "expensive_contracts") {
+                assert!(work.runs >= 1, "{work:?}");
+            } else {
+                assert_eq!(work.runs, 1, "{work:?}");
+            }
+            work.runs
+        };
         for count in [8, 16, 32, 64] {
             let raw = "語".repeat(count);
-            let key = StoredKey::of(&raw).unwrap();
+            let _ = stored_key::take_literal_bytes_copied();
+            let (key, work) = with_lookup_converter_work(|| StoredKey::of(&raw).unwrap());
+            // Each transcription reads each of the `count` scalars once and
+            // gives one unread step for each.
+            let runs = check_runs(work);
+            assert_eq!(
+                work,
+                LookupConverterWork {
+                    runs,
+                    scalars: runs * count,
+                    letters: 0,
+                    word_breaks: 0,
+                    unread: runs * count,
+                },
+                "{count}"
+            );
+            assert_eq!(stored_key::take_literal_bytes_copied(), 3 * count);
             assert_eq!(key.kind(), StoredKeyKind::Literal);
             assert_eq!(key.text().len(), 3 * count);
             assert_eq!(key.text(), raw);
             assert_eq!(key.searchable_text(), "");
+        }
+        // Controls. A supported script reads each scalar as a letter and
+        // copies no literal byte. Plain Lojban text takes the fast path, which
+        // does not run the converter.
+        for count in [8, 16] {
+            let raw = "клама".repeat(count);
+            let _ = stored_key::take_literal_bytes_copied();
+            let (key, work) = with_lookup_converter_work(|| StoredKey::of(&raw).unwrap());
+            let runs = check_runs(work);
+            assert_eq!(
+                work,
+                LookupConverterWork {
+                    runs,
+                    scalars: runs * 5 * count,
+                    letters: runs * 5 * count,
+                    word_breaks: 0,
+                    unread: 0,
+                }
+            );
+            assert_eq!(stored_key::take_literal_bytes_copied(), 0);
+            assert_eq!(key.kind(), StoredKeyKind::Canonical);
+            assert_eq!(key.text(), "klama".repeat(count));
+        }
+        let (key, work) = with_lookup_converter_work(|| StoredKey::of("klama").unwrap());
+        assert_eq!(key.text(), "klama");
+        // The same expensive contract compares the fast path with a full
+        // transcription, so the fast path shows no run only without it.
+        if !cfg!(feature = "expensive_contracts") {
+            assert_eq!(work, LookupConverterWork::default());
+        }
+    }
+
+    /// A long run of combining marks after a base, in an order that is not
+    /// canonical, keys the same as the text in the canonical order that the
+    /// `unicode-normalization` crate gives. The order decides the key here:
+    /// after `а`, the vowel `и` gives `a'i`, but `и` composes with a breve to
+    /// the glide `й`, which gives `ai`. It composes only when no mark of the
+    /// breve's class 230 comes before the breve. The run has 4096 marks of
+    /// four classes, so the counting sort of the converter sorts a long run.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_long_combining_mark_run_keys_like_the_reference_canonical_order() {
+        use jbotci_morphology::with_lookup_converter_work;
+        use unicode_normalization::UnicodeNormalization;
+
+        let key_of = |raw: &str| {
+            let reference = raw.nfd().collect::<String>();
+            let (key, work) = with_lookup_converter_work(|| StoredKey::of(raw).unwrap());
+            assert!(work.scalars >= raw.chars().count());
+            (key, StoredKey::of(&reference).unwrap(), reference)
+        };
+        // Classes 232, 220 and 202 come first in each group of five, then a
+        // breve and an acute, both of class 230. So the first class 230 mark
+        // is a breve, in this order and in the canonical order.
+        let breve_first = ['\u{0315}', '\u{0323}', '\u{0327}', '\u{0306}', '\u{0301}'];
+        // The control puts the acute first. The stable canonical order keeps
+        // it first, so the breve is blocked.
+        let acute_first = ['\u{0315}', '\u{0323}', '\u{0327}', '\u{0301}', '\u{0306}'];
+        for (marks, expected) in [(breve_first, "ai"), (acute_first, "a'i")] {
+            let run = (0..4096)
+                .map(|index| marks[index % marks.len()])
+                .collect::<String>();
+            let raw = format!("аи{run}");
+            let (key, reference_key, reference) = key_of(&raw);
+            assert_ne!(raw, reference, "the run is not in canonical order");
+            assert_eq!(key.kind(), StoredKeyKind::Canonical);
+            assert_eq!(key, reference_key, "{expected}");
+            assert_eq!(key.text(), expected);
+            // With no readable letter the same run gives a literal key. It
+            // keeps the exact bytes, so each spelling keys as itself.
+            let raw = format!("語{run}");
+            let (key, reference_key, reference) = key_of(&raw);
+            assert_eq!(key.kind(), StoredKeyKind::Literal);
+            assert_eq!(key.text(), raw);
+            assert_eq!(reference_key.kind(), StoredKeyKind::Literal);
+            assert_eq!(reference_key.text(), reference);
         }
     }
 

@@ -76,7 +76,10 @@ pub use grammar::{trip_after_the_first_cmevla_boundary_visit, with_cmevla_bounda
 pub use segment::with_recognition_cache_constructions;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 #[doc(hidden)]
-pub use segment::{NameSearch, RecognitionWorkCount, with_recognition_work};
+pub use segment::{
+    LookupConverterWork, NameSearch, RecognitionWorkCount, with_lookup_converter_work,
+    with_recognition_work,
+};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[doc(hidden)]

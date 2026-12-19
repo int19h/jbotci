@@ -14,6 +14,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A test record of two independent counts, and any pair of counts can occur.",
     ),
     (
+        "crates/jbotci-morphology/src/segment.rs:LookupConverterWork",
+        "A test record of independent counts, and any combination of counts can occur.",
+    ),
+    (
         "crates/jbotci-dictionary/src/stored_key.rs:StoredKeyRef",
         "The private fields are set only by the const constructors, which refuse an empty key.",
     ),

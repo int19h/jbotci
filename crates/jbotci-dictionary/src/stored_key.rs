@@ -109,6 +109,20 @@ impl<'a> StoredKeyRef<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LITERAL_BYTES_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The bytes that literal keys copied from their spellings on this thread
+/// since the last call, which resets the count.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(LITERAL_BYTES_COPIED.get() == 0)]
+pub(crate) fn take_literal_bytes_copied() -> usize {
+    LITERAL_BYTES_COPIED.replace(0)
+}
+
 /// An owned stored key. The owned index builder makes these.
 #[invariant(!text.is_empty(), "a stored key is never empty")]
 #[expensive_invariant(
@@ -147,9 +161,12 @@ impl StoredKey {
         }
         let canonical = crate::normalize_lookup_query_cancellable(raw, cancellation)?;
         Ok(Some(if canonical.is_empty() {
+            let text = raw.to_owned();
+            #[cfg(test)]
+            LITERAL_BYTES_COPIED.set(LITERAL_BYTES_COPIED.get() + text.len());
             new!(StoredKey {
                 kind: StoredKeyKind::Literal,
-                text: raw.to_owned(),
+                text,
             })
         } else {
             new!(StoredKey {

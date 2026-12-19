@@ -251,6 +251,54 @@ fn take_lookup_mark_sorts_finished() -> usize {
     LOOKUP_MARK_SORTS_FINISHED.with(|count| count.replace(0))
 }
 
+/// The work of lookup transcription in one test run, counted where it
+/// happens.
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[invariant(true)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LookupConverterWork {
+    /// The transcribed runs.
+    pub runs: usize,
+    /// The source scalars that the converter read.
+    pub scalars: usize,
+    /// The letters that the walk emitted.
+    pub letters: usize,
+    /// The word breaks that the walk emitted.
+    pub word_breaks: usize,
+    /// The characters that the walk could not read.
+    pub unread: usize,
+}
+
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+thread_local! {
+    static LOOKUP_CONVERTER_WORK: std::cell::Cell<Option<LookupConverterWork>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `run` and count the work of its lookup transcriptions. Outside such a
+/// run nothing is counted.
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[requires(LOOKUP_CONVERTER_WORK.get().is_none(), "lookup converter work runs do not nest")]
+#[ensures(LOOKUP_CONVERTER_WORK.get().is_none())]
+pub fn with_lookup_converter_work<R>(run: impl FnOnce() -> R) -> (R, LookupConverterWork) {
+    LOOKUP_CONVERTER_WORK.set(Some(LookupConverterWork::default()));
+    let result = run();
+    let work = LOOKUP_CONVERTER_WORK
+        .take()
+        .expect("the run keeps its lookup converter work counter");
+    (result, work)
+}
+
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[requires(true)]
+#[ensures(true)]
+fn record_lookup_converter_work(update: impl FnOnce(&mut LookupConverterWork)) {
+    if let Some(mut work) = LOOKUP_CONVERTER_WORK.get() {
+        update(&mut work);
+        LOOKUP_CONVERTER_WORK.set(Some(work));
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn transcribe_lookup_run_with_cancellable(
@@ -260,12 +308,13 @@ fn transcribe_lookup_run_with_cancellable(
     on_step: &mut impl FnMut(LookupStep),
 ) -> Result<(), jbotci_interrupt::Interrupted> {
     let mut work = jbotci_interrupt::WorkCounter::new();
-    let units = canonical_converter_units_cancellable(
-        run.chars().enumerate(),
-        options,
-        cancellation,
-        &mut work,
-    )?;
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+    record_lookup_converter_work(|work| work.runs += 1);
+    let chars = run.chars().enumerate();
+    // The count is taken as the converter pulls each scalar.
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+    let chars = chars.inspect(|_| record_lookup_converter_work(|work| work.scalars += 1));
+    let units = canonical_converter_units_cancellable(chars, options, cancellation, &mut work)?;
     walk_converter_units::<jbotci_interrupt::Interrupted>(
         &units,
         options,
@@ -278,10 +327,14 @@ fn transcribe_lookup_run_with_cancellable(
         |step| {
             match step.into_data() {
                 data!(ConverterStep::Letter { value, .. }) => {
+                    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+                    record_lookup_converter_work(|work| work.letters += 1);
                     on_step(new!(LookupStep::Letter(value)));
                 }
                 data!(ConverterStep::Stress { .. }) => {}
                 data!(ConverterStep::Separator { value }) => {
+                    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+                    record_lookup_converter_work(|work| work.word_breaks += 1);
                     on_step(new!(LookupStep::WordBreak(
                         if crate::is_period_character(value) {
                             '.'
@@ -291,6 +344,8 @@ fn transcribe_lookup_run_with_cancellable(
                     )));
                 }
                 data!(ConverterStep::Unread { value, .. }) => {
+                    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+                    record_lookup_converter_work(|work| work.unread += 1);
                     on_step(new!(LookupStep::Unread(value)));
                 }
             }
