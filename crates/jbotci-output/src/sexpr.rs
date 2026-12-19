@@ -30,7 +30,7 @@ pub(crate) enum LeafRole {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SExpr {
     Leaf {
-        text: String,
+        text: crate::budget::AccountedString,
         range: Option<BracketSourceRange>,
         role: LeafRole,
     },
@@ -82,26 +82,35 @@ pub(crate) fn node_with_constructs(
 #[requires(true)]
 #[ensures(matches!(&ret, SExpr::Leaf { .. }) || is_empty(&ret))]
 pub(crate) fn leaf(text: String) -> SExpr {
-    leaf_with_range(text, None)
+    leaf_with_range(crate::budget::AccountedString::from(text), None)
 }
 
 #[requires(range.is_none_or(|range| range.byte_start <= range.byte_end))]
 #[ensures(matches!(&ret, SExpr::Leaf { .. }) || is_empty(&ret))]
-pub(crate) fn leaf_with_range(text: String, range: Option<BracketSourceRange>) -> SExpr {
-    leaf_with_range_and_role(text, range, LeafRole::Normal)
+pub(crate) fn leaf_with_range(
+    text: impl Into<crate::budget::AccountedString>,
+    range: Option<BracketSourceRange>,
+) -> SExpr {
+    leaf_with_range_and_role(text.into(), range, LeafRole::Normal)
 }
 
 #[requires(range.is_none_or(|range| range.byte_start <= range.byte_end))]
 #[ensures(matches!(&ret, SExpr::Leaf { .. }) || is_empty(&ret))]
-pub(crate) fn elided_leaf_with_range(text: String, range: Option<BracketSourceRange>) -> SExpr {
-    leaf_with_range_and_role(text, range, LeafRole::Elided)
+pub(crate) fn elided_leaf_with_range(
+    text: impl Into<crate::budget::AccountedString>,
+    range: Option<BracketSourceRange>,
+) -> SExpr {
+    leaf_with_range_and_role(text.into(), range, LeafRole::Elided)
 }
 
 #[requires(range.is_none_or(|range| range.byte_start <= range.byte_end))]
 #[ensures(matches!(&ret, SExpr::Leaf { role: LeafRole::Error, .. }))]
-pub(crate) fn error_leaf_with_range(text: String, range: Option<BracketSourceRange>) -> SExpr {
+pub(crate) fn error_leaf_with_range(
+    text: impl Into<crate::budget::AccountedString>,
+    range: Option<BracketSourceRange>,
+) -> SExpr {
     SExpr::Leaf {
-        text,
+        text: text.into(),
         range,
         role: LeafRole::Error,
     }
@@ -110,7 +119,7 @@ pub(crate) fn error_leaf_with_range(text: String, range: Option<BracketSourceRan
 #[requires(range.is_none_or(|range| range.byte_start <= range.byte_end))]
 #[ensures(matches!(&ret, SExpr::Leaf { .. }) || is_empty(&ret))]
 fn leaf_with_range_and_role(
-    text: String,
+    text: crate::budget::AccountedString,
     range: Option<BracketSourceRange>,
     role: LeafRole,
 ) -> SExpr {
@@ -220,11 +229,9 @@ fn attach_constructs(mut expr: SExpr, inherited: Vec<BracketSourceConstruct>) ->
     expr
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-#[expensive_ensures(ret.as_ref().is_ok_and(|text| {
-    text == &text_document(expr, layout, options).serialize(options.color)
-}) || ret.is_err())]
 pub(crate) fn render_text_with_limit(
     expr: &SExpr,
     layout: TextLayout,
@@ -232,18 +239,35 @@ pub(crate) fn render_text_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, crate::OutputError> {
+    let request = crate::budget::RequestOutput::for_text(limit);
+    render_text_with_request(expr, layout, options, &request, cancellation)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= request.response().limit().get()) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|text| {
+    text == &text_document(expr, layout, options).serialize(options.color)
+}) || ret.is_err())]
+pub(crate) fn render_text_with_request(
+    expr: &SExpr,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    request: &crate::budget::RequestOutput,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, crate::OutputError> {
+    let limit = request.response().limit();
     cancellation
         .check_entry()
         .map_err(|_| crate::OutputError::Interrupted)?;
-    let document =
-        build_document(expr, layout, options, cancellation, Some(limit)).map_err(|error| {
+    let document = build_document(expr, layout, options, cancellation, Some(request.text()))
+        .map_err(|error| {
             if error.kind() == std::io::ErrorKind::Interrupted {
                 crate::OutputError::Interrupted
             } else {
                 crate::OutputError::from_render_io(error, limit)
             }
         })?;
-    let rendered = write_document(&document, options.color, limit, cancellation)?;
+    let rendered = write_document(&document, options.color, request.response(), cancellation)?;
     cancellation
         .check_exit()
         .map_err(|_| crate::OutputError::Interrupted)?;
@@ -251,17 +275,18 @@ pub(crate) fn render_text_with_limit(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= old(output.limit()).get()) || ret.is_err())]
 fn write_document(
     document: &styled::StyledText,
     color: bool,
-    limit: ByteLimit,
+    output: crate::budget::OutputBudget,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, crate::OutputError> {
+    let limit = output.limit();
     let _stage =
         jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("output.write"));
     document
-        .write_limited(color, limit, cancellation)
+        .write_with_budget(color, output, cancellation)
         .map_err(|error| crate::OutputError::from_render_io(error, limit))
 }
 
@@ -361,7 +386,7 @@ fn build_document(
     layout: TextLayout,
     options: BracketRenderOptions,
     cancellation: &jbotci_interrupt::CancellationToken,
-    budget: Option<ByteLimit>,
+    budget: Option<crate::budget::OutputBudget>,
 ) -> std::io::Result<StyledText> {
     build_document_at_depth(expr, 0, layout, options, cancellation, budget)
 }
@@ -374,11 +399,11 @@ fn build_document_at_depth(
     layout: TextLayout,
     options: BracketRenderOptions,
     cancellation: &jbotci_interrupt::CancellationToken,
-    budget: Option<ByteLimit>,
+    budget: Option<crate::budget::OutputBudget>,
 ) -> std::io::Result<StyledText> {
     let mut builder = StyledBuilder::new();
-    if let Some(limit) = budget {
-        builder.set_byte_budget(limit.get(), options.color);
+    if let Some(budget) = budget {
+        builder.set_byte_budget(budget, options.color);
     }
     {
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
@@ -398,6 +423,7 @@ pub(crate) fn write_text_at_depth_into(
     options: BracketRenderOptions,
     serializer: &mut styled::StyledSerializer<crate::budget::BudgetedWriter>,
     cancellation: &jbotci_interrupt::CancellationToken,
+    request: &crate::budget::RequestOutput,
     projection: &crate::budget::OutputBudget,
 ) -> std::io::Result<()> {
     charge_projection_shape(expr, depth, layout, options, projection)
@@ -409,8 +435,14 @@ pub(crate) fn write_text_at_depth_into(
             "output byte limit reached",
         )
     })?;
-    let document =
-        build_document_at_depth(expr, depth, layout, options, cancellation, Some(limit))?;
+    let document = build_document_at_depth(
+        expr,
+        depth,
+        layout,
+        options,
+        cancellation,
+        Some(request.account(limit)),
+    )?;
     serializer.write_document(&document)
 }
 
@@ -556,7 +588,7 @@ fn render_source_fragments_at_depth(
             text: if *role == LeafRole::Error {
                 format!("‼{text}‼")
             } else {
-                text.clone()
+                text.as_str().to_owned()
             },
             range: *range,
             role: match role {
@@ -713,7 +745,7 @@ fn style_at_depth(
     render_bracketed_at_depth(
         depth,
         &SExpr::Leaf {
-            text,
+            text: text.into(),
             range: None,
             role,
         },
@@ -816,7 +848,7 @@ mod tests {
             ),
         ] {
             let expr = SExpr::Leaf {
-                text: text.to_owned(),
+                text: text.to_owned().into(),
                 range: None,
                 role: LeafRole::Normal,
             };
@@ -856,7 +888,7 @@ mod tests {
             ..BracketRenderOptions::default()
         };
         let expr = SExpr::Leaf {
-            text: "hello\n\n".to_owned(),
+            text: "hello\n\n".to_owned().into(),
             range: None,
             role: LeafRole::Normal,
         };
@@ -922,7 +954,7 @@ mod tests {
             ..BracketRenderOptions::default()
         };
         let expr = SExpr::Leaf {
-            text: "hello\nworld".to_owned(),
+            text: "hello\nworld".to_owned().into(),
             range: None,
             role: LeafRole::Error,
         };
@@ -986,7 +1018,7 @@ mod tests {
 
         let grouped = node(vec![
             SExpr::Leaf {
-                text: String::from("foo"),
+                text: String::from("foo").into(),
                 range: None,
                 role: LeafRole::Elided,
             },
@@ -1023,7 +1055,7 @@ mod tests {
         ];
         for (text, expected) in cases {
             let expr = SExpr::Leaf {
-                text: text.to_owned(),
+                text: text.to_owned().into(),
                 range: None,
                 role: LeafRole::Normal,
             };
@@ -1052,7 +1084,7 @@ mod tests {
         super::assert_blank_lines_have_no_escapes(&broken, options);
 
         let error = SExpr::Leaf {
-            text: "ku\n".to_owned(),
+            text: "ku\n".to_owned().into(),
             range: None,
             role: LeafRole::Error,
         };
@@ -1065,7 +1097,7 @@ mod tests {
         assert!(!error_expected.contains("\x1b[9m\x1b[29m"));
 
         let spaced_error = SExpr::Leaf {
-            text: "ku\n   \nku".to_owned(),
+            text: "ku\n   \nku".to_owned().into(),
             range: None,
             role: LeafRole::Error,
         };
@@ -1104,7 +1136,7 @@ mod tests {
             for role in roles {
                 for depth in 0..6 {
                     let expr = SExpr::Leaf {
-                        text: text.clone(),
+                        text: text.clone().into(),
                         range: None,
                         role,
                     };
@@ -1119,7 +1151,7 @@ mod tests {
     #[ensures(true)]
     fn the_byte_limit_matches_the_serialized_length() {
         let expr = SExpr::Leaf {
-            text: "abc".to_owned(),
+            text: "abc".to_owned().into(),
             range: None,
             role: LeafRole::Normal,
         };
@@ -1151,7 +1183,7 @@ mod tests {
     #[ensures(true)]
     fn a_megabyte_leaf_stops_at_32_bytes() {
         let expr = SExpr::Leaf {
-            text: "a".repeat(1_000_000),
+            text: "a".repeat(1_000_000).into(),
             range: None,
             role: LeafRole::Normal,
         };

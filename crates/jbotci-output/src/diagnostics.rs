@@ -171,8 +171,9 @@ fn render_diagnostics_with_projection(
         return Ok(String::new());
     }
     let renderer = diagnostic_renderer(options);
-    let mut output = OutputBudget::new(limit).writer();
-    let preparation = OutputBudget::new(limit);
+    let request = crate::budget::RequestOutput::for_text(limit);
+    let mut output = request.response().writer();
+    let preparation = request.projection();
     let source_label = prepare_terminal_field(source_label, &preparation)?;
     let unlimited = limit.get() == usize::MAX;
     let mut line_record_bytes = None;
@@ -212,6 +213,7 @@ fn render_diagnostics_with_projection(
             code.as_ref(),
             &notes,
             options,
+            &request,
             remaining,
         )?;
         renderer
@@ -239,6 +241,7 @@ fn diagnostic_group<'diagnostic>(
     code: &'diagnostic str,
     notes: &'diagnostic [Cow<'diagnostic, str>],
     options: DiagnosticRenderOptions,
+    request: &crate::budget::RequestOutput,
     limit: ByteLimit,
 ) -> Result<Group<'diagnostic>, OutputError> {
     let snippet = Snippet::source(source)
@@ -266,8 +269,9 @@ fn diagnostic_group<'diagnostic>(
         if note.mode.visible_in(options.detail) {
             let note_limit =
                 ByteLimit::new(remaining).ok_or_else(|| OutputError::Limit { limit })?;
-            let rendered = render_styled_note_with_limit(note, options, note_limit)
-                .map_err(|error| OutputError::from_render_io(error, limit))?;
+            let rendered =
+                render_styled_note_with_budget(note, options, request.account(note_limit))
+                    .map_err(|error| OutputError::from_render_io(error, limit))?;
             let rendered = crate::styled::normalize_terminal_breaks(&rendered).into_owned();
             remaining -= rendered.len();
             group = group.element(Level::NOTE.message(rendered));
@@ -333,6 +337,7 @@ fn render_styled_note(note: &DiagnosticStyledNote, options: DiagnosticRenderOpti
     .expect("unrestricted diagnostic note")
 }
 
+#[cfg(test)]
 #[requires(!note.segments.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 fn render_styled_note_with_limit(
@@ -340,7 +345,18 @@ fn render_styled_note_with_limit(
     options: DiagnosticRenderOptions,
     limit: ByteLimit,
 ) -> std::io::Result<String> {
-    let mut rendered = OutputBudget::new(limit).writer();
+    let request = crate::budget::RequestOutput::for_text(limit);
+    render_styled_note_with_budget(note, options, request.response())
+}
+
+#[requires(!note.segments.is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= old(budget.limit()).get()) || ret.is_err())]
+fn render_styled_note_with_budget(
+    note: &DiagnosticStyledNote,
+    options: DiagnosticRenderOptions,
+    budget: OutputBudget,
+) -> std::io::Result<String> {
+    let mut rendered = budget.writer();
     let wrap_width = diagnostic_note_wrap_width(options.terminal_width);
     let mut line_width = 0;
     let mut line_text = String::new();

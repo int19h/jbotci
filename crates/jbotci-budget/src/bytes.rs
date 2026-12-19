@@ -1,5 +1,5 @@
 //! Byte budgets checked before output buffers grow.
-use crate::{CapacityReservation, CapacityRoot, CapacitySnapshot};
+use crate::{CapacityReservation, CapacityReservationError, CapacityRoot, CapacitySnapshot};
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use std::alloc::Layout;
@@ -9,6 +9,26 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use thiserror::Error;
+
+#[cfg(any(test, feature = "test_work_counter"))]
+thread_local! {
+    static SINK_EVENTS: crate::WorkCounter =
+        const { crate::WorkCounter::new("successful output sink writes") };
+}
+
+#[cfg(any(test, feature = "test_work_counter"))]
+#[requires(true)]
+#[ensures(true)]
+pub fn measure_sink_events<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    crate::WorkCounter::with_usize_budget(&SINK_EVENTS, usize::MAX, run)
+}
+
+#[cfg(any(test, feature = "test_work_counter"))]
+#[requires(true)]
+#[ensures(true)]
+fn record_sink_event() {
+    SINK_EVENTS.with(crate::WorkCounter::charge);
+}
 
 #[cfg(test)]
 static COPY_ACCOUNTED_ENTRY_BARRIER: std::sync::Mutex<
@@ -101,6 +121,161 @@ impl Drop for ChargeGuard {
     }
 }
 
+/// A string whose live payload is charged to its originating capacity root.
+#[invariant(true)]
+pub struct AccountedString {
+    text: String,
+    reservation: Option<CapacityReservation>,
+}
+
+impl AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.text.len())]
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.text.is_empty())]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn try_push_str(&mut self, suffix: &str) -> Result<(), CapacityReservationError> {
+        if let Some(reservation) = self.reservation.as_mut() {
+            reservation.grow(suffix.len())?;
+        }
+        self.text.push_str(suffix);
+        Ok(())
+    }
+
+    /// End capacity accounting at an untracked public-string boundary.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn into_string(self) -> String {
+        self.text
+    }
+}
+
+impl std::fmt::Debug for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.text, formatter)
+    }
+}
+
+impl Clone for AccountedString {
+    #[requires(true)]
+    #[ensures(ret == *self)]
+    fn clone(&self) -> Self {
+        let reservation = self.reservation.as_ref().map(|reservation| {
+            reservation
+                .duplicate(Layout::array::<u8>(self.text.len()).expect("string layout"))
+                .expect("output capacity accounting overflowed")
+        });
+        Self {
+            text: self.text.clone(),
+            reservation,
+        }
+    }
+}
+
+impl Default for AccountedString {
+    #[requires(true)]
+    #[ensures(ret.is_empty())]
+    fn default() -> Self {
+        String::new().into()
+    }
+}
+
+impl From<String> for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            reservation: None,
+        }
+    }
+}
+
+impl From<&str> for AccountedString {
+    #[requires(true)]
+    #[ensures(ret.as_str() == text)]
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl std::ops::Deref for AccountedString {
+    type Target = str;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for AccountedString {}
+
+impl PartialEq<str> for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &str) -> bool {
+        self.text == other
+    }
+}
+
+impl PartialEq<&str> for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
+impl PartialEq<String> for AccountedString {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &String) -> bool {
+        self.text == *other
+    }
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub struct OutputBudget {
@@ -171,6 +346,23 @@ impl OutputBudget {
         Self::new(ByteLimit::new(usize::MAX).expect("the maximum byte count is positive"))
     }
 
+    /// Copy text onto this account's capacity root without a logical output debit.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() == text.len()) || ret.is_err())]
+    pub fn copy_capacity(&self, text: &str) -> Result<AccountedString, CapacityReservationError> {
+        let layout = Layout::array::<u8>(text.len()).map_err(|_| CapacityReservationError)?;
+        let reservation = self.reserve_capacity(layout)?;
+        let mut copied = String::new();
+        copied
+            .try_reserve_exact(text.len())
+            .map_err(|_| CapacityReservationError)?;
+        copied.push_str(text);
+        Ok(AccountedString {
+            text: copied,
+            reservation: Some(reservation),
+        })
+    }
+
     /// Keep `text` and charge `bytes`.
     ///
     /// `bytes` is the size of the form this copy adds to the document.
@@ -179,7 +371,11 @@ impl OutputBudget {
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() == text.len()) || ret.is_err())]
     #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text) || ret.is_err())]
-    pub fn copy_accounted(&self, text: &str, bytes: usize) -> Result<String, OutputLimitError> {
+    pub fn copy_accounted(
+        &self,
+        text: &str,
+        bytes: usize,
+    ) -> Result<AccountedString, OutputLimitError> {
         #[cfg(test)]
         let barrier = COPY_ACCOUNTED_ENTRY_BARRIER
             .lock()
@@ -193,13 +389,10 @@ impl OutputBudget {
             barrier.wait();
             barrier.wait();
         }
-        let layout = Layout::array::<u8>(text.len()).map_err(|_| OutputLimitError {
-            limit: self.limit(),
-        })?;
         let mut charge = self.guard();
         charge.grow(bytes)?;
-        let reservation = match self.reserve_capacity(layout) {
-            Ok(reservation) => reservation,
+        let copied = match self.copy_capacity(text) {
+            Ok(copied) => copied,
             Err(_) => {
                 charge.shrink(bytes);
                 return Err(OutputLimitError {
@@ -207,15 +400,6 @@ impl OutputBudget {
                 });
             }
         };
-        let mut copied = String::new();
-        if copied.try_reserve_exact(text.len()).is_err() {
-            charge.shrink(bytes);
-            return Err(OutputLimitError {
-                limit: self.limit(),
-            });
-        }
-        copied.push_str(text);
-        drop(reservation);
         charge.commit();
         Ok(copied)
     }
@@ -354,6 +538,10 @@ impl BudgetedWriter {
             Ok(())
         })();
         self.piece = Some(OutputPiece::from_data(piece));
+        #[cfg(any(test, feature = "test_work_counter"))]
+        if result.is_ok() {
+            record_sink_event();
+        }
         result
     }
 
@@ -391,6 +579,10 @@ impl Write for BudgetedWriter {
             Ok(bytes.len())
         })();
         self.piece = Some(OutputPiece::from_data(piece));
+        #[cfg(any(test, feature = "test_work_counter"))]
+        if result.is_ok() {
+            record_sink_event();
+        }
         result
     }
     #[requires(true)]
@@ -480,6 +672,10 @@ impl BudgetedWriter {
             Ok(())
         })();
         self.piece = Some(OutputPiece::from_data(piece));
+        #[cfg(any(test, feature = "test_work_counter"))]
+        if result.is_ok() {
+            record_sink_event();
+        }
         result
     }
 
@@ -541,6 +737,45 @@ mod tests {
         assert_eq!(escaped.copy_accounted("a", 6).unwrap(), "a");
         assert!(escaped.copy_accounted("b", 1).is_err());
         assert_eq!(escaped.remaining(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn live_copies_keep_independent_capacity_reservations() {
+        let budget = OutputBudget::new(ByteLimit::new(8).unwrap());
+        let first = budget.copy_accounted("abc", 3).unwrap();
+        assert_eq!(budget.capacity().current, 3);
+        let second = budget.copy_accounted("de", 2).unwrap();
+        assert_eq!(budget.capacity().current, 5);
+        assert_eq!(budget.capacity().peak, 5);
+        drop(first);
+        assert_eq!(budget.capacity().current, 2);
+        assert_eq!(second.as_str(), "de");
+        drop(second);
+        assert_eq!(budget.capacity().current, 0);
+        assert_eq!(budget.used(), 5);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cloned_and_capacity_only_copies_share_the_root_without_a_second_debit() {
+        let budget = OutputBudget::new(ByteLimit::new(8).unwrap());
+        let first = budget.copy_accounted("abc", 3).unwrap();
+        let second = first.clone();
+        assert_eq!(budget.capacity().current, 6);
+        assert_eq!(budget.used(), 3);
+        let third = budget.copy_capacity("de").unwrap();
+        assert_eq!(budget.capacity().current, 8);
+        assert_eq!(budget.used(), 3);
+        drop(first);
+        assert_eq!(budget.capacity().current, 5);
+        assert_eq!(second.as_str(), "abc");
+        drop(second);
+        drop(third);
+        assert_eq!(budget.capacity().current, 0);
+        assert_eq!(budget.used(), 3);
     }
 
     #[test]

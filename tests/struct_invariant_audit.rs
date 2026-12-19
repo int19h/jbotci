@@ -394,6 +394,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The operation carries its existing context and an acquired admission lease.",
     ),
     (
+        "crates/jbotci-budget/src/bytes.rs:AccountedString",
+        "A tracked string owns one reservation for its live payload; an untracked boundary string owns none. Tracked clones and growth acquire their own capacity.",
+    ),
+    (
         "crates/jbotci-budget/src/bytes.rs:OutputBudget",
         "The shared state carries the byte limit and counter invariant.",
     ),
@@ -448,6 +452,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-budget/src/text.rs:ThreeChunks",
         "The test display has no state and writes two chunks.",
+    ),
+    (
+        "crates/jbotci-output/src/measurement.rs:ProjectionCounts",
+        "The four test counters accept every independent usize count.",
     ),
     (
         "crates/jbotci-output/src/styled.rs:EscapedWidth",

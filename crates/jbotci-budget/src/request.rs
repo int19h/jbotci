@@ -56,6 +56,13 @@ impl RequestOutput {
         self.projection.clone()
     }
 
+    /// An independent logical debit on this request's shared capacity root.
+    #[requires(true)]
+    #[ensures(ret.limit() == limit)]
+    pub fn account(&self, limit: ByteLimit) -> OutputBudget {
+        OutputBudget::with_capacity(limit, &self.capacity)
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub fn response(&self) -> OutputBudget {

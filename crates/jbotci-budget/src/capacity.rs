@@ -1,4 +1,4 @@
-//! Live output-capacity accounting. Option A tracks capacity without refusing it.
+//! Live output-capacity accounting. Capacity is tracked without refusing it.
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
 use std::alloc::Layout;
@@ -80,6 +80,32 @@ impl CapacityReservation {
     #[ensures(ret == self.bytes)]
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn duplicate(
+        &self,
+        layout: Layout,
+    ) -> Result<CapacityReservation, CapacityReservationError> {
+        self.root.reserve(layout)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok() -> self.bytes >= old(self.bytes))]
+    pub(crate) fn grow(&mut self, additional: usize) -> Result<(), CapacityReservationError> {
+        let previous = self
+            .root
+            .current
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current.checked_add(additional)
+            })
+            .map_err(|_| CapacityReservationError)?;
+        self.bytes += additional;
+        self.root
+            .peak
+            .fetch_max(previous + additional, Ordering::AcqRel);
+        Ok(())
     }
 
     #[cfg(test)]

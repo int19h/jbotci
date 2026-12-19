@@ -1,7 +1,7 @@
 //! Structural renderers for recovered morphology and syntax results.
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
+use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::{MorphologyError, RecoveredMorphologySegmentation};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError};
@@ -23,14 +23,55 @@ use crate::{
 #[invariant(!diagnostic_code.is_empty(), "recovery errors must identify their diagnostic")]
 #[invariant(!expected.is_empty(), "recovery errors must describe what was expected")]
 #[invariant(span.is_empty() == text.is_empty(), "zero-width recovery markers have no source text")]
-#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryRenderItem {
     pub(crate) error_index: usize,
     pub(crate) diagnostic_count: usize,
     pub(crate) diagnostic_code: String,
     pub(crate) expected: Vec<String>,
     pub(crate) span: SourceSpan,
-    pub(crate) text: String,
+    pub(crate) text: crate::budget::AccountedString,
+}
+
+#[contract_trait]
+impl PrettyDebug for RecoveryRenderItem {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(
+        &self,
+        out: &mut jbotci_tree::pretty_debug::PrettyDebugWriter<'_>,
+    ) -> std::fmt::Result {
+        let text = self.text.as_str();
+        out.record(
+            "RecoveryRenderItem",
+            &[
+                new!(jbotci_tree::pretty_debug::NamedField {
+                    name: "error_index",
+                    value: &self.error_index,
+                }),
+                new!(jbotci_tree::pretty_debug::NamedField {
+                    name: "diagnostic_count",
+                    value: &self.diagnostic_count,
+                }),
+                new!(jbotci_tree::pretty_debug::NamedField {
+                    name: "diagnostic_code",
+                    value: &self.diagnostic_code,
+                }),
+                new!(jbotci_tree::pretty_debug::NamedField {
+                    name: "expected",
+                    value: &self.expected,
+                }),
+                new!(jbotci_tree::pretty_debug::NamedField {
+                    name: "span",
+                    value: &self.span,
+                }),
+                new!(jbotci_tree::pretty_debug::NamedField {
+                    name: "text",
+                    value: &text,
+                }),
+            ],
+        )
+    }
 }
 
 /// The escaping a recovery leaf is charged for.
@@ -82,6 +123,8 @@ fn recovery_item_from_span(
             limit: max_bytes.limit(),
         });
     };
+    #[cfg(test)]
+    crate::measurement::error_copy();
     let text = max_bytes
         .copy_accounted(borrowed, bytes)
         .map_err(|error| OutputError::Limit { limit: error.limit })?;
@@ -347,13 +390,13 @@ pub fn pretty_recovered_morphology_brackets_with_limit(
             cancellation,
         );
     }
-    let leaves = crate::budget::OutputBudget::new(limit);
+    let request = crate::budget::RequestOutput::for_text(limit);
+    let leaves = request.projection();
     brackets::render_word_brackets(
         recovered_morphology_sequence(recovered, source, &leaves, LeafEncoding::Terminal),
         options,
-        limit,
+        &request,
         cancellation,
-        leaves,
         |item, context| match item?.into_data() {
             data!(RecoveredMorphologySequenceItem::Valid { word }) => {
                 brackets::word_like_brackets(word, context)
@@ -399,7 +442,8 @@ pub fn pretty_recovered_morphology_tree_with_limit(
             cancellation,
         );
     }
-    let leaves = crate::budget::OutputBudget::new(limit);
+    let request = crate::budget::RequestOutput::for_text(limit);
+    let leaves = request.projection();
     let mut values = Vec::new();
     for item in recovered_morphology_sequence(recovered, source, &leaves, LeafEncoding::JsonString)
     {
@@ -412,11 +456,11 @@ pub fn pretty_recovered_morphology_tree_with_limit(
             }
         });
     }
-    tree::render_tree_value_with_limit(
+    tree::render_tree_value_with_budget(
         &tree::collapse_value(TreeValue::Collection(values)),
         options,
         None,
-        limit,
+        request.response(),
         cancellation,
     )
 }
@@ -627,6 +671,8 @@ fn recovery_error_sexpr(
     context: &brackets::BracketContext,
 ) -> Result<sexpr::SExpr, OutputError> {
     context.admit_copied_leaf(&item.text)?;
+    #[cfg(test)]
+    crate::measurement::error_copy();
     Ok(sexpr::error_leaf_with_range(
         item.text.clone(),
         Some(new!(BracketSourceRange {
@@ -639,6 +685,8 @@ fn recovery_error_sexpr(
 #[requires(true)]
 #[ensures(true)]
 fn recovery_error_tree_value(item: &RecoveryRenderItem) -> TreeValue {
+    #[cfg(test)]
+    crate::measurement::error_copy();
     TreeValue::Error {
         error: new!(RecoveryTreeError {
             text: item.text.clone(),
@@ -661,7 +709,10 @@ fn recovery_error_json_value(item: &RecoveryRenderItem) -> Value {
         "span".to_owned(),
         Value::Array(vec![item.span.char_start.into(), item.span.char_end.into()]),
     );
-    fields.insert("text".to_owned(), Value::String(item.text.clone()));
+    fields.insert(
+        "text".to_owned(),
+        Value::String(item.text.as_str().to_owned()),
+    );
     fields.insert(
         "expected".to_owned(),
         Value::Array(item.expected.iter().cloned().map(Value::String).collect()),
@@ -918,7 +969,8 @@ pub fn pretty_recovered_syntax_text_with_limit(
     if cancellation.is_cancelled_entry() {
         return Err(OutputError::Interrupted);
     }
-    let leaves = crate::budget::OutputBudget::new(limit);
+    let request = crate::budget::RequestOutput::for_text(limit);
+    let leaves = request.projection();
     let mut visitor =
         RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves, cancellation);
     let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
@@ -930,7 +982,7 @@ pub fn pretty_recovered_syntax_text_with_limit(
     }
     let value = sexpr::flatten(visitor.finish()?);
     sexpr::charge_projection_shape(&value, 0, layout, options, &leaves)?;
-    sexpr::render_text_with_limit(&value, layout, options, limit, cancellation)
+    sexpr::render_text_with_request(&value, layout, options, &request, cancellation)
 }
 
 #[requires(true)]

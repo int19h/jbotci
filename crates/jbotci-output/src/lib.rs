@@ -18,6 +18,8 @@ mod indentation;
 mod json;
 mod json_writer;
 mod markdown;
+#[cfg(test)]
+mod measurement;
 mod places;
 mod recovered;
 mod references;

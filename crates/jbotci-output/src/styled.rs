@@ -197,7 +197,7 @@ impl LineBreak {
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyledSegment {
-    pub(crate) text: String,
+    pub(crate) text: crate::budget::AccountedString,
     pub(crate) style: TextStyle,
 }
 
@@ -365,6 +365,7 @@ impl StyledText {
     }
 
     /// Write the document into a byte budget and stop when the caller cancels.
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
     pub(crate) fn write_limited(
@@ -373,7 +374,19 @@ impl StyledText {
         limit: crate::budget::ByteLimit,
         cancellation: &jbotci_interrupt::CancellationToken,
     ) -> io::Result<String> {
-        let mut writer = crate::budget::OutputBudget::new(limit).writer();
+        let request = crate::budget::RequestOutput::for_text(limit);
+        self.write_with_budget(color, request.response(), cancellation)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= old(budget.limit()).get()) || ret.is_err())]
+    pub(crate) fn write_with_budget(
+        &self,
+        color: bool,
+        budget: crate::budget::OutputBudget,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> io::Result<String> {
+        let mut writer = budget.writer();
         self.write_to(&mut writer, color, Some(cancellation))?;
         writer
             .into_string()
@@ -471,13 +484,12 @@ impl StyledBuilder {
     /// Reject text once the serialized form would pass `limit`.
     ///
     /// `color` selects the same ANSI bytes the serializer writes.
-    #[requires(limit > 0 && self.finished.is_empty() && self.current.is_empty() && self.error.is_none())]
+    #[requires(self.finished.is_empty() && self.current.is_empty() && self.error.is_none())]
     #[ensures(self.account.is_some())]
-    pub(crate) fn set_byte_budget(&mut self, limit: usize, color: bool) {
-        let limit = crate::budget::ByteLimit::new(limit).expect("positive byte budget");
+    pub(crate) fn set_byte_budget(&mut self, budget: crate::budget::OutputBudget, color: bool) {
         self.mutate(|data| {
             data.account = Some(new!(ByteAccount {
-                budget: crate::budget::OutputBudget::new(limit),
+                budget,
                 color,
                 open: TextStyle::default(),
             }));
@@ -684,14 +696,27 @@ impl StyledBuilder {
             if merging {
                 let segment = data.current.pop().expect("segment");
                 let mut segment_data = segment.into_data();
-                segment_data.text.push_str(text);
+                if segment_data.text.try_push_str(text).is_err() {
+                    data.current.clear();
+                    data.error = Some(output_too_large());
+                    return;
+                }
                 data.current.push(StyledSegment::from_data(segment_data));
                 return;
             }
-            data.current.push(new!(StyledSegment {
-                text: text.to_owned(),
-                style,
-            }));
+            let text = if let Some(account) = data.account.as_ref() {
+                match account.budget.copy_capacity(text) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        data.current.clear();
+                        data.error = Some(output_too_large());
+                        return;
+                    }
+                }
+            } else {
+                crate::budget::AccountedString::from(text.to_owned())
+            };
+            data.current.push(new!(StyledSegment { text, style }));
         });
     }
 }
@@ -1186,6 +1211,24 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn styled_copies_keep_capacity_until_the_document_drops() {
+        let request =
+            crate::budget::RequestOutput::for_text(crate::budget::ByteLimit::new(8).unwrap());
+        let mut builder = StyledBuilder::new();
+        builder.set_byte_budget(request.text(), false);
+        builder.push_text("abc", TextStyle::default());
+        assert_eq!(request.capacity().current, 3);
+        assert_eq!(request.text().used(), 3);
+        let document = builder.try_finish().unwrap();
+        assert_eq!(request.capacity().current, 3);
+        drop(document);
+        assert_eq!(request.capacity().current, 0);
+        assert_eq!(request.text().used(), 3);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn one_chunk_keeps_crlf_whole_at_the_cut() {
         let document = document_from("a\r\nbbbb");
         assert_eq!(document.serialize(false), "a\r\nbbbb");
@@ -1234,14 +1277,20 @@ mod tests {
     #[ensures(true)]
     fn a_small_budget_does_not_copy_a_long_run() {
         let mut builder = StyledBuilder::new();
-        builder.set_byte_budget(32, false);
+        builder.set_byte_budget(
+            crate::budget::OutputBudget::new(crate::budget::ByteLimit::new(32).unwrap()),
+            false,
+        );
         builder.push_text(&"a".repeat(1_000_000), TextStyle::default());
         let error = builder
             .try_finish()
             .expect_err("32 bytes cannot hold the run");
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         let mut colored = StyledBuilder::new();
-        colored.set_byte_budget(32, true);
+        colored.set_byte_budget(
+            crate::budget::OutputBudget::new(crate::budget::ByteLimit::new(32).unwrap()),
+            true,
+        );
         colored.push_text(&"a".repeat(1_000_000), TextStyle::for_depth(0));
         let colored_error = colored
             .try_finish()

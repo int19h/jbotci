@@ -105,8 +105,6 @@ impl BracketContext {
 thread_local! {
     static WORD_VISITS: jbotci_budget::WorkCounter =
         const { jbotci_budget::WorkCounter::new("bracket word formatting") };
-    static QUOTE_BODY_COPIES: jbotci_budget::WorkCounter =
-        const { jbotci_budget::WorkCounter::new("bracket quote body copies") };
 }
 
 #[cfg(test)]
@@ -120,7 +118,8 @@ fn with_word_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize
 #[requires(true)]
 #[ensures(true)]
 fn quote_body_copy_count<R>(run: impl FnOnce() -> R) -> (R, usize) {
-    jbotci_budget::WorkCounter::with_usize_budget(&QUOTE_BODY_COPIES, usize::MAX, run)
+    let (result, counts) = crate::measurement::measure(run);
+    (result, counts.quote_copies)
 }
 
 #[requires(true)]
@@ -149,12 +148,12 @@ pub fn pretty_morphology_brackets_with_limit(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
     let _ = source;
+    let request = crate::budget::RequestOutput::for_text(limit);
     render_word_brackets(
         words.iter(),
         options,
-        limit,
+        &request,
         cancellation,
-        crate::budget::OutputBudget::new(limit),
         word_like_brackets,
     )
 }
@@ -167,12 +166,12 @@ pub fn pretty_valsi_brackets_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
+    let request = crate::budget::RequestOutput::for_text(limit);
     render_word_brackets(
         words.iter(),
         options,
-        limit,
+        &request,
         cancellation,
-        crate::budget::OutputBudget::new(limit),
         valsi_unit_brackets,
     )
 }
@@ -190,7 +189,7 @@ fn valsi_unit_brackets(
             let text = format!(
                 "[{} {}]",
                 unit.category().name(),
-                phonemes.render(context.options.phonemes)
+                surface::render_phonemes(phonemes, context.options.phonemes)
             );
             context.admit_leaf(&text)?;
             sexpr::leaf_with_range(text, None)
@@ -199,20 +198,20 @@ fn valsi_unit_brackets(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= request.response().limit().get()) || ret.is_err())]
 pub(crate) fn render_word_brackets<T>(
     words: impl IntoIterator<Item = T>,
     options: BracketRenderOptions,
-    limit: ByteLimit,
+    request: &crate::budget::RequestOutput,
     cancellation: &jbotci_interrupt::CancellationToken,
-    leaf_budget: crate::budget::OutputBudget,
     render_word: impl Fn(T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
 ) -> Result<String, OutputError> {
+    let limit = request.response().limit();
     cancellation
         .check_entry()
         .map_err(|_| OutputError::Interrupted)?;
-    let context = BracketContext::new(options, leaf_budget);
-    let mut output = crate::budget::OutputBudget::new(limit).writer();
+    let context = BracketContext::new(options, request.projection());
+    let mut output = request.response().writer();
     let mut serializer =
         crate::styled::StyledSerializer::new(&mut output, options.color, cancellation);
     let mut words = words.into_iter();
@@ -242,6 +241,7 @@ pub(crate) fn render_word_brackets<T>(
                     options,
                     &mut serializer,
                     cancellation,
+                    request,
                     &context.leaf_budget,
                 )
                 .map_err(|error| OutputError::from_render_io(error, limit))?;
@@ -271,6 +271,7 @@ pub(crate) fn render_word_brackets<T>(
             options,
             &mut serializer,
             cancellation,
+            request,
             &context.leaf_budget,
         )
         .map_err(|error| OutputError::from_render_io(error, limit))?;
@@ -288,6 +289,7 @@ pub(crate) fn render_word_brackets<T>(
                 options,
                 &mut serializer,
                 cancellation,
+                request,
                 &context.leaf_budget,
             )
             .map_err(|error| OutputError::from_render_io(error, limit))?;
@@ -342,11 +344,12 @@ pub fn pretty_generated_model_text_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    let leaves = crate::budget::OutputBudget::new(limit);
+    let request = crate::budget::RequestOutput::for_text(limit);
+    let leaves = request.projection();
     let sexpr = generated_model_bracket_sexpr(tree, source, options, &leaves, cancellation)?;
     let flat = sexpr::flatten(sexpr);
     sexpr::charge_projection_shape(&flat, 0, layout, options, &leaves)?;
-    sexpr::render_text_with_limit(&flat, layout, options, limit, cancellation)
+    sexpr::render_text_with_request(&flat, layout, options, &request, cancellation)
 }
 
 #[requires(true)]
@@ -822,7 +825,7 @@ fn word_leaf_in_context(
     {
         parts
             .iter()
-            .map(|part| part.phonemes().render(source.options.phonemes))
+            .map(|part| surface::render_phonemes(part.phonemes(), source.options.phonemes))
             .collect::<Vec<_>>()
             .join(source.options.glyphs.lujvo_separator())
     } else {
@@ -856,7 +859,7 @@ fn quoted_text_leaf(
         });
     };
     #[cfg(test)]
-    QUOTE_BODY_COPIES.with(jbotci_budget::WorkCounter::charge);
+    crate::measurement::quote_copy();
     let text = source
         .leaf_budget
         .copy_accounted(trimmed, bytes)
@@ -907,9 +910,9 @@ pub(crate) fn elided_terminator_leaf_at_byte_end(
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOptions) -> String {
-    Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text")
-        .render(options)
+    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
+        .expect("cmavo canonical text is valid phoneme text");
+    surface::render_phonemes(&phonemes, options)
 }
 
 #[cfg(test)]
@@ -921,20 +924,26 @@ mod streaming_tests {
     #[requires(true)]
     #[ensures(true)]
     fn morphology_brackets_stop_formatting_after_the_first_rejected_word() {
-        for n in [4, 16, 64] {
+        for n in [4, 16, 64, 256, 1_024] {
             let source = "mi ".repeat(n);
             let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
-            let (result, visits) = with_word_visit_budget(3, || {
-                pretty_morphology_brackets_with_limit(
-                    &words,
-                    &source,
-                    BracketRenderOptions::default(),
-                    ByteLimit::new(8).unwrap(),
-                    &jbotci_interrupt::CancellationToken::never(),
-                )
+            let ((result, visits), counts) = crate::measurement::measure(|| {
+                with_word_visit_budget(3, || {
+                    pretty_morphology_brackets_with_limit(
+                        &words,
+                        &source,
+                        BracketRenderOptions::default(),
+                        ByteLimit::new(8).unwrap(),
+                        &jbotci_interrupt::CancellationToken::never(),
+                    )
+                })
             });
             assert!(matches!(result, Err(OutputError::Limit { .. })));
             assert_eq!(visits, 3, "n={n}");
+            assert_eq!(counts.phoneme_conversions, 3, "n={n}");
+            assert_eq!(counts.quote_copies, 0, "n={n}");
+            assert_eq!(counts.error_copies, 0, "n={n}");
+            assert!(counts.sink_events > 0, "n={n}");
         }
     }
 
@@ -978,12 +987,12 @@ mod streaming_tests {
                     )
                     .unwrap();
                     let render = |limit| {
+                        let request = crate::budget::RequestOutput::for_text(limit);
                         render_word_brackets(
                             items.clone(),
                             options,
-                            limit,
+                            &request,
                             &jbotci_interrupt::CancellationToken::never(),
-                            crate::budget::OutputBudget::unlimited(),
                             |item, _context| Ok(item),
                         )
                     };
@@ -1101,20 +1110,26 @@ mod streaming_tests {
     #[requires(true)]
     #[ensures(true)]
     fn morphology_brackets_stream_the_exact_linear_output() {
-        for n in [4, 16, 64] {
+        for n in [4, 16, 64, 256, 1_024] {
             let source = "mi ".repeat(n);
             let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
-            let (result, visits) = with_word_visit_budget(n, || {
-                pretty_morphology_brackets_with_limit(
-                    &words,
-                    &source,
-                    BracketRenderOptions::default(),
-                    ByteLimit::new(1_048_576).unwrap(),
-                    &jbotci_interrupt::CancellationToken::never(),
-                )
+            let ((result, visits), counts) = crate::measurement::measure(|| {
+                with_word_visit_budget(n, || {
+                    pretty_morphology_brackets_with_limit(
+                        &words,
+                        &source,
+                        BracketRenderOptions::default(),
+                        ByteLimit::new(1_048_576).unwrap(),
+                        &jbotci_interrupt::CancellationToken::never(),
+                    )
+                })
             });
             assert_eq!(result.unwrap().len(), 3 * n + 1);
             assert_eq!(visits, n);
+            assert_eq!(counts.phoneme_conversions, n);
+            assert_eq!(counts.quote_copies, 0);
+            assert_eq!(counts.error_copies, 0);
+            assert!(counts.sink_events > 0);
         }
     }
 
@@ -1235,6 +1250,91 @@ mod streaming_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn option_b_group_projection_bounds_hold_across_the_probe_family() {
+        for n in [24, 48, 96, 192, 384] {
+            let source = format!("{}zoi gy. {} .gy.", "zo mi .i ".repeat(n), "x".repeat(73));
+            let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+            let valid = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                &words,
+                &source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .unwrap();
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                &source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .unwrap();
+            for clean_recovered in [false, true] {
+                let render = |layout, limit| {
+                    if clean_recovered {
+                        crate::pretty_recovered_syntax_text_with_limit(
+                            &recovered,
+                            &source,
+                            layout,
+                            BracketRenderOptions::default(),
+                            limit,
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    } else {
+                        pretty_generated_model_text_with_limit(
+                            &valid,
+                            &source,
+                            layout,
+                            BracketRenderOptions::default(),
+                            limit,
+                            &jbotci_interrupt::CancellationToken::never(),
+                        )
+                    }
+                };
+                let plain = render(TextLayout::Plain, ByteLimit::new(usize::MAX).unwrap()).unwrap();
+                let body_end = plain.find("xxx").unwrap() + 73;
+                for (cut, quote_copies) in [(body_end - 1, 0), (body_end, 1)] {
+                    let (result, counts) = crate::measurement::measure(|| {
+                        render(TextLayout::Groups, ByteLimit::new(cut).unwrap())
+                    });
+                    assert!(
+                        matches!(result, Err(OutputError::Limit { .. })),
+                        "n={n} clean_recovered={clean_recovered} cut={cut}"
+                    );
+                    assert_eq!(counts.quote_copies, quote_copies, "n={n} cut={cut}");
+                    assert_eq!(counts.error_copies, 0, "n={n} cut={cut}");
+                    assert_eq!(counts.sink_events, 0, "n={n} cut={cut}");
+                    assert_eq!(
+                        counts.phoneme_conversions,
+                        3 * n + 2 + quote_copies,
+                        "n={n} clean_recovered={clean_recovered} cut={cut}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn option_b_mixed_recovery_counts_each_selected_error_copy() {
+        let source = format!("@ zoi gy. {} .gy.", "x".repeat(73));
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(&source);
+        let (result, counts) = crate::measurement::measure(|| {
+            crate::pretty_recovered_morphology_brackets_with_limit(
+                &recovered,
+                &source,
+                BracketRenderOptions::default(),
+                ByteLimit::new(73).unwrap(),
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        assert!(matches!(result, Err(OutputError::Limit { .. })));
+        assert_eq!(counts.quote_copies, 0);
+        assert_eq!(counts.error_copies, 2);
+        assert_eq!(counts.sink_events, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn empty_quote_bodies_use_emission_visibility_at_exact_limits() {
         for recovered in [false, true] {
             for (source, plain, groups) in [
@@ -1335,12 +1435,12 @@ mod streaming_tests {
 
         assert_exact_and_one_byte_short(
             |limit| {
+                let request = crate::budget::RequestOutput::for_text(limit);
                 render_word_brackets(
                     vec![sexpr::error_leaf_with_range(String::new(), None)],
                     BracketRenderOptions::default(),
-                    limit,
+                    &request,
                     &jbotci_interrupt::CancellationToken::never(),
-                    crate::budget::OutputBudget::unlimited(),
                     |item, _context| Ok(item),
                 )
             },

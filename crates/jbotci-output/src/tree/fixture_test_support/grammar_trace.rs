@@ -1395,7 +1395,7 @@ impl<'a> IndependentTraceVisitor<'a> {
                 error_index: rendered.error_index,
                 is_missing: item.is_unconsumed_missing_error(),
                 displayed_by_projection: displayed,
-                text: rendered.text.clone(),
+                text: rendered.text.as_str().to_owned(),
                 byte_span: (rendered.span.byte_start, rendered.span.byte_end),
                 char_span: (rendered.span.char_start, rendered.span.char_end),
             }),
