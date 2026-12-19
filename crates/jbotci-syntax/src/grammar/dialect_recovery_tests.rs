@@ -513,7 +513,7 @@ fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
         None,
         &options,
         &directives,
-        session.begin_trial(),
+        session.begin_trial(SyntaxMemoGrade::Full),
         None,
         None,
     );
@@ -522,16 +522,14 @@ fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
     state.begin_syntax_memo_rule_frame();
     state.observe_syntax_rule(earlier);
     let (node, _) = state.current_syntax_memo_observations();
-    let memo = state
-        .recovery_trial
-        .as_ref()
-        .unwrap()
-        .memo_trial
-        .store
-        .borrow();
     let node = node.expect("an insensitive observation has a memo node");
-    assert!(state.syntax_rule_observation_contains(&memo, node, earlier));
-    assert!(!state.syntax_rule_observation_contains(&memo, node, later));
+    assert_eq!(
+        state.syntax_rule_observation_latest_recovery_target_index(&node),
+        None
+    );
+    let trial = state.recovery_trial.as_ref().unwrap();
+    assert_eq!(trial.rule_target_last_indices.get(&earlier), None);
+    assert_eq!(trial.rule_target_last_indices.get(&later), Some(&0));
 }
 
 #[test]
@@ -542,8 +540,8 @@ fn issue_1180_complete_before_boundary_relocates_a_failure_on_the_later_sibling(
     use super::parser_core::{Input, Parser, custom};
 
     let (tokens, options) = prepare(&CASES[0]);
-    let mut state = ParserState::new(&tokens, &options);
     let spanned = tokens::spanned_tokens(&tokens);
+    let mut state = ParserState::new(&tokens, &options);
     let guard = complete_before_selmaho(
         tokens::cmavo(Cmavo::Lo).ignore_then(tokens::cmavo(Cmavo::Kei)),
         Selmaho::Ku,
@@ -924,7 +922,7 @@ fn issue_1180_natural_stop_can_follow_a_rule_start_at_the_same_byte() {
         Some(&IndexedSource::borrowed(case.source)),
         &options,
         &directives,
-        session.begin_trial(),
+        session.begin_trial(SyntaxMemoGrade::Full),
         None,
         None,
     );

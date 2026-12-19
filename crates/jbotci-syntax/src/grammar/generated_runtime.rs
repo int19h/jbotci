@@ -408,7 +408,7 @@ fn rule_enter<'tokens, 'parse>(
             return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
         }
     }
-    let warning_start = input.state().warning_count();
+    let warning_start = input.state().warning_effect_position();
     let accepted_trace_start = input.state().enter_rule_construction_trace(name);
     // A full-token byte start (see `ParserState::byte_offset_for_location`),
     // the same kind as error and trace spans (#1174).
@@ -513,6 +513,8 @@ fn rule_exit_failure<'tokens, 'parse>(
         let error = error
             .with_active_contexts(input.state().active_syntax_context_stack())
             .with_active_rule_contexts(input.state().active_syntax_rule_stack());
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("capture_rule_stack", &error);
         input.state().pop_syntax_context();
         error
     } else {
