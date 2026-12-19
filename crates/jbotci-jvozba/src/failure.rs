@@ -37,6 +37,38 @@ pub struct OfferedForm {
     pub roles: Vec<RafsiFormKind>,
 }
 
+/// A selected dictionary entry whose headword has no Lojban reading, such as
+/// `語`. Such a spelling is never a pronounceable form, so the entry offers
+/// only the listed rafsi that do have a reading. `unread_rafsi` holds the
+/// listed rafsi that have none either, in their stored order.
+#[invariant(!word.is_empty() && unread_rafsi.iter().all(|form| !form.is_empty()))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadEntry {
+    pub word: String,
+    pub unread_rafsi: Vec<String>,
+}
+
+/// The text of a refusal for an entry with no reading. The text names each
+/// spelling that has no reading and no rule, because no rule ever ran.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+pub(crate) fn render_unread_entry(entry: &UnreadEntry) -> String {
+    let word = &entry.word;
+    if entry.unread_rafsi.is_empty() {
+        format!("The dictionary word `{word}` has no Lojban reading, so jvozba cannot use it.")
+    } else {
+        let forms = entry
+            .unread_rafsi
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        format!(
+            "The dictionary word `{word}` and its listed rafsi {} have no Lojban reading, so jvozba cannot use them.",
+            quote_list(&forms)
+        )
+    }
+}
+
 /// Why a build found no word.
 #[invariant(::NoRoleAtPosition { offered, .. } => !offered.is_empty())]
 #[invariant(::KeptRoleRejected { form, .. } => !form.is_empty())]

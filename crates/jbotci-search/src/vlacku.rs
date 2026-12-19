@@ -3773,6 +3773,7 @@ fn decompose_query<'borrow, 'dictionary>(
             | JvozbaError::NonFinalUniversalLongRafsi { .. }
             | JvozbaError::FinalConsonant { .. }
             | JvozbaError::NoRafsiAvailable { .. }
+            | JvozbaError::NoLojbanReading { .. }
             | JvozbaError::MissingGismuStem { .. }
             | JvozbaError::NoDictionaryEntry { .. }
             | JvozbaError::AmbiguousFuivlaRafsi { .. }

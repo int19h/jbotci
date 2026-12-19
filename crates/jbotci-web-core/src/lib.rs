@@ -61,7 +61,8 @@ use jbotci_gimfihi::{
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{
     JvozbaInput as JvozbaSourceInput, JvozbaMode, JvozbaSegment, JvozbaSegmentKind,
-    build_best_jvozba_detailed, entry_can_enter_jvozba_pane, word_can_enter_jvozba_pane,
+    build_best_jvozba_detailed, entry_can_enter_jvozba_pane, fixed_rafsi_can_enter_jvozba_pane,
+    word_can_enter_jvozba_pane,
 };
 use jbotci_morphology::{
     MorphologyOptions, PhonemeRenderOptions, RecoveredMorphologySegmentation, WordLike,
@@ -8055,6 +8056,15 @@ fn dictionary_card_allows_jvozba(
             .expect("the browser token is never cancelled"),
         None => dictionary_word_allows_jvozba(dictionary, word),
     }
+}
+
+/// Whether a listed rafsi on a dictionary card can go to the jvozba pane.
+/// The pane adds it as a fixed rafsi, so a listed form that the fixed rafsi
+/// input cannot read, such as `#`, gets no add action.
+#[requires(true)]
+#[ensures(true)]
+pub fn vlacku_rafsi_allows_jvozba(form: &str) -> bool {
+    fixed_rafsi_can_enter_jvozba_pane(form)
 }
 
 #[requires(true)]

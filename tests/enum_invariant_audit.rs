@@ -2298,6 +2298,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "error payload is created only from the validated jvozba build path and rendered immediately",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoLojbanReading",
+        "The unread entry is a validated type.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoRafsiAvailable",
         "error payload is created only from the validated jvozba build path and rendered immediately",
     ),
