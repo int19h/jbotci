@@ -381,8 +381,10 @@ pub struct RuleGroup {
     /// [`FailedRule::NoRoleAtPosition`] it counts the searched contexts that
     /// had no spelling at all.
     pub count: usize,
-    /// Whether every refusal in the group names the same input.
-    pub same_input: bool,
+    /// Whether every refusal in the group names one piece, the same one.
+    /// Then the input of that piece is common to the group. A refusal that
+    /// names no piece, such as an added `s`, makes it false.
+    pub same_piece: bool,
     pub witness: FailureWitness,
 }
 
@@ -604,13 +606,13 @@ pub(crate) fn failed_input(
 ///
 /// A record costs one scan of the groups, which are few, and builds a
 /// witness only for the first refusal of a rule.
-#[invariant(groups.len() == first_inputs.len())]
+#[invariant(groups.len() == first_pieces.len())]
 #[invariant(*evaluated == groups.iter().filter(|group| group.rule != FailedRule::NoRoleAtPosition).map(|group| group.count).sum::<usize>())]
 #[derive(Debug)]
 pub(crate) struct RejectionLog {
     groups: Vec<RuleGroup>,
-    /// The input ordinal of the witness of each group.
-    first_inputs: Vec<Option<usize>>,
+    /// The piece of the witness of each group, if it names one.
+    first_pieces: Vec<Option<usize>>,
     evaluated: usize,
 }
 
@@ -620,7 +622,7 @@ impl RejectionLog {
     pub(crate) fn new() -> Self {
         new!(RejectionLog {
             groups: Vec::new(),
-            first_inputs: Vec::new(),
+            first_pieces: Vec::new(),
             evaluated: 0,
         })
     }
@@ -631,7 +633,7 @@ impl RejectionLog {
     fn record(
         &mut self,
         rule: FailedRule,
-        input: Option<usize>,
+        piece: Option<usize>,
         witness: impl FnOnce() -> FailureWitness,
     ) {
         let mut data = std::mem::replace(self, Self::new()).into_data();
@@ -642,13 +644,15 @@ impl RejectionLog {
             Some(index) => {
                 // The groups are few, so moving the later ones is cheap.
                 let group = data.groups.remove(index);
-                let same_input = group.same_input && data.first_inputs[index] == input;
+                // Two refusals without a piece name nothing in common.
+                let same_piece = group.same_piece
+                    && matches!((data.first_pieces[index], piece), (Some(first), Some(this)) if first == this);
                 let count = group.count + 1;
                 data.groups.insert(
                     index,
                     group.with_data(data! {
                         count: count,
-                        same_input: same_input,
+                        same_piece: same_piece,
                     }),
                 );
             }
@@ -656,10 +660,10 @@ impl RejectionLog {
                 data.groups.push(new!(RuleGroup {
                     rule,
                     count: 1,
-                    same_input: true,
+                    same_piece: piece.is_some(),
                     witness: witness(),
                 }));
-                data.first_inputs.push(input);
+                data.first_pieces.push(piece);
             }
         }
         *self = Self::from_data(data);
@@ -687,7 +691,7 @@ impl RejectionLog {
             }
             _ => piece.map(|piece| piece + 1),
         };
-        self.record(rule, piece.map(|piece| context.origins[piece]), || {
+        self.record(rule, piece, || {
             new!(FailureWitness {
                 spelling: Some(plan.phonemes.iter().collect()),
                 piece: piece.map(|piece| witness_piece(context, plan, piece, neighbour)),
@@ -744,27 +748,23 @@ impl RejectionLog {
         choices: &[Vec<LujvoBuildPart>],
         row: usize,
     ) {
-        self.record(
-            FailedRule::NoRoleAtPosition,
-            Some(context.origins[row]),
-            || {
-                let first = &choices[row][0];
-                new!(FailureWitness {
-                    spelling: None,
-                    piece: Some(new!(WitnessPiece {
-                        input: context.failed_input(row),
-                        form: first.as_text().to_owned(),
-                        role: first.permitted_roles()[0],
-                        link: String::new(),
-                        neighbour: None,
-                    })),
-                    failure: new!(CandidateFailure::NoRoleAtPosition {
-                        final_position: row + 1 == choices.len(),
-                        offered: offered_forms(&choices[row]),
-                    }),
-                })
-            },
-        );
+        self.record(FailedRule::NoRoleAtPosition, Some(row), || {
+            let first = &choices[row][0];
+            new!(FailureWitness {
+                spelling: None,
+                piece: Some(new!(WitnessPiece {
+                    input: context.failed_input(row),
+                    form: first.as_text().to_owned(),
+                    role: first.permitted_roles()[0],
+                    link: String::new(),
+                    neighbour: None,
+                })),
+                failure: new!(CandidateFailure::NoRoleAtPosition {
+                    final_position: row + 1 == choices.len(),
+                    offered: offered_forms(&choices[row]),
+                }),
+            })
+        });
     }
 
     /// The number of evaluated spellings that were refused so far.
@@ -1082,6 +1082,110 @@ fn piece_rule_phrase(role: RafsiFormKind, failure: PieceRule, form: &str, link: 
     }
 }
 
+/// The predicate that a rule proves for every refusal of its group. It names
+/// only what the rule key holds: no form, neighbour, link, source word, word
+/// split or offset of one spelling. Those vary inside a group, so only the
+/// example clause of [`witness_clause`] names them.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn general_predicate(mode: JvozbaMode, rule: FailedRule) -> String {
+    let noun = word_noun(mode);
+    match rule {
+        FailedRule::PrescribedFinalLink { prescribed } => format!(
+            "keeps the written link `{}` after the last piece, but the last piece has no joint",
+            prescribed.as_str()
+        ),
+        FailedRule::LeftProduction { failure } => {
+            general_piece_rule_phrase(failure.role, failure.rule.into())
+        }
+        FailedRule::NameHyphen { mismatch } => format!(
+            "needs the link `{}` at a joint in a name, not `{}`",
+            mismatch.required.as_str(),
+            mismatch.actual.as_str()
+        ),
+        FailedRule::ExtendedSeparation => {
+            "cannot join its form to the next piece without a `y` link".to_owned()
+        }
+        FailedRule::ConsonantPair => {
+            "cannot join its form to the next piece: the consonants that meet are a forbidden pair"
+                .to_owned()
+        }
+        FailedRule::FinalBorrowingShape { .. } => "cannot serve as the final fu'ivla".to_owned(),
+        FailedRule::RightProduction { failure } => {
+            general_piece_rule_phrase(failure.role, failure.rule)
+        }
+        FailedRule::StressOrFinalCore { failure } => {
+            general_piece_rule_phrase(failure.role, failure.rule.into())
+        }
+        FailedRule::Prescription { mismatch } => format!(
+            "keeps its written link `{}`, but the joint needs `{}`",
+            mismatch.required.as_str(),
+            mismatch.actual.as_str()
+        ),
+        FailedRule::NotOneWord {
+            failure: WordRule::Invalid { kind },
+        } => format!("is not one word: {}", kind.message()),
+        FailedRule::NotOneWord { .. } => "is not one word".to_owned(),
+        FailedRule::WrongWordKind { mismatch } => format!(
+            "reads as a {} and not as a {noun}",
+            word_kind_name(mismatch.actual)
+        ),
+        FailedRule::PartMismatch { part, missing } => {
+            let part = match part {
+                PlanPartKind::Body => "form",
+                PlanPartKind::Link => "link after its form",
+            };
+            if missing {
+                format!("does not keep its {part}: the word ends before it")
+            } else {
+                format!("does not keep its {part}: the word divides differently")
+            }
+        }
+        FailedRule::ExtraPart => "reads with a part after the last piece".to_owned(),
+        FailedRule::Source { rule } => match rule {
+            SourceRule::Kept => {
+                "cannot keep its form: the form differs from the form that the input wrote"
+                    .to_owned()
+            }
+            SourceRule::Borrowing {
+                kind: SourceMismatchKind::Ambiguous,
+            } => "uses a borrowing form that names more than one fu'ivla".to_owned(),
+            SourceRule::Ordinary {
+                kind: OrdinaryMismatch::Missing,
+            } => "uses a form that names no dictionary word".to_owned(),
+            SourceRule::Borrowing {
+                kind: SourceMismatchKind::Missing,
+            } => "uses a borrowing form that names no dictionary word".to_owned(),
+            SourceRule::Ordinary {
+                kind: OrdinaryMismatch::Different,
+            } => "uses a form that names another word and not its source".to_owned(),
+            SourceRule::Borrowing {
+                kind: SourceMismatchKind::Different,
+            } => "uses a borrowing form that names another word and not its source".to_owned(),
+        },
+        FailedRule::AddedS => format!("is not one {noun} with its added `s`"),
+        FailedRule::NoRoleAtPosition => {
+            "has no form for its position after a kept form was switched".to_owned()
+        }
+    }
+}
+
+/// [`piece_rule_phrase`] without the form and the link of one spelling.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn general_piece_rule_phrase(role: RafsiFormKind, failure: PieceRule) -> String {
+    let role = role_name(role);
+    match failure {
+        PieceRule::Body => format!("fails the {role} body rule"),
+        PieceRule::Hyphen => format!("cannot take its link as a {role} rafsi"),
+        PieceRule::ExtendedLookahead => {
+            format!("would continue into an extended rafsi as a {role} rafsi")
+        }
+        PieceRule::StressContext => format!("fails the stress rule of a {role} rafsi"),
+        PieceRule::FinalContext => format!("fails the final-position rule of a {role} rafsi"),
+    }
+}
+
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn not_one_word_phrase(failure: WordRule, witness: &FailureWitness) -> String {
@@ -1181,23 +1285,43 @@ fn render_summary(mode: JvozbaMode, summary: &SearchSummary) -> String {
             reason,
         }) = witness_clause(mode, group.rule, &group.witness).into_data();
         let Some(spelling) = group.witness.spelling.as_ref() else {
-            return format!("{subject} {predicate}.");
+            // A group without a spelling counts switched contexts. Their
+            // pieces can differ, and then the subject is one example.
+            return if group.count == 1 || group.same_piece {
+                format!("{subject} {predicate}.")
+            } else {
+                format!(
+                    "In all {} switched contexts, a piece {}. For example, {} {predicate}.",
+                    group.count,
+                    general_predicate(mode, group.rule),
+                    lowercase_first(&subject)
+                )
+            };
         };
         let example = format!("`{spelling}`");
-        return match (group.count, group.same_input, reason) {
+        return match (group.count, group.same_piece, reason) {
             (1, _, None) => format!("{subject} {predicate} in {example}."),
             (1, _, Some(reason)) => format!("{subject} {predicate} in {example}. It {reason}."),
             (count, true, reason) => {
+                // The key and the one common piece prove the subject and the
+                // general predicate for every spelling. Everything else is
+                // one spelling's detail, so only the example names it.
                 let quantity = if count == 2 {
                     "either spelling".to_owned()
                 } else {
                     format!("all {count} spellings")
                 };
-                match reason {
-                    None => format!("{subject} {predicate} in {quantity}. For example, {example}."),
-                    Some(reason) => format!(
-                        "{subject} {predicate} in {quantity}. For example, in {example} it {reason}."
-                    ),
+                let general = general_predicate(mode, group.rule);
+                let claim = format!("{subject} {general} in {quantity}.");
+                match (general == predicate, reason) {
+                    (true, None) => format!("{claim} For example, {example}."),
+                    (true, Some(reason)) => {
+                        format!("{claim} For example, in {example} it {reason}.")
+                    }
+                    (false, None) => format!("{claim} For example, in {example} it {predicate}."),
+                    (false, Some(reason)) => {
+                        format!("{claim} For example, in {example} it {predicate}. It {reason}.")
+                    }
                 }
             }
             (count, false, reason) => {
@@ -1430,7 +1554,7 @@ mod tests {
             assert_eq!(group.rule, FailedRule::FinalBorrowingShape { rule });
             // Two evaluated spellings, and diagnosis adds nothing.
             assert_eq!((group.count, summary.evaluated_spellings()), (2, 2));
-            assert!(group.same_input);
+            assert!(group.same_piece);
             assert_eq!(group.witness.spelling.as_deref(), Some(example));
             let piece = group.witness.piece.as_ref().unwrap();
             assert_eq!((piece.input.ordinal, piece.input.text.as_str()), (2, text));
@@ -1517,6 +1641,136 @@ mod tests {
         assert_eq!(
             render_failure(JvozbaMode::Lujvo, &failure),
             "Input 1 (`kla`) fails the CCV body rule before `onji` in `klaonji`."
+        );
+    }
+
+    /// A group of several refusals states only what its rule and its one
+    /// common piece prove. The middle input `onji` has the forms `onji` and
+    /// `onj`, so the neighbour of the failed joint differs between the
+    /// spellings, and only the example names it. A single spelling keeps
+    /// every detail.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_group_names_a_varying_detail_only_in_its_example() {
+        for (mode, words, expected) in [
+            (
+                JvozbaMode::Lujvo,
+                &["-r", "kla", "onji", "-r", "kla"][..],
+                "Input 1 (`kla`) fails the CCV body rule in either spelling. For example, in `klaonji'ykla` it fails the CCV body rule before `onji`.",
+            ),
+            (
+                JvozbaMode::Cmevla,
+                &["-r", "kla", "onji", "klama"],
+                "Input 1 (`kla`) cannot join its form to the next piece without a `y` link in either spelling. For example, in `klaonji'yklam` it cannot join `kla` to `onji` without a `y` link.",
+            ),
+            // The controls: one spelling each, with `onji` and with `onj`.
+            (
+                JvozbaMode::Lujvo,
+                &["-r", "kla", "-r", "onji", "-r", "kla"],
+                "Input 1 (`kla`) fails the CCV body rule before `onji` in `klaonji'ykla`.",
+            ),
+            (
+                JvozbaMode::Lujvo,
+                &["-r", "kla", "-r", "onj", "-r", "kla"],
+                "Input 1 (`kla`) fails the CCV body rule before `onj` in `klaonjykla`.",
+            ),
+        ] {
+            let failure = refusal(mode, words);
+            assert_eq!(render_failure(mode, &failure), expected, "{words:?}");
+        }
+        // The group of the first case names `onji` in one spelling and
+        // `onj` in the other.
+        let failure = refusal(JvozbaMode::Lujvo, &["-r", "kla", "onji", "-r", "kla"]);
+        let data!(JvozbaFailure::Exhausted { summary }) = failure.as_data() else {
+            panic!("{failure:?}");
+        };
+        let [group] = summary.groups() else {
+            panic!("{summary:?}");
+        };
+        assert_eq!((group.count, group.same_piece), (2, true));
+    }
+
+    /// A group is about one piece only when every refusal names that same
+    /// piece. Two pieces of one input differ, and two refusals that name no
+    /// piece have nothing in common.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn only_refusals_of_one_piece_share_a_piece() {
+        let witness = || {
+            new!(FailureWitness {
+                spelling: Some("klakla".to_owned()),
+                piece: None,
+                failure: new!(CandidateFailure::AddedS),
+            })
+        };
+        let same_piece = |pieces: &[Option<usize>]| {
+            let mut log = RejectionLog::new();
+            for piece in pieces {
+                log.record(FailedRule::AddedS, *piece, witness);
+            }
+            let groups = log.into_data().groups;
+            let [group] = &groups[..] else {
+                panic!("{groups:?}");
+            };
+            assert_eq!(group.count, pieces.len());
+            group.same_piece
+        };
+        assert!(same_piece(&[Some(1), Some(1), Some(1)]));
+        // Two pieces of one dictionary lujvo come from one input.
+        assert!(!same_piece(&[Some(1), Some(2)]));
+        assert!(!same_piece(&[Some(1), Some(1), Some(2)]));
+        assert!(!same_piece(&[None, None]));
+        assert!(!same_piece(&[None]));
+        assert!(!same_piece(&[Some(1), None]));
+    }
+
+    /// Switched contexts without a role can name different pieces. Then the
+    /// summary names one of them only as an example.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn switched_contexts_of_different_pieces_name_one_only_as_an_example() {
+        let witness = |ordinal: usize, text: &str| {
+            new!(FailureWitness {
+                spelling: None,
+                piece: Some(new!(WitnessPiece {
+                    input: new!(FailedInput {
+                        ordinal,
+                        text: text.to_owned(),
+                        source: None,
+                    }),
+                    form: "mib".to_owned(),
+                    role: RafsiFormKind::Cvc,
+                    link: String::new(),
+                    neighbour: None,
+                })),
+                failure: new!(CandidateFailure::NoRoleAtPosition {
+                    final_position: true,
+                    offered: vec![new!(OfferedForm {
+                        form: "mib".to_owned(),
+                        roles: vec![RafsiFormKind::Cvc],
+                    })],
+                }),
+            })
+        };
+        let render = |pieces: &[(usize, usize, &str)]| {
+            let mut log = RejectionLog::new();
+            for (piece, ordinal, text) in pieces {
+                log.record(FailedRule::NoRoleAtPosition, Some(*piece), || {
+                    witness(*ordinal, text)
+                });
+            }
+            render_summary(JvozbaMode::Lujvo, &log.into_summary().unwrap())
+        };
+        assert_eq!(
+            render(&[(1, 2, "mi"), (1, 2, "mi")]),
+            "Input 2 (`mi`) has no form for its position after a kept form was switched."
+        );
+        assert_eq!(
+            render(&[(1, 2, "mi"), (2, 3, "do")]),
+            "In all 2 switched contexts, a piece has no form for its position after a kept form was switched. For example, input 2 (`mi`) has no form for its position after a kept form was switched."
         );
     }
 
