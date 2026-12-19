@@ -35,6 +35,25 @@ pub fn role_permitted_at(
     }
 }
 
+/// One row of a choice table, with the number of rows in that table. Only a
+/// table of at least two rows has positions, so only such a table reports a
+/// row.
+#[invariant(*row < *rows && *rows >= 2)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceRow {
+    pub row: usize,
+    pub rows: usize,
+}
+
+impl ChoiceRow {
+    /// Whether the row is the last one, which ends the word.
+    #[requires(true)]
+    #[ensures(ret == (self.row + 1 == self.rows))]
+    pub fn is_final(&self) -> bool {
+        self.row + 1 == self.rows
+    }
+}
+
 /// How an enumeration of spellings ended without an error.
 #[invariant(::NoRoleAtPosition { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,9 +61,9 @@ pub enum RealizationOutcome {
     /// Every complete spelling went to the visitor. There can be none only
     /// when there are fewer than two rows.
     Visited,
-    /// Row `row` has no form with a role that its position permits, so no
+    /// Row `at` has no form with a role that its position permits, so no
     /// spelling exists. This is the first such row. The visitor saw nothing.
-    NoRoleAtPosition { row: usize },
+    NoRoleAtPosition { at: ChoiceRow },
 }
 
 /// Why an enumeration of spellings stopped early.
@@ -64,7 +83,7 @@ pub enum RealizationError<E> {
 /// [`RealizationOutcome::NoRoleAtPosition`], so the work is the number of
 /// offered roles and not the number of spellings.
 #[requires(true)]
-#[ensures(match &ret { Ok(RealizationOutcome::NoRoleAtPosition { row }) => *row < choices.len(), _ => true })]
+#[ensures(match &ret { Ok(RealizationOutcome::NoRoleAtPosition { at }) => at.rows == choices.len(), _ => true })]
 pub fn visit_rafsi_realizations<S, E>(
     mode: crate::LujvoBuildMode,
     choices: &[Vec<RafsiCandidate<S>>],
@@ -94,7 +113,12 @@ pub fn visit_rafsi_realizations<S, E>(
             }
         }
         if permitted.is_empty() {
-            return Ok(RealizationOutcome::NoRoleAtPosition { row });
+            return Ok(RealizationOutcome::NoRoleAtPosition {
+                at: new!(ChoiceRow {
+                    row,
+                    rows: choices.len(),
+                }),
+            });
         }
         eligible.push(permitted);
     }
@@ -378,7 +402,12 @@ mod tests {
         // A CVC cannot end a lujvo, so the second row has no role.
         assert_eq!(
             walk(crate::LujvoBuildMode::Lujvo, &klamib, &never),
-            (Ok(RealizationOutcome::NoRoleAtPosition { row: 1 }), 0)
+            (
+                Ok(RealizationOutcome::NoRoleAtPosition {
+                    at: new!(ChoiceRow { row: 1, rows: 2 })
+                }),
+                0
+            )
         );
         // A CVC can end a name.
         assert_eq!(
@@ -393,7 +422,12 @@ mod tests {
         ];
         assert_eq!(
             walk(crate::LujvoBuildMode::Lujvo, &tarksako, &never),
-            (Ok(RealizationOutcome::NoRoleAtPosition { row: 0 }), 0)
+            (
+                Ok(RealizationOutcome::NoRoleAtPosition {
+                    at: new!(ChoiceRow { row: 0, rows: 2 })
+                }),
+                0
+            )
         );
         // The interruption comes first.
         let source = jbotci_interrupt::CancellationSource::new();
@@ -468,7 +502,12 @@ mod tests {
                 } else {
                     assert_eq!(
                         outcome,
-                        Ok(RealizationOutcome::NoRoleAtPosition { row: count }),
+                        Ok(RealizationOutcome::NoRoleAtPosition {
+                            at: new!(ChoiceRow {
+                                row: count,
+                                rows: count + 1,
+                            })
+                        }),
                         "{count}"
                     );
                     assert_eq!(work.selection_calls, 0, "{count}");

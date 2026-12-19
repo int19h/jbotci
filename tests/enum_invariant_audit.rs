@@ -19,7 +19,15 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:FailedRule::LeftProduction",
-        "The left rule type holds only the rules that a left form breaks by itself, and the role is the parsed role of that form.",
+        "The left failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::FinalBorrowingShape",
+        "Any borrowing shape rule can reject a final borrowing.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::PrescribedFinalLink",
+        "Any bonding hyphen can be the prescribed link of a last piece.",
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:FailedRule::NameHyphen",
@@ -39,15 +47,23 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:FailedRule::RightProduction",
-        "A right form in any role can break any piece rule.",
+        "The right failure is a validated type.",
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:FailedRule::Source",
-        "Every lookup can give every kind of mismatch.",
+        "The source rule type carries only the outcomes that each lookup gives.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:SourceRule::Ordinary",
+        "The ordinary lookup gives each of its two outcomes.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:SourceRule::Borrowing",
+        "The borrowing lookup gives each of its three outcomes.",
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:FailedRule::StressOrFinalCore",
-        "The core rule type holds only the two context rules, and the role is the parsed role of the left form.",
+        "The core failure is a validated type.",
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:FailedRule::WrongWordKind",
@@ -56,14 +72,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-jvozba/src/failure.rs:JvozbaFailure::Exhausted",
         "The search summary is a validated type that is never empty.",
-    ),
-    (
-        "crates/jbotci-jvozba/src/failure.rs:PieceRule::Body",
-        "Any borrowing rule, or none, can be the reason of a body failure.",
-    ),
-    (
-        "crates/jbotci-jvozba/src/failure.rs:LeftRule::Body",
-        "Any borrowing rule, or none, can be the reason of a body failure.",
     ),
     (
         "crates/jbotci-jvozba/src/failure.rs:WordRule::Invalid",
@@ -75,11 +83,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::NoRoleAtPosition",
-        "The row indexes the context that the caller holds.",
+        "The choice row is a validated type, and the context contract ties its row count to the context.",
     ),
     (
         "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::NoRoleAtPosition",
-        "The row indexes the root context that the caller holds.",
+        "The choice row is a validated type, and the search contract ties its row count to the root context.",
     ),
     (
         "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::Searched",
@@ -122,6 +130,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The refusal is a validated type, and the index names the joint that the recognizer tested.",
     ),
     (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::PrescribedFinalLink",
+        "Any bonding hyphen can be the prescribed link of a last piece.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::NotOneWord",
         "The single word failure is a validated type.",
     ),
@@ -131,7 +143,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-morphology/src/segment/rafsi/search.rs:RealizationOutcome::NoRoleAtPosition",
-        "The row indexes the choices that the caller holds.",
+        "The choice row is a validated type, and the walk contract ties its row count to the choices.",
     ),
     (
         "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameRight::Indexed",

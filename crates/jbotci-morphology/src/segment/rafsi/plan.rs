@@ -184,6 +184,7 @@ pub struct ParsedPart {
 /// indexes into [`RafsiPlan::pieces`].
 #[invariant(::PartMismatch { expected_start, expected_end, actual, .. } => expected_start < expected_end && actual.is_none_or(|actual| actual.start == *expected_start))]
 #[invariant(::ExtraPart { .. } => true)]
+#[invariant(::PrescribedFinalLink { .. } => true)]
 #[invariant(::WrongWordKind { domain, actual } => match domain {
     RafsiDomain::Brivla => *actual != crate::WordKind::Lujvo,
     RafsiDomain::DirectName => *actual != crate::WordKind::Cmevla,
@@ -192,9 +193,9 @@ pub struct ParsedPart {
 #[invariant(::NotOneWord { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanRejection {
-    /// The last piece carries a prescribed link. A link after the last
-    /// piece has no joint to bond.
-    PrescribedFinalLink,
+    /// The last piece carries the prescribed link `prescribed`. A link
+    /// after the last piece has no joint to bond.
+    PrescribedFinalLink { prescribed: BondingHyphen },
     /// The joint after piece `index` fails.
     Joint { index: usize, refusal: JointRefusal },
     /// The spelling is not one bare word.
@@ -263,11 +264,10 @@ fn recognize_plan_with_name_convention<'a>(
     convention: NameJointConvention,
     spelling: &RafsiSpellingSession<'_>,
 ) -> Result<Result<RecognizedRafsiPlan<'a>, PlanRejection>, crate::MorphologyError> {
-    if !matches!(
-        plan.pieces.last().unwrap().constraint,
-        NameHyphenConstraint::Generated
-    ) {
-        return Ok(Err(new!(PlanRejection::PrescribedFinalLink)));
+    if let NameHyphenConstraint::Prescribed { hyphen } = plan.pieces.last().unwrap().constraint {
+        return Ok(Err(new!(PlanRejection::PrescribedFinalLink {
+            prescribed: hyphen
+        })));
     }
     let cancellation = spelling.cancellation();
     let session = spelling.for_plan(plan.phonemes);
@@ -334,7 +334,12 @@ fn recognize_plan_with_name_convention<'a>(
 ///
 /// The parts are compared in order, each body and each link as one part.
 /// A parsed body is compared in canonical spelling, and a link as written.
-#[requires(true)]
+/// Each parsed part has text, so each part advances the offset by its own
+/// length, and the offsets stay those of the spelling.
+#[bityzba::expensive_requires(parsed.iter().all(|part| match part {
+    crate::LujvoPart::Rafsi(phonemes) => !crate::canonicalize_text(phonemes.as_str()).is_empty(),
+    crate::LujvoPart::Hyphen(phonemes) => !phonemes.as_str().is_empty(),
+}), "every parsed part has text")]
 #[ensures(ret.is_none_or(|rejection| matches!(rejection.as_data(), data!(PlanRejection::PartMismatch { .. }) | data!(PlanRejection::ExtraPart { .. }))))]
 fn first_part_difference(
     plan: &RafsiPlan<'_>,
@@ -355,8 +360,10 @@ fn first_part_difference(
                     (PlanPartKind::Link, phonemes.as_str().to_owned())
                 }
             };
+            // The part constructor refuses an empty range, so an empty part
+            // cannot skew the later offsets.
             let start = *offset;
-            let end = start + text.chars().count().max(1);
+            let end = start + text.chars().count();
             *offset = end;
             (new!(ParsedPart { kind, start, end }), text)
         })
@@ -582,7 +589,9 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             rejection.as_data(),
-            data!(PlanRejection::PrescribedFinalLink)
+            data!(PlanRejection::PrescribedFinalLink {
+                prescribed: BondingHyphen::Y
+            })
         ));
         assert!(
             session

@@ -61,33 +61,17 @@ pub enum JvozbaFailure {
     Exhausted { summary: SearchSummary },
 }
 
-/// The rule of a piece production that a form failed, without offsets.
-#[invariant(::Body { .. } => true)]
+/// The rule of a piece production that a form failed, without offsets. A
+/// final borrowing that fails its body has a finer rule, so it has its own
+/// [`FailedRule::FinalBorrowingShape`].
+#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PieceRule {
-    Body {
-        borrowing: Option<BorrowingShapeRule>,
-    },
+    Body,
     Hyphen,
     ExtendedLookahead,
     StressContext,
     FinalContext,
-}
-
-impl From<RafsiFailure> for PieceRule {
-    #[requires(true)]
-    #[ensures(true)]
-    fn from(failure: RafsiFailure) -> Self {
-        match failure {
-            RafsiFailure::Body { borrowing } => Self::Body {
-                borrowing: borrowing.map(|failure| failure.rule),
-            },
-            RafsiFailure::Hyphen => Self::Hyphen,
-            RafsiFailure::ExtendedLookahead => Self::ExtendedLookahead,
-            RafsiFailure::StressContext => Self::StressContext,
-            RafsiFailure::FinalContext => Self::FinalContext,
-        }
-    }
 }
 
 /// The reason that a spelling is not one bare word, without offsets.
@@ -100,19 +84,19 @@ pub enum WordRule {
     NotBareWord,
 }
 
-/// Where a recognized form does not name its requested source.
+/// How a form fails the ordinary rafsi index and the full-word index. These
+/// indexes give a form all the words that it names, so a form never names
+/// more than one word ambiguously there.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceLookup {
-    /// The ordinary rafsi index or the full-word index.
-    Ordinary,
-    /// The borrowing forms: full fu'ivla and their derived stems.
-    Borrowing,
-    /// A kept form with no dictionary source must stay as it was written.
-    Kept,
+pub enum OrdinaryMismatch {
+    /// The form names no dictionary word.
+    Missing,
+    /// The form names other words, and not the requested one.
+    Different,
 }
 
-/// How a recognized form fails to name its requested source.
+/// How a recognized borrowing form fails to name its requested source.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceMismatchKind {
@@ -122,6 +106,21 @@ pub enum SourceMismatchKind {
     Different,
     /// The form names more than one borrowing, so it names no single word.
     Ambiguous,
+}
+
+/// The source test that a recognized form failed, and how it failed. Each
+/// lookup carries only the outcomes that it can give.
+#[invariant(::Ordinary { .. } => true)]
+#[invariant(::Borrowing { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRule {
+    /// The ordinary rafsi index or the full-word index.
+    Ordinary { kind: OrdinaryMismatch },
+    /// The borrowing forms: full fu'ivla and their derived stems.
+    Borrowing { kind: SourceMismatchKind },
+    /// A kept form with no dictionary source must stay as it was written,
+    /// and the form differs from it.
+    Kept,
 }
 
 /// A joint whose link differs from the link that a rule requires.
@@ -136,14 +135,13 @@ pub struct HyphenMismatch {
 }
 
 /// A rule that a left form can break by itself, whatever follows it: the
-/// rules of [`RafsiFailure`] other than the two context rules. A
-/// [`FailedRule::LeftProduction`] holds only these.
-#[invariant(::Body { .. } => true)]
+/// rules of [`RafsiFailure`] other than the two context rules. A left form
+/// has a nonfinal role, and only a final borrowing has a finer body rule, so
+/// the body rule has no borrowing rule here.
+#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LeftRule {
-    Body {
-        borrowing: Option<BorrowingShapeRule>,
-    },
+    Body,
     Hyphen,
     ExtendedLookahead,
 }
@@ -153,7 +151,7 @@ impl From<LeftRule> for PieceRule {
     #[ensures(true)]
     fn from(rule: LeftRule) -> Self {
         match rule {
-            LeftRule::Body { borrowing } => Self::Body { borrowing },
+            LeftRule::Body => Self::Body,
             LeftRule::Hyphen => Self::Hyphen,
             LeftRule::ExtendedLookahead => Self::ExtendedLookahead,
         }
@@ -193,12 +191,43 @@ impl From<CoreRule> for PieceRule {
     }
 }
 
+/// The form on the left of a joint breaks a rule by itself. The form is not
+/// the last piece, so its role is one that a nonfinal piece can take.
+#[invariant(!matches!(role, RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla | RafsiFormKind::NameFuhivlaStem), "a left form has a nonfinal role")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeftFailure {
+    pub role: RafsiFormKind,
+    pub rule: LeftRule,
+}
+
+/// The form on the left of a joint breaks a rule with its whole right
+/// context. The form is not the last piece, so its role is one that a
+/// nonfinal piece can take.
+#[invariant(!matches!(role, RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla | RafsiFormKind::NameFuhivlaStem), "a left form has a nonfinal role")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreFailure {
+    pub role: RafsiFormKind,
+    pub rule: CoreRule,
+}
+
+/// The form on the right of a joint breaks a rule of its production. A
+/// final borrowing whose body fails is a [`FailedRule::FinalBorrowingShape`]
+/// instead, because its body test names a finer rule.
+#[invariant(*rule == PieceRule::Body -> *role != RafsiFormKind::FinalFuhivla, "a final borrowing body failure names its borrowing rule")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RightFailure {
+    pub role: RafsiFormKind,
+    pub rule: PieceRule,
+}
+
 /// One rule that a spelling broke. This is the grouping key of a summary: it
 /// is finite and keeps no input number, spelling or offset. The witness of
 /// its group keeps those.
+#[invariant(::PrescribedFinalLink { .. } => true)]
 #[invariant(::LeftProduction { .. } => true)]
 #[invariant(::NameHyphen { .. } => true)]
 #[invariant(::RightProduction { .. } => true)]
+#[invariant(::FinalBorrowingShape { .. } => true)]
 #[invariant(::StressOrFinalCore { .. } => true)]
 #[invariant(::Prescription { .. } => true)]
 #[invariant(::NotOneWord { .. } => true)]
@@ -207,10 +236,13 @@ impl From<CoreRule> for PieceRule {
 #[invariant(::Source { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailedRule {
-    PrescribedFinalLink,
+    /// The last piece carries the prescribed link `prescribed`, and the last
+    /// piece has no joint after it.
+    PrescribedFinalLink {
+        prescribed: BondingHyphen,
+    },
     LeftProduction {
-        role: RafsiFormKind,
-        failure: LeftRule,
+        failure: LeftFailure,
     },
     NameHyphen {
         mismatch: HyphenMismatch,
@@ -218,12 +250,15 @@ pub enum FailedRule {
     ExtendedSeparation,
     ConsonantPair,
     RightProduction {
-        role: RafsiFormKind,
-        failure: PieceRule,
+        failure: RightFailure,
+    },
+    /// The final borrowing on the right of a joint fails the borrowing
+    /// shape rule `rule`.
+    FinalBorrowingShape {
+        rule: BorrowingShapeRule,
     },
     StressOrFinalCore {
-        role: RafsiFormKind,
-        failure: CoreRule,
+        failure: CoreFailure,
     },
     /// The joint after a kept form has a link other than its written one.
     Prescription {
@@ -241,8 +276,7 @@ pub enum FailedRule {
     },
     ExtraPart,
     Source {
-        lookup: SourceLookup,
-        kind: SourceMismatchKind,
+        rule: SourceRule,
     },
     /// A name spelling with an added `s` is not one name.
     AddedS,
@@ -252,10 +286,10 @@ pub enum FailedRule {
 
 /// A form that a source test or a joint rejected.
 #[invariant(!required.as_ref().is_some_and(String::is_empty))]
+#[invariant(*rule == SourceRule::Kept -> required.is_none(), "a kept form with no source names no word")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceMismatch {
-    pub lookup: SourceLookup,
-    pub kind: SourceMismatchKind,
+    pub rule: SourceRule,
     /// The dictionary word that the piece must name, when it has one.
     pub required: Option<String>,
 }
@@ -354,19 +388,27 @@ impl SearchSummary {
 #[ensures(true)]
 fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedRule {
     match rejection.as_data() {
-        data!(PlanRejection::PrescribedFinalLink) => FailedRule::PrescribedFinalLink,
+        data!(PlanRejection::PrescribedFinalLink { prescribed }) => {
+            FailedRule::PrescribedFinalLink {
+                prescribed: *prescribed,
+            }
+        }
         data!(PlanRejection::Joint { index, refusal }) => match refusal {
             JointRefusal::Blocked { reason } => match reason.as_data() {
                 data!(JointBlockReason::LeftProduction { failure }) => FailedRule::LeftProduction {
-                    role: roles[*index],
-                    failure: match *failure {
-                        RafsiFailure::Body { borrowing } => LeftRule::Body {
-                            borrowing: borrowing.map(|failure| failure.rule),
+                    failure: new!(LeftFailure {
+                        role: roles[*index],
+                        rule: match *failure {
+                            // Only a final borrowing has a finer body rule,
+                            // and a left form is never final.
+                            RafsiFailure::Body { borrowing: None } => LeftRule::Body,
+                            RafsiFailure::Hyphen => LeftRule::Hyphen,
+                            RafsiFailure::ExtendedLookahead => LeftRule::ExtendedLookahead,
+                            other => {
+                                unreachable!("the left production invariant admits no {other:?}")
+                            }
                         },
-                        RafsiFailure::Hyphen => LeftRule::Hyphen,
-                        RafsiFailure::ExtendedLookahead => LeftRule::ExtendedLookahead,
-                        other => unreachable!("the left production invariant admits no {other:?}"),
-                    },
+                    }),
                 },
                 data!(JointBlockReason::NameHyphen { required, actual }) => {
                     FailedRule::NameHyphen {
@@ -381,21 +423,37 @@ fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedR
             },
             JointRefusal::ContextFailure { reason } => match reason.as_data() {
                 data!(JointContextFailure::RightProduction { failure }) => {
+                    let role = roles[*index + 1];
+                    let rule = match *failure {
+                        RafsiFailure::Body {
+                            borrowing: Some(borrowing),
+                        } => {
+                            return FailedRule::FinalBorrowingShape {
+                                rule: borrowing.rule,
+                            };
+                        }
+                        RafsiFailure::Body { borrowing: None } => PieceRule::Body,
+                        RafsiFailure::Hyphen => PieceRule::Hyphen,
+                        RafsiFailure::ExtendedLookahead => PieceRule::ExtendedLookahead,
+                        RafsiFailure::StressContext => PieceRule::StressContext,
+                        RafsiFailure::FinalContext => PieceRule::FinalContext,
+                    };
                     FailedRule::RightProduction {
-                        role: roles[*index + 1],
-                        failure: (*failure).into(),
+                        failure: new!(RightFailure { role, rule }),
                     }
                 }
                 data!(JointContextFailure::StressOrFinalCore { failure }) => {
                     FailedRule::StressOrFinalCore {
-                        role: roles[*index],
-                        failure: match failure {
-                            RafsiFailure::StressContext => CoreRule::StressContext,
-                            RafsiFailure::FinalContext => CoreRule::FinalContext,
-                            other => unreachable!(
-                                "the stress or final core invariant admits no {other:?}"
-                            ),
-                        },
+                        failure: new!(CoreFailure {
+                            role: roles[*index],
+                            rule: match failure {
+                                RafsiFailure::StressContext => CoreRule::StressContext,
+                                RafsiFailure::FinalContext => CoreRule::FinalContext,
+                                other => unreachable!(
+                                    "the stress or final core invariant admits no {other:?}"
+                                ),
+                            },
+                        }),
                     }
                 }
                 data!(JointContextFailure::Prescription { prescribed, actual }) => {
@@ -435,7 +493,7 @@ fn rejection_rule(rejection: &PlanRejection, roles: &[RafsiFormKind]) -> FailedR
 #[ensures(ret.is_none_or(|piece| piece < pieces))]
 fn rejection_piece(rejection: &PlanRejection, pieces: usize) -> Option<usize> {
     match rejection.as_data() {
-        data!(PlanRejection::PrescribedFinalLink) => Some(pieces - 1),
+        data!(PlanRejection::PrescribedFinalLink { .. }) => Some(pieces - 1),
         data!(PlanRejection::Joint { index, refusal }) => Some(match refusal {
             JointRefusal::ContextFailure { reason }
                 if matches!(
@@ -592,7 +650,9 @@ impl RejectionLog {
         let rule = rejection_rule(&rejection, &roles);
         let piece = rejection_piece(&rejection, plan.pieces.len());
         let neighbour = match rule {
-            FailedRule::RightProduction { .. } => piece.and_then(|piece| piece.checked_sub(1)),
+            FailedRule::RightProduction { .. } | FailedRule::FinalBorrowingShape { .. } => {
+                piece.and_then(|piece| piece.checked_sub(1))
+            }
             _ => piece.map(|piece| piece + 1),
         };
         self.record(rule, piece.map(|piece| context.origins[piece]), || {
@@ -616,8 +676,7 @@ impl RejectionLog {
         mismatch: SourceMismatch,
     ) {
         let rule = FailedRule::Source {
-            lookup: mismatch.lookup,
-            kind: mismatch.kind,
+            rule: mismatch.rule,
         };
         self.record(rule, Some(context.origins[piece]), || {
             new!(FailureWitness {
@@ -903,14 +962,15 @@ fn witness_clause(mode: JvozbaMode, rule: FailedRule, witness: &FailureWitness) 
         .map_or("", |piece| piece.link.as_str());
     let noun = word_noun(mode);
     let predicate = match rule {
-        FailedRule::PrescribedFinalLink => {
-            format!(
-                "keeps the written link `{link}` after `{form}`, but the last piece has no joint"
-            )
-        }
-        FailedRule::LeftProduction { role, failure } => format!(
+        // The spelling writes no link after its last piece, so the witness
+        // link is empty. The rule keeps the link that the piece prescribed.
+        FailedRule::PrescribedFinalLink { prescribed } => format!(
+            "keeps the written link `{}` after `{form}`, but the last piece has no joint",
+            prescribed.as_str()
+        ),
+        FailedRule::LeftProduction { failure } => format!(
             "{} before `{neighbour}`",
-            piece_rule_phrase(role, failure.into(), form, link)
+            piece_rule_phrase(failure.role, failure.rule.into(), form, link)
         ),
         FailedRule::NameHyphen { mismatch } => format!(
             "needs the link `{}` after `{form}` before `{neighbour}` in a name, not `{}`",
@@ -923,17 +983,14 @@ fn witness_clause(mode: JvozbaMode, rule: FailedRule, witness: &FailureWitness) 
         FailedRule::ConsonantPair => format!(
             "cannot join `{form}` to `{neighbour}`: the consonants that meet are a forbidden pair"
         ),
-        FailedRule::RightProduction {
-            role: RafsiFormKind::FinalFuhivla,
-            failure: PieceRule::Body { .. },
-        } => "cannot serve as the final fu'ivla".to_owned(),
-        FailedRule::RightProduction { role, failure } => format!(
+        FailedRule::FinalBorrowingShape { .. } => "cannot serve as the final fu'ivla".to_owned(),
+        FailedRule::RightProduction { failure } => format!(
             "{} after `{neighbour}`",
-            piece_rule_phrase(role, failure, form, link)
+            piece_rule_phrase(failure.role, failure.rule, form, link)
         ),
-        FailedRule::StressOrFinalCore { role, failure } => format!(
+        FailedRule::StressOrFinalCore { failure } => format!(
             "{} before `{neighbour}`",
-            piece_rule_phrase(role, failure.into(), form, link)
+            piece_rule_phrase(failure.role, failure.rule.into(), form, link)
         ),
         FailedRule::Prescription { mismatch } => format!(
             "keeps its written link `{}` after `{form}`, but the joint with `{neighbour}` needs `{}`",
@@ -964,18 +1021,9 @@ fn witness_clause(mode: JvozbaMode, rule: FailedRule, witness: &FailureWitness) 
         }
     };
     let reason = match rule {
-        FailedRule::LeftProduction {
-            failure: LeftRule::Body {
-                borrowing: Some(rule),
-            },
-            ..
+        FailedRule::FinalBorrowingShape { rule } => {
+            Some(format!("fails the rule that {}", rule.description()))
         }
-        | FailedRule::RightProduction {
-            failure: PieceRule::Body {
-                borrowing: Some(rule),
-            },
-            ..
-        } => Some(format!("fails the rule that {}", rule.description())),
         _ => None,
     };
     new!(Clause {
@@ -990,7 +1038,7 @@ fn witness_clause(mode: JvozbaMode, rule: FailedRule, witness: &FailureWitness) 
 fn piece_rule_phrase(role: RafsiFormKind, failure: PieceRule, form: &str, link: &str) -> String {
     let role = role_name(role);
     match failure {
-        PieceRule::Body { .. } => format!("fails the {role} body rule"),
+        PieceRule::Body => format!("fails the {role} body rule"),
         PieceRule::Hyphen => {
             format!("cannot take the link `{link}` after `{form}` as a {role} rafsi")
         }
@@ -1045,29 +1093,35 @@ fn source_phrase(witness: &FailureWitness, form: &str) -> String {
         .as_ref()
         .map(|word| format!("`{word}`"))
         .unwrap_or_else(|| "its source".to_owned());
-    match (mismatch.lookup, mismatch.kind) {
-        (SourceLookup::Kept, _) => {
+    let missing = |noun: &str| {
+        format!(
+            "uses the {noun} `{form}`, which names no dictionary word, so it does not identify {required}"
+        )
+    };
+    let different = |noun: &str| {
+        format!("uses the {noun} `{form}`, which names another word and not {required}")
+    };
+    match mismatch.rule {
+        SourceRule::Kept => {
             format!("cannot keep the form `{form}`: it differs from the form that the input wrote")
         }
-        (SourceLookup::Borrowing, SourceMismatchKind::Ambiguous) => format!(
+        SourceRule::Borrowing {
+            kind: SourceMismatchKind::Ambiguous,
+        } => format!(
             "uses the borrowing form `{form}`, which names more than one fu'ivla, so it does not identify {required}"
         ),
-        (lookup, SourceMismatchKind::Missing) => format!(
-            "uses the {}form `{form}`, which names no dictionary word, so it does not identify {required}",
-            if lookup == SourceLookup::Borrowing {
-                "borrowing "
-            } else {
-                ""
-            }
-        ),
-        (lookup, _) => format!(
-            "uses the {}form `{form}`, which names another word and not {required}",
-            if lookup == SourceLookup::Borrowing {
-                "borrowing "
-            } else {
-                ""
-            }
-        ),
+        SourceRule::Ordinary {
+            kind: OrdinaryMismatch::Missing,
+        } => missing("form"),
+        SourceRule::Borrowing {
+            kind: SourceMismatchKind::Missing,
+        } => missing("borrowing form"),
+        SourceRule::Ordinary {
+            kind: OrdinaryMismatch::Different,
+        } => different("form"),
+        SourceRule::Borrowing {
+            kind: SourceMismatchKind::Different,
+        } => different("borrowing form"),
     }
 }
 
@@ -1341,15 +1395,7 @@ mod tests {
             let [group] = summary.groups() else {
                 panic!("{words:?}: {summary:?}");
             };
-            assert_eq!(
-                group.rule,
-                FailedRule::RightProduction {
-                    role: RafsiFormKind::FinalFuhivla,
-                    failure: PieceRule::Body {
-                        borrowing: Some(rule)
-                    },
-                }
-            );
+            assert_eq!(group.rule, FailedRule::FinalBorrowingShape { rule });
             // Two evaluated spellings, and diagnosis adds nothing.
             assert_eq!((group.count, summary.evaluated_spellings()), (2, 2));
             assert!(group.same_input);
@@ -1375,6 +1421,46 @@ mod tests {
         }
     }
 
+    /// A last piece writes no link, so its witness link is empty. The text
+    /// names the link that the piece prescribed. No build reaches this rule
+    /// today, so the test builds the witness by hand.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_prescribed_final_link_names_the_prescribed_hyphen() {
+        let witness = new!(FailureWitness {
+            spelling: Some("klatosy".to_owned()),
+            piece: Some(new!(WitnessPiece {
+                input: new!(FailedInput {
+                    ordinal: 2,
+                    text: "tos".to_owned(),
+                    source: None,
+                }),
+                form: "tos".to_owned(),
+                role: RafsiFormKind::Cvc,
+                link: String::new(),
+                neighbour: None,
+            })),
+            failure: new!(CandidateFailure::Recognition {
+                rejection: new!(PlanRejection::PrescribedFinalLink {
+                    prescribed: BondingHyphen::Y,
+                }),
+            }),
+        });
+        let clause = witness_clause(
+            JvozbaMode::Lujvo,
+            FailedRule::PrescribedFinalLink {
+                prescribed: BondingHyphen::Y,
+            },
+            &witness,
+        );
+        assert_eq!(clause.subject, "Input 2 (`tos`)");
+        assert_eq!(
+            clause.predicate,
+            "keeps the written link `y` after `tos`, but the last piece has no joint"
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -1389,8 +1475,10 @@ mod tests {
         assert_eq!(
             group.rule,
             FailedRule::LeftProduction {
-                role: RafsiFormKind::Ccv,
-                failure: LeftRule::Body { borrowing: None },
+                failure: new!(LeftFailure {
+                    role: RafsiFormKind::Ccv,
+                    rule: LeftRule::Body,
+                }),
             }
         );
         assert_eq!(group.count, 1);
@@ -1568,10 +1656,11 @@ mod tests {
                 .groups()
                 .iter()
                 .map(|group| match group.rule {
-                    FailedRule::RightProduction {
-                        role,
-                        failure: PieceRule::StressContext,
-                    } => (role, group.count),
+                    FailedRule::RightProduction { failure }
+                        if failure.rule == PieceRule::StressContext =>
+                    {
+                        (failure.role, group.count)
+                    }
                     other => panic!("{words:?}: {other:?}"),
                 })
                 .collect::<Vec<_>>();

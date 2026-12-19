@@ -38,10 +38,11 @@ mod failure;
 mod kept_joints;
 mod name_source;
 pub use failure::{
-    CandidateFailure, CandidateFailureData, CoreRule, FailedInput, FailedRule, FailureWitness,
-    HyphenMismatch, JvozbaFailure, JvozbaFailureData, LeftRule, OfferedForm, PieceRule, RuleGroup,
-    SearchSummary, SourceLookup, SourceMismatch, SourceMismatchKind, WitnessPiece,
-    WordKindMismatch, WordRule, role_name,
+    CandidateFailure, CandidateFailureData, CoreFailure, CoreRule, FailedInput, FailedRule,
+    FailureWitness, HyphenMismatch, JvozbaFailure, JvozbaFailureData, LeftFailure, LeftRule,
+    OfferedForm, OrdinaryMismatch, PieceRule, RightFailure, RuleGroup, SearchSummary,
+    SourceMismatch, SourceMismatchKind, SourceRule, WitnessPiece, WordKindMismatch, WordRule,
+    role_name,
 };
 use failure::{RejectionLog, WitnessContext};
 #[cfg(test)]
@@ -2229,14 +2230,14 @@ fn rafsi_part_mismatch(
     dictionary: &Dictionary<'_>,
     surface: &str,
     expected: EntryIndex,
-) -> Option<SourceMismatchKind> {
+) -> Option<OrdinaryMismatch> {
     let mut rafsi_sources = dictionary
         .lookup_rafsi(&LookupKey::from_stored(surface))
         .filter(|matched| matched.source != RafsiSource::FuivlaStem)
         .peekable();
     if rafsi_sources.peek().is_some() {
         return (!rafsi_sources.any(|matched| matched.entry_index == expected))
-            .then_some(SourceMismatchKind::Different);
+            .then_some(OrdinaryMismatch::Different);
     }
     let key = StoredKey::of(surface);
     if dictionary.entry_for_index(expected).is_some_and(|entry| {
@@ -2248,9 +2249,9 @@ fn rafsi_part_mismatch(
         .lookup_words(&LookupKey::from_stored(surface))
         .any(|entry| word_type_is_direct_brivla(entry.word_type));
     Some(if names_brivla {
-        SourceMismatchKind::Different
+        OrdinaryMismatch::Different
     } else {
-        SourceMismatchKind::Missing
+        OrdinaryMismatch::Missing
     })
 }
 
@@ -2279,20 +2280,17 @@ fn form_source_mismatch(
     let names_entry = |expected: EntryIndex| {
         let borrowing = kind == RafsiFormKind::NameFuhivlaStem
             || (matches!(kind, RafsiFormKind::Extended { .. }) && is_fuhivla_rafsi_form(surface));
-        let (lookup, kind) = if borrowing {
-            (
-                SourceLookup::Borrowing,
-                fuivla_rafsi_mismatch(dictionary, surface, expected)?,
-            )
+        let rule = if borrowing {
+            SourceRule::Borrowing {
+                kind: fuivla_rafsi_mismatch(dictionary, surface, expected)?,
+            }
         } else {
-            (
-                SourceLookup::Ordinary,
-                rafsi_part_mismatch(dictionary, surface, expected)?,
-            )
+            SourceRule::Ordinary {
+                kind: rafsi_part_mismatch(dictionary, surface, expected)?,
+            }
         };
         Some(new!(SourceMismatch {
-            lookup,
-            kind,
+            rule,
             required: dictionary
                 .entry_for_index(expected)
                 .map(|entry| entry.word.to_owned())
@@ -2301,8 +2299,7 @@ fn form_source_mismatch(
     };
     let kept_differs = || {
         Some(new!(SourceMismatch {
-            lookup: SourceLookup::Kept,
-            kind: SourceMismatchKind::Different,
+            rule: SourceRule::Kept,
             required: None,
         }))
     };
@@ -3049,8 +3046,9 @@ mod tests {
                 (group.rule, group.count),
                 (
                     FailedRule::Source {
-                        lookup: SourceLookup::Borrowing,
-                        kind: SourceMismatchKind::Ambiguous,
+                        rule: SourceRule::Borrowing {
+                            kind: SourceMismatchKind::Ambiguous,
+                        },
                     },
                     1
                 )

@@ -56,10 +56,10 @@ pub use segment::rafsi::{
     RafsiSelection, RafsiSpellingSession, RafsiStressEvidence, RafsiUse, RecognizedRafsi,
 };
 pub use segment::rafsi::{
-    JointRefusal, ParsedPart, PlanPartKind, PlanRejection, PlanRejectionData, RafsiDomain,
-    RafsiLayout, RafsiPlan, RafsiProposalError, RafsiProposalErrorData, RealizationError,
-    RealizationOutcome, RecognizedRafsiPlan, brivla_rafsi_plan_from_word, find_name_rafsi_plan,
-    recognize_rafsi_plan, role_permitted_at, visit_rafsi_realizations,
+    ChoiceRow, JointRefusal, ParsedPart, PlanPartKind, PlanRejection, PlanRejectionData,
+    RafsiDomain, RafsiLayout, RafsiPlan, RafsiProposalError, RafsiProposalErrorData,
+    RealizationError, RealizationOutcome, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
+    find_name_rafsi_plan, recognize_rafsi_plan, role_permitted_at, visit_rafsi_realizations,
 };
 pub use segment::{BorrowingShapeFailure, BorrowingShapeRule};
 mod surface;

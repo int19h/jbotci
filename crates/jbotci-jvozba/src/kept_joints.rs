@@ -2,7 +2,7 @@
 
 use super::*;
 use jbotci_morphology::{
-    JointDecisionData, RealizationError, RealizationOutcome, score_rafsi_plan,
+    ChoiceRow, JointDecisionData, RealizationError, RealizationOutcome, score_rafsi_plan,
     select_better_candidate, visit_rafsi_realizations,
 };
 
@@ -178,15 +178,15 @@ enum ContextOutcome {
     Found {
         candidate: Option<jbotci_morphology::LujvoCandidate>,
     },
-    /// No form of row `row` can take a role at its position, so the context
+    /// No form of row `at` can take a role at its position, so the context
     /// has no spelling.
-    NoRoleAtPosition { row: usize },
+    NoRoleAtPosition { at: ChoiceRow },
 }
 
 /// Evaluate every spelling of one context. Each refused spelling goes into
 /// `log` with its first failed rule.
 #[requires(choices.len() == context.inputs.len())]
-#[ensures(true)]
+#[ensures(match &ret { Ok(ContextOutcome::NoRoleAtPosition { at }) => at.rows == choices.len(), _ => true })]
 fn evaluate_candidates(
     mode: JvozbaMode,
     context: &WitnessContext<'_, '_>,
@@ -238,7 +238,7 @@ fn evaluate_candidates(
     .map_err(realization_error)?;
     Ok(match outcome {
         RealizationOutcome::Visited => ContextOutcome::Found { candidate: best },
-        RealizationOutcome::NoRoleAtPosition { row } => ContextOutcome::NoRoleAtPosition { row },
+        RealizationOutcome::NoRoleAtPosition { at } => ContextOutcome::NoRoleAtPosition { at },
     })
 }
 
@@ -270,13 +270,13 @@ pub(super) fn search_with_local_switches(
     let root = search.context(choices, &std::collections::BTreeSet::new())?;
     let found = match root {
         RootOutcome::Searched { candidate } => candidate,
-        RootOutcome::NoRoleAtPosition { row } => {
+        RootOutcome::NoRoleAtPosition { at } => {
             return Err(JvozbaError::Rejected {
                 mode,
                 failure: new!(JvozbaFailure::NoRoleAtPosition {
-                    input: context.failed_input(row),
-                    final_position: row + 1 == choices.len(),
-                    offered: failure::offered_forms(&choices[row]),
+                    input: context.failed_input(at.row),
+                    final_position: at.is_final(),
+                    offered: failure::offered_forms(&choices[at.row]),
                 }),
             });
         }
@@ -306,7 +306,7 @@ enum RootOutcome {
         candidate: Option<jbotci_morphology::LujvoCandidate>,
     },
     /// A row of the root context has no role at its position.
-    NoRoleAtPosition { row: usize },
+    NoRoleAtPosition { at: ChoiceRow },
 }
 
 /// The state that every context of one search shares.
@@ -325,7 +325,7 @@ struct Search<'search, 'request, 'dictionary> {
 
 impl Search<'_, '_, '_> {
     #[requires(choices.len() == self.context.inputs.len())]
-    #[ensures(true)]
+    #[ensures(match &ret { Ok(RootOutcome::NoRoleAtPosition { at }) => at.rows == choices.len(), _ => true })]
     fn context(
         &mut self,
         choices: &[Vec<LujvoBuildPart>],
@@ -365,13 +365,13 @@ impl Search<'_, '_, '_> {
                 });
             }
             ContextOutcome::Found { candidate: None } => {}
-            ContextOutcome::NoRoleAtPosition { row } => {
+            ContextOutcome::NoRoleAtPosition { at } => {
                 if changed.is_empty() {
-                    return Ok(RootOutcome::NoRoleAtPosition { row });
+                    return Ok(RootOutcome::NoRoleAtPosition { at });
                 }
                 // A switched context with no spelling has no leaf and no
                 // blocked joint. Its certificate is a separate group.
-                self.log.record_position(self.context, choices, row);
+                self.log.record_position(self.context, choices, at.row);
                 return Ok(RootOutcome::Searched { candidate: None });
             }
         }
