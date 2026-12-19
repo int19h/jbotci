@@ -3194,6 +3194,66 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test compares the token index with the expected prepared stream position.",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryClassification::Progress",
+        "The test classification carries typed recovery outcomes and effective firing positions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryClassification::Rejected",
+        "The test classification carries typed recovery outcomes and effective firing positions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryClassification::Success",
+        "The test classification carries typed recovery outcomes and effective firing positions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::Attempt",
+        "The test event carries typed parser history values for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::Error",
+        "The test event carries typed parser history values for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::Hit",
+        "The test event carries typed parser history values for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::State",
+        "The test event carries typed parser history values for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::Store",
+        "The test event carries typed parser history values for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:ObservationSnapshot::Candidate",
+        "The test snapshot preserves typed observation data for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:ObservationSnapshot::Nested",
+        "The test snapshot preserves typed observation data for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:ObservationSnapshot::Preserved",
+        "The test snapshot preserves typed observation data for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:ObservationSnapshot::Restricted",
+        "The test snapshot preserves typed observation data for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:UndoSnapshot::Extent",
+        "The test snapshot preserves typed checkpoint undo data for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:UndoSnapshot::Push",
+        "The test snapshot preserves typed checkpoint undo data for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:UndoSnapshot::ReplaceGeneration",
+        "The test snapshot preserves typed checkpoint undo data for exact comparison.",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:ContinuationError::InvalidPreparedTokenOrder",
         "The variant carries the order error from prepared token validation.",
     ),

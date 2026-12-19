@@ -2638,6 +2638,54 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The recorder requires one effective failure location for each directive.",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:DiagnosticStateSnapshot",
+        "The test compares typed diagnostic state and canonical error IDs.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:ErrorSnapshot",
+        "The test compares typed error content without cache warmth.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:FinalResultSnapshot",
+        "The test compares the final tree, errors, and warnings.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:FrameSnapshot",
+        "The test compares typed frame and observation data.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryDrain",
+        "The test records the triggering and drained original ordinals in order.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEnd",
+        "The test records the result and final state of one full parser attempt.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryProposal",
+        "The test records a proposed directive chain, its grade, and its classification.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryRunScope",
+        "The guard clears the thread-local recorder on finish or unwind.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistorySchedule",
+        "The test compares proposals, drains, the selected success, and the typed result.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryState",
+        "The recorder owns scoped ordinal, writer, and snapshot state.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryStream",
+        "The test compares exact events, ends, memo finishes, schedule, and error arena.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryWriter",
+        "The test identifies an insertion by original attempt, rule, start, outcome, and occurrence.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/location.rs:ProbeSuccess",
         "The probe captures its token endpoint before rewind. The endpoint tracks progress independently of the span and parsed value.",
     ),
