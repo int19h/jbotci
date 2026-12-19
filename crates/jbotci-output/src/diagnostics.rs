@@ -424,13 +424,12 @@ fn push_soft_run(
 ) -> std::io::Result<()> {
     let whitespace = text.chars().all(char::is_whitespace);
     if whitespace {
-        let run_width = visible_segment_width(role, text, color);
+        let run_width = whitespace_segment_width(role, text, color);
         if *line_width > 0 && *line_width + run_width > wrap_width {
             return push_auto_break(rendered, line_width, line_text);
         }
     }
-    let visible_text = visible_segment_text(role, text, color, usize::MAX)?;
-    let escaped = crate::styled::escape_terminal_controls(visible_text.as_ref());
+    let escaped = visible_segment_text(role, text, color, rendered.remaining())?;
     let run_width = UnicodeWidthStr::width(escaped.as_ref());
     if !whitespace
         && *line_width > 0
@@ -439,9 +438,9 @@ fn push_soft_run(
     {
         push_auto_break(rendered, line_width, line_text)?;
     }
-    let blank = visible_text.chars().all(char::is_whitespace);
-    if crate::styled::escaped_byte_len_within(visible_text.as_ref(), rendered.remaining()).is_none()
-    {
+    let blank = !matches!((color, role), (false, DiagnosticTextRole::SpecificWord))
+        && text.chars().all(char::is_whitespace);
+    if crate::styled::escaped_byte_len_within(escaped.as_ref(), rendered.remaining()).is_none() {
         return Err(note_byte_limit());
     }
     push_visible_run(
@@ -530,12 +529,17 @@ fn push_auto_break(
     Ok(())
 }
 
-#[requires(!text.is_empty())]
+#[requires(!text.is_empty() && text.chars().all(char::is_whitespace))]
 #[ensures(true)]
-fn visible_segment_width(role: DiagnosticTextRole, text: &str, color: bool) -> usize {
-    let visible = visible_segment_text(role, text, color, usize::MAX)
-        .expect("unlimited visible segment measurement");
-    crate::styled::escaped_display_width(visible.as_ref())
+fn whitespace_segment_width(role: DiagnosticTextRole, text: &str, color: bool) -> usize {
+    let braces = usize::from(matches!(
+        (color, role),
+        (false, DiagnosticTextRole::SpecificWord)
+    ));
+    if matches!((color, role), (true, DiagnosticTextRole::WordCategory)) {
+        debug_assert!(text.chars().flat_map(char::to_lowercase).eq(text.chars()));
+    }
+    crate::styled::escaped_display_width(text) + 2 * braces
 }
 
 #[requires(!text.is_empty())]
@@ -549,18 +553,23 @@ fn visible_segment_text<'text>(
     match (color, role) {
         (false, DiagnosticTextRole::SpecificWord) | (true, DiagnosticTextRole::WordCategory) => {
             let owned = crate::styled::write_twice_into_string(Some(remaining), |writer| {
-                write_visible_segment(writer, role, text, color)
+                write_escaped_visible_segment(writer, role, text, color)
             })
             .map_err(|_| note_byte_limit())?;
             Ok(Cow::Owned(owned))
         }
-        _ => Ok(Cow::Borrowed(text)),
+        _ => {
+            if crate::styled::escaped_byte_len_within(text, remaining).is_none() {
+                return Err(note_byte_limit());
+            }
+            Ok(crate::styled::escape_terminal_controls(text))
+        }
     }
 }
 
 #[requires(!text.is_empty())]
 #[ensures(true)]
-fn write_visible_segment(
+fn write_escaped_visible_segment(
     writer: &mut (impl Write + ?Sized),
     role: DiagnosticTextRole,
     text: &str,
@@ -569,17 +578,17 @@ fn write_visible_segment(
     match (color, role) {
         (false, DiagnosticTextRole::SpecificWord) => {
             writer.write_all(b"{")?;
-            writer.write_all(text.as_bytes())?;
+            crate::styled::write_escaped(writer, text, None)?;
             writer.write_all(b"}")
         }
         (true, DiagnosticTextRole::WordCategory) => {
             let mut utf8 = [0u8; 4];
             for character in text.chars().flat_map(char::to_lowercase) {
-                writer.write_all(character.encode_utf8(&mut utf8).as_bytes())?;
+                crate::styled::write_escaped(writer, character.encode_utf8(&mut utf8), None)?;
             }
             Ok(())
         }
-        _ => writer.write_all(text.as_bytes()),
+        _ => crate::styled::write_escaped(writer, text, None),
     }
 }
 
@@ -635,6 +644,40 @@ mod tests {
     use jbotci_source::{ByteOffset, SourceId};
 
     use super::*;
+
+    thread_local! {
+        static LARGEST_ALLOCATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[invariant(true)]
+    struct AllocationCounter;
+
+    #[global_allocator]
+    static ALLOCATOR: AllocationCounter = AllocationCounter;
+
+    unsafe impl std::alloc::GlobalAlloc for AllocationCounter {
+        #[requires(true)]
+        #[ensures(true)]
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            LARGEST_ALLOCATION.with(|largest| largest.set(largest.get().max(layout.size())));
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: std::alloc::Layout) {
+            unsafe { std::alloc::System.dealloc(pointer, layout) }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn measure_largest_allocation<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        LARGEST_ALLOCATION.with(|largest| largest.set(0));
+        let result = run();
+        let largest = LARGEST_ALLOCATION.with(|largest| largest.get());
+        (result, largest)
+    }
 
     #[test]
     #[requires(true)]
@@ -1091,10 +1134,33 @@ mod tests {
             (DiagnosticTextRole::Plain, false, "x  y"),
         ] {
             let visible = visible_segment_text(role, text, color, usize::MAX).unwrap();
-            let escaped = crate::styled::escape_terminal_controls(visible.as_ref());
+            let transformed = match (color, role) {
+                (false, DiagnosticTextRole::SpecificWord) => format!("{{{text}}}"),
+                (true, DiagnosticTextRole::WordCategory) => text.to_lowercase(),
+                _ => text.to_owned(),
+            };
+            let expected = crate::styled::escape_terminal_controls(&transformed);
+            assert_eq!(visible, expected);
             assert_eq!(
-                visible_segment_width(role, text, color),
-                UnicodeWidthStr::width(escaped.as_ref())
+                UnicodeWidthStr::width(visible.as_ref()),
+                UnicodeWidthStr::width(expected.as_ref())
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn whitespace_width_borrows_braces_lowercase_and_escapes() {
+        for (role, color, text) in [
+            (DiagnosticTextRole::SpecificWord, false, " \u{b}"),
+            (DiagnosticTextRole::WordCategory, true, " \u{2003}"),
+            (DiagnosticTextRole::Plain, false, " \u{b}"),
+        ] {
+            let visible = visible_segment_text(role, text, color, usize::MAX).unwrap();
+            assert_eq!(
+                whitespace_segment_width(role, text, color),
+                UnicodeWidthStr::width(visible.as_ref())
             );
         }
     }
@@ -1148,10 +1214,71 @@ mod tests {
         .unwrap();
         assert!(rendered.contains(" \u{1b}[92m👩\u{200d}💻\u{1b}[39m\n"));
         assert!(!rendered.contains("\n            \u{1b}[92m"));
-        assert_eq!(
-            visible_segment_width(DiagnosticTextRole::WordCategory, "👩\u{200d}💻", true),
-            2
-        );
+        let visible = visible_segment_text(
+            DiagnosticTextRole::WordCategory,
+            "👩\u{200d}💻",
+            true,
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(UnicodeWidthStr::width(visible.as_ref()), 2);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn refused_and_discarded_runs_do_not_allocate_their_transformed_text() {
+        for (role, character, color, succeeds) in [
+            (DiagnosticTextRole::SpecificWord, 'x', false, false),
+            (DiagnosticTextRole::WordCategory, 'A', true, false),
+            (DiagnosticTextRole::Plain, '\u{1b}', false, false),
+            (DiagnosticTextRole::Plain, 'x', false, false),
+            (DiagnosticTextRole::SpecificWord, ' ', false, true),
+        ] {
+            for count in [1_024, 16_384, 262_144] {
+                let note = DiagnosticStyledNote::new(
+                    DiagnosticNoteMode::Always,
+                    vec![
+                        DiagnosticTextSegment::new(DiagnosticTextRole::Plain, "x".to_owned()),
+                        DiagnosticTextSegment::new(role, character.to_string().repeat(count)),
+                    ],
+                );
+                let diagnostic = Diagnostic::new(
+                    DiagnosticSeverity::Error,
+                    DiagnosticPhase::Syntax,
+                    "c".to_owned(),
+                    "msg".to_owned(),
+                    vec![DiagnosticLabel::new(
+                        IndexedSource::borrowed("x")
+                            .span_from_bytes(None, ByteOffset(0), ByteOffset(1))
+                            .unwrap(),
+                        "label".to_owned(),
+                        true,
+                    )],
+                    vec![],
+                    None,
+                )
+                .with_styled_notes(vec![note]);
+                let mut options = DiagnosticRenderOptions::default().into_data();
+                options.color = color;
+                options.terminal_width = 40;
+                let options = DiagnosticRenderOptions::from_data(options);
+                let (result, largest) = measure_largest_allocation(|| {
+                    render_indexed_diagnostics_with_limit(
+                        "src",
+                        &IndexedSource::borrowed("x"),
+                        &[diagnostic],
+                        options,
+                        ByteLimit::new(128).unwrap(),
+                    )
+                });
+                assert_eq!(result.is_ok(), succeeds, "{role:?} {character:?} {count}");
+                assert!(
+                    largest < 1_024,
+                    "{role:?} {character:?} {count} allocated {largest} bytes"
+                );
+            }
+        }
     }
 
     #[test]

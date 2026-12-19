@@ -128,6 +128,7 @@ pub struct AccountedString {
     reservation: Option<CapacityReservation>,
 }
 
+#[invariant(self.reservation.as_ref().is_none_or(|reservation| reservation.bytes() >= self.text.capacity()), "a tracked string's reservation covers its capacity")]
 impl AccountedString {
     #[requires(true)]
     #[ensures(true)]
@@ -150,13 +151,33 @@ impl AccountedString {
     #[requires(true)]
     #[ensures(true)]
     pub fn try_push_str(&mut self, suffix: &str) -> Result<(), CapacityReservationError> {
-        if let Some(reservation) = self.reservation.as_mut() {
-            reservation.grow(suffix.len())?;
+        let needed = self
+            .text
+            .len()
+            .checked_add(suffix.len())
+            .ok_or(CapacityReservationError)?;
+        if needed > self.text.capacity() {
+            let capacity = needed.max(self.text.capacity().saturating_mul(2));
+            let next = match self.reservation.as_ref() {
+                Some(reservation) => Some(reservation.duplicate(
+                    Layout::array::<u8>(capacity).map_err(|_| CapacityReservationError)?,
+                )?),
+                None => None,
+            };
+            self.text
+                .try_reserve_exact(capacity - self.text.len())
+                .map_err(|_| CapacityReservationError)?;
+            if next.is_some() {
+                self.reservation = next;
+            }
         }
         self.text.push_str(suffix);
         Ok(())
     }
+}
 
+// The consuming boundary has no live tracked string to check after the move.
+impl AccountedString {
     /// End capacity accounting at an untracked public-string boundary.
     #[requires(true)]
     #[ensures(true)]
@@ -175,11 +196,12 @@ impl std::fmt::Debug for AccountedString {
 
 impl Clone for AccountedString {
     #[requires(true)]
-    #[ensures(ret == *self)]
+    #[ensures(ret.len() == self.len())]
+    #[expensive_ensures(ret == *self)]
     fn clone(&self) -> Self {
         let reservation = self.reservation.as_ref().map(|reservation| {
             reservation
-                .duplicate(Layout::array::<u8>(self.text.len()).expect("string layout"))
+                .duplicate(Layout::array::<u8>(self.text.capacity()).expect("string layout"))
                 .expect("output capacity accounting overflowed")
         });
         Self {
@@ -210,7 +232,8 @@ impl From<String> for AccountedString {
 
 impl From<&str> for AccountedString {
     #[requires(true)]
-    #[ensures(ret.as_str() == text)]
+    #[ensures(ret.len() == text.len())]
+    #[expensive_ensures(ret.as_str() == text)]
     fn from(text: &str) -> Self {
         text.to_owned().into()
     }
@@ -783,6 +806,88 @@ mod tests {
         drop(third);
         assert_eq!(budget.capacity().current, 0);
         assert_eq!(budget.used(), 3);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tracked_growth_reserves_full_capacity_and_keeps_spare_space() {
+        let budget = OutputBudget::new(ByteLimit::new(8).unwrap());
+        let mut text = budget.copy_capacity("abc").unwrap();
+        assert_eq!(budget.capacity().current, 3);
+        text.try_push_str("d").unwrap();
+        assert_eq!(text.as_str(), "abcd");
+        assert_eq!(text.text.capacity(), 6);
+        assert_eq!(text.reservation.as_ref().unwrap().bytes(), 6);
+        assert_eq!(
+            budget.capacity(),
+            CapacitySnapshot {
+                current: 6,
+                peak: 9
+            }
+        );
+        text.try_push_str("e").unwrap();
+        assert_eq!(text.as_str(), "abcde");
+        assert_eq!(text.text.capacity(), 6);
+        assert_eq!(
+            budget.capacity(),
+            CapacitySnapshot {
+                current: 6,
+                peak: 9
+            }
+        );
+        let cloned = text.clone();
+        assert_eq!(cloned.text.capacity(), 5);
+        assert_eq!(cloned.reservation.as_ref().unwrap().bytes(), 6);
+        assert_eq!(budget.capacity().current, 12);
+        drop(cloned);
+        assert_eq!(budget.capacity().current, 6);
+        drop(text);
+        assert_eq!(budget.capacity().current, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tracked_growth_failure_keeps_the_old_string_and_reservation() {
+        let budget = OutputBudget::new(ByteLimit::new(8).unwrap());
+        let mut text = budget.copy_capacity("abc").unwrap();
+        let blocker_layout = Layout::from_size_align(isize::MAX as usize - 1, 1).unwrap();
+        let blockers = [
+            budget.reserve_capacity(blocker_layout).unwrap(),
+            budget.reserve_capacity(blocker_layout).unwrap(),
+        ];
+        assert_eq!(budget.capacity().current, usize::MAX);
+        assert!(text.try_push_str("d").is_err());
+        assert_eq!(text.as_str(), "abc");
+        assert_eq!(text.text.capacity(), 3);
+        assert_eq!(text.reservation.as_ref().unwrap().bytes(), 3);
+        drop(blockers);
+        assert_eq!(budget.capacity().current, 3);
+        text.try_push_str("d").unwrap();
+        assert_eq!(text.as_str(), "abcd");
+        assert_eq!(text.text.capacity(), 6);
+        assert_eq!(text.reservation.as_ref().unwrap().bytes(), 6);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn marker_growth_covers_the_moved_string_capacity() {
+        let budget = OutputBudget::new(ByteLimit::new(8).unwrap());
+        let mut text = budget.copy_capacity("‼").unwrap();
+        text.try_push_str("‼").unwrap();
+        assert_eq!(
+            budget.capacity(),
+            CapacitySnapshot {
+                current: 6,
+                peak: 9
+            }
+        );
+        let text = text.into_string();
+        assert_eq!(text, "‼‼");
+        assert_eq!(text.capacity(), 6);
+        assert_eq!(budget.capacity().current, 0);
     }
 
     #[test]

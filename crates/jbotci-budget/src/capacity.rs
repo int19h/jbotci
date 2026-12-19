@@ -91,23 +91,6 @@ impl CapacityReservation {
         self.root.reserve(layout)
     }
 
-    #[requires(true)]
-    #[ensures(ret.is_ok() -> self.bytes >= old(self.bytes))]
-    pub(crate) fn grow(&mut self, additional: usize) -> Result<(), CapacityReservationError> {
-        let previous = self
-            .root
-            .current
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current.checked_add(additional)
-            })
-            .map_err(|_| CapacityReservationError)?;
-        self.bytes += additional;
-        self.root
-            .peak
-            .fetch_max(previous + additional, Ordering::AcqRel);
-        Ok(())
-    }
-
     #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]

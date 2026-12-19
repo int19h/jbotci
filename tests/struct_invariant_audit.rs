@@ -487,7 +487,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-budget/src/bytes.rs:AccountedString",
-        "A tracked string owns one reservation for its live payload; an untracked boundary string owns none. Tracked clones and growth acquire their own capacity.",
+        "The impl invariant requires a tracked reservation to cover capacity; an untracked boundary string owns none. Clones and growth reserve before allocation.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics.rs:AllocationCounter",
+        "The test-only allocator has no fields; each thread's largest requested layout is measurement state.",
     ),
     (
         "crates/jbotci-budget/src/bytes.rs:OutputBudget",

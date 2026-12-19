@@ -1066,8 +1066,8 @@ fn style_transition_len(from: TextStyle, to: TextStyle) -> usize {
 
 #[requires(true)]
 #[ensures(true)]
-fn write_escaped(
-    writer: &mut impl Write,
+pub(crate) fn write_escaped(
+    writer: &mut (impl Write + ?Sized),
     text: &str,
     cancellation: Option<&jbotci_interrupt::CancellationToken>,
 ) -> io::Result<()> {
@@ -1219,11 +1219,22 @@ mod tests {
         builder.push_text("abc", TextStyle::default());
         assert_eq!(request.capacity().current, 3);
         assert_eq!(request.text().used(), 3);
+        builder.push_text("d", TextStyle::default());
+        assert_eq!(request.capacity().current, 6);
+        assert_eq!(request.capacity().peak, 9);
+        assert_eq!(request.text().used(), 4);
+        builder.push_text("e", TextStyle::default());
+        assert_eq!(request.capacity().current, 6);
+        assert_eq!(request.text().used(), 5);
         let document = builder.try_finish().unwrap();
-        assert_eq!(request.capacity().current, 3);
+        assert_eq!(request.capacity().current, 6);
+        let cloned = document.clone();
+        assert_eq!(request.capacity().current, 12);
+        drop(cloned);
+        assert_eq!(request.capacity().current, 6);
         drop(document);
         assert_eq!(request.capacity().current, 0);
-        assert_eq!(request.text().used(), 3);
+        assert_eq!(request.text().used(), 5);
     }
 
     #[test]

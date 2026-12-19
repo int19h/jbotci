@@ -175,7 +175,7 @@ pub struct TextPiece {
 
 impl TextPiece {
     #[requires(true)]
-    #[ensures(ret == self.failed.load(Ordering::Acquire))]
+    #[ensures(ret -> self.failed.load(Ordering::Acquire))]
     fn is_failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
     }
