@@ -3792,36 +3792,51 @@ fn normalize_normalized_cmavo_form(text: &str) -> Option<String> {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
 fn word_like_byte_range(word_like: &WordLike) -> Option<std::ops::Range<usize>> {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => Some(word.span().byte_start..word.span().byte_end),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            Some(zo.span().byte_start..word.span().byte_end)
+    let mut current = word_like;
+    let mut end = 0;
+    loop {
+        match current.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                end = end.max(bu.span().byte_end);
+                current = base;
+            }
+            data!(WordLike::ZeiCompound { left, right, .. }) => {
+                end = end.max(right.span().byte_end);
+                current = left;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                return Some(word.span().byte_start..end.max(word.span().byte_end));
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                return Some(zo.span().byte_start..end.max(word.span().byte_end));
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                return Some(mahoi.span().byte_start..end.max(word.span().byte_end));
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                closing_delimiter,
+                ..
+            }) => {
+                return Some(zoi.span().byte_start..end.max(closing_delimiter.span().byte_end));
+            }
+            data!(WordLike::QuotedWords { lohu, lehu, .. }) => {
+                return Some(lohu.span().byte_start..end.max(lehu.span().byte_end));
+            }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text
+            }) => {
+                return Some(marker.span().byte_start..end.max(quoted_text.span.byte_end));
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                return Some(
+                    runs.first()
+                        .map_or(lehai.span().byte_start, |run| run.marker.span().byte_start)
+                        ..end.max(lehai.span().byte_end),
+                );
+            }
         }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            Some(mahoi.span().byte_start..word.span().byte_end)
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            closing_delimiter,
-            ..
-        }) => Some(zoi.span().byte_start..closing_delimiter.span().byte_end),
-        data!(WordLike::QuotedWords { lohu, lehu, .. }) => {
-            Some(lohu.span().byte_start..lehu.span().byte_end)
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text
-        }) => Some(marker.span().byte_start..quoted_text.span.byte_end),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => Some(
-            runs.first()
-                .map_or(lehai.span().byte_start, |run| run.marker.span().byte_start)
-                ..lehai.span().byte_end,
-        ),
-        data!(WordLike::LerfuWord { base, bu }) => {
-            word_like_byte_range(base).map(|range| range.start..bu.span().byte_end.max(range.end))
-        }
-        data!(WordLike::ZeiCompound { left, right, .. }) => word_like_byte_range(left)
-            .map(|range| range.start..right.span().byte_end.max(range.end)),
     }
 }
 

@@ -68,7 +68,7 @@ impl WordSource {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn dialect_origin(&self) -> Option<&SourceSpan> {
+    pub fn dialect_origin(&self) -> Option<&SourceSpan> {
         self.dialect_origin.as_deref()
     }
 }
