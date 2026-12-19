@@ -10,6 +10,30 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/lujvo.rs:RealizationWork",
+        "A test record of two independent counts, and any pair of counts can occur.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment.rs:LookupConverterWork",
+        "A test record of independent counts, and any combination of counts can occur.",
+    ),
+    (
+        "crates/jbotci-dictionary/src/stored_key.rs:StoredKeyRef",
+        "The private fields are set only by the const constructors, which refuse an empty key.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Search",
+        "The search state borrows its parts from one request, and they have no further constraint.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:SearchRun",
+        "A test record: any search can find a word or not, after any number of refusals and placements.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PlannedInput",
+        "The ordinal is the index of the planned input in the request, and any plan can come from it.",
+    ),
+    (
         "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayBucket",
         "The three lists are independent. Their bounds depend on the event arena.",
     ),

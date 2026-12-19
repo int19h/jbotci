@@ -583,9 +583,9 @@ mod tests {
             .next()
             .unwrap();
         entry.word = source;
-        let key = jbotci_dictionary::normalize_lookup_query(source);
+        let key = jbotci_dictionary::StoredKey::of(source).unwrap();
         let rows = [jbotci_dictionary::WordIndexEntry {
-            key: &key,
+            key: key.as_key_ref(),
             targets: &[EntryIndex(0)],
         }];
         for definition in ["an attested multi-link entry", ""] {
@@ -675,12 +675,12 @@ mod tests {
         better_cmavo.rafsi = &[];
 
         let entries = [worse_zei, better_zei, worse_cmavo, better_cmavo];
-        let owned = build_owned_indexes(&entries);
+        let owned = build_owned_indexes(&entries).unwrap();
         let word_rows: Vec<WordIndexEntry<'_>> = owned
             .word_index
             .iter()
             .map(|row| WordIndexEntry {
-                key: row.key.as_str(),
+                key: row.key.as_key_ref(),
                 targets: row.targets.as_slice(),
             })
             .collect();
@@ -689,7 +689,7 @@ mod tests {
             .iter()
             .map(|row| DictionaryPatternEntry {
                 entry_index: row.entry_index,
-                word_key: row.word_key.as_str(),
+                word_key: row.word_key.as_key_ref(),
                 rafsi_keys: &[],
             })
             .collect();

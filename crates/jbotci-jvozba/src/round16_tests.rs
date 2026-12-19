@@ -252,7 +252,10 @@ fn all_32_pinned_final_borrowing_names_read_and_reuse_the_same_source() {
             let last = parsed.segments.last().unwrap();
             assert_eq!(last.role, Some(RafsiFormKind::NameFuhivlaStem));
             assert_eq!(last.segment.phonemes().as_str(), right);
-            assert_eq!(single_word_key(&last.sources).as_deref(), Some(source));
+            assert_eq!(
+                single_word_key(&last.sources).as_ref().map(StoredKey::text),
+                Some(source)
+            );
             for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
                 for words in [[expected.as_str(), "klama"], ["klama", expected.as_str()]] {
                     let reused = build_words(mode, &words).unwrap();

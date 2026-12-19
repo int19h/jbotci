@@ -2,8 +2,20 @@
 
 use super::*;
 use jbotci_morphology::{
-    JointDecisionData, score_rafsi_plan, select_better_candidate, visit_rafsi_realizations,
+    ChoiceRow, JointDecisionData, RealizationError, RealizationOutcome, score_rafsi_plan,
+    select_better_candidate, visit_rafsi_realizations,
 };
+
+/// A realization walk fails only when its visitor fails or the
+/// cancellation flag stops it.
+#[requires(true)]
+#[ensures(true)]
+fn realization_error(error: RealizationError<JvozbaError>) -> JvozbaError {
+    match error {
+        RealizationError::Interrupted => JvozbaError::Interrupted,
+        RealizationError::Visitor(error) => error,
+    }
+}
 
 #[invariant(used <= limit)]
 struct WorkBudget {
@@ -55,18 +67,35 @@ struct JointObservations {
     context_failure: bool,
 }
 
-#[requires(choices.len() == inputs.len())]
+#[cfg(test)]
+thread_local! {
+    static DIAGNOSIS_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of full-context diagnosis passes on this thread since the last
+/// call, which resets it.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(DIAGNOSIS_PASSES.get() == 0)]
+pub(crate) fn take_diagnosis_passes() -> usize {
+    DIAGNOSIS_PASSES.replace(0)
+}
+
+#[requires(choices.len() == context.inputs.len())]
 #[ensures(true)]
 fn find_blocked_kept_joints(
     mode: JvozbaMode,
-    dictionary: &Dictionary<'_>,
-    inputs: &[ExpandedInput<'_>],
+    context: &WitnessContext<'_, '_>,
     choices: &[Vec<LujvoBuildPart>],
     changed: &std::collections::BTreeSet<usize>,
     budget: &mut WorkBudget,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<BlockedKeptJoint>, JvozbaError> {
+    #[cfg(test)]
+    DIAGNOSIS_PASSES.set(DIAGNOSIS_PASSES.get() + 1);
     let cancellation = recognition.cancellation();
+    let dictionary = context.dictionary;
+    let inputs = context.inputs;
     let mut observations = (0..inputs.len())
         .map(|_| JointObservations::default())
         .collect::<Vec<_>>();
@@ -109,7 +138,7 @@ fn find_blocked_kept_joints(
                 let observation = &mut observations[index];
                 match plan
                     .diagnose_joint(index, &session)
-                    .map_err(|_| JvozbaError::Interrupted)?
+                    .map_err(interrupted)?
                     .as_data()
                 {
                     data!(JointDecision::Joined { .. }) => observation.joined = true,
@@ -120,7 +149,8 @@ fn find_blocked_kept_joints(
                 }
             }
             Ok::<_, JvozbaError>(())
-        })?;
+        })
+        .map_err(realization_error)?;
     }
     Ok(observations
         .into_iter()
@@ -140,39 +170,62 @@ fn find_blocked_kept_joints(
         .collect())
 }
 
-#[requires(choices.len() == inputs.len())]
-#[ensures(true)]
+/// What one context gave: the best word, a row with no role, or nothing.
+#[invariant(::Found { .. } => true)]
+#[invariant(::NoRoleAtPosition { .. } => true)]
+#[derive(Debug)]
+enum ContextOutcome {
+    Found {
+        candidate: Option<jbotci_morphology::LujvoCandidate>,
+    },
+    /// No form of row `at` can take a role at its position, so the context
+    /// has no spelling.
+    NoRoleAtPosition { at: ChoiceRow },
+}
+
+/// Evaluate every spelling of one context. Each refused spelling goes into
+/// `log` with its first failed rule.
+#[requires(choices.len() == context.inputs.len())]
+#[ensures(match &ret { Ok(ContextOutcome::NoRoleAtPosition { at }) => at.rows == choices.len(), _ => true })]
 fn evaluate_candidates(
     mode: JvozbaMode,
-    dictionary: &Dictionary<'_>,
-    inputs: &[ExpandedInput<'_>],
+    context: &WitnessContext<'_, '_>,
     choices: &[Vec<LujvoBuildPart>],
     budget: &mut WorkBudget,
+    log: &mut RejectionLog,
     recognition: &RafsiSpellingSession<'_>,
-) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
+) -> Result<ContextOutcome, JvozbaError> {
     let cancellation = recognition.cancellation();
+    let inputs = context.inputs;
     let mut best = None;
-    visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, _| {
+    let outcome = visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, _| {
         let added_s = mode == JvozbaMode::Cmevla && plan.domain == RafsiDomain::Brivla;
         budget.charge(
             inputs.len(),
             plan.phonemes.len().saturating_add(usize::from(added_s)),
         )?;
-        let Some(recognized) = recognition
-            .recognize_plan(plan)
-            .map_err(|_| JvozbaError::Interrupted)?
-        else {
-            return Ok(());
+        let recognized = match recognition
+            .recognize_plan_detailed(plan)
+            .map_err(interrupted)?
+        {
+            Ok(recognized) => recognized,
+            Err(rejection) => {
+                log.record_rejection(context, plan, rejection);
+                return Ok(());
+            }
         };
-        if !sources_match(dictionary, inputs, &recognized) {
+        if let Some((piece, mismatch)) =
+            first_source_mismatch(context.dictionary, inputs, &recognized)
+        {
+            log.record_source(context, plan, piece, mismatch);
             return Ok(());
         }
-        if mode == JvozbaMode::Cmevla
-            && plan.domain == RafsiDomain::Brivla
+        if added_s
             && !recognized
                 .accepts_added_s(cancellation)
-                .map_err(|_| JvozbaError::Interrupted)?
+                .map_err(interrupted)?
         {
+            log.record_added_s(plan);
             return Ok(());
         }
         best = Some(select_better_candidate(
@@ -181,125 +234,220 @@ fn evaluate_candidates(
             score_rafsi_plan(&recognized),
         ));
         Ok::<_, JvozbaError>(())
-    })?;
-    Ok(best)
+    })
+    .map_err(realization_error)?;
+    Ok(match outcome {
+        RealizationOutcome::Visited => ContextOutcome::Found { candidate: best },
+        RealizationOutcome::NoRoleAtPosition { at } => ContextOutcome::NoRoleAtPosition { at },
+    })
 }
 
-#[requires(choices.len() == inputs.len())]
+/// Search the supplied context and every context that a proved blocked
+/// joint allows. The result is the best word, or the typed refusal.
+#[requires(choices.len() == context.inputs.len())]
 #[ensures(true)]
 pub(super) fn search_with_local_switches(
     mode: JvozbaMode,
-    dictionary: &Dictionary<'_>,
-    inputs: &[ExpandedInput<'_>],
+    context: &WitnessContext<'_, '_>,
     choices: &[Vec<LujvoBuildPart>],
     limits: JvozbaBuildLimits,
     recognition: &RafsiSpellingSession<'_>,
-) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
+) -> Result<jbotci_morphology::LujvoCandidate, JvozbaError> {
     let mut budget = new!(WorkBudget {
         used: 0,
         limit: limits.max_placements,
         spelling_limit: limits.max_spelling_letters,
     });
-    search_context(
+    let mut search = Search {
         mode,
-        dictionary,
-        inputs,
-        choices,
+        context,
         limits,
-        &std::collections::BTreeSet::new(),
-        &mut budget,
-        &mut std::collections::HashSet::new(),
+        budget: &mut budget,
+        visited: &mut std::collections::HashSet::new(),
+        log: &mut RejectionLog::new(),
         recognition,
-    )
+    };
+    let root = search.context(choices, &std::collections::BTreeSet::new())?;
+    let found = match root {
+        RootOutcome::Searched { candidate } => candidate,
+        RootOutcome::NoRoleAtPosition { at } => {
+            return Err(JvozbaError::Rejected {
+                mode,
+                failure: new!(JvozbaFailure::NoRoleAtPosition {
+                    input: context.failed_input(at.row),
+                    final_position: at.is_final(),
+                    offered: failure::offered_forms(&choices[at.row]),
+                }),
+            });
+        }
+    };
+    if let Some(candidate) = found {
+        return Ok(candidate);
+    }
+    let log = std::mem::replace(search.log, RejectionLog::new());
+    match log.into_summary() {
+        Some(summary) => Err(JvozbaError::Rejected {
+            mode,
+            failure: new!(JvozbaFailure::Exhausted { summary }),
+        }),
+        // The root context has at least two rows, and each row has a form
+        // with a role at its position. So the root walk reaches at least
+        // one leaf, and each leaf either wins or records its rule.
+        None => unreachable!("a search with no winner records at least one refusal"),
+    }
 }
 
-#[requires(choices.len() == inputs.len())]
-#[ensures(true)]
-fn search_context(
+/// What the supplied root context gave.
+#[invariant(::Searched { .. } => true)]
+#[invariant(::NoRoleAtPosition { .. } => true)]
+enum RootOutcome {
+    /// The root and its switched contexts were searched.
+    Searched {
+        candidate: Option<jbotci_morphology::LujvoCandidate>,
+    },
+    /// A row of the root context has no role at its position.
+    NoRoleAtPosition { at: ChoiceRow },
+}
+
+/// The state that every context of one search shares.
+#[invariant(true)]
+struct Search<'search, 'request, 'dictionary> {
     mode: JvozbaMode,
-    dictionary: &Dictionary<'_>,
-    inputs: &[ExpandedInput<'_>],
-    choices: &[Vec<LujvoBuildPart>],
+    context: &'search WitnessContext<'request, 'dictionary>,
     limits: JvozbaBuildLimits,
-    changed: &std::collections::BTreeSet<usize>,
-    budget: &mut WorkBudget,
-    visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
-    recognition: &RafsiSpellingSession<'_>,
-) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
-    // A switch replaces a kept form with a different offered form. The
-    // vector therefore also determines which positions have switched.
-    if !visited.insert(choices.to_vec()) {
-        return Ok(None);
-    }
-    check_spelling_limit(choices, limits)?;
-    // Scope the evaluator or retry stage strictly around candidate evaluation
-    // so downstream diagnosis and recursive retries never inherit the guard.
-    let candidate = {
-        let stage_name = if changed.is_empty() {
-            "jvozba.evaluate"
-        } else {
-            "jvozba.search"
+    budget: &'search mut WorkBudget,
+    visited: &'search mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
+    /// Shared by every context, so that a later context never erases the
+    /// evidence of an earlier one.
+    log: &'search mut RejectionLog,
+    recognition: &'search RafsiSpellingSession<'search>,
+}
+
+impl Search<'_, '_, '_> {
+    #[requires(choices.len() == self.context.inputs.len())]
+    #[ensures(match &ret { Ok(RootOutcome::NoRoleAtPosition { at }) => at.rows == choices.len(), _ => true })]
+    fn context(
+        &mut self,
+        choices: &[Vec<LujvoBuildPart>],
+        changed: &std::collections::BTreeSet<usize>,
+    ) -> Result<RootOutcome, JvozbaError> {
+        // A switch replaces a kept form with a different offered form. The
+        // vector therefore also determines which positions have switched.
+        if !self.visited.insert(choices.to_vec()) {
+            return Ok(RootOutcome::Searched { candidate: None });
+        }
+        check_spelling_limit(choices, self.limits)?;
+        // Scope the evaluator or retry stage strictly around candidate evaluation
+        // so downstream diagnosis and recursive retries never inherit the guard.
+        let outcome = {
+            let stage_name = if changed.is_empty() {
+                "jvozba.evaluate"
+            } else {
+                "jvozba.search"
+            };
+            let _stage =
+                jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(stage_name));
+            evaluate_candidates(
+                self.mode,
+                self.context,
+                choices,
+                self.budget,
+                self.log,
+                self.recognition,
+            )?
         };
-        let _stage =
-            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(stage_name));
-        evaluate_candidates(mode, dictionary, inputs, choices, budget, recognition)?
-    };
-    if let Some(candidate) = candidate {
-        return Ok(Some(candidate));
-    }
-    let blocked = find_blocked_kept_joints(
-        mode,
-        dictionary,
-        inputs,
-        choices,
-        changed,
-        budget,
-        recognition,
-    )?;
-    let mut best = None;
-    for evidence in blocked {
-        let ExpandedInput::FinalPart(part) = &inputs[evidence.index] else {
-            unreachable!("only an eligible final part has a blocked-joint certificate")
-        };
-        let source = part.source.expect("an eligible kept part has a source");
-        let entry = dictionary.entry_for_index(source).expect("resolved source");
-        let alternatives = candidate_list_for_entry(mode, dictionary, false, source, entry)?;
-        for alternative in alternatives {
-            if choices[evidence.index]
-                .iter()
-                .any(|kept| kept.as_text() == alternative.as_text())
-            {
-                continue;
+        match outcome {
+            ContextOutcome::Found {
+                candidate: Some(candidate),
+            } => {
+                return Ok(RootOutcome::Searched {
+                    candidate: Some(candidate),
+                });
             }
-            let mut next_choices = choices.to_vec();
-            next_choices[evidence.index] = vec![alternative];
-            // Regenerate positional hyphens from the new layout. Existing
-            // y-family prescriptions stay on their own pieces.
-            let mut next_changed = changed.clone();
-            next_changed.insert(evidence.index);
-            // Diagnose again after this one authorized switch. Permissions from
-            // distinct assignments never combine into a global permission set.
-            if let Some(candidate) = search_context(
-                mode,
-                dictionary,
-                inputs,
-                &next_choices,
-                limits,
-                &next_changed,
-                budget,
-                visited,
-                recognition,
-            )? {
-                best = Some(select_better_candidate(mode.into(), best.take(), candidate));
+            ContextOutcome::Found { candidate: None } => {}
+            ContextOutcome::NoRoleAtPosition { at } => {
+                if changed.is_empty() {
+                    return Ok(RootOutcome::NoRoleAtPosition { at });
+                }
+                // A switched context with no spelling has no leaf and no
+                // blocked joint. Its certificate is a separate group.
+                self.log.record_position(self.context, choices, at.row);
+                return Ok(RootOutcome::Searched { candidate: None });
             }
         }
+        let blocked = find_blocked_kept_joints(
+            self.mode,
+            self.context,
+            choices,
+            changed,
+            self.budget,
+            self.recognition,
+        )?;
+        let dictionary = self.context.dictionary;
+        let mut best = None;
+        for evidence in blocked {
+            let ExpandedInput::FinalPart(part) = &self.context.inputs[evidence.index] else {
+                unreachable!("only an eligible final part has a blocked-joint certificate")
+            };
+            let source = part.source.expect("an eligible kept part has a source");
+            let entry = dictionary.entry_for_index(source).expect("resolved source");
+            let alternatives =
+                candidate_list_for_entry(self.mode, dictionary, false, source, entry)?;
+            for alternative in alternatives {
+                if choices[evidence.index]
+                    .iter()
+                    .any(|kept| kept.as_text() == alternative.as_text())
+                {
+                    continue;
+                }
+                let mut next_choices = choices.to_vec();
+                next_choices[evidence.index] = vec![alternative];
+                // Regenerate positional hyphens from the new layout. Existing
+                // y-family prescriptions stay on their own pieces.
+                let mut next_changed = changed.clone();
+                next_changed.insert(evidence.index);
+                // Diagnose again after this one authorized switch. Permissions from
+                // distinct assignments never combine into a global permission set.
+                if let RootOutcome::Searched {
+                    candidate: Some(candidate),
+                } = self.context(&next_choices, &next_changed)?
+                {
+                    best = Some(select_better_candidate(
+                        self.mode.into(),
+                        best.take(),
+                        candidate,
+                    ));
+                }
+            }
+        }
+        Ok(RootOutcome::Searched { candidate: best })
     }
-    Ok(best)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run `body` with a witness context in which piece `i` comes from raw
+    /// input `i`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_context<R>(
+        dictionary: &Dictionary<'_>,
+        inputs: &[ExpandedInput<'_>],
+        body: impl FnOnce(&WitnessContext<'_, '_>) -> R,
+    ) -> R {
+        let raw_inputs = (0..inputs.len())
+            .map(|index| JvozbaInput::Word(format!("input{index}")))
+            .collect::<Vec<_>>();
+        let origins = (0..inputs.len()).collect::<Vec<_>>();
+        body(&new!(WitnessContext {
+            dictionary,
+            raw_inputs: &raw_inputs,
+            origins: &origins,
+            inputs,
+        }))
+    }
 
     /// The exact second difference of a work count at k0, 2 k0, 4 k0 and
     /// 8 k0. A linear count has d(k) = f(2k) - 2 f(k) equal at all three
@@ -517,6 +665,237 @@ mod tests {
         }
     }
 
+    /// The refusals and the charged placements of one search, and whether
+    /// it found a word.
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SearchRun {
+        found: bool,
+        refused: usize,
+        placements: u64,
+    }
+
+    /// Search `jbobau onji` with `seen` already visited. The root context
+    /// fails, because `bau` cannot join `onji`, and a switch of `bau` to
+    /// another rafsi of `bangu` finds `jbobany'onji`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn search_jbobau_onji(
+        seen: &std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
+    ) -> (
+        SearchRun,
+        Vec<Vec<LujvoBuildPart>>,
+        std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
+    ) {
+        let dictionary = jbotci_dictionary_data::english();
+        let raw = [
+            JvozbaInput::Word("jbobau".to_owned()),
+            JvozbaInput::Word("onji".to_owned()),
+        ];
+        let outcome = std::cell::RefCell::new(None);
+        let _ = build_best_jvozba_with_evaluator(
+            JvozbaMode::Lujvo,
+            dictionary,
+            &raw,
+            JvozbaBuildLimits::unlimited(),
+            &CancellationToken::never(),
+            |mode, choices, context, limits, recognition| {
+                let mut budget = new!(WorkBudget {
+                    used: 0,
+                    limit: limits.max_placements,
+                    spelling_limit: limits.max_spelling_letters,
+                });
+                let mut visited = seen.clone();
+                let mut log = RejectionLog::new();
+                let mut search = Search {
+                    mode,
+                    context,
+                    limits,
+                    budget: &mut budget,
+                    visited: &mut visited,
+                    log: &mut log,
+                    recognition,
+                };
+                let root = search.context(choices, &std::collections::BTreeSet::new())?;
+                let found = matches!(root, RootOutcome::Searched { candidate: Some(_) });
+                *outcome.borrow_mut() = Some((
+                    SearchRun {
+                        found,
+                        refused: log.evaluated(),
+                        placements: budget.used,
+                    },
+                    choices.to_vec(),
+                    visited,
+                ));
+                Err(JvozbaError::Interrupted)
+            },
+        );
+        outcome.into_inner().expect("the evaluator ran")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_visited_retry_adds_no_evidence_and_a_new_retry_keeps_the_earlier_evidence() {
+        let (fresh, root, mut visited) = search_jbobau_onji(&std::collections::HashSet::new());
+        // The new retry evaluates its own spellings and finds the word. The
+        // refusals of the root stay in the log.
+        assert!(fresh.found);
+        assert!(fresh.refused > 0);
+        assert!(visited.len() > 1, "the root and at least one switch");
+        // With every switched context already visited, only the root is
+        // evaluated. It finds nothing. Its refusals remain, and the visited
+        // retry adds no evaluation and no refusal.
+        assert!(visited.remove(&root));
+        let (seeded, _, _) = search_jbobau_onji(&visited);
+        assert!(!seeded.found);
+        assert_eq!(seeded.refused, fresh.refused);
+        assert!(
+            seeded.placements < fresh.placements,
+            "only a new retry evaluates spellings: {seeded:?} {fresh:?}"
+        );
+    }
+
+    /// The groups, the refusals and the charged placements of one search of
+    /// a kept `bau` before `onji`, in which the source of `bau` lists
+    /// `listed`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn search_kept_bau_onji(listed: &[jbotci_dictionary::Rafsi<'_>]) -> (SearchRun, SearchSummary) {
+        let english = jbotci_dictionary_data::english();
+        let lookup = |word| *english.lookup_word(&LookupKey::from_stored(word)).unwrap();
+        // A cmavo has no generated gismu forms, so the listed forms are the
+        // only switch alternatives.
+        let source = jbotci_dictionary::DictionaryEntry {
+            word_type: jbotci_dictionary::WordType::Cmavo,
+            rafsi: listed,
+            ..lookup("bangu")
+        };
+        let mut outcome = None;
+        crate::tests::with_source_dictionary(&[source, lookup("onji")], |dictionary| {
+            let index = |word| {
+                dictionary
+                    .lookup_word_index(&LookupKey::from_stored(word))
+                    .unwrap()
+            };
+            let inputs = [
+                ExpandedInput::FinalPart(new!(FinalPart {
+                    form: "bau".to_owned(),
+                    kind: FinalPartKind::Rafsi,
+                    source: Some(index("bangu")),
+                })),
+                ExpandedInput::DictionaryWord(index("onji")),
+            ];
+            let token = CancellationToken::never();
+            let recognition = RafsiSpellingSession::new(&token);
+            with_context(dictionary, &inputs, |context| {
+                let choices =
+                    build_candidate_lists(JvozbaMode::Lujvo, context, &recognition).unwrap();
+                assert_eq!(choices[0].len(), 1, "the kept form alone");
+                let limits = JvozbaBuildLimits::unlimited();
+                let mut budget = new!(WorkBudget {
+                    used: 0,
+                    limit: limits.max_placements,
+                    spelling_limit: limits.max_spelling_letters,
+                });
+                let mut visited = std::collections::HashSet::new();
+                let mut log = RejectionLog::new();
+                let mut search = Search {
+                    mode: JvozbaMode::Lujvo,
+                    context,
+                    limits,
+                    budget: &mut budget,
+                    visited: &mut visited,
+                    log: &mut log,
+                    recognition: &recognition,
+                };
+                let root = search
+                    .context(&choices, &std::collections::BTreeSet::new())
+                    .unwrap();
+                let found = matches!(root, RootOutcome::Searched { candidate: Some(_) });
+                let refused = log.evaluated();
+                outcome = Some((
+                    SearchRun {
+                        found,
+                        refused,
+                        placements: budget.used,
+                    },
+                    log.into_summary().expect("the search refused something"),
+                ));
+            });
+        });
+        outcome.expect("the search ran")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_retry_with_no_role_at_its_position_adds_a_position_certificate() {
+        use jbotci_dictionary::{Rafsi, RafsiClaimKind};
+
+        let listed = |form| Rafsi {
+            form,
+            standing: RafsiClaimKind::Official,
+        };
+        // The control lists only the kept `bau`, so the blocked joint has no
+        // alternative and the root context is the whole search.
+        let (control, control_summary) = search_kept_bau_onji(&[listed("bau")]);
+        // `u'u` has only a final role. The joint of `bau` is blocked, so
+        // the search switches row 1 to `u'u`, and that retry has no
+        // spelling at all.
+        let (probe, probe_summary) = search_kept_bau_onji(&[listed("bau"), listed("u'u")]);
+        assert!(!control.found && !probe.found);
+        assert!(
+            control_summary
+                .groups()
+                .iter()
+                .all(|group| group.rule != FailedRule::NoRoleAtPosition)
+        );
+        // The retry evaluates no spelling and charges no placement. Its
+        // certificate is a group of its own, after the groups of the root.
+        assert_eq!(probe.refused, control.refused);
+        assert_eq!(probe.placements, control.placements);
+        assert_eq!(
+            probe_summary.evaluated_spellings(),
+            control_summary.evaluated_spellings()
+        );
+        let (certificate, root_groups) = probe_summary.groups().split_last().unwrap();
+        assert_eq!(root_groups, control_summary.groups());
+        assert_eq!(certificate.rule, FailedRule::NoRoleAtPosition);
+        assert_eq!(certificate.count, 1);
+        let witness = &certificate.witness;
+        assert_eq!(witness.spelling, None);
+        let piece = witness.piece.as_ref().unwrap();
+        assert_eq!((piece.input.ordinal, piece.form.as_str()), (1, "u'u"));
+        let data!(CandidateFailure::NoRoleAtPosition {
+            final_position,
+            offered,
+        }) = witness.failure.as_data()
+        else {
+            panic!("{witness:?}");
+        };
+        assert!(!final_position);
+        assert_eq!(
+            offered
+                .iter()
+                .map(|form| form.form.as_str())
+                .collect::<Vec<_>>(),
+            ["u'u"]
+        );
+        assert_eq!(
+            failure::render_failure(
+                JvozbaMode::Lujvo,
+                &new!(JvozbaFailure::Exhausted {
+                    summary: probe_summary
+                })
+            ),
+            "No spelling of these inputs is a valid lujvo. The spellings fail these rules: \
+             1 of 1: input 1 (`input0`) fails the CVV body rule before `onji` in `bauonji`; \
+             1 switched context: input 1 (`input0`) has no form for its position after a kept \
+             form was switched."
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -528,33 +907,33 @@ mod tests {
         let token = CancellationToken::never();
         for (length, preflight, realized) in [(8, 3072, 2048), (9, 6912, 4608)] {
             let inputs = vec![ExpandedInput::DictionaryWord(source); length];
-            let choices = build_candidate_lists(
-                JvozbaMode::Lujvo,
-                dictionary,
-                &inputs,
-                &RafsiSpellingSession::new(&token),
-            )
-            .unwrap();
-            assert!(!placements_exceed_limit(&choices, preflight));
-            assert!(placements_exceed_limit(&choices, preflight - 1));
-            let mut budget = new!(WorkBudget {
-                used: 0,
-                limit: 8192,
-                spelling_limit: 256,
-            });
-            assert!(
-                evaluate_candidates(
+            with_context(dictionary, &inputs, |context| {
+                let choices = build_candidate_lists(
                     JvozbaMode::Lujvo,
-                    dictionary,
-                    &inputs,
-                    &choices,
-                    &mut budget,
+                    context,
                     &RafsiSpellingSession::new(&token),
                 )
-                .unwrap()
-                .is_some()
-            );
-            assert_eq!(budget.used, realized, "{length} klama inputs");
+                .unwrap();
+                assert!(!placements_exceed_limit(&choices, preflight));
+                assert!(placements_exceed_limit(&choices, preflight - 1));
+                let mut budget = new!(WorkBudget {
+                    used: 0,
+                    limit: 8192,
+                    spelling_limit: 256,
+                });
+                assert!(matches!(
+                    evaluate_candidates(
+                        JvozbaMode::Lujvo,
+                        context,
+                        &choices,
+                        &mut budget,
+                        &mut RejectionLog::new(),
+                        &RafsiSpellingSession::new(&token),
+                    ),
+                    Ok(ContextOutcome::Found { candidate: Some(_) })
+                ));
+                assert_eq!(budget.used, realized, "{length} klama inputs");
+            });
         }
     }
 
@@ -586,16 +965,17 @@ mod tests {
                 limit: 100,
                 spelling_limit: 100,
             });
-            let blocked = find_blocked_kept_joints(
-                JvozbaMode::Lujvo,
-                dictionary,
-                &inputs,
-                &choices,
-                &std::collections::BTreeSet::new(),
-                &mut budget,
-                &RafsiSpellingSession::new(&CancellationToken::never()),
-            )
-            .unwrap();
+            let blocked = with_context(dictionary, &inputs, |context| {
+                find_blocked_kept_joints(
+                    JvozbaMode::Lujvo,
+                    context,
+                    &choices,
+                    &std::collections::BTreeSet::new(),
+                    &mut budget,
+                    &RafsiSpellingSession::new(&CancellationToken::never()),
+                )
+                .unwrap()
+            });
             assert_eq!(blocked.len(), expected_count, "{right_source}");
         }
     }
@@ -619,21 +999,23 @@ mod tests {
                 limit: 100,
                 spelling_limit: limit
             });
-            let result = evaluate_candidates(
-                JvozbaMode::Cmevla,
-                dictionary,
-                &inputs,
-                &choices,
-                &mut budget,
-                &RafsiSpellingSession::new(&CancellationToken::never()),
-            );
+            let result = with_context(dictionary, &inputs, |context| {
+                evaluate_candidates(
+                    JvozbaMode::Cmevla,
+                    context,
+                    &choices,
+                    &mut budget,
+                    &mut RejectionLog::new(),
+                    &RafsiSpellingSession::new(&CancellationToken::never()),
+                )
+            });
             assert_eq!(
-                result,
-                Err(JvozbaError::TooMuchWork {
+                result.unwrap_err(),
+                JvozbaError::TooMuchWork {
                     measure: JvozbaWorkMeasure::SpellingLetters,
                     amount,
                     limit: limit as u64
-                })
+                }
             );
         }
     }

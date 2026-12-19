@@ -55,7 +55,8 @@ use jbotci_web_core::{
     gimfihi_source_word_preview, gimfihi_web_url, normalize_gimfihi_state, normalize_vlacku_state,
     parse_web_route, reference_slot_display_text, toggle_cukta_target_selection,
     toggle_vlacku_word_type_selection, vlacku_brivla_filter_indeterminate,
-    vlacku_semantic_entry_eligibility, vlacku_web_url, vlacku_word_type_options, web_route_url,
+    vlacku_rafsi_allows_jvozba, vlacku_semantic_entry_eligibility, vlacku_web_url,
+    vlacku_word_type_options, web_route_url,
 };
 
 #[cfg(target_arch = "wasm32")]

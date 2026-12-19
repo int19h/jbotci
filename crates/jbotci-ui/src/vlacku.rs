@@ -2745,8 +2745,11 @@ pub(super) fn vlacku_rafsi_pill_view(
     let rafsi_value = rafsi.to_owned();
     let source_value = source_word.to_owned();
     let display_rafsi = display_lujvo_fragment(script, rafsi, LujvoFragmentKind::Rafsi);
+    // A card can list a rafsi with no reading. The add action would only
+    // give the pane an input that fails, so such a rafsi stays a plain chip.
+    let can_add_rafsi = can_add_to_jvozba && vlacku_rafsi_allows_jvozba(rafsi);
     page_find_wrap(page_find_text(display_rafsi), move |children| {
-        if signals.jvozba_open() && can_add_to_jvozba {
+        if signals.jvozba_open() && can_add_rafsi {
             let rafsi_value = rafsi_value.clone();
             let source_value = source_value.clone();
             let label = format!("Add rafsi {rafsi_value} from {source_value}");

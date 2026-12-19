@@ -2,17 +2,20 @@
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+#[cfg(test)]
+use jbotci_dictionary::normalize_lookup_query;
 use jbotci_dictionary::{
     Dictionary, DictionaryLujvoSegmentKind, DictionaryLujvoSource, EntryIndex, LookupKey,
-    LookupPatternError, RafsiSource, WordType, fuivla_stem_rafsi, normalize_lookup_query,
+    LookupPatternError, RafsiSource, StoredKey, StoredKeyKind, WordType, fuivla_stem_rafsi,
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
     BondingHyphen, GismuShape, LujvoBuildMode, LujvoCandidate, LujvoCandidateSegment,
     LujvoCandidateSegmentData, LujvoPart, MorphologyRecognitionCache, NameHyphenConstraint,
-    RafsiCandidate, RafsiDomain, RafsiFormKind, RafsiOrigin, RafsiPlan, RafsiSpellingSession,
-    RecognizedRafsiPlan, Word, WordData, WordKind, canonicalize_text, ends_with_consonant,
-    is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
+    RafsiCandidate, RafsiDomain, RafsiFormKind, RafsiOrigin, RafsiPlan, RafsiProposalErrorData,
+    RafsiSpellingSession, RecognizedRafsiPlan, Word, WordData, WordKind, canonicalize_text,
+    ends_with_consonant, is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi,
+    single_bare_word,
 };
 #[cfg(test)]
 use jbotci_morphology::{brivla_rafsi_plan_from_word, find_name_rafsi_plan};
@@ -31,8 +34,17 @@ enum CandidateSource {
 
 type LujvoBuildPart = RafsiCandidate<CandidateSource>;
 
+mod failure;
 mod kept_joints;
 mod name_source;
+pub use failure::{
+    CandidateFailure, CandidateFailureData, CoreFailure, CoreRule, FailedInput, FailedRule,
+    FailureWitness, HyphenMismatch, JvozbaFailure, JvozbaFailureData, LeftFailure, LeftRule,
+    OfferedForm, OrdinaryMismatch, PieceRule, RightFailure, RuleGroup, SearchSummary,
+    SourceMismatch, SourceMismatchKind, SourceRule, UnreadEntry, WitnessPiece, WordKindMismatch,
+    WordRule, role_name,
+};
+use failure::{RejectionLog, WitnessContext};
 #[cfg(test)]
 mod round16_tests;
 use name_source::{SourceBinding, resolve_name_final_source};
@@ -106,9 +118,9 @@ pub enum JvozbaSegmentKind {
 #[invariant(::AmbiguousFuivlaRafsi { .. } => true)]
 #[invariant(::LujvoPartWithoutSource { .. } => true)]
 #[invariant(::TooMuchWork { .. } => true)]
-#[invariant(::CouldNotBuildLujvo => true)]
-#[invariant(::CouldNotBuildCompound => true)]
+#[invariant(::Rejected { .. } => true)]
 #[invariant(::NameStemAtLujvoEnd { .. } => true)]
+#[invariant(::NoLojbanReading { .. } => true)]
 #[invariant(::MissingGismuStem { .. } => true)]
 #[invariant(::Interrupted => true)]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -133,6 +145,10 @@ pub enum JvozbaError {
     },
     #[error("No rafsi available for `{offending}`.")]
     NoRafsiAvailable { offending: String },
+    /// A selected dictionary entry has no Lojban reading and no listed rafsi
+    /// with one, so it gives no form in any position or mode.
+    #[error("{message}", message = failure::render_unread_entry(entry))]
+    NoLojbanReading { entry: UnreadEntry },
     #[error("The word `{word}` has no rafsi `{stem}`.")]
     MissingGismuStem { word: String, stem: String },
     #[error("More than one fu'ivla entry has the rafsi `{stem}`. Enter the full source word.")]
@@ -152,10 +168,12 @@ pub enum JvozbaError {
         amount: u64,
         limit: u64,
     },
-    #[error("Could not build a valid lujvo from the supplied inputs.")]
-    CouldNotBuildLujvo,
-    #[error("Could not build a valid compound from the supplied inputs.")]
-    CouldNotBuildCompound,
+    /// The search ran to its end and found no word. `failure` says why.
+    #[error("{message}", message = failure::render_failure(*mode, failure))]
+    Rejected {
+        mode: JvozbaMode,
+        failure: JvozbaFailure,
+    },
     /// A name ending in a bare gismu stem cannot end a lujvo: the stem
     /// has no final vowel, and guessing one would name a different word.
     #[error("The name stem `{part}` cannot end a lujvo, because its final vowel is unknown.")]
@@ -163,18 +181,6 @@ pub enum JvozbaError {
     /// The cancellation flag stopped morphology for one input piece.
     #[error("computation interrupted")]
     Interrupted,
-}
-
-impl From<jbotci_morphology::MorphologyError> for JvozbaError {
-    #[requires(true)]
-    #[ensures(true)]
-    fn from(error: jbotci_morphology::MorphologyError) -> Self {
-        if error.is_interrupted() {
-            Self::Interrupted
-        } else {
-            Self::CouldNotBuildLujvo
-        }
-    }
 }
 
 /// What a refused build measured too much of.
@@ -308,15 +314,8 @@ pub fn build_best_jvozba_detailed_within(
         raw_inputs,
         limits,
         cancellation,
-        |mode, choices, inputs, limits, recognition| {
-            kept_joints::search_with_local_switches(
-                mode,
-                dictionary,
-                inputs,
-                choices,
-                limits,
-                recognition,
-            )
+        |mode, choices, context, limits, recognition| {
+            kept_joints::search_with_local_switches(mode, context, choices, limits, recognition)
         },
     )
 }
@@ -332,17 +331,17 @@ fn build_best_jvozba_with_evaluator(
     evaluate: impl Fn(
         JvozbaMode,
         &[Vec<LujvoBuildPart>],
-        &[ExpandedInput<'_>],
+        &WitnessContext<'_, '_>,
         JvozbaBuildLimits,
         &RafsiSpellingSession<'_>,
-    ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
+    ) -> Result<jbotci_morphology::LujvoCandidate, JvozbaError>,
 ) -> Result<JvozbaBuildResult, JvozbaError> {
     let recognition = RafsiSpellingSession::new(cancellation);
     let plan_stage =
         jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.plan"));
     let mut plans = Vec::with_capacity(raw_inputs.len().min(limits.max_pieces));
     let mut count = Some(0usize);
-    for input in raw_inputs {
+    for (ordinal, input) in raw_inputs.iter().enumerate() {
         // One piece can be long enough that morphology, not the piece cap,
         // is the work. Stop before that segmentation when the flag is already set.
         if cancellation.is_cancelled_entry() {
@@ -365,6 +364,7 @@ fn build_best_jvozba_with_evaluator(
                 return Err(first_error_before_failed_plan(
                     mode,
                     dictionary,
+                    raw_inputs,
                     plans,
                     error,
                     &recognition,
@@ -381,7 +381,7 @@ fn build_best_jvozba_with_evaluator(
         // Count every occurrence for the exact refusal reason. Retain a plan
         // only while the eventual expansion can still fit the piece limit.
         if count.is_some_and(|count| count <= limits.max_pieces) {
-            plans.push(plan);
+            plans.push(PlannedInput { ordinal, plan });
         }
     }
     drop(plan_stage);
@@ -396,10 +396,17 @@ fn build_best_jvozba_with_evaluator(
         return Err(JvozbaError::RequiresAtLeastTwoInputs);
     }
     let mut expanded_inputs = Vec::with_capacity(count);
-    for plan in plans {
-        plan.append_to(&mut expanded_inputs);
+    let mut origins = Vec::with_capacity(count);
+    for planned in plans {
+        planned.append_to(&mut expanded_inputs, &mut origins);
     }
-    let candidate_lists = build_candidate_lists(mode, dictionary, &expanded_inputs, &recognition)?;
+    let context = new!(WitnessContext {
+        dictionary,
+        raw_inputs,
+        origins: &origins,
+        inputs: &expanded_inputs,
+    });
+    let candidate_lists = build_candidate_lists(mode, &context, &recognition)?;
     // A short choice list can still carry long pieces, and every spelling is
     // assembled and scored in full, so the spelling's own size is bounded
     // apart from how many spellings there are.
@@ -418,19 +425,7 @@ fn build_best_jvozba_with_evaluator(
     if cancellation.is_cancelled_entry() {
         return Err(JvozbaError::Interrupted);
     }
-    let candidate = evaluate(
-        mode,
-        &candidate_lists,
-        &expanded_inputs,
-        limits,
-        &recognition,
-    )?;
-    let Some(candidate) = candidate else {
-        return Err(match mode {
-            JvozbaMode::Lujvo => JvozbaError::CouldNotBuildLujvo,
-            JvozbaMode::Cmevla => JvozbaError::CouldNotBuildCompound,
-        });
-    };
+    let candidate = evaluate(mode, &candidate_lists, &context, limits, &recognition)?;
     Ok(build_result_for_mode(mode, candidate))
 }
 
@@ -465,6 +460,16 @@ pub fn entry_can_enter_jvozba_pane(
         ExpandedInput::DictionaryWord(entry_index),
         cancellation,
     )
+}
+
+/// Whether the jvozba pane admits a rafsi that the pane adds as a fixed
+/// rafsi input. The input reads its text by the typed rule, so a form that
+/// rule gives no key, such as a stored listed rafsi `#`, can only fail and
+/// is not admitted. The position rules still apply when the pane builds.
+#[requires(true)]
+#[ensures(true)]
+pub fn fixed_rafsi_can_enter_jvozba_pane(text: &str) -> bool {
+    LookupKey::from_typed(text).is_ok_and(|key| !key.is_empty())
 }
 
 /// Whether the jvozba pane admits a word.
@@ -519,7 +524,7 @@ fn is_morphology_lujvo(
     }
     Ok(recognition
         .single_bare_word(&normalized)
-        .map_err(|_| JvozbaError::Interrupted)?
+        .map_err(interrupted)?
         .is_some_and(|word| word.lujvo_parts().is_some()))
 }
 
@@ -527,13 +532,27 @@ fn is_morphology_lujvo(
 #[requires(true)]
 #[ensures(true)]
 fn pane_candidate_available(
-    result: Result<Vec<LujvoBuildPart>, JvozbaError>,
+    result: Result<Vec<LujvoBuildPart>, CandidateListError>,
 ) -> Result<bool, JvozbaError> {
     match result {
         Ok(_) => Ok(true),
-        Err(JvozbaError::Interrupted) => Err(JvozbaError::Interrupted),
-        Err(_) => Ok(false),
+        Err(error) => match error.as_data() {
+            data!(CandidateListError::Refused(JvozbaError::Interrupted)) => {
+                Err(JvozbaError::Interrupted)
+            }
+            _ => Ok(false),
+        },
     }
+}
+
+/// A morphology recognition helper fails only when the cancellation flag
+/// stops it. Any other error is a defect in the helper, so the contract
+/// rejects it rather than report it as a cancellation.
+#[requires(error.is_interrupted(), "a recognition helper fails only on an interruption")]
+#[ensures(ret == JvozbaError::Interrupted)]
+fn interrupted(error: jbotci_morphology::MorphologyError) -> JvozbaError {
+    let _ = error;
+    JvozbaError::Interrupted
 }
 
 #[requires(true)]
@@ -565,7 +584,7 @@ fn decompose_lujvo_like_with_session<'borrow, 'dictionary>(
 
     let Some(word) = recognition
         .single_bare_word(&normalized)
-        .map_err(|_| JvozbaError::Interrupted)?
+        .map_err(interrupted)?
     else {
         return Ok(None);
     };
@@ -631,7 +650,7 @@ fn decompose_word_with_session<'borrow, 'dictionary>(
     }
     if let Some(plan) = recognition
         .brivla_plan_from_word(word)
-        .map_err(|_| JvozbaError::Interrupted)?
+        .map_err(interrupted)?
     {
         // The first parse already supplies the marked stress and glides.
         let data!(Word::Lujvo { parts, .. }) = word.as_data() else {
@@ -659,7 +678,7 @@ fn decompose_word_with_session<'borrow, 'dictionary>(
                 Err(_) => None,
             }
         })
-        .map_err(|_| JvozbaError::Interrupted)?
+        .map_err(interrupted)?
         .transpose()
 }
 
@@ -869,6 +888,26 @@ impl<'input> ExpansionPlan<'input> {
         }
     }
 }
+
+/// The plan of one input, with the index of that input in the request.
+#[invariant(true)]
+#[derive(Debug)]
+struct PlannedInput<'input> {
+    ordinal: usize,
+    plan: ExpansionPlan<'input>,
+}
+
+impl<'input> PlannedInput<'input> {
+    /// Append the pieces, and the input index of each piece, so that a
+    /// later failure can name the input that the user wrote.
+    #[requires(destination.len() == origins.len())]
+    #[ensures(destination.len() == origins.len())]
+    #[ensures(origins[old(origins.len())..].iter().all(|origin| *origin == self.ordinal))]
+    fn append_to(self, destination: &mut Vec<ExpandedInput<'input>>, origins: &mut Vec<usize>) {
+        self.plan.append_to(destination);
+        origins.resize(destination.len(), self.ordinal);
+    }
+}
 /// The error to report when the plan of one input fails.
 ///
 /// jvozba reports the error of the first failing input, in the order that the
@@ -886,17 +925,28 @@ impl<'input> ExpansionPlan<'input> {
 fn first_error_before_failed_plan(
     mode: JvozbaMode,
     dictionary: &Dictionary<'_>,
-    earlier: Vec<ExpansionPlan<'_>>,
+    raw_inputs: &[JvozbaInput],
+    earlier: Vec<PlannedInput<'_>>,
     plan_error: JvozbaError,
     recognition: &RafsiSpellingSession<'_>,
 ) -> JvozbaError {
     let mut expanded = Vec::new();
-    for plan in earlier {
-        plan.append_to(&mut expanded);
+    let mut origins = Vec::new();
+    for planned in earlier {
+        planned.append_to(&mut expanded, &mut origins);
     }
-    for input in expanded {
-        if let Err(error) = candidate_list_for_input(mode, dictionary, false, input, recognition) {
-            return error;
+    for (piece, input) in expanded.iter().enumerate() {
+        if let Err(error) =
+            candidate_list_for_input(mode, dictionary, false, input.clone(), recognition)
+        {
+            return error.into_error(mode, || {
+                failure::failed_input(
+                    dictionary,
+                    origins[piece],
+                    &raw_inputs[origins[piece]],
+                    Some(input),
+                )
+            });
         }
     }
     plan_error
@@ -1193,7 +1243,7 @@ fn final_part_kind(
         Some(WordKind::Fuhivla) => FinalPartKind::FullBrivla,
         Some(WordKind::Lujvo)
             if entry.is_some_and(|entry| {
-                normalize_lookup_query(entry.word) == normalize_lookup_query(form)
+                StoredKey::of(entry.word) == StoredKey::of(form)
                     && word_type_is_direct_brivla(entry.word_type)
             }) =>
         {
@@ -1250,7 +1300,7 @@ fn word_kind_of_form(
     cancellation: &CancellationToken,
 ) -> Result<Option<WordKind>, JvozbaError> {
     // The morphology helper errors only on an interrupt.
-    let word = single_bare_word(form, cancellation).map_err(|_| JvozbaError::Interrupted)?;
+    let word = single_bare_word(form, cancellation).map_err(interrupted)?;
     Ok(word.map(|word| word.kind()))
 }
 
@@ -1400,28 +1450,67 @@ fn input_provenance(input: &ExpandedInput<'_>) -> CandidateProvenance {
     new!(CandidateProvenance { binding, origin })
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|lists| lists.len() == inputs.len()) || ret.is_err())]
+#[requires(context.origins.len() == context.inputs.len())]
+#[ensures(ret.as_ref().is_ok_and(|lists| lists.len() == context.inputs.len()) || ret.is_err())]
 fn build_candidate_lists(
     mode: JvozbaMode,
-    dictionary: &Dictionary<'_>,
-    inputs: &[ExpandedInput<'_>],
+    context: &WitnessContext<'_, '_>,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
-    let total_count = inputs.len();
-    inputs
+    let total_count = context.inputs.len();
+    context
+        .inputs
         .iter()
         .enumerate()
         .map(|(index, input)| {
             candidate_list_for_input(
                 mode,
-                dictionary,
+                context.dictionary,
                 index + 1 == total_count,
                 input.clone(),
                 recognition,
             )
+            .map_err(|error| error.into_error(mode, || context.failed_input(index)))
         })
         .collect()
+}
+
+/// Why one piece has no candidate list.
+#[invariant(::Refused(_) => true)]
+#[invariant(::KeptRoleRejected { form, .. } => !form.is_empty())]
+#[derive(Debug)]
+enum CandidateListError {
+    /// A refusal that names its own input, or an interruption.
+    Refused(JvozbaError),
+    /// A kept form has a parsed role that the form cannot take. The caller
+    /// knows which input the piece came from.
+    KeptRoleRejected { form: String, role: RafsiFormKind },
+}
+
+impl From<JvozbaError> for CandidateListError {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from(error: JvozbaError) -> Self {
+        new!(CandidateListError::Refused(error))
+    }
+}
+
+impl CandidateListError {
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_error(self, mode: JvozbaMode, input: impl FnOnce() -> FailedInput) -> JvozbaError {
+        match self.into_data() {
+            data!(CandidateListError::Refused(error)) => error,
+            data!(CandidateListError::KeptRoleRejected { form, role }) => JvozbaError::Rejected {
+                mode,
+                failure: new!(JvozbaFailure::KeptRoleRejected {
+                    input: input(),
+                    form,
+                    role,
+                }),
+            },
+        }
+    }
 }
 
 #[requires(true)]
@@ -1432,7 +1521,7 @@ fn candidate_list_for_input(
     is_last_input: bool,
     input: ExpandedInput<'_>,
     recognition: &RafsiSpellingSession<'_>,
-) -> Result<Vec<LujvoBuildPart>, JvozbaError> {
+) -> Result<Vec<LujvoBuildPart>, CandidateListError> {
     let cancellation = recognition.cancellation();
     let provenance = input_provenance(&input);
     let candidates = match input {
@@ -1443,18 +1532,19 @@ fn candidate_list_for_input(
             let rafsi_text = match LookupKey::from_typed(typed) {
                 Ok(key) => key.as_str().to_owned(),
                 Err(error) => {
-                    return Err(
-                        typed_input_error(typed, &error).unwrap_or(JvozbaError::FixedRafsiEmpty)
-                    );
+                    return Err(typed_input_error(typed, &error)
+                        .unwrap_or(JvozbaError::FixedRafsiEmpty)
+                        .into());
                 }
             };
             if rafsi_text.is_empty() {
-                return Err(JvozbaError::FixedRafsiEmpty);
+                return Err(JvozbaError::FixedRafsiEmpty.into());
             }
             if !is_last_input && is_fixed_universal_long_gismu_rafsi(dictionary, &rafsi_text) {
                 return Err(JvozbaError::NonFinalUniversalLongRafsi {
                     offending: rafsi_text,
-                });
+                }
+                .into());
             }
             // A pinned rafsi whose form is an unknown fu'ivla is refused
             // non-finally, like any other unlisted fu'ivla: without a
@@ -1464,7 +1554,8 @@ fn candidate_list_for_input(
             if !is_last_input && is_unknown_fuhivla_form(dictionary, &rafsi_text, cancellation)? {
                 return Err(JvozbaError::NoDictionaryEntry {
                     offending: rafsi_text,
-                });
+                }
+                .into());
             }
             Ok(vec![raw_candidate(rafsi_text)])
         }
@@ -1473,6 +1564,7 @@ fn candidate_list_for_input(
                 .entry_for_index(index)
                 .expect("resolved entry index");
             candidate_list_for_entry(mode, dictionary, is_last_input, index, entry)
+                .map_err(CandidateListError::from)
         }
         ExpandedInput::KeptRafsi(kept) => {
             let data!(KeptRafsi {
@@ -1494,20 +1586,30 @@ fn candidate_list_for_input(
             let constraint = hyphen_after.map_or(NameHyphenConstraint::Generated, |hyphen| {
                 NameHyphenConstraint::Prescribed { hyphen }
             });
-            let candidates = vec![
-                RafsiCandidate::propose(
-                    form,
-                    vec![role],
-                    provenance.binding,
-                    RafsiOrigin::Kept,
-                    constraint,
-                )
-                .ok_or(match mode {
-                    JvozbaMode::Lujvo => JvozbaError::CouldNotBuildLujvo,
-                    JvozbaMode::Cmevla => JvozbaError::CouldNotBuildCompound,
-                })?,
-            ];
-            Ok(candidates)
+            // `KeptRafsi` guarantees a nonempty form, and this call offers
+            // exactly one role, so the role policy is the only refusal that
+            // can occur. A kept CV'V form can take its parsed extended role.
+            // Other short forms keep their ordinary role.
+            match RafsiCandidate::try_propose(
+                form,
+                vec![role],
+                provenance.binding,
+                RafsiOrigin::Kept,
+                constraint,
+            ) {
+                Ok(candidate) => Ok(vec![candidate]),
+                Err(error) => match error.into_data() {
+                    data!(RafsiProposalError::RoleNotPermitted { text, .. }) => {
+                        Err(new!(CandidateListError::KeptRoleRejected {
+                            form: text,
+                            role
+                        }))
+                    }
+                    data!(RafsiProposalError::EmptyText) | data!(RafsiProposalError::NoRoles) => {
+                        unreachable!("a kept form is nonempty and has one role")
+                    }
+                },
+            }
         }
         ExpandedInput::FinalPart(part) => {
             // A name ending in a bare gismu stem cannot end a lujvo:
@@ -1516,7 +1618,8 @@ fn candidate_list_for_input(
             if part.kind == FinalPartKind::GismuStem && is_last_input && mode == JvozbaMode::Lujvo {
                 return Err(JvozbaError::NameStemAtLujvoEnd {
                     part: part.form.clone(),
-                });
+                }
+                .into());
             }
             // An unlisted fu'ivla is accepted only as the final part, as
             // the word itself. In a non-final position it is refused as a
@@ -1524,7 +1627,8 @@ fn candidate_list_for_input(
             if part.source.is_none() && part.kind == FinalPartKind::FullBrivla && !is_last_input {
                 return Err(JvozbaError::NoDictionaryEntry {
                     offending: part.form.clone(),
-                });
+                }
+                .into());
             }
             // An unlisted gismu whose long rafsi is a dictionary gismu's
             // long rafsi reads back as that gismu, so it is refused
@@ -1536,7 +1640,8 @@ fn candidate_list_for_input(
             {
                 return Err(JvozbaError::NoDictionaryEntry {
                     offending: part.form.clone(),
-                });
+                }
+                .into());
             }
             // A name rafsi that must end a lujvo takes the source word's
             // scored final forms, as a dictionary piece does.
@@ -1550,7 +1655,8 @@ fn candidate_list_for_input(
                 let entry = dictionary
                     .entry_for_index(source)
                     .expect("resolved entry index");
-                return candidate_list_for_entry(mode, dictionary, true, source, entry);
+                return candidate_list_for_entry(mode, dictionary, true, source, entry)
+                    .map_err(CandidateListError::from);
             }
             if part.kind == FinalPartKind::Gismu
                 && (mode == JvozbaMode::Cmevla || !is_last_input)
@@ -1561,7 +1667,8 @@ fn candidate_list_for_input(
                     return Err(JvozbaError::MissingGismuStem {
                         word: part.into_data().form,
                         stem,
-                    });
+                    }
+                    .into());
                 }
             }
             let stem = match part.source {
@@ -1603,7 +1710,9 @@ fn candidate_list_for_input(
                 &canonical_word,
                 recognition,
             )?
-            .ok_or(JvozbaError::NoDictionaryEntry { offending })
+            .ok_or(CandidateListError::from(JvozbaError::NoDictionaryEntry {
+                offending,
+            }))
         }
     }?;
     Ok(candidates
@@ -1629,7 +1738,11 @@ fn candidate_list_for_entry(
     entry_index: EntryIndex,
     entry: &jbotci_dictionary::DictionaryEntry<'_>,
 ) -> Result<Vec<LujvoBuildPart>, JvozbaError> {
-    let canonical_word = normalized_spelling(entry.word);
+    // Only a stored spelling with a Lojban reading is a pronounceable form.
+    // A headword or a listed rafsi without one, such as `語` or `#`, gives
+    // no candidate in any position. The entry still offers each listed rafsi
+    // that has a reading.
+    let reading = stored_reading(entry.word);
     // A fu'ivla keeps the same forms in both modes: the full word, and
     // non-finally its stem when the stem still names this word.
     let stem = if !is_last_input && entry.word_type.is_fuivla_like() {
@@ -1637,43 +1750,48 @@ fn candidate_list_for_entry(
     } else {
         None
     };
+    let mut unread_rafsi = Vec::new();
     let listed_rafsi = entry
         .rafsi
         .iter()
-        .map(|rafsi| normalized_spelling(rafsi.form))
+        .filter_map(|rafsi| {
+            let reading = stored_reading(rafsi.form);
+            if reading.is_none() {
+                unread_rafsi.push(rafsi.form.to_owned());
+            }
+            reading
+        })
         .filter(|rafsi| stem.as_deref() != Some(rafsi))
         .collect::<Vec<_>>();
-    let gismu_extras = if entry.word_type.is_gismu_like() {
-        jbotci_dictionary::universal_gismu_rafsi_forms(&canonical_word)
-            .into_iter()
-            .map(|(rafsi, _)| rafsi)
-            .filter(|rafsi| is_last_input || rafsi != &canonical_word)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
+    let gismu_extras = match &reading {
+        Some(reading) if entry.word_type.is_gismu_like() => {
+            jbotci_dictionary::universal_gismu_rafsi_forms(reading)
+                .into_iter()
+                .map(|(rafsi, _)| rafsi)
+                .filter(|rafsi| is_last_input || rafsi != reading)
+                .collect::<Vec<_>>()
+        }
+        _ => Vec::new(),
     };
     let mut all_candidates = listed_rafsi
         .into_iter()
         .chain(gismu_extras)
-        .filter(|candidate| !candidate.is_empty())
         .map(|candidate| raw_candidate(candidate))
         .collect::<Vec<_>>();
-    // A stored headword can normalize to nothing, for example a lone `.`.
-    // Such a word has no full form, so it adds no full-word candidate. Its
-    // listed rafsi stay usable.
-    let has_full_word = !canonical_word.is_empty();
-    if is_last_input
-        && has_full_word
+    if let Some(reading) = &reading
+        && is_last_input
         && word_type_allows_final_brivla_core(entry.word_type)
         && (mode == JvozbaMode::Lujvo || entry.word_type.is_fuivla_like())
     {
-        all_candidates.push(raw_candidate(canonical_word.clone()));
+        all_candidates.push(raw_candidate(reading.clone()));
     }
     if !is_last_input && entry.word_type.is_fuivla_like() {
         // The full form stays in the candidate list when it names only this
         // word. A shorter valid rafsi has the better score and wins.
-        if has_full_word && fuivla_rafsi_names_entry(dictionary, &canonical_word, entry_index) {
-            all_candidates.push(raw_candidate(canonical_word.clone()));
+        if let Some(reading) = &reading
+            && fuivla_rafsi_names_entry(dictionary, reading, entry_index)
+        {
+            all_candidates.push(raw_candidate(reading.clone()));
         }
         if let Some(stem) = stem
             && fuivla_rafsi_names_entry(dictionary, &stem, entry_index)
@@ -1699,8 +1817,16 @@ fn candidate_list_for_entry(
         _ => all_candidates,
     };
     if candidates.is_empty() {
-        // The error names the stored spelling when normalization leaves nothing.
-        let offending = offending_spelling(entry.word, &canonical_word);
+        let Some(offending) = reading else {
+            // No rule can name a spelling that has no reading, so the error
+            // names the missing readings themselves.
+            return Err(JvozbaError::NoLojbanReading {
+                entry: new!(UnreadEntry {
+                    word: entry.word.to_owned(),
+                    unread_rafsi,
+                }),
+            });
+        };
         if mode == JvozbaMode::Lujvo && is_last_input {
             Err(JvozbaError::FinalConsonant {
                 offending,
@@ -1732,7 +1858,7 @@ fn non_dictionary_word_candidates(
 ) -> Result<Option<Vec<LujvoBuildPart>>, JvozbaError> {
     let Some(word) = recognition
         .single_bare_word(canonical_word)
-        .map_err(|_| JvozbaError::Interrupted)?
+        .map_err(interrupted)?
     else {
         return Ok(None);
     };
@@ -1872,6 +1998,25 @@ fn is_universal_gismu_long_rafsi(rafsi_text: &str) -> bool {
 #[ensures(true)]
 fn normalize_lujvo_like_input(raw_word: &str) -> String {
     normalized_spelling(raw_word)
+}
+
+/// The Lojban reading of a stored dictionary spelling, if it has one.
+///
+/// A stored spelling is data, and the dictionary gives it a typed key: a
+/// literal key when the lookup converter reads no letter from it. A literal
+/// spelling is never a pronounceable form. A spelling with a canonical key
+/// has a reading only when the input normalization reads it as Lojban
+/// letters. A spelling without a reading gives `None`. It never falls back
+/// to `canonicalize_text`, which keeps unread characters and would offer `語`
+/// or `#` as a form.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|reading| !reading.is_empty()))]
+#[expensive_ensures(StoredKey::of(stored).is_none_or(|key| key.kind() == StoredKeyKind::Literal) -> ret.is_none(), "a literal spelling is never a pronounceable form")]
+fn stored_reading(stored: &str) -> Option<String> {
+    if StoredKey::of(stored).is_none_or(|key| key.kind() == StoredKeyKind::Literal) {
+        return None;
+    }
+    normalize_lojban_input_text(stored.trim().trim_matches('.')).filter(|text| !text.is_empty())
 }
 
 #[requires(true)]
@@ -2069,26 +2214,44 @@ fn fuivla_rafsi_source_set<'a>(
 /// offer it. A full form never has this problem, because it names only the
 /// entries with its own key.
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|key| !key.is_empty()))]
-fn single_word_key(sources: &[DictionaryLujvoSource<'_>]) -> Option<String> {
-    let mut keys = sources
-        .iter()
-        .map(|source| normalize_lookup_query(source.word));
-    let first = keys.next().filter(|key| !key.is_empty())?;
-    keys.all(|key| key == first).then_some(first)
+#[ensures(true)]
+fn single_word_key(sources: &[DictionaryLujvoSource<'_>]) -> Option<StoredKey> {
+    let mut keys = sources.iter().map(|source| StoredKey::of(source.word));
+    let first = keys.next()??;
+    keys.all(|key| key.as_ref() == Some(&first))
+        .then_some(first)
 }
 
 /// True when the fu'ivla rafsi part names exactly the word of `expected`.
+#[requires(true)]
+#[ensures(ret == fuivla_rafsi_mismatch(dictionary, part, expected).is_none())]
+fn fuivla_rafsi_names_entry(dictionary: &Dictionary<'_>, part: &str, expected: EntryIndex) -> bool {
+    fuivla_rafsi_mismatch(dictionary, part, expected).is_none()
+}
+
+/// `None` when the fu'ivla rafsi part names exactly the word of `expected`,
+/// or else how it fails.
 ///
 /// One source set answers both questions: whether the part names one word,
 /// and whether that word includes `expected`.
 #[requires(true)]
 #[ensures(true)]
-#[expensive_ensures(ret -> fuivla_rafsi_source_set(dictionary, part).iter().any(|source| source.entry_index == expected))]
-fn fuivla_rafsi_names_entry(dictionary: &Dictionary<'_>, part: &str, expected: EntryIndex) -> bool {
+#[expensive_ensures(ret.is_none() -> fuivla_rafsi_source_set(dictionary, part).iter().any(|source| source.entry_index == expected))]
+fn fuivla_rafsi_mismatch(
+    dictionary: &Dictionary<'_>,
+    part: &str,
+    expected: EntryIndex,
+) -> Option<SourceMismatchKind> {
     let sources = fuivla_rafsi_source_set(dictionary, part);
-    single_word_key(&sources).is_some()
-        && sources.iter().any(|source| source.entry_index == expected)
+    if sources.is_empty() {
+        Some(SourceMismatchKind::Missing)
+    } else if single_word_key(&sources).is_none() {
+        Some(SourceMismatchKind::Ambiguous)
+    } else if !sources.iter().any(|source| source.entry_index == expected) {
+        Some(SourceMismatchKind::Different)
+    } else {
+        None
+    }
 }
 
 /// True when the sources of an ordinary rafsi part include the entry at
@@ -2100,62 +2263,121 @@ fn fuivla_rafsi_names_entry(dictionary: &Dictionary<'_>, part: &str, expected: E
 /// entry first: `lengu` and `lenga` share the form `leng`, so `lengykla` is a
 /// valid build from `lengu`.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret == rafsi_part_mismatch(dictionary, surface, expected).is_none())]
 fn rafsi_part_names_entry(
     dictionary: &Dictionary<'_>,
     surface: &str,
     expected: EntryIndex,
 ) -> bool {
+    rafsi_part_mismatch(dictionary, surface, expected).is_none()
+}
+
+/// The detail of [`rafsi_part_names_entry`]: `None` when the part names the
+/// entry, or else how it fails.
+/// A part that is no listed rafsi and no direct brivla names no word.
+#[requires(true)]
+#[ensures(true)]
+fn rafsi_part_mismatch(
+    dictionary: &Dictionary<'_>,
+    surface: &str,
+    expected: EntryIndex,
+) -> Option<OrdinaryMismatch> {
     let mut rafsi_sources = dictionary
         .lookup_rafsi(&LookupKey::from_stored(surface))
         .filter(|matched| matched.source != RafsiSource::FuivlaStem)
         .peekable();
     if rafsi_sources.peek().is_some() {
-        return rafsi_sources.any(|matched| matched.entry_index == expected);
+        return (!rafsi_sources.any(|matched| matched.entry_index == expected))
+            .then_some(OrdinaryMismatch::Different);
     }
-    dictionary.entry_for_index(expected).is_some_and(|entry| {
-        word_type_is_direct_brivla(entry.word_type)
-            && normalize_lookup_query(entry.word) == normalize_lookup_query(surface)
+    let key = StoredKey::of(surface);
+    if dictionary.entry_for_index(expected).is_some_and(|entry| {
+        word_type_is_direct_brivla(entry.word_type) && StoredKey::of(entry.word) == key
+    }) {
+        return None;
+    }
+    let names_brivla = dictionary
+        .lookup_words(&LookupKey::from_stored(surface))
+        .any(|entry| word_type_is_direct_brivla(entry.word_type));
+    Some(if names_brivla {
+        OrdinaryMismatch::Different
+    } else {
+        OrdinaryMismatch::Missing
     })
 }
 
 /// Source qualification does not depend on successful joining or whole-word parsing.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret == form_source_mismatch(dictionary, input, kind, surface).is_none())]
 fn form_names_input(
     dictionary: &Dictionary<'_>,
     input: &ExpandedInput<'_>,
     kind: RafsiFormKind,
     surface: &str,
 ) -> bool {
+    form_source_mismatch(dictionary, input, kind, surface).is_none()
+}
+
+/// `None` when the form names the source of `input`, or else how it fails.
+#[requires(true)]
+#[ensures(true)]
+fn form_source_mismatch(
+    dictionary: &Dictionary<'_>,
+    input: &ExpandedInput<'_>,
+    kind: RafsiFormKind,
+    surface: &str,
+) -> Option<SourceMismatch> {
     // Use the shape only to select the dictionary source index. The caller supplies the role.
     let names_entry = |expected: EntryIndex| {
-        if kind == RafsiFormKind::NameFuhivlaStem
-            || (matches!(kind, RafsiFormKind::Extended { .. }) && is_fuhivla_rafsi_form(surface))
-        {
-            fuivla_rafsi_names_entry(dictionary, surface, expected)
+        let borrowing = kind == RafsiFormKind::NameFuhivlaStem
+            || (matches!(kind, RafsiFormKind::Extended { .. }) && is_fuhivla_rafsi_form(surface));
+        let rule = if borrowing {
+            SourceRule::Borrowing {
+                kind: fuivla_rafsi_mismatch(dictionary, surface, expected)?,
+            }
         } else {
-            rafsi_part_names_entry(dictionary, surface, expected)
-        }
+            SourceRule::Ordinary {
+                kind: rafsi_part_mismatch(dictionary, surface, expected)?,
+            }
+        };
+        Some(new!(SourceMismatch {
+            rule,
+            required: dictionary
+                .entry_for_index(expected)
+                .map(|entry| entry.word.to_owned())
+                .filter(|word| !word.is_empty()),
+        }))
+    };
+    let kept_differs = || {
+        Some(new!(SourceMismatch {
+            rule: SourceRule::Kept,
+            required: None,
+        }))
     };
     match input {
         ExpandedInput::DictionaryWord(expected) => names_entry(*expected),
         ExpandedInput::KeptRafsi(kept) => match kept.source {
             Some(source) => names_entry(source),
-            None => surface == kept.form,
+            None if surface == kept.form => None,
+            None => kept_differs(),
         },
         ExpandedInput::FinalPart(part) => match part.source {
             Some(source) => names_entry(source),
-            None => {
-                surface == part.form
-                    || (part.kind == FinalPartKind::Gismu && surface == long_gismu_stem(&part.form))
+            None if surface == part.form
+                || (part.kind == FinalPartKind::Gismu
+                    && surface == long_gismu_stem(&part.form)) =>
+            {
+                None
             }
+            None => kept_differs(),
         },
-        ExpandedInput::FixedRafsi(_) | ExpandedInput::UnlistedWord(_) => true,
+        ExpandedInput::FixedRafsi(_) | ExpandedInput::UnlistedWord(_) => None,
     }
 }
 
-/// Every recognized form must retain its requested source.
+/// Every recognized form must retain its requested source. The search uses
+/// [`first_source_mismatch`]. Tests use this projection.
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn sources_match(
@@ -2164,9 +2386,26 @@ fn sources_match(
     parsed: &RecognizedRafsiPlan<'_>,
 ) -> bool {
     inputs.len() == parsed.parts().len()
-        && inputs.iter().zip(parsed.parts()).all(|(input, form)| {
+        && first_source_mismatch(dictionary, inputs, parsed).is_none()
+}
+
+/// The first recognized form that does not name its source, with its piece
+/// index.
+#[requires(inputs.len() == parsed.parts().len(), "a recognized plan has one part for each piece")]
+#[ensures(ret.as_ref().is_none_or(|(piece, _)| *piece < inputs.len()))]
+fn first_source_mismatch(
+    dictionary: &Dictionary<'_>,
+    inputs: &[ExpandedInput<'_>],
+    parsed: &RecognizedRafsiPlan<'_>,
+) -> Option<(usize, SourceMismatch)> {
+    inputs
+        .iter()
+        .zip(parsed.parts())
+        .enumerate()
+        .find_map(|(piece, (input, form))| {
             let surface = form.body().iter().collect::<String>();
-            form_names_input(dictionary, input, form.kind(), &surface)
+            form_source_mismatch(dictionary, input, form.kind(), &surface)
+                .map(|mismatch| (piece, mismatch))
         })
 }
 
@@ -2239,7 +2478,8 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn is_cmevla_word(text: &str, cancellation: &CancellationToken) -> Result<bool, JvozbaError> {
-        Ok(single_bare_word(text, cancellation)?
+        Ok(single_bare_word(text, cancellation)
+            .map_err(interrupted)?
             .is_some_and(|word| word.kind() == WordKind::Cmevla))
     }
 
@@ -2658,18 +2898,18 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn with_source_dictionary(
+    pub(crate) fn with_source_dictionary(
         entries: &[jbotci_dictionary::DictionaryEntry<'_>],
         test: impl FnOnce(&Dictionary<'_>),
     ) {
         use jbotci_dictionary::{RafsiIndexEntry, WordIndexEntry, build_owned_indexes};
 
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let words = indexes
             .word_index
             .iter()
             .map(|entry| WordIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -2677,7 +2917,7 @@ mod tests {
             .rafsi_index
             .iter()
             .map(|entry| RafsiIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -2755,6 +2995,211 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn a_selected_entry_with_no_readable_letters_keeps_its_listed_rafsi() {
+        use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
+
+        let english = jbotci_dictionary_data::english();
+        let listed = [Rafsi {
+            form: "sel",
+            standing: RafsiClaimKind::Official,
+        }];
+        let opaque = DictionaryEntry {
+            word: "語",
+            word_type: WordType::Fuivla,
+            rafsi: &listed,
+            ..*english
+                .lookup_word(&LookupKey::from_stored("klama"))
+                .unwrap()
+        };
+        let token = CancellationToken::never();
+        with_source_dictionary(&[opaque], |dictionary| {
+            let selected = build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[
+                    JvozbaInput::DictionaryWord {
+                        entry_index: EntryIndex(0),
+                        word: "語".to_owned(),
+                    },
+                    JvozbaInput::FixedRafsi("kla".to_owned()),
+                ],
+                &token,
+            )
+            .unwrap();
+            assert_eq!(selected.word, "selkla");
+            // The typed spelling still follows the strict rule: it has no
+            // readable letters, so it names no word.
+            assert!(
+                build_best_jvozba_detailed(
+                    JvozbaMode::Lujvo,
+                    dictionary,
+                    &[
+                        JvozbaInput::Word("語".to_owned()),
+                        JvozbaInput::FixedRafsi("kla".to_owned()),
+                    ],
+                    &token,
+                )
+                .is_err()
+            );
+        });
+    }
+
+    /// A selected entry whose headword or listed rafsi has no Lojban reading
+    /// offers none of those spellings as a form, in either position and in
+    /// either mode. When nothing with a reading is left, the refusal names
+    /// the spellings that have no reading. It names no rule, because no
+    /// spelling was built.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_spelling_with_no_reading_is_never_a_candidate() {
+        use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
+
+        let english = jbotci_dictionary_data::english();
+        let klama = english
+            .lookup_word(&LookupKey::from_stored("klama"))
+            .unwrap();
+        let rafsi = |form| Rafsi {
+            form,
+            standing: RafsiClaimKind::Official,
+        };
+        let hash = [rafsi("#")];
+        let hash_and_sel = [rafsi("#"), rafsi("sel")];
+        let hash_and_kla = [rafsi("#"), rafsi("kla")];
+        let entries = [
+            // 0: no reading and no listed rafsi.
+            DictionaryEntry {
+                word: "語",
+                word_type: WordType::Fuivla,
+                rafsi: &[],
+                ..*klama
+            },
+            // 1: no reading, and a listed rafsi with no reading.
+            DictionaryEntry {
+                word: "語",
+                word_type: WordType::Fuivla,
+                rafsi: &hash,
+                ..*klama
+            },
+            // 2: no reading, and one listed rafsi with a reading.
+            DictionaryEntry {
+                word: "語",
+                word_type: WordType::Fuivla,
+                rafsi: &hash_and_sel,
+                ..*klama
+            },
+            // 3: a gismu with a reading, and a listed rafsi with none.
+            DictionaryEntry {
+                word: "klama",
+                word_type: WordType::Gismu,
+                rafsi: &hash_and_kla,
+                ..*klama
+            },
+        ];
+        let token = CancellationToken::never();
+        with_source_dictionary(&entries, |dictionary| {
+            let recognition = RafsiSpellingSession::new(&token);
+            let forms = |mode, index: usize, is_last_input| {
+                candidate_list_for_input(
+                    mode,
+                    dictionary,
+                    is_last_input,
+                    ExpandedInput::DictionaryWord(EntryIndex(index)),
+                    &recognition,
+                )
+                .map(|candidates| {
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.as_text().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| match error.into_data() {
+                    data!(CandidateListError::Refused(error)) => error,
+                    other => panic!("unexpected candidate error {other:?}"),
+                })
+            };
+            let unread = |unread_rafsi: &[&str]| JvozbaError::NoLojbanReading {
+                entry: new!(UnreadEntry {
+                    word: "語".to_owned(),
+                    unread_rafsi: unread_rafsi.iter().map(|form| (*form).to_owned()).collect(),
+                }),
+            };
+            let build = |mode, inputs: &[JvozbaInput]| {
+                build_best_jvozba_detailed(mode, dictionary, inputs, &token)
+            };
+            let selected = |index: usize| JvozbaInput::DictionaryWord {
+                entry_index: EntryIndex(index),
+                word: entries[index].word.to_owned(),
+            };
+            let kla = || JvozbaInput::FixedRafsi("kla".to_owned());
+            for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+                for is_last_input in [false, true] {
+                    assert_eq!(forms(mode, 0, is_last_input), Err(unread(&[])));
+                    assert_eq!(forms(mode, 1, is_last_input), Err(unread(&["#"])));
+                    assert_eq!(forms(mode, 2, is_last_input), Ok(vec!["sel".to_owned()]));
+                    let gismu = forms(mode, 3, is_last_input).unwrap();
+                    assert!(!gismu.iter().any(|form| form.contains('#')), "{gismu:?}");
+                    if mode == JvozbaMode::Cmevla && is_last_input {
+                        // A name ends in a consonant when it can.
+                        assert_eq!(gismu, ["klam"]);
+                    } else {
+                        assert!(gismu.contains(&"kla".to_owned()), "{gismu:?}");
+                    }
+                }
+                for index in [0, 1] {
+                    let expected = if index == 0 {
+                        unread(&[])
+                    } else {
+                        unread(&["#"])
+                    };
+                    assert_eq!(
+                        build(mode, &[selected(index), kla()]),
+                        Err(expected.clone())
+                    );
+                    assert_eq!(build(mode, &[kla(), selected(index)]), Err(expected));
+                }
+            }
+            assert_eq!(
+                unread(&[]).to_string(),
+                "The dictionary word `語` has no Lojban reading, so jvozba cannot use it."
+            );
+            assert_eq!(
+                unread(&["#"]).to_string(),
+                "The dictionary word `語` and its listed rafsi `#` have no Lojban reading, so jvozba cannot use them."
+            );
+            // The control: the listed reading still builds, first in lujvo
+            // mode and last in name mode.
+            assert_eq!(
+                build(JvozbaMode::Lujvo, &[selected(2), kla()])
+                    .unwrap()
+                    .word,
+                "selkla"
+            );
+            assert_eq!(
+                build(JvozbaMode::Cmevla, &[kla(), selected(2)])
+                    .unwrap()
+                    .word,
+                "klasel"
+            );
+            // The vlacku card admits an entry to the jvozba pane only when it
+            // offers a form.
+            let admitted =
+                |index| entry_can_enter_jvozba_pane(dictionary, EntryIndex(index), &token);
+            assert_eq!(admitted(0), Ok(false));
+            assert_eq!(admitted(1), Ok(false));
+            assert_eq!(admitted(2), Ok(true));
+            assert_eq!(admitted(3), Ok(true));
+            // A listed rafsi on the card gets an add action only when the
+            // fixed rafsi input can read it.
+            assert!(fixed_rafsi_can_enter_jvozba_pane("sel"));
+            assert!(!fixed_rafsi_can_enter_jvozba_pane("#"));
+            assert!(!fixed_rafsi_can_enter_jvozba_pane("語"));
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn a_listed_rafsi_must_still_name_its_source_after_parsing() {
         use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
 
@@ -2783,14 +3228,38 @@ mod tests {
         let token = CancellationToken::never();
         with_source_dictionary(&[bahe, ierxi, ierxa, klama], |dictionary| {
             let final_piece = JvozbaInput::FixedRafsi("kla".to_owned());
+            // `ierxykla` passes its joints, but `ierx` is the stem of
+            // both `ierxi` and `ierxa`, so it names no single word.
+            let error = build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[JvozbaInput::Word("ba'e".to_owned()), final_piece.clone()],
+                &token,
+            )
+            .unwrap_err();
+            let JvozbaError::Rejected { failure, .. } = &error else {
+                panic!("{error:?}");
+            };
+            let data!(JvozbaFailure::Exhausted { summary }) = failure.as_data() else {
+                panic!("{error:?}");
+            };
+            let [group] = summary.groups() else {
+                panic!("{error:?}");
+            };
             assert_eq!(
-                build_best_jvozba_detailed(
-                    JvozbaMode::Lujvo,
-                    dictionary,
-                    &[JvozbaInput::Word("ba'e".to_owned()), final_piece.clone()],
-                    &token
-                ),
-                Err(JvozbaError::CouldNotBuildLujvo),
+                (group.rule, group.count),
+                (
+                    FailedRule::Source {
+                        rule: SourceRule::Borrowing {
+                            kind: SourceMismatchKind::Ambiguous,
+                        },
+                    },
+                    1
+                )
+            );
+            assert_eq!(
+                error.to_string(),
+                "Input 1 (`ba'e`) uses the borrowing form `ierx`, which names more than one fu'ivla, so it does not identify `ba'e` in `ierxykla`.",
             );
             let literal = build_best_jvozba_detailed(
                 JvozbaMode::Lujvo,
@@ -3376,7 +3845,30 @@ mod tests {
         )
         .expect_err("candidate must be rejected by full morphology validation");
 
-        assert_eq!(error, JvozbaError::CouldNotBuildLujvo);
+        // The pinned `u'u` has only a final role, so the middle row has no
+        // role and the search builds no spelling.
+        let JvozbaError::Rejected {
+            mode: JvozbaMode::Lujvo,
+            failure,
+        } = &error
+        else {
+            panic!("{error:?}");
+        };
+        let data!(JvozbaFailure::NoRoleAtPosition {
+            input,
+            final_position: false,
+            offered,
+        }) = failure.as_data()
+        else {
+            panic!("{error:?}");
+        };
+        assert_eq!((input.ordinal, input.text.as_str()), (2, "u'u"));
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].form, "u'u");
+        assert_eq!(
+            error.to_string(),
+            "Input 2 (`u'u`) offers no nonfinal rafsi. Its form `u'u` has only a final role."
+        );
     }
 
     #[test]
@@ -3899,34 +4391,49 @@ mod tests {
             built(&[word("klama"), word("aktyiismu")]),
             "klamy'aktyiismus"
         );
-        // The spelling Carbon's probe printed on the old head,
-        // `kerlyu'ukerl`, is not a word (a `y` cannot be followed by a
-        // vowel nucleus); the apostrophe spelling is the valid one as
-        // a spelling. But no reader decomposes `kerly'u'uker` into
-        // its pinned pieces (`u'u` is no rafsi the reader segments),
-        // so under the round-11 contract a name that does not
-        // decompose is refused in cmevla mode too, as it already is
-        // in lujvo mode.
+        // The pinned `u'u` has the shape of a cmavo, so the builder
+        // offers it only with a final role. In the middle of the word it
+        // has no role, so no spelling exists, in a name as in a lujvo.
         assert_eq!(
             build_best_jvozba_detailed(
                 JvozbaMode::Cmevla,
                 dictionary,
                 &[rafsi("kerl"), rafsi("u'u"), word("kerlo")],
                 &token,
-            ),
-            Err(JvozbaError::CouldNotBuildCompound)
+            )
+            .unwrap_err()
+            .to_string(),
+            "Input 2 (`u'u`) offers no nonfinal rafsi. Its form `u'u` has only a final role."
         );
-        // With no valid cmevla candidate, the error is the cmevla one.
-        for inputs in [
-            vec![rafsi("kla"), word("onji")],
-            vec![rafsi("kla.bai"), word("gasnu")],
-            vec![rafsi("kla bai"), word("gasnu")],
+        // With no valid cmevla candidate, the error names the name rule
+        // that fails.
+        for (inputs, message) in [
+            (
+                vec![rafsi("kla"), word("onji")],
+                "Input 1 (`kla`) fails the CCV body rule before `onji` in `klaonji`.",
+            ),
+            (
+                vec![rafsi("kla.bai"), word("gasnu")],
+                "Input 1 (`kla.bai`) offers no nonfinal rafsi. Its form `kla bai` has only a final role.",
+            ),
+            (
+                vec![rafsi("kla bai"), word("gasnu")],
+                "Input 1 (`kla bai`) offers no nonfinal rafsi. Its form `kla bai` has only a final role.",
+            ),
         ] {
-            assert_eq!(
-                build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &inputs, &token),
-                Err(JvozbaError::CouldNotBuildCompound),
+            let error = build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &inputs, &token)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    JvozbaError::Rejected {
+                        mode: JvozbaMode::Cmevla,
+                        ..
+                    }
+                ),
                 "{inputs:?}"
             );
+            assert_eq!(error.to_string(), message, "{inputs:?}");
         }
     }
 
@@ -4994,8 +5501,7 @@ mod tests {
                             .entry_for_index(source.entry_index)
                             .expect("decomposition source entry");
                         let entry_word = normalized_spelling(entry.word);
-                        let names_itself =
-                            normalize_lookup_query(&entry_word) == normalize_lookup_query(&form);
+                        let names_itself = StoredKey::of(&entry_word) == StoredKey::of(&form);
                         let shares_form = if entry.word_type.is_gismu_like() {
                             GismuShape::classify(&entry_word).is_some()
                                 && long_gismu_stem(&entry_word) == surface
@@ -5401,8 +5907,10 @@ mod tests {
         use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
 
         // A stored headword of `.` normalizes to an empty spelling. It has no
-        // full form, so jvozba must not build an empty full-word candidate.
-        // Its listed rafsi stays usable, and an error names the stored `.`.
+        // reading, so jvozba must not build a full-word candidate from it.
+        // Its listed rafsi stays usable. Without one, the error names the
+        // stored `.` as a word with no reading in both positions, and names
+        // no rafsi or consonant rule, because no form was built.
         let english = jbotci_dictionary_data::english();
         let listed = [Rafsi {
             form: "spa",
@@ -5444,6 +5952,12 @@ mod tests {
             .expect("the listed rafsi ends the lujvo");
             assert_eq!(final_slot.word, "spaspa");
         });
+        let unread = JvozbaError::NoLojbanReading {
+            entry: new!(UnreadEntry {
+                word: ".".to_owned(),
+                unread_rafsi: Vec::new(),
+            }),
+        };
         with_source_dictionary(&[unlisted], |dictionary| {
             assert_eq!(
                 build_best_jvozba_detailed(
@@ -5452,9 +5966,7 @@ mod tests {
                     &[input.clone(), JvozbaInput::FixedRafsi("klama".to_owned())],
                     &token,
                 ),
-                Err(JvozbaError::NoRafsiAvailable {
-                    offending: ".".to_owned(),
-                }),
+                Err(unread.clone()),
             );
             assert_eq!(
                 build_best_jvozba_detailed(
@@ -5463,10 +5975,7 @@ mod tests {
                     &[JvozbaInput::FixedRafsi("spa".to_owned()), input.clone()],
                     &token,
                 ),
-                Err(JvozbaError::FinalConsonant {
-                    offending: ".".to_owned(),
-                    is_fixed_rafsi: false,
-                }),
+                Err(unread),
             );
         });
     }
@@ -6004,7 +6513,7 @@ mod tests {
                     &jbotci_interrupt::CancellationToken::never(),
                     |_, _, _, _, _| {
                         evaluations.set(evaluations.get() + 1);
-                        Ok(None)
+                        Err(JvozbaError::Interrupted)
                     },
                 );
                 assert!(

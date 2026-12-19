@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    DefinitionId, RafsiClaimKind, RafsiSource, Score, WordType, normalize_lookup_query,
+    DefinitionId, RafsiClaimKind, RafsiSource, Score, StoredKey, WordType,
     universal_gismu_rafsi_forms,
 };
 
@@ -243,14 +243,14 @@ impl LensiskuRow {
                 word_type,
             });
         }
-        // Compared after lookup normalization, like the derived-form discard,
-        // so two spellings of one form (`ma'z`, `mahz`) cannot take both
-        // standings.
+        // Compared by stored key, like the derived-form discard, so two
+        // spellings of one form (`ma'z`, `mahz`) cannot take both standings.
+        // Two forms with no readable letters (`#`, `,`) are distinct.
         if let Some(form) = official.iter().find(|form| {
-            let form = normalize_lookup_query(form);
+            let form = StoredKey::of(form);
             experimental
                 .iter()
-                .any(|other| normalize_lookup_query(other) == form)
+                .any(|other| StoredKey::of(other) == form)
         }) {
             return Err(LensiskuImportError::RafsiListedTwice {
                 word: self.word,
@@ -384,7 +384,7 @@ impl<'de> Deserialize<'de> for LensiskuRowKind {
 /// ([`RafsiSource::UniversalShort`]), so listing it adds nothing, and keeping
 /// it would look like an upstream rafsi assignment to the extracted-rafsi
 /// audit and the rafsi index. Exactly the form jbotci derives is dropped,
-/// compared after lookup normalization, so the two can never disagree: a form
+/// compared by stored key, so the two can never disagree: a form
 /// jbotci does not derive, such as `brod` (the broda family is the CLL
 /// exception) or a short rafsi like `ba'u`, always survives.
 #[requires(true)]
@@ -394,7 +394,7 @@ impl<'de> Deserialize<'de> for LensiskuRowKind {
         .filter(|(_, source)| *source == RafsiSource::UniversalShort)
         .all(|(derived, _)| {
             !word_type.is_gismu_like()
-                || forms.iter().all(|form| normalize_lookup_query(form) != *derived)
+                || forms.iter().all(|form| StoredKey::of(form) != StoredKey::of(derived))
         }),
     "no surviving form of a gismu-like word is its derived 4-letter rafsi"
 )]
@@ -409,7 +409,8 @@ fn discard_universal_short_rafsi(word: &str, word_type: WordType, forms: &mut Ve
     else {
         return;
     };
-    forms.retain(|form| normalize_lookup_query(form) != derived);
+    let derived = StoredKey::of(&derived);
+    forms.retain(|form| StoredKey::of(form) != derived);
 }
 
 /// Lensisku import error.

@@ -2,6 +2,7 @@
 
 use super::name::NameJointConvention;
 use super::*;
+use crate::lujvo::SingleWordFailure;
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +117,10 @@ impl<'a> RafsiPlan<'a> {
             && *hyphen != prescribed
         {
             return Ok(new!(JointDecision::ContextFailure {
-                reason: JointContextFailure::Prescription
+                reason: new!(JointContextFailure::Prescription {
+                    prescribed,
+                    actual: *hyphen
+                })
             }));
         }
         Ok(decision)
@@ -146,6 +150,77 @@ impl<'a> RecognizedRafsiPlan<'a> {
     }
 }
 
+/// A joint that a plan could not make. The two variants keep the
+/// switch-authorizing classification of [`JointDecision`]: a block is local
+/// to the left form, and a context failure is not.
+#[invariant(::Blocked { .. } => true)]
+#[invariant(::ContextFailure { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JointRefusal {
+    Blocked { reason: JointBlockReason },
+    ContextFailure { reason: JointContextFailure },
+}
+
+/// One part of the intended layout of a plan: the body of a piece, or the
+/// link that the piece writes after its body.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlanPartKind {
+    Body,
+    Link,
+}
+
+/// A part that the whole-word parse returned, as a character range.
+#[invariant(*start < *end)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedPart {
+    pub kind: PlanPartKind,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Why a complete spelling does not carry its intended plan. Offsets are
+/// character offsets in the spelling, and `piece` and `index` are layout
+/// indexes into [`RafsiPlan::pieces`].
+#[invariant(::PartMismatch { expected_start, expected_end, actual, .. } => expected_start < expected_end && actual.is_none_or(|actual| actual.start == *expected_start))]
+#[invariant(::ExtraPart { .. } => true)]
+#[invariant(::PrescribedFinalLink { .. } => true)]
+#[invariant(::WrongWordKind { domain, actual } => match domain {
+    RafsiDomain::Brivla => *actual != crate::WordKind::Lujvo,
+    RafsiDomain::DirectName => *actual != crate::WordKind::Cmevla,
+})]
+#[invariant(::Joint { .. } => true)]
+#[invariant(::NotOneWord { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanRejection {
+    /// The last piece carries the prescribed link `prescribed`. A link
+    /// after the last piece has no joint to bond.
+    PrescribedFinalLink { prescribed: BondingHyphen },
+    /// The joint after piece `index` fails.
+    Joint { index: usize, refusal: JointRefusal },
+    /// The spelling is not one bare word.
+    NotOneWord { failure: SingleWordFailure },
+    /// The spelling is one word of the `actual` kind, and the domain needs
+    /// another kind.
+    WrongWordKind {
+        domain: RafsiDomain,
+        actual: crate::WordKind,
+    },
+    /// The parse of the spelling divides it differently from the plan. The
+    /// first difference is at the `part` of `piece`, which the plan puts at
+    /// `expected_start..expected_end`. `actual` is the part that the parse
+    /// gave there, or `None` when the parse had no more parts.
+    PartMismatch {
+        piece: usize,
+        part: PlanPartKind,
+        expected_start: usize,
+        expected_end: usize,
+        actual: Option<ParsedPart>,
+    },
+    /// The parse has a part after the last piece of the plan.
+    ExtraPart { part: ParsedPart },
+}
+
 /// Whole-word validity never substitutes for the intended roles and boundaries.
 #[requires(true)]
 #[ensures(true)]
@@ -154,7 +229,10 @@ pub fn recognize_rafsi_plan<'a>(
     cancellation: &CancellationToken,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
     let session = RafsiSpellingSession::new(cancellation);
-    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, &session)
+    Ok(
+        recognize_plan_with_name_convention(plan, NameJointConvention::Construction, &session)?
+            .ok(),
+    )
 }
 
 impl RafsiSpellingSession<'_> {
@@ -164,30 +242,52 @@ impl RafsiSpellingSession<'_> {
         &self,
         plan: &RafsiPlan<'a>,
     ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
+        Ok(self.recognize_plan_detailed(plan)?.ok())
+    }
+
+    /// The same recognition as [`Self::recognize_plan`], with the first rule
+    /// that rejects the plan. The outer error is only an interruption.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_err_and(|error| error.is_interrupted()) || ret.is_ok())]
+    pub fn recognize_plan_detailed<'a>(
+        &self,
+        plan: &RafsiPlan<'a>,
+    ) -> Result<Result<RecognizedRafsiPlan<'a>, PlanRejection>, crate::MorphologyError> {
         recognize_plan_with_name_convention(plan, NameJointConvention::Construction, self)
     }
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(match &ret { Ok(Ok(recognized)) => recognized.parts.len() == plan.pieces.len(), _ => true })]
 fn recognize_plan_with_name_convention<'a>(
     plan: &RafsiPlan<'a>,
     convention: NameJointConvention,
     spelling: &RafsiSpellingSession<'_>,
-) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-    if !matches!(
-        plan.pieces.last().unwrap().constraint,
-        NameHyphenConstraint::Generated
-    ) {
-        return Ok(None);
+) -> Result<Result<RecognizedRafsiPlan<'a>, PlanRejection>, crate::MorphologyError> {
+    if let NameHyphenConstraint::Prescribed { hyphen } = plan.pieces.last().unwrap().constraint {
+        return Ok(Err(new!(PlanRejection::PrescribedFinalLink {
+            prescribed: hyphen
+        })));
     }
     let cancellation = spelling.cancellation();
     let session = spelling.for_plan(plan.phonemes);
     let mut parts = Vec::with_capacity(plan.pieces.len());
     for index in 0..plan.pieces.len() - 1 {
         let decision = plan.diagnose_joint_with_name_convention(index, convention, &session)?;
-        let data!(JointDecision::Joined { evidence, .. }) = decision.into_data() else {
-            return Ok(None);
+        let evidence = match decision.into_data() {
+            data!(JointDecision::Joined { evidence, .. }) => evidence,
+            data!(JointDecision::Blocked { reason }) => {
+                return Ok(Err(new!(PlanRejection::Joint {
+                    index,
+                    refusal: JointRefusal::Blocked { reason },
+                })));
+            }
+            data!(JointDecision::ContextFailure { reason }) => {
+                return Ok(Err(new!(PlanRejection::Joint {
+                    index,
+                    refusal: JointRefusal::ContextFailure { reason },
+                })));
+            }
         };
         let evidence = evidence.into_data();
         parts.push(evidence.left);
@@ -196,56 +296,106 @@ fn recognize_plan_with_name_convention<'a>(
         }
     }
     let spelling = plan.phonemes.iter().collect::<String>();
-    let Some(word) = crate::lujvo::single_bare_word_with_cache(
+    let word = match crate::lujvo::single_bare_word_detailed_with_cache(
         &spelling,
         cancellation,
         Some(session.shared_cache()),
-    )?
-    else {
-        return Ok(None);
+    )? {
+        Ok(word) => word,
+        Err(failure) => return Ok(Err(new!(PlanRejection::NotOneWord { failure }))),
     };
     match plan.domain {
-        RafsiDomain::DirectName if word.kind() != crate::WordKind::Cmevla => return Ok(None),
+        RafsiDomain::DirectName if word.kind() != crate::WordKind::Cmevla => {
+            return Ok(Err(new!(PlanRejection::WrongWordKind {
+                domain: plan.domain,
+                actual: word.kind(),
+            })));
+        }
         RafsiDomain::Brivla => {
             let Some(parsed) = word.lujvo_parts() else {
-                return Ok(None);
+                return Ok(Err(new!(PlanRejection::WrongWordKind {
+                    domain: plan.domain,
+                    actual: word.kind(),
+                })));
             };
-            let mut actual = parsed.iter();
-            for piece in plan.pieces {
-                let Some(crate::LujvoPart::Rafsi(phonemes)) = actual.next() else {
-                    return Ok(None);
-                };
-                if !crate::canonicalize_text(phonemes.as_str())
-                    .chars()
-                    .eq(plan.phonemes[piece.start..piece.body_end].iter().copied())
-                {
-                    return Ok(None);
-                }
-                if piece.body_end != piece.hyphen_end {
-                    let Some(crate::LujvoPart::Hyphen(phonemes)) = actual.next() else {
-                        return Ok(None);
-                    };
-                    if !phonemes
-                        .as_str()
-                        .chars()
-                        .eq(plan.phonemes[piece.body_end..piece.hyphen_end]
-                            .iter()
-                            .copied())
-                    {
-                        return Ok(None);
-                    }
-                }
-            }
-            if actual.next().is_some() {
-                return Ok(None);
+            if let Some(rejection) = first_part_difference(plan, parsed) {
+                return Ok(Err(rejection));
             }
         }
         _ => {}
     }
-    Ok(Some(new!(RecognizedRafsiPlan {
+    Ok(Ok(new!(RecognizedRafsiPlan {
         domain: plan.domain,
         parts
     })))
+}
+
+/// The first place where the parsed lujvo parts differ from the plan.
+///
+/// The parts are compared in order, each body and each link as one part.
+/// A parsed body is compared in canonical spelling, and a link as written.
+/// Each parsed part has text, so each part advances the offset by its own
+/// length, and the offsets stay those of the spelling.
+#[bityzba::expensive_requires(parsed.iter().all(|part| match part {
+    crate::LujvoPart::Rafsi(phonemes) => !crate::canonicalize_text(phonemes.as_str()).is_empty(),
+    crate::LujvoPart::Hyphen(phonemes) => !phonemes.as_str().is_empty(),
+}), "every parsed part has text")]
+#[ensures(ret.is_none_or(|rejection| matches!(rejection.as_data(), data!(PlanRejection::PartMismatch { .. }) | data!(PlanRejection::ExtraPart { .. }))))]
+fn first_part_difference(
+    plan: &RafsiPlan<'_>,
+    parsed: &[crate::LujvoPart],
+) -> Option<PlanRejection> {
+    let mut actual = parsed.iter();
+    // The parsed parts tile the spelling, so each one starts where the
+    // previous one ended.
+    let mut offset = 0;
+    let mut next_part = |offset: &mut usize| {
+        actual.next().map(|part| {
+            let (kind, text) = match part {
+                crate::LujvoPart::Rafsi(phonemes) => (
+                    PlanPartKind::Body,
+                    crate::canonicalize_text(phonemes.as_str()),
+                ),
+                crate::LujvoPart::Hyphen(phonemes) => {
+                    (PlanPartKind::Link, phonemes.as_str().to_owned())
+                }
+            };
+            // The part constructor refuses an empty range, so an empty part
+            // cannot skew the later offsets.
+            let start = *offset;
+            let end = start + text.chars().count();
+            *offset = end;
+            (new!(ParsedPart { kind, start, end }), text)
+        })
+    };
+    for (index, piece) in plan.pieces.iter().enumerate() {
+        let expected = [
+            (PlanPartKind::Body, piece.start, piece.body_end),
+            (PlanPartKind::Link, piece.body_end, piece.hyphen_end),
+        ];
+        for (part, expected_start, expected_end) in expected {
+            if expected_start == expected_end {
+                continue;
+            }
+            let found = next_part(&mut offset);
+            let matches = found.as_ref().is_some_and(|(found, text)| {
+                found.kind == part
+                    && text
+                        .chars()
+                        .eq(plan.phonemes[expected_start..expected_end].iter().copied())
+            });
+            if !matches {
+                return Some(new!(PlanRejection::PartMismatch {
+                    piece: index,
+                    part,
+                    expected_start,
+                    expected_end,
+                    actual: found.map(|(found, _)| found),
+                }));
+            }
+        }
+    }
+    next_part(&mut offset).map(|(part, _)| new!(PlanRejection::ExtraPart { part }))
 }
 
 impl RecognizedRafsiPlan<'_> {
@@ -266,6 +416,268 @@ impl RecognizedRafsiPlan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plan `tos·y·mabru`: a CVC with a `y` link and a final gismu.
+    #[requires(true)]
+    #[ensures(ret.0.len() == 9 && ret.1.len() == 2)]
+    fn tosymabru() -> (Vec<char>, [RafsiLayout; 2]) {
+        (
+            "tosymabru".chars().collect(),
+            [
+                new!(RafsiLayout {
+                    start: 0,
+                    body_end: 3,
+                    hyphen_end: 4,
+                    kind: RafsiFormKind::Cvc,
+                    constraint: NameHyphenConstraint::Prescribed {
+                        hyphen: BondingHyphen::Y
+                    }
+                }),
+                new!(RafsiLayout {
+                    start: 4,
+                    body_end: 9,
+                    hyphen_end: 9,
+                    kind: RafsiFormKind::FinalGismu,
+                    constraint: NameHyphenConstraint::Generated
+                }),
+            ],
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn rafsi_part(text: &str) -> crate::LujvoPart {
+        crate::LujvoPart::Rafsi(crate::Phonemes::from_canonical(text.to_owned()).unwrap())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn link_part(text: &str) -> crate::LujvoPart {
+        crate::LujvoPart::Hyphen(crate::Phonemes::from_canonical(text.to_owned()).unwrap())
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn part_comparison_names_the_first_difference_with_its_offset() {
+        let (phonemes, pieces) = tosymabru();
+        let plan = new!(RafsiPlan {
+            phonemes: phonemes.as_slice(),
+            pieces: pieces.as_slice(),
+            domain: RafsiDomain::Brivla
+        });
+        let mismatch = |piece, part, expected_start, expected_end, actual| {
+            Some(new!(PlanRejection::PartMismatch {
+                piece,
+                part,
+                expected_start,
+                expected_end,
+                actual,
+            }))
+        };
+        let parsed = |kind, start, end| Some(new!(ParsedPart { kind, start, end }));
+        // The same parts.
+        assert_eq!(
+            first_part_difference(
+                &plan,
+                &[rafsi_part("tos"), link_part("y"), rafsi_part("mabru")]
+            ),
+            None
+        );
+        // The parse has no `y`: the body `mabru` stands where the link was.
+        assert_eq!(
+            first_part_difference(&plan, &[rafsi_part("tos"), rafsi_part("mabru")]),
+            mismatch(
+                0,
+                PlanPartKind::Link,
+                3,
+                4,
+                parsed(PlanPartKind::Body, 3, 8)
+            )
+        );
+        // A different link.
+        assert_eq!(
+            first_part_difference(
+                &plan,
+                &[rafsi_part("tos"), link_part("r"), rafsi_part("mabru")]
+            ),
+            mismatch(
+                0,
+                PlanPartKind::Link,
+                3,
+                4,
+                parsed(PlanPartKind::Link, 3, 4)
+            )
+        );
+        // A different first body.
+        assert_eq!(
+            first_part_difference(
+                &plan,
+                &[rafsi_part("tob"), link_part("y"), rafsi_part("mabru")]
+            ),
+            mismatch(
+                0,
+                PlanPartKind::Body,
+                0,
+                3,
+                parsed(PlanPartKind::Body, 0, 3)
+            )
+        );
+        // The parse ends before the last body.
+        assert_eq!(
+            first_part_difference(&plan, &[rafsi_part("tos"), link_part("y")]),
+            mismatch(1, PlanPartKind::Body, 4, 9, None)
+        );
+        // One extra part after the plan.
+        assert_eq!(
+            first_part_difference(
+                &plan,
+                &[
+                    rafsi_part("tos"),
+                    link_part("y"),
+                    rafsi_part("mabru"),
+                    rafsi_part("lo"),
+                ]
+            ),
+            Some(new!(PlanRejection::ExtraPart {
+                part: new!(ParsedPart {
+                    kind: PlanPartKind::Body,
+                    start: 9,
+                    end: 11
+                })
+            }))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn detailed_recognition_reports_each_plan_exit() {
+        let token = CancellationToken::never();
+        let session = RafsiSpellingSession::new(&token);
+        let (phonemes, pieces) = tosymabru();
+        let plan = new!(RafsiPlan {
+            phonemes: phonemes.as_slice(),
+            pieces: pieces.as_slice(),
+            domain: RafsiDomain::Brivla
+        });
+        // Success, and the old projection agrees.
+        assert!(session.recognize_plan_detailed(&plan).unwrap().is_ok());
+        assert!(session.recognize_plan(&plan).unwrap().is_some());
+
+        // A link after the last piece.
+        let final_link = [
+            pieces[0].clone(),
+            new!(RafsiLayout {
+                start: 4,
+                body_end: 8,
+                hyphen_end: 9,
+                kind: RafsiFormKind::Long,
+                constraint: NameHyphenConstraint::Prescribed {
+                    hyphen: BondingHyphen::Y
+                }
+            }),
+        ];
+        let final_link_phonemes = "tosymabry".chars().collect::<Vec<_>>();
+        let rejection = session
+            .recognize_plan_detailed(&new!(RafsiPlan {
+                phonemes: final_link_phonemes.as_slice(),
+                pieces: final_link.as_slice(),
+                domain: RafsiDomain::Brivla
+            }))
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            rejection.as_data(),
+            data!(PlanRejection::PrescribedFinalLink {
+                prescribed: BondingHyphen::Y
+            })
+        ));
+        assert!(
+            session
+                .recognize_plan(&new!(RafsiPlan {
+                    phonemes: final_link_phonemes.as_slice(),
+                    pieces: final_link.as_slice(),
+                    domain: RafsiDomain::Brivla
+                }))
+                .unwrap()
+                .is_none()
+        );
+
+        // In the name domain a final gismu cannot end the word, so the
+        // first joint refuses its right context.
+        let rejection = session
+            .recognize_plan_detailed(&new!(RafsiPlan {
+                phonemes: phonemes.as_slice(),
+                pieces: pieces.as_slice(),
+                domain: RafsiDomain::DirectName
+            }))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            rejection,
+            new!(PlanRejection::Joint {
+                index: 0,
+                refusal: JointRefusal::ContextFailure {
+                    reason: new!(JointContextFailure::RightProduction {
+                        failure: RafsiFailure::FinalContext
+                    })
+                }
+            })
+        );
+
+        // `tos` + `mabru` with no link: the joint passes, but the spelling
+        // `tosmabru` reads as two words, `to` and `smabru`.
+        let joined = [
+            new!(RafsiLayout {
+                start: 0,
+                body_end: 3,
+                hyphen_end: 3,
+                kind: RafsiFormKind::Cvc,
+                constraint: NameHyphenConstraint::Generated
+            }),
+            new!(RafsiLayout {
+                start: 3,
+                body_end: 8,
+                hyphen_end: 8,
+                kind: RafsiFormKind::FinalGismu,
+                constraint: NameHyphenConstraint::Generated
+            }),
+        ];
+        let joined_phonemes = "tosmabru".chars().collect::<Vec<_>>();
+        let rejection = session
+            .recognize_plan_detailed(&new!(RafsiPlan {
+                phonemes: joined_phonemes.as_slice(),
+                pieces: joined.as_slice(),
+                domain: RafsiDomain::Brivla
+            }))
+            .unwrap()
+            .unwrap_err();
+        let data!(PlanRejection::NotOneWord { failure }) = rejection.as_data() else {
+            panic!("tosmabru: {rejection:?}");
+        };
+        assert!(
+            matches!(
+                failure.as_data(),
+                data!(crate::lujvo::SingleWordFailure::UnitCount {
+                    count: 2,
+                    first_unit_end: 2,
+                })
+            ),
+            "{failure:?}"
+        );
+
+        // A cancelled session reports the interruption, not a refusal.
+        let source = jbotci_interrupt::CancellationSource::new();
+        source.cancel();
+        let cancelled = source.token();
+        let session = RafsiSpellingSession::new(&cancelled);
+        assert!(
+            session
+                .recognize_plan_detailed(&plan)
+                .is_err_and(|error| error.is_interrupted())
+        );
+    }
 
     #[test]
     #[requires(true)]
@@ -380,7 +792,7 @@ mod tests {
                     &RafsiSpellingSession::new(&CancellationToken::never()),
                 )
                 .unwrap()
-                .is_some(),
+                .is_ok(),
                 reading,
                 "read {spelling}"
             );
@@ -529,9 +941,8 @@ mod tests {
             )
             .unwrap()
             .as_data(),
-            data!(JointDecision::ContextFailure {
-                reason: JointContextFailure::RightProduction
-            })
+            data!(JointDecision::ContextFailure { reason })
+                if matches!(reason.as_data(), data!(JointContextFailure::RightProduction { .. }))
         ));
     }
 }

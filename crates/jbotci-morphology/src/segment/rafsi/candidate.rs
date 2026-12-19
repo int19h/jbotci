@@ -10,6 +10,21 @@ pub enum RafsiOrigin {
     Kept,
 }
 
+/// Why a form cannot become a candidate.
+#[invariant(::RoleNotPermitted { text, roles, .. } => !text.is_empty() && !roles.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RafsiProposalError {
+    EmptyText,
+    NoRoles,
+    /// The form cannot take one of the roles. The error keeps the owned
+    /// form and roles, so that the caller can name them.
+    RoleNotPermitted {
+        text: String,
+        roles: Vec<RafsiFormKind>,
+        origin: RafsiOrigin,
+    },
+}
+
 /// `S` belongs to the source layer, which knows the dictionary and its entries.
 #[invariant(!text.is_empty() && !permitted_roles.is_empty())]
 #[expensive_invariant(permits_candidate_roles(text, permitted_roles, *origin))]
@@ -33,13 +48,33 @@ impl<S> RafsiCandidate<S> {
         origin: RafsiOrigin,
         constraint: NameHyphenConstraint,
     ) -> Option<Self> {
-        if text.is_empty() || permitted_roles.is_empty() {
-            return None;
+        Self::try_propose(text, permitted_roles, source, origin, constraint).ok()
+    }
+
+    /// Like [`Self::propose`], but a refusal says why.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|candidate| !candidate.text.is_empty() && !candidate.permitted_roles.is_empty()) || ret.is_err())]
+    pub fn try_propose(
+        text: String,
+        permitted_roles: Vec<RafsiFormKind>,
+        source: S,
+        origin: RafsiOrigin,
+        constraint: NameHyphenConstraint,
+    ) -> Result<Self, RafsiProposalError> {
+        if text.is_empty() {
+            return Err(new!(RafsiProposalError::EmptyText));
+        }
+        if permitted_roles.is_empty() {
+            return Err(new!(RafsiProposalError::NoRoles));
         }
         if !permits_candidate_roles(&text, &permitted_roles, origin) {
-            return None;
+            return Err(new!(RafsiProposalError::RoleNotPermitted {
+                text,
+                roles: permitted_roles,
+                origin,
+            }));
         }
-        Some(new!(RafsiCandidate {
+        Ok(new!(RafsiCandidate {
             text,
             permitted_roles,
             source,
