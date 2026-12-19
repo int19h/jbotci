@@ -980,7 +980,9 @@ mod tests {
                 "c".to_owned(),
                 "msg".to_owned(),
                 vec![DiagnosticLabel::new(
-                    source_span_from_byte_offsets(None, "x", 0, 1).unwrap(),
+                    IndexedSource::borrowed("x")
+                        .span_from_bytes(None, ByteOffset(0), ByteOffset(1))
+                        .unwrap(),
                     "label".to_owned(),
                     true,
                 )],
@@ -989,9 +991,9 @@ mod tests {
             )
             .with_styled_notes(vec![note]);
             let render = |limit| {
-                render_diagnostics_with_limit(
+                render_indexed_diagnostics_with_limit(
                     "src",
-                    "x",
+                    &IndexedSource::borrowed("x"),
                     std::slice::from_ref(&diagnostic),
                     DiagnosticRenderOptions::default(),
                     ByteLimit::new(limit).unwrap(),
@@ -1120,7 +1122,9 @@ mod tests {
             "c".to_owned(),
             "msg".to_owned(),
             vec![DiagnosticLabel::new(
-                source_span_from_byte_offsets(None, "x", 0, 1).unwrap(),
+                IndexedSource::borrowed("x")
+                    .span_from_bytes(None, ByteOffset(0), ByteOffset(1))
+                    .unwrap(),
                 "label".to_owned(),
                 true,
             )],
@@ -1134,9 +1138,9 @@ mod tests {
             glyphs: GlyphStyle::default(),
             terminal_width: 40,
         });
-        let rendered = render_diagnostics_with_limit(
+        let rendered = render_indexed_diagnostics_with_limit(
             "src",
-            "x",
+            &IndexedSource::borrowed("x"),
             &[diagnostic],
             options,
             ByteLimit::new(2_000).unwrap(),
@@ -1849,14 +1853,17 @@ mod tests {
 #[cfg(test)]
 mod escaped_budget_tests {
     use super::*;
-    use jbotci_diagnostics::{DiagnosticPhase, source_span_from_byte_offsets};
+    use jbotci_diagnostics::DiagnosticPhase;
+    use jbotci_source::ByteOffset;
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn escaped_title_uses_its_exact_output_boundary() {
         for n in [4, 16, 64] {
-            let span = source_span_from_byte_offsets(None, "x", 0, 1).unwrap();
+            let span = IndexedSource::borrowed("x")
+                .span_from_bytes(None, ByteOffset(0), ByteOffset(1))
+                .unwrap();
             let diagnostic = Diagnostic::new(
                 DiagnosticSeverity::Error,
                 DiagnosticPhase::Syntax,
@@ -1868,9 +1875,9 @@ mod escaped_budget_tests {
             );
             let expected = 63 + 6 * n;
             let fit_limit = expected.max(104);
-            let fits = render_diagnostics_with_limit(
+            let fits = render_indexed_diagnostics_with_limit(
                 "input",
-                "x",
+                &IndexedSource::borrowed("x"),
                 std::slice::from_ref(&diagnostic),
                 DiagnosticRenderOptions::default(),
                 ByteLimit::new(fit_limit).unwrap(),
@@ -1878,9 +1885,9 @@ mod escaped_budget_tests {
             .unwrap();
             assert_eq!(fits.len(), expected);
             assert!(matches!(
-                render_diagnostics_with_limit(
+                render_indexed_diagnostics_with_limit(
                     "input",
-                    "x",
+                    &IndexedSource::borrowed("x"),
                     std::slice::from_ref(&diagnostic),
                     DiagnosticRenderOptions::default(),
                     ByteLimit::new(fit_limit - 1).unwrap(),

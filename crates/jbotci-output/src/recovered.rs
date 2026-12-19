@@ -5,7 +5,7 @@ use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, 
 use jbotci_morphology::{MorphologyError, RecoveredMorphologySegmentation};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError};
-use jbotci_tree::pretty_debug::{PrettyDebug, RawDebug};
+use jbotci_tree::pretty_debug::{NamedField, PrettyDebug, RawDebug};
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 #[cfg(test)]
@@ -45,27 +45,27 @@ impl PrettyDebug for RecoveryRenderItem {
         out.record(
             "RecoveryRenderItem",
             &[
-                new!(jbotci_tree::pretty_debug::NamedField {
+                new!(NamedField {
                     name: "error_index",
                     value: &self.error_index,
                 }),
-                new!(jbotci_tree::pretty_debug::NamedField {
+                new!(NamedField {
                     name: "diagnostic_count",
                     value: &self.diagnostic_count,
                 }),
-                new!(jbotci_tree::pretty_debug::NamedField {
+                new!(NamedField {
                     name: "diagnostic_code",
                     value: &self.diagnostic_code,
                 }),
-                new!(jbotci_tree::pretty_debug::NamedField {
+                new!(NamedField {
                     name: "expected",
                     value: &self.expected,
                 }),
-                new!(jbotci_tree::pretty_debug::NamedField {
+                new!(NamedField {
                     name: "span",
                     value: &self.span,
                 }),
-                new!(jbotci_tree::pretty_debug::NamedField {
+                new!(NamedField {
                     name: "text",
                     value: &text,
                 }),
