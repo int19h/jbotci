@@ -6752,12 +6752,14 @@ pub mod generated_model {
     pub(in crate::grammar) struct RecognitionOnlyTrial {
         accepted_prefix_len: usize,
         last_directive: RecoveryDirective,
+        #[cfg(test)]
+        pub(in crate::grammar) history_attempt: usize,
     }
 
     impl RecognitionOnlyTrial {
         #[bityzba::requires(self.accepted_prefix_len < current_directives.len())]
         #[bityzba::ensures(ret.len() == self.accepted_prefix_len + 1)]
-        #[bityzba::ensures(ret[..self.accepted_prefix_len] == current_directives[..self.accepted_prefix_len])]
+        #[bityzba::expensive_ensures(ret[..self.accepted_prefix_len] == current_directives[..self.accepted_prefix_len])]
         pub(in crate::grammar) fn directives_from(
             &self,
             current_directives: &[RecoveryDirective],
@@ -6829,6 +6831,9 @@ pub mod generated_model {
                         .last()
                         .expect("a recovery trial has a directive")
                         .clone(),
+                    #[cfg(test)]
+                    history_attempt: super::super::recovery_history_tests::current_history_attempt(
+                    ),
                 });
         }
 
@@ -7068,6 +7073,11 @@ pub mod generated_model {
             .memo_session
             .begin_trial(SyntaxMemoGrade::from_reporting(reporting));
         let trial_id = memo_trial.trial_id.get();
+        #[cfg(test)]
+        super::super::recovery_history_tests::record_memo_trial(
+            trial_id,
+            SyntaxMemoGrade::from_reporting(reporting),
+        );
         let shared_tokens = recovery_session
             .shared_tokens
             .get_or_insert_with(|| std::rc::Rc::from(words));
@@ -7090,9 +7100,13 @@ pub mod generated_model {
                 &mut state,
             )
             .into_result();
+        #[cfg(test)]
+        super::super::recovery_history_tests::record_end(&state, result.is_ok());
         let observed_upper_bound = state.observed_failure_upper_bound();
         let finish = state.finish();
         recovery_session.memo_session.finish_trial(trial_id);
+        #[cfg(test)]
+        super::super::recovery_history_tests::record_memo_finish(trial_id);
         let result = match result {
             Ok(text) => Ok(GeneratedRecoveredParsedText {
                 text,
@@ -7134,6 +7148,8 @@ pub mod generated_model {
             .memo_session
             .begin_trial(SyntaxMemoGrade::Full);
         let trial_id = memo_trial.trial_id.get();
+        #[cfg(test)]
+        super::super::recovery_history_tests::record_memo_trial(trial_id, SyntaxMemoGrade::Full);
         let shared_tokens = recovery_session
             .shared_tokens
             .get_or_insert_with(|| std::rc::Rc::from(words));
@@ -7156,6 +7172,8 @@ pub mod generated_model {
                 &mut state,
             )
             .into_result();
+        #[cfg(test)]
+        super::super::recovery_history_tests::record_end(&state, result.is_ok());
         let failure_context = result.as_ref().err().map(|_| {
             (
                 state.diagnostic_candidate(),
@@ -7170,6 +7188,8 @@ pub mod generated_model {
         };
         let finish = state.finish();
         recovery_session.memo_session.finish_trial(trial_id);
+        #[cfg(test)]
+        super::super::recovery_history_tests::record_memo_finish(trial_id);
         let result = match result {
             Ok(text) => Ok(GeneratedRecoveredParsedText {
                 text,

@@ -1955,12 +1955,27 @@ impl SyntaxMemoValue {
     }
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn new_history_serial() -> usize {
+    #[cfg(test)]
+    {
+        recovery_history_tests::fresh_history_serial()
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
+}
+
 #[invariant(start_location <= end_location, "memo success must not rewind input")]
 #[invariant(end_location <= observed_failure_upper_bound)]
 #[invariant(recovery_index <= consumed_recovery_directives)]
 #[invariant(effective_fail_token_indices.len() == consumed_recovery_directives - recovery_index)]
 #[derive(Debug, Clone)]
 pub(super) struct SyntaxMemoSuccess<'tokens> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    history_serial: usize,
     start_location: TokenLocation,
     end_location: TokenLocation,
     observed_failure_upper_bound: TokenLocation,
@@ -1977,6 +1992,8 @@ pub(super) struct SyntaxMemoSuccess<'tokens> {
 #[invariant(end_location <= observed_failure_upper_bound)]
 #[derive(Debug, Clone)]
 struct SyntaxMemoFailure<'tokens> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    history_serial: usize,
     start_location: TokenLocation,
     end_location: TokenLocation,
     observed_failure_upper_bound: TokenLocation,
@@ -4213,6 +4230,8 @@ impl<'tokens> ParserState<'tokens> {
 
         let observations = &replay.observations;
         if !self.mark_syntax_diagnostic_observation_applied(observations.id) {
+            #[cfg(test)]
+            recovery_history_tests::record_state("replay_already_applied", self);
             return;
         }
         // Replay is deliberately report-only: continuation candidates are
@@ -4242,6 +4261,8 @@ impl<'tokens> ParserState<'tokens> {
                 data!(SyntaxDiagnosticObservation::Restricted { .. }) => {}
             }
         }
+        #[cfg(test)]
+        recovery_history_tests::record_state("replay_diagnostic_observations", self);
     }
 
     #[requires(true)]
@@ -4485,6 +4506,16 @@ impl<'tokens> ParserState<'tokens> {
                 false,
             )
         };
+        #[cfg(test)]
+        if self.recovery_trial.is_some() {
+            recovery_history_tests::record_success_hit(
+                rule_name,
+                start_location,
+                &memo,
+                sensitive,
+                context.recovery_index,
+            );
+        }
         Some(SyntaxMemoSuccessHit { memo, sensitive })
     }
 
@@ -4589,6 +4620,14 @@ impl<'tokens> ParserState<'tokens> {
             if let Some(observations) = &failure.recovery_checkpoint_observations {
                 self.replay_recovery_checkpoint_observations(observations);
             }
+            #[cfg(test)]
+            recovery_history_tests::record_failure_hit(
+                rule_name,
+                start_location,
+                &failure,
+                sensitive,
+                context.recovery_index,
+            );
             return Some(failure);
         }
         let failure = self
@@ -4705,6 +4744,7 @@ impl<'tokens> ParserState<'tokens> {
             || (self.recovery_trial.is_some()
                 && FORCE_RECOVERED_SUCCESSES_SENSITIVE.with(Cell::get));
         let success = new!(SyntaxMemoSuccess {
+            history_serial: new_history_serial(),
             start_location,
             end_location,
             observed_failure_upper_bound,
@@ -4721,6 +4761,15 @@ impl<'tokens> ParserState<'tokens> {
             },
             rule_observation_node,
         });
+        #[cfg(test)]
+        if self.recovery_trial.is_some() {
+            recovery_history_tests::record_success_store(
+                rule_name,
+                &success,
+                sensitive,
+                context.recovery_index,
+            );
+        }
         if let Some(trial) = &self.recovery_trial {
             let mut store = trial.memo_trial.store.borrow_mut();
             if sensitive {
@@ -4801,6 +4850,7 @@ impl<'tokens> ParserState<'tokens> {
             let (rule_observation_node, diagnostic_observations) =
                 observations.expect("recovery memo observations were finalized");
             let failure = new!(SyntaxMemoFailure {
+                history_serial: new_history_serial(),
                 start_location,
                 end_location,
                 observed_failure_upper_bound,
@@ -4811,6 +4861,13 @@ impl<'tokens> ParserState<'tokens> {
                 diagnostic_observations,
                 rule_observation_node,
             });
+            #[cfg(test)]
+            recovery_history_tests::record_failure_store(
+                rule_name,
+                &failure,
+                sensitive,
+                context.recovery_index,
+            );
             let mut store = trial.memo_trial.store.borrow_mut();
             if sensitive {
                 let trial_id = context
@@ -4840,6 +4897,7 @@ impl<'tokens> ParserState<'tokens> {
         self.syntax_failure_memo.insert(
             RuleInstance::new(rule_name, start_location),
             new!(SyntaxMemoFailure {
+                history_serial: new_history_serial(),
                 start_location,
                 end_location,
                 observed_failure_upper_bound,
@@ -5003,6 +5061,8 @@ impl<'tokens> ParserState<'tokens> {
         {
             self.continuation_diagnostic_candidates.push(error.clone());
         }
+        #[cfg(test)]
+        recovery_history_tests::record_error("record_candidate", &error);
         let observation = match kind {
             RecordedCandidateKind::Candidate => {
                 new!(SyntaxDiagnosticObservation::Candidate(error.clone()))
@@ -5020,6 +5080,8 @@ impl<'tokens> ParserState<'tokens> {
         } else {
             self.merge_strict_diagnostic_candidate(error);
         }
+        #[cfg(test)]
+        recovery_history_tests::record_state("record_candidate", self);
     }
 
     #[requires(self.recovery_trial.is_none())]
@@ -5046,7 +5108,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.replay_log_len == self.applied_syntax_diagnostic_log.len())]
     #[ensures(ret.candidate_mark == self.diagnostic_candidates.mark())]
     pub(super) fn diagnostic_checkpoint(&self) -> SyntaxDiagnosticCheckpoint {
-        SyntaxDiagnosticCheckpoint {
+        let checkpoint = SyntaxDiagnosticCheckpoint {
             candidate_mark: self.diagnostic_candidates.mark(),
             replay_log_len: self.applied_syntax_diagnostic_log.len(),
             root_observation_len: self.root_diagnostic_observations.len(),
@@ -5057,7 +5119,10 @@ impl<'tokens> ParserState<'tokens> {
                     observation_len: frame.diagnostic_observations.len(),
                 })
             }),
-        }
+        };
+        #[cfg(test)]
+        recovery_history_tests::record_state("diagnostic_checkpoint", self);
+        checkpoint
     }
 
     #[requires(true)]
@@ -5157,6 +5222,8 @@ impl<'tokens> ParserState<'tokens> {
             .truncate(checkpoint.root_observation_len);
         self.diagnostic_candidates
             .restore(checkpoint.candidate_mark);
+        #[cfg(test)]
+        recovery_history_tests::record_state("restore_diagnostics", self);
     }
 
     #[requires(true)]
@@ -5198,6 +5265,8 @@ impl<'tokens> ParserState<'tokens> {
         for candidate in preserved {
             self.record_diagnostic_candidate_as(candidate, RecordedCandidateKind::Preserved);
         }
+        #[cfg(test)]
+        recovery_history_tests::record_state("restore_diagnostics_preserving_location", self);
     }
 
     #[requires(!construct.is_empty())]
@@ -6830,6 +6899,8 @@ fn recover_after_strict_failure(
                         exact_trial_detail,
                     );
                     #[cfg(test)]
+                    recovery_history_tests::record_classification(&classification);
+                    #[cfg(test)]
                     if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
                         let outcome = match &classification {
                             RecoveryTrialClassification::AcceptedSuccess { .. } => "success",
@@ -6902,6 +6973,8 @@ fn recover_after_strict_failure(
                                 };
                                 recovery_session.clear_memo();
                                 #[cfg(test)]
+                                recovery_history_tests::record_chosen_current_success();
+                                #[cfg(test)]
                                 dialect_recovery_tests::record_selected_recovery(
                                     &applied_directives,
                                     &applied_effective_fail_token_indices,
@@ -6917,6 +6990,8 @@ fn recover_after_strict_failure(
                             }
                             // Keep the report with its saved success, even while later trials run.
                             if exact_position_success.is_none() {
+                                #[cfg(test)]
+                                recovery_history_tests::record_saved_success();
                                 exact_position_success = Some(new!(RecoverySuccessTrial {
                                     parsed,
                                     trace: attempt_trace,
@@ -7032,6 +7107,8 @@ fn recover_after_strict_failure(
                 continuation_expectations
             };
             recovery_session.clear_memo();
+            #[cfg(test)]
+            recovery_history_tests::record_chosen_saved_success();
             #[cfg(test)]
             dialect_recovery_tests::record_selected_recovery(
                 &success_directives,
@@ -7687,8 +7764,16 @@ fn drain_recognition_only_trials<'tokens>(
     trial_directives: &[RecoveryDirective],
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
 ) -> bool {
+    #[cfg(test)]
+    let drain_trigger = recovery_history_tests::current_history_attempt();
     while let Some(trial) = recovery_session.pop_recognition_only() {
         let directives = trial.directives_from(trial_directives);
+        #[cfg(test)]
+        recovery_history_tests::record_catch_up_attempt(
+            drain_trigger,
+            trial.history_attempt,
+            &directives,
+        );
         note_recovery_trial();
         #[cfg(any(test, feature = "parser_work_counters"))]
         update_recovery_work(|work| {
@@ -7740,6 +7825,17 @@ fn run_recovery_trial<'tokens>(
     exact_detail: bool,
 ) -> RecoveryTrialClassification {
     note_recovery_trial();
+    #[cfg(test)]
+    {
+        let reporting = if exact_detail || recovery_history_tests::force_full_history() {
+            FailureReporting::Full
+        } else {
+            FailureReporting::Recognition
+        };
+        recovery_history_tests::record_attempt(reporting, trial_directives);
+    }
+    #[cfg(test)]
+    let exact_detail = exact_detail || recovery_history_tests::force_full_history();
     #[cfg(any(test, feature = "parser_work_counters"))]
     let _trial_measurement = RecoveryTrialMeasurementScope::new();
     if exact_detail {
@@ -7829,6 +7925,8 @@ fn run_recovery_trial<'tokens>(
             update_recovery_work(|work| work.detail_passes += 1);
             debug_assert!(failure.primary_location <= failure.observed_upper_bound);
             recovery_session.discard_current_recognition_only(trial_directives);
+            #[cfg(test)]
+            let current_attempt = recovery_history_tests::current_history_attempt();
             if !drain_recognition_only_trials(
                 tokens,
                 parser_tokens,
@@ -7837,8 +7935,20 @@ fn run_recovery_trial<'tokens>(
                 trial_directives,
                 recovery_session,
             ) {
+                #[cfg(test)]
+                recovery_history_tests::record_attempt_at(
+                    current_attempt,
+                    FailureReporting::Recognition,
+                    trial_directives,
+                );
                 return RecoveryTrialClassification::Rejected { trace };
             }
+            #[cfg(test)]
+            recovery_history_tests::record_attempt_at(
+                current_attempt,
+                FailureReporting::Full,
+                trial_directives,
+            );
             let attempt = generated::generated_model::parse_recovered_text_attempt_with_session(
                 tokens,
                 parser_tokens,
@@ -7873,6 +7983,8 @@ fn run_success_only_recovery_trial<'tokens>(
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
 ) -> RecoveryTrialClassification {
     note_recovery_trial();
+    #[cfg(test)]
+    recovery_history_tests::record_attempt(FailureReporting::SuccessOnly, trial_directives);
     #[cfg(any(test, feature = "parser_work_counters"))]
     let _trial_measurement = RecoveryTrialMeasurementScope::new();
     let attempt = generated::generated_model::parse_recovered_text_recognition_with_session(
@@ -8029,6 +8141,8 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 recovery_session,
             )
         };
+        #[cfg(test)]
+        recovery_history_tests::record_classification(&classification);
         if !matches!(
             parse_stop(&options.cancellation, continuation_time_limit),
             ParseStop::Continue
@@ -8071,6 +8185,8 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 Vec::new()
             };
             recovery_session.clear_memo();
+            #[cfg(test)]
+            recovery_history_tests::record_chosen_current_success();
             #[cfg(test)]
             dialect_recovery_tests::record_selected_recovery(
                 &recovery_directives,
@@ -10135,6 +10251,7 @@ mod tests {
         node: &Rc<SyntaxRuleObservationNode>,
     ) -> SyntaxMemoSuccess<'static> {
         new!(SyntaxMemoSuccess {
+            history_serial: 0,
             start_location,
             end_location,
             observed_failure_upper_bound: end_location,
@@ -10161,6 +10278,7 @@ mod tests {
         node: &Rc<SyntaxRuleObservationNode>,
     ) -> SyntaxMemoFailure<'static> {
         new!(SyntaxMemoFailure {
+            history_serial: 0,
             start_location,
             end_location,
             observed_failure_upper_bound: end_location,
@@ -10268,6 +10386,7 @@ mod tests {
         };
         let first = directive("first", 0);
         let second = directive("second", 1);
+        let saved_second = directive("saved second", 10);
         let third = directive("third", 2);
         let current = vec![first.clone(), second.clone(), third.clone()];
         let mut session =
@@ -10276,14 +10395,18 @@ mod tests {
                 None,
             );
         session.queue_recognition_only(&current[..1]);
-        session.queue_recognition_only(&current[..2]);
+        session.queue_recognition_only(&[first.clone(), saved_second.clone()]);
         session.queue_recognition_only(&current);
         session.discard_current_recognition_only(&current);
 
         let first_history = session.pop_recognition_only().expect("first queued trial");
         assert_eq!(first_history.directives_from(&current), current[..1]);
         let second_history = session.pop_recognition_only().expect("second queued trial");
-        assert_eq!(second_history.directives_from(&current), current[..2]);
+        assert_eq!(
+            second_history.directives_from(&current),
+            [first.clone(), saved_second.clone()]
+        );
+        assert_ne!(second_history.directives_from(&current), current[..2]);
         assert!(session.pop_recognition_only().is_none());
 
         session.queue_recognition_only(&current);
@@ -12705,6 +12828,7 @@ mod tests {
         let mut store = store.borrow_mut();
         let memo = |start_location, end_location| {
             new!(SyntaxMemoSuccess {
+                history_serial: 0,
                 start_location,
                 end_location,
                 observed_failure_upper_bound: end_location,
@@ -16000,6 +16124,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod recovery_history_tests;
+
+#[cfg(test)]
 mod trace_selection_tests;
 
 #[cfg(test)]
@@ -16254,27 +16381,39 @@ mod recovery_lifetime_tests {
     #[requires(true)]
     #[ensures(true)]
     fn candidate_checkpoint_restores_through_undo_without_replacing_generations() {
+        let expected = |token: &str| {
+            SyntaxParseError::expected(
+                (0..0).into(),
+                vec![new!(crate::SyntaxExpectedToken::Named(token.to_owned()))],
+            )
+            .at_site(FailureSite::new(
+                TokenLocation::eof(0),
+                TokenLocation::eof(0),
+            ))
+        };
         let mut candidates = DiagnosticCandidateCollection::default();
-        candidates.merge(super::tests::synthetic_failure(
-            (0..0).into(),
-            "first",
-            TokenLocation::eof(0),
-        ));
+        candidates.merge(expected("lo"));
+        let original = candidates.generation.candidates[0].clone();
+        let original_hash = original.parser_candidate_hash_for_dedup();
         let mark = candidates.mark();
-        candidates.merge(super::tests::synthetic_failure(
-            (0..0).into(),
-            "second",
-            TokenLocation::eof(0),
-        ));
-        assert!(
-            candidates
-                .undo
-                .iter()
-                .skip(mark)
-                .all(|entry| { !matches!(entry, DiagnosticCandidateUndo::ReplaceGeneration(_)) })
-        );
+        candidates.merge(expected("broda"));
+
+        assert_eq!(candidates.len(), 2);
+        let suffix = candidates.undo[mark..].to_vec();
+        assert_eq!(suffix.len(), 1);
+        assert!(matches!(suffix[0], DiagnosticCandidateUndo::Push { .. }));
         candidates.restore(mark);
+
         assert_eq!(candidates.len(), 1);
+        assert!(candidates.generation.candidates[0].same_report_content(&original));
+        assert_eq!(
+            candidates
+                .generation
+                .hash_buckets
+                .get(&original_hash.expect("the original candidate has a hash"))
+                .map(Vec::as_slice),
+            Some(&[0][..])
+        );
         assert_eq!(
             candidates
                 .generation

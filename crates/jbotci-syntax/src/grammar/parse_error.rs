@@ -32,7 +32,7 @@ type SyntaxRichReason<'tokens> = RichReason<'tokens, Token, Cow<'static, str>>;
 /// use the interned persistent representations in `diagnostic_payload`.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct SharedVec<T> {
+pub(super) struct SharedVec<T> {
     values: Option<Rc<Vec<T>>>,
 }
 
@@ -560,31 +560,31 @@ impl<'a> Iterator for RulePathIter<'a> {
 #[invariant(true)]
 #[derive(Clone)]
 pub(super) struct SyntaxParseError<'tokens> {
-    data: Rc<SyntaxParseErrorData<'tokens>>,
-    candidate_hash: Rc<OnceCell<Option<u64>>>,
+    pub(super) data: Rc<SyntaxParseErrorData<'tokens>>,
+    pub(super) candidate_hash: Rc<OnceCell<Option<u64>>>,
 }
 
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub(super) struct SyntaxParseErrorData<'tokens> {
-    span: Span,
+    pub(super) span: Span,
     /// The failure location and the end of the range attributed to it.
-    site: Option<FailureSite>,
+    pub(super) site: Option<FailureSite>,
     /// Whether the primary failure is a refusal: a negative probe (`not`) matched, so what
     /// was found is not allowed here. The refusal itself expects nothing, and the refused
     /// construct is not something to write. Its expectation groups are only those that
     /// other alternatives at the same position contributed through the union, and a label
     /// applies to them as to any group.
-    refusal: bool,
-    reason: SyntaxRichReason<'tokens>,
-    expected_groups: ExpectationGroups,
-    context_paths: ContextPaths,
-    found: Option<SyntaxFound>,
-    custom_kind: Option<SyntaxParseCustomKind>,
-    active_contexts: SharedStack<SyntaxContextFrame>,
-    active_rule_contexts: RulePath,
-    preferred_context_hint: Option<SyntaxConstructContext>,
-    same_position_branches: SharedVec<Arc<SyntaxParseError<'tokens>>>,
+    pub(super) refusal: bool,
+    pub(super) reason: SyntaxRichReason<'tokens>,
+    pub(super) expected_groups: ExpectationGroups,
+    pub(super) context_paths: ContextPaths,
+    pub(super) found: Option<SyntaxFound>,
+    pub(super) custom_kind: Option<SyntaxParseCustomKind>,
+    pub(super) active_contexts: SharedStack<SyntaxContextFrame>,
+    pub(super) active_rule_contexts: RulePath,
+    pub(super) preferred_context_hint: Option<SyntaxConstructContext>,
+    pub(super) same_position_branches: SharedVec<Arc<SyntaxParseError<'tokens>>>,
 }
 
 impl fmt::Debug for SyntaxParseError<'_> {
@@ -927,6 +927,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
         merged.found = merge_optional_equal(merged_found, other.found);
         merged.custom_kind = merge_optional_equal(merged.custom_kind, other.custom_kind);
         merged.preferred_context_hint = preferred_context_hint;
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("merge_for_report", &merged);
         merged
     }
 
@@ -950,6 +952,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
             self.preferred_context_hint =
                 preferred_context_from_branches(&self.same_position_branches);
         }
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("with_active_contexts", &self);
         self
     }
 
@@ -997,6 +1001,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
         caller: &SharedStack<SyntaxRuleFrame>,
     ) -> Self {
         self.active_rule_contexts = self.active_rule_contexts.moved(caller_len, caller);
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("with_rule_stack_moved", &self);
         self
     }
 
@@ -1219,6 +1225,8 @@ where
                     reason,
                 ));
         }
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("label_with", self);
     }
 
     #[requires(true)]
@@ -1252,6 +1260,8 @@ where
             self.expected_groups.apply_context(&context.construct);
             self.context_paths.push_context(context);
         }
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("in_context", self);
     }
 }
 
@@ -1408,7 +1418,7 @@ fn select_parser_error<'tokens>(
     left: SyntaxParseError<'tokens>,
     right: SyntaxParseError<'tokens>,
 ) -> SyntaxParseError<'tokens> {
-    match compare_failure_positions(&left, &right) {
+    let selected = match compare_failure_positions(&left, &right) {
         std::cmp::Ordering::Greater => right,
         std::cmp::Ordering::Less => left,
         std::cmp::Ordering::Equal if left.same_report_content(&right) => {
@@ -1436,7 +1446,10 @@ fn select_parser_error<'tokens>(
             selected.expected_groups.append_unique(groups);
             selected
         }
-    }
+    };
+    #[cfg(test)]
+    super::recovery_history_tests::record_error("select_parser_error", &selected);
+    selected
 }
 
 /// How the failure position of `later` compares with that of `earlier`: `Greater` when
@@ -1575,7 +1588,10 @@ fn merge_report_errors<'tokens>(
     left.custom_kind = merge_optional_equal(left.custom_kind, right.custom_kind);
     left.preferred_context_hint = preferred_context_hint;
     left.same_position_branches = SharedVec::empty();
-    SyntaxParseError::from_data(left)
+    let merged = SyntaxParseError::from_data(left);
+    #[cfg(test)]
+    super::recovery_history_tests::record_error("merge_report_errors", &merged);
+    merged
 }
 
 #[requires(true)]
