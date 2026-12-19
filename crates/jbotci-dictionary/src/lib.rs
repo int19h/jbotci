@@ -517,7 +517,7 @@ impl<'a> Dictionary<'a> {
             .unwrap_or(&[])
             .to_vec();
         rank_rafsi_targets_by_entry_score(self, &mut targets);
-        let source_spelling = query.is_empty().then(|| query.source_spelling().to_owned());
+        let source_spelling = query.literal_spelling().map(str::to_owned);
         let exact_empty = source_spelling.is_some();
         let mut seen = std::collections::HashSet::new();
         targets
@@ -1595,11 +1595,15 @@ fn plain_lojban_key_cancellable(
 /// index through the index rule by accident.
 #[invariant(!text.starts_with(' ') && !text.ends_with(' ') && !text.contains("  "), "one space between key words")]
 #[invariant(text.chars().all(|value| value == ' ' || is_lookup_char(value)), "only key characters")]
-#[invariant(text.is_empty() == source_spelling.is_some(), "an empty key keeps its original spelling")]
+#[invariant(literal_spelling.as_ref().is_none_or(|spelling| text.is_empty() && !spelling.is_empty()), "only an empty key keeps a literal spelling, and that spelling is not empty")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookupKey {
     text: String,
-    source_spelling: Option<Box<str>>,
+    /// The stored spelling that an empty key probes as a literal row. A
+    /// stored spelling with no key characters, such as `#`, keeps it. Blank
+    /// typed text gives an empty key with no literal spelling: a blank query
+    /// is a query state, and it names no stored row.
+    literal_spelling: Option<Box<str>>,
 }
 
 /// The key of a typed prefix of a word, for a search by word prefix.
@@ -1673,10 +1677,11 @@ impl LookupPrefix {
 }
 
 impl LookupKey {
-    /// The key of text that a user typed. Blank text gives the empty key.
-    /// Nonblank text with no key characters gives an error.
+    /// The key of text that a user typed. Blank text gives the empty key,
+    /// which has no stored key. Nonblank text with no key characters gives
+    /// an error.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|key| key.stored_key().is_none() == text.trim().is_empty()), "only blank typed text has no stored key")]
     pub fn from_typed(text: &str) -> Result<Self, LookupPatternError> {
         Self::from_typed_cancellable(text, &jbotci_interrupt::CancellationToken::never())
             .expect("a never-cancelled token never interrupts typed key normalization")
@@ -1706,20 +1711,17 @@ impl LookupKey {
             Err(error) => return Ok(Err(error)),
         };
         let normalized = key_text_of_cancellable(&keyed, cancellation)?;
-        let source_spelling = if normalized.is_empty() {
-            Some(copy_boxed_str_cancellable(text, cancellation)?)
-        } else {
-            None
-        };
+        // The typed rule refuses nonblank text with no key characters, so
+        // an empty typed key comes only from blank text. It names no row.
         Ok(Ok(new!(LookupKey {
             text: normalized,
-            source_spelling,
+            literal_spelling: None,
         })))
     }
 
     /// The key of stored text: a headword, a canonical rafsi, or phonemes.
     #[requires(true)]
-    #[ensures(ret.source_spelling.as_deref().map(str::len) == ret.text.is_empty().then_some(text.len()))]
+    #[ensures(ret.literal_spelling.as_deref().map(str::len) == (ret.text.is_empty() && !text.is_empty()).then_some(text.len()))]
     pub fn from_stored(text: &str) -> Self {
         Self::from_stored_cancellable(text, &jbotci_interrupt::CancellationToken::never())
             .expect("a never-cancelled token never interrupts stored key normalization")
@@ -1731,14 +1733,15 @@ impl LookupKey {
     #[ensures(
         ret.is_err()
             || ret.as_ref().is_ok_and(|key| {
-                key.source_spelling.as_deref().map(str::len)
-                    == key.text.is_empty().then_some(text.len())
+                key.literal_spelling.as_deref().map(str::len)
+                    == (key.text.is_empty() && !text.is_empty()).then_some(text.len())
             })
     )]
     #[bityzba::expensive_ensures(
         ret.is_err()
             || ret.as_ref().is_ok_and(|key| {
-                key.source_spelling.as_deref() == key.text.is_empty().then_some(text)
+                key.literal_spelling.as_deref()
+                    == (key.text.is_empty() && !text.is_empty()).then_some(text)
             })
     )]
     pub fn from_stored_cancellable(
@@ -1746,14 +1749,14 @@ impl LookupKey {
         cancellation: &jbotci_interrupt::CancellationToken,
     ) -> Result<Self, jbotci_interrupt::Interrupted> {
         let normalized = normalize_lookup_query_cancellable(text, cancellation)?;
-        let source_spelling = if normalized.is_empty() {
+        let literal_spelling = if normalized.is_empty() && !text.is_empty() {
             Some(copy_boxed_str_cancellable(text, cancellation)?)
         } else {
             None
         };
         Ok(new!(LookupKey {
             text: normalized,
-            source_spelling,
+            literal_spelling,
         }))
     }
 
@@ -1763,26 +1766,24 @@ impl LookupKey {
         &self.text
     }
 
-    /// The normalized key, or the original spelling when that key is empty.
+    /// The exact stored spelling that an empty key probes, if it has one.
     #[requires(true)]
-    #[ensures(true)]
-    pub fn source_spelling(&self) -> &str {
-        self.source_spelling
-            .as_deref()
-            .unwrap_or_else(|| self.as_str())
+    #[ensures(ret.is_some() -> self.text.is_empty())]
+    pub fn literal_spelling(&self) -> Option<&str> {
+        self.literal_spelling.as_deref()
     }
 
-    /// The index key that this key probes: the lookup key, or the exact
-    /// original spelling when the lookup key is empty. Empty text has no
-    /// stored key, because no stored spelling is empty.
+    /// The index key that this key probes: the lookup key, or the literal
+    /// spelling when the lookup key is empty. An empty key with no literal
+    /// spelling has no stored key: empty stored text and blank typed text
+    /// name no stored row.
     #[requires(true)]
-    #[ensures(ret.is_none() == (self.text.is_empty() && self.source_spelling().is_empty()))]
+    #[ensures(ret.is_none() == (self.text.is_empty() && self.literal_spelling.is_none()))]
     pub fn stored_key(&self) -> Option<StoredKeyRef<'_>> {
         if !self.text.is_empty() {
             Some(StoredKeyRef::canonical(&self.text))
         } else {
-            let spelling = self.source_spelling();
-            (!spelling.is_empty()).then(|| StoredKeyRef::literal(spelling))
+            self.literal_spelling().map(StoredKeyRef::literal)
         }
     }
 
@@ -2818,8 +2819,22 @@ mod tests {
         assert_eq!(normalize_lookup_query("#"), "");
         assert_eq!(normalize_lookup_query(","), "");
         assert!(LookupKey::from_typed(" , ").is_err());
-        assert_eq!(LookupKey::from_stored(" , ").source_spelling(), " , ");
-        assert_eq!(LookupKey::from_stored("#").source_spelling(), "#");
+        assert_eq!(
+            LookupKey::from_stored(" , ").literal_spelling(),
+            Some(" , ")
+        );
+        assert_eq!(LookupKey::from_stored("#").literal_spelling(), Some("#"));
+        // Blank typed text is a query state. It names no stored row, and a
+        // stored whitespace spelling keeps its own literal row.
+        let blank = LookupKey::from_typed(" ").unwrap();
+        assert!(blank.is_empty());
+        assert_eq!(blank.literal_spelling(), None);
+        assert_eq!(blank.stored_key(), None);
+        assert_eq!(
+            LookupKey::from_stored(" ").stored_key(),
+            Some(StoredKeyRef::literal(" "))
+        );
+        assert_eq!(LookupKey::from_stored("").stored_key(), None);
     }
 
     #[test]
