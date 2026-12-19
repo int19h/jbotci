@@ -3194,6 +3194,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test compares the token index with the expected prepared stream position.",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryReplayOutcome::AlreadyApplied",
+        "The test event records a typed replay decision for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryReplayOutcome::Applied",
+        "The test event records a typed replay decision for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryReplayOutcome::RestrictedSkipped",
+        "The test event records a typed replay decision for exact comparison.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Applied",
+        "The negative control selects one typed state list.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Buckets",
+        "The negative control selects one typed state list.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Candidates",
+        "The negative control selects one typed state list.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Frames",
+        "The negative control selects one typed state list.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Replayed",
+        "The negative control selects one typed state list.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Roots",
+        "The negative control selects one typed state list.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:StateListControl::Undo",
+        "The negative control selects one typed state list.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryClassification::Progress",
         "The test classification carries typed recovery outcomes and effective firing positions.",
     ),
@@ -3204,6 +3244,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryClassification::Success",
         "The test classification carries typed recovery outcomes and effective firing positions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::Replay",
+        "The test event carries a typed replay decision and restricted region.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEvent::Attempt",

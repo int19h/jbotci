@@ -2638,6 +2638,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The recorder requires one effective failure location for each directive.",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryRestrictedRegion",
+        "The test identifies a restricted observation by its index and start within its source.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:DiagnosticStateSnapshot",
         "The test compares typed diagnostic state and canonical error IDs.",
     ),

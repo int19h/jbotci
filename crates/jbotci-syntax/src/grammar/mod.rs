@@ -1974,6 +1974,8 @@ fn new_history_serial() -> usize {
 #[invariant(effective_fail_token_indices.len() == consumed_recovery_directives - recovery_index)]
 #[derive(Debug, Clone)]
 pub(super) struct SyntaxMemoSuccess<'tokens> {
+    // The invariant macro does not propagate field-level cfg attributes to its generated data
+    // type. The serial therefore stays in non-test builds, where it is always zero.
     #[cfg_attr(not(test), allow(dead_code))]
     history_serial: usize,
     start_location: TokenLocation,
@@ -1992,6 +1994,8 @@ pub(super) struct SyntaxMemoSuccess<'tokens> {
 #[invariant(end_location <= observed_failure_upper_bound)]
 #[derive(Debug, Clone)]
 struct SyntaxMemoFailure<'tokens> {
+    // The invariant macro does not propagate field-level cfg attributes to its generated data
+    // type. The serial therefore stays in non-test builds, where it is always zero.
     #[cfg_attr(not(test), allow(dead_code))]
     history_serial: usize,
     start_location: TokenLocation,
@@ -4229,7 +4233,10 @@ impl<'tokens> ParserState<'tokens> {
             ))));
 
         let observations = &replay.observations;
-        if !self.mark_syntax_diagnostic_observation_applied(observations.id) {
+        let applied = self.mark_syntax_diagnostic_observation_applied(observations.id);
+        #[cfg(test)]
+        recovery_history_tests::record_replay_decision(observations.id, applied);
+        if !applied {
             #[cfg(test)]
             recovery_history_tests::record_state("replay_already_applied", self);
             return;
@@ -4238,8 +4245,14 @@ impl<'tokens> ParserState<'tokens> {
         // branch-local state tied to the fresh continuation sentinel. A memo
         // hit may reproduce the diagnostic DAG and ordinary candidates, but
         // must not manufacture continuation expectations from an old frame.
-        let mut pending = observations.observations.iter().rev().collect::<Vec<_>>();
-        while let Some(observation) = pending.pop() {
+        let mut pending = observations
+            .observations
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, observation)| (observation, observations.id, index))
+            .collect::<Vec<_>>();
+        while let Some((observation, _source, _index)) = pending.pop() {
             #[cfg(any(test, feature = "parser_work_counters"))]
             note_recovery_observation_replay_visit();
             match observation.as_data() {
@@ -4252,13 +4265,30 @@ impl<'tokens> ParserState<'tokens> {
                     }
                 }
                 data!(SyntaxDiagnosticObservation::Nested(nested)) => {
-                    if self.mark_syntax_diagnostic_observation_applied(nested.observations.id) {
-                        pending.extend(nested.observations.observations.iter().rev());
+                    let applied =
+                        self.mark_syntax_diagnostic_observation_applied(nested.observations.id);
+                    #[cfg(test)]
+                    recovery_history_tests::record_replay_decision(nested.observations.id, applied);
+                    if applied {
+                        pending.extend(
+                            nested
+                                .observations
+                                .observations
+                                .iter()
+                                .enumerate()
+                                .rev()
+                                .map(|(index, observation)| {
+                                    (observation, nested.observations.id, index)
+                                }),
+                        );
                     }
                 }
                 // The kept candidates of a restricted region were recorded again as
                 // preserved candidates, so the report has them already.
-                data!(SyntaxDiagnosticObservation::Restricted { .. }) => {}
+                data!(SyntaxDiagnosticObservation::Restricted { start: _start, .. }) => {
+                    #[cfg(test)]
+                    recovery_history_tests::record_restricted_skip(_source, _index, *_start);
+                }
             }
         }
         #[cfg(test)]

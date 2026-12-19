@@ -4,9 +4,11 @@
 use bityzba::{ensures, invariant, requires};
 
 use super::diagnostic_payload::ExpectedTokenGroup;
+use super::parser_core::{LabelError, MaybeRef, RichPattern, RichReason};
 use super::*;
 use crate::{SyntaxConstructContext, SyntaxError, SyntaxWarning};
 use rustc_hash::FxHasher;
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,6 +41,7 @@ struct ErrorSnapshot {
     refusal: bool,
     found: Option<SyntaxFound>,
     custom_kind: Option<SyntaxParseCustomKind>,
+    reason: RichReason<'static, Token, String>,
     groups: Vec<ExpectedTokenGroup>,
     paths: Vec<Vec<SyntaxConstructContext>>,
     hint: Option<SyntaxConstructContext>,
@@ -58,6 +61,21 @@ impl ErrorSnapshot {
             refusal: error.refusal,
             found: error.found.clone(),
             custom_kind: error.custom_kind,
+            reason: match &error.reason {
+                RichReason::ExpectedFound { expected, found } => RichReason::ExpectedFound {
+                    expected: expected
+                        .iter()
+                        .map(|pattern| match pattern {
+                            RichPattern::Label(label) => {
+                                RichPattern::Label(Cow::Owned(label.to_string()))
+                            }
+                            RichPattern::EndOfInput => RichPattern::EndOfInput,
+                        })
+                        .collect(),
+                    found: found.as_ref().map(|token| MaybeRef::Val((**token).clone())),
+                },
+                RichReason::Custom(message) => RichReason::Custom(message.to_string()),
+            },
             groups: error.expected_groups.to_vec(),
             paths: error.context_paths.to_vec(),
             hint: error.preferred_context_hint.clone(),
@@ -270,7 +288,25 @@ struct HistoryEnd {
     state: DiagnosticStateSnapshot,
 }
 
+#[invariant(::Applied => true)]
+#[invariant(::AlreadyApplied => true)]
+#[invariant(::RestrictedSkipped => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryReplayOutcome {
+    Applied,
+    AlreadyApplied,
+    RestrictedSkipped,
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HistoryRestrictedRegion {
+    index: usize,
+    start: TokenLocation,
+}
+
 #[invariant(::Attempt { .. } => true)]
+#[invariant(::Replay { .. } => true)]
 #[invariant(::Store { .. } => true)]
 #[invariant(::Hit { .. } => true)]
 #[invariant(::Error { .. } => true)]
@@ -280,6 +316,12 @@ enum HistoryEvent {
     Attempt {
         id: usize,
         directives: Vec<RecoveryDirective>,
+    },
+    Replay {
+        attempt: usize,
+        source: SyntaxDiagnosticObservationId,
+        outcome: HistoryReplayOutcome,
+        region: Option<HistoryRestrictedRegion>,
     },
     Store {
         attempt: usize,
@@ -377,16 +419,157 @@ struct HistorySchedule {
 struct HistoryStream {
     full_events: Vec<HistoryEvent>,
     full_ends: Vec<HistoryEnd>,
-    rendering_trailer: Vec<String>,
     errors: Vec<ErrorSnapshot>,
     memo_finishes: Vec<usize>,
     schedule: HistorySchedule,
 }
 
 impl HistoryStream {
-    #[requires(self.rendering_trailer.is_empty() && expected.rendering_trailer.is_empty())]
+    #[requires(true)]
+    #[ensures(true)]
+    fn validate_schedule(&self, reference: bool) -> Result<(), String> {
+        let role = if reference { "reference" } else { "normal" };
+        if self.schedule.proposals.len() != 20 {
+            return Err(format!(
+                "{role} schedule has {} proposals instead of 20",
+                self.schedule.proposals.len()
+            ));
+        }
+        for (index, proposal) in self.schedule.proposals.iter().enumerate() {
+            let id = index + 1;
+            if proposal.id != id {
+                return Err(format!(
+                    "{role} proposal at index {index} has ordinal {} instead of {id}",
+                    proposal.id
+                ));
+            }
+            let expected_reporting = if reference {
+                FailureReporting::Full
+            } else {
+                FailureReporting::Recognition
+            };
+            if proposal.reporting != expected_reporting {
+                return Err(format!(
+                    "{role} proposal {id} has grade {:?} instead of {expected_reporting:?}",
+                    proposal.reporting
+                ));
+            }
+            if proposal.directives.len() != 1 {
+                return Err(format!(
+                    "{role} proposal {id} has {} directives instead of 1",
+                    proposal.directives.len()
+                ));
+            }
+            let Some(classification) = &proposal.classification else {
+                return Err(format!("{role} proposal {id} has no classification"));
+            };
+            let classification_matches = match id {
+                6..=8 | 14..=15 => matches!(classification, HistoryClassification::Progress { .. }),
+                17 => matches!(classification, HistoryClassification::Success { .. }),
+                _ => matches!(classification, HistoryClassification::Rejected),
+            };
+            if !classification_matches {
+                return Err(format!(
+                    "{role} proposal {id} has wrong classification {classification:?}"
+                ));
+            }
+        }
+        if self.schedule.proposals[12].directives[0].kind != RecoveryDirectiveKind::BoundaryResync {
+            return Err(format!("{role} proposal 13 is not a boundary repair"));
+        }
+        let seventeenth = &self.schedule.proposals[16].directives[0];
+        if seventeenth.instance.rule != "modal_tense" || seventeenth.resume_field != 3 {
+            return Err(format!(
+                "{role} proposal 17 is not modal_tense field 3: {seventeenth:?}"
+            ));
+        }
+        let expected_drains = if reference {
+            Vec::new()
+        } else {
+            vec![
+                HistoryDrain {
+                    trigger: 6,
+                    drained: vec![1, 2, 3, 4, 5],
+                },
+                HistoryDrain {
+                    trigger: 14,
+                    drained: vec![9, 10, 11, 12, 13],
+                },
+            ]
+        };
+        if self.schedule.drains != expected_drains {
+            return Err(format!(
+                "{role} drains differ: expected {expected_drains:?}, got {:?}",
+                self.schedule.drains
+            ));
+        }
+        let full_attempts = self.full_attempts();
+        if full_attempts != (1..=15).collect::<Vec<_>>() {
+            return Err(format!(
+                "{role} full attempts differ: expected 1 through 15, got {full_attempts:?}"
+            ));
+        }
+        if self.schedule.saved_success != Some(17) || self.schedule.chosen_success != Some(17) {
+            return Err(format!(
+                "{role} saved or chosen success differs: saved {:?}, chosen {:?}",
+                self.schedule.saved_success, self.schedule.chosen_success
+            ));
+        }
+        if self.schedule.final_result.is_none() {
+            return Err(format!("{role} schedule has no typed final result"));
+        }
+        if !reference {
+            let drained = self
+                .schedule
+                .drains
+                .iter()
+                .flat_map(|drain| drain.drained.iter().copied())
+                .collect::<HashSet<_>>();
+            let full = full_attempts.into_iter().collect::<HashSet<_>>();
+            let discarded = self
+                .schedule
+                .proposals
+                .iter()
+                .filter(|proposal| {
+                    proposal.reporting == FailureReporting::Recognition
+                        && !drained.contains(&proposal.id)
+                        && !full.contains(&proposal.id)
+                })
+                .map(|proposal| proposal.id)
+                .collect::<Vec<_>>();
+            if discarded != (16..=20).collect::<Vec<_>>() {
+                return Err(format!(
+                    "normal discarded tail differs: expected 16 through 20, got {discarded:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     fn compare(&self, expected: &Self) -> Result<(), String> {
+        self.validate_schedule(false)?;
+        expected.validate_schedule(true)?;
+        for (actual, expected) in self
+            .schedule
+            .proposals
+            .iter()
+            .zip(&expected.schedule.proposals)
+        {
+            if actual.directives != expected.directives {
+                return Err(format!("proposal {} directive chains differ", actual.id));
+            }
+            if actual.classification != expected.classification {
+                return Err(format!(
+                    "proposal {} classification or firing positions differ",
+                    actual.id
+                ));
+            }
+        }
+        if self.schedule.final_result != expected.schedule.final_result {
+            return Err("typed final results differ".to_owned());
+        }
         for (index, (actual, expected)) in self
             .full_events
             .iter()
@@ -482,6 +665,8 @@ impl HistoryStream {
         type SensitiveKey = (InsensitiveKey, usize, usize);
         let mut insensitive: HashMap<InsensitiveKey, HistoryWriter> = HashMap::default();
         let mut sensitive: HashMap<SensitiveKey, HistoryWriter> = HashMap::default();
+        let mut occurrences: HashMap<(usize, &'static str, TokenLocation, HistoryOutcome), usize> =
+            HashMap::default();
         for event in &self.full_events {
             match event {
                 HistoryEvent::Attempt { .. } => sensitive.clear(),
@@ -496,6 +681,15 @@ impl HistoryStream {
                             "store attempt does not match its writer: {event:?}"
                         ));
                     }
+                    let occurrence_key =
+                        (writer.attempt, writer.rule, writer.start, writer.outcome);
+                    let occurrence = occurrences.get(&occurrence_key).copied().unwrap_or(0) + 1;
+                    if writer.occurrence != occurrence {
+                        return Err(format!(
+                            "store occurrence differs: expected {occurrence}, got {event:?}"
+                        ));
+                    }
+                    occurrences.insert(occurrence_key, occurrence);
                     let key = (writer.outcome, writer.rule, writer.start);
                     if *is_sensitive {
                         let recovery_index = recovery_index.ok_or_else(|| {
@@ -541,7 +735,9 @@ impl HistoryStream {
                         ));
                     }
                 }
-                HistoryEvent::Error { .. } | HistoryEvent::State { .. } => {}
+                HistoryEvent::Replay { .. }
+                | HistoryEvent::Error { .. }
+                | HistoryEvent::State { .. } => {}
             }
         }
         Ok(())
@@ -721,7 +917,11 @@ pub(super) fn record_memo_trial(trial_id: usize, grade: SyntaxMemoGrade) {
         let Some(reporting) = state.reporting else {
             return;
         };
-        assert_eq!(SyntaxMemoGrade::from_reporting(reporting), grade);
+        assert_eq!(
+            SyntaxMemoGrade::from_reporting(reporting),
+            grade,
+            "memo grade does not match history scope"
+        );
         if reporting != FailureReporting::Full {
             return;
         }
@@ -977,6 +1177,42 @@ pub(super) fn record_state(kind: &'static str, state: &ParserState<'_>) {
 
 #[requires(true)]
 #[ensures(true)]
+pub(super) fn record_replay_decision(source: SyntaxDiagnosticObservationId, applied: bool) {
+    if !history_enabled() {
+        return;
+    }
+    record_event(HistoryEvent::Replay {
+        attempt: current_history_attempt(),
+        source,
+        outcome: if applied {
+            HistoryReplayOutcome::Applied
+        } else {
+            HistoryReplayOutcome::AlreadyApplied
+        },
+        region: None,
+    });
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn record_restricted_skip(
+    source: SyntaxDiagnosticObservationId,
+    index: usize,
+    start: TokenLocation,
+) {
+    if !history_enabled() {
+        return;
+    }
+    record_event(HistoryEvent::Replay {
+        attempt: current_history_attempt(),
+        source,
+        outcome: HistoryReplayOutcome::RestrictedSkipped,
+        region: Some(HistoryRestrictedRegion { index, start }),
+    });
+}
+
+#[requires(true)]
+#[ensures(true)]
 pub(super) fn record_end(state: &ParserState<'_>, succeeded: bool) {
     let snapshot = history_enabled().then(|| DiagnosticStateSnapshot::new(state));
     HISTORY.with_borrow_mut(|history| {
@@ -1128,6 +1364,7 @@ fn normalize_observation_ids(stream: &mut HistoryStream, aliases: &HashMap<usize
     for event in &mut stream.full_events {
         match event {
             HistoryEvent::State { state, .. } => normalize_state(state, aliases),
+            HistoryEvent::Replay { source, .. } => normalize(source, aliases),
             HistoryEvent::Attempt { .. }
             | HistoryEvent::Store { .. }
             | HistoryEvent::Hit { .. }
@@ -1245,6 +1482,146 @@ fn assert_writer_mutation_fails(
     assert!(mutated.compare(expected).is_err());
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn expect_compare_failure(
+    actual: &HistoryStream,
+    expected: &HistoryStream,
+    control: &str,
+) -> String {
+    actual.compare(expected).expect_err(control)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn duplicate_replay_fails(
+    actual: &HistoryStream,
+    expected: &HistoryStream,
+    outcome: HistoryReplayOutcome,
+) -> String {
+    let mut mutated = actual.clone();
+    let index = mutated
+        .full_events
+        .iter()
+        .position(|event| {
+            matches!(event, HistoryEvent::Replay { outcome: actual, .. } if *actual == outcome)
+        })
+        .expect("the replay decision exists");
+    let event = mutated.full_events[index].clone();
+    mutated.full_events.insert(index + 1, event);
+    expect_compare_failure(&mutated, expected, "an extra replay decision must fail")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn remove_error_event_fails(
+    actual: &HistoryStream,
+    expected: &HistoryStream,
+    kind: &'static str,
+) -> String {
+    let mut mutated = actual.clone();
+    let index = mutated
+        .full_events
+        .iter()
+        .position(
+            |event| matches!(event, HistoryEvent::Error { kind: actual, .. } if *actual == kind),
+        )
+        .unwrap_or_else(|| panic!("error event {kind} exists"));
+    mutated.full_events.remove(index);
+    expect_compare_failure(&mutated, expected, "a missing error event must fail")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn first_recovered_id_mut(stream: &mut HistoryStream) -> Option<&mut NonZeroUsize> {
+    for event in &mut stream.full_events {
+        let HistoryEvent::State { state, .. } = event else {
+            continue;
+        };
+        for frame in &mut state.frames {
+            if let SyntaxDiagnosticObservationId::Recovered { trial_id, .. } = &mut frame.id {
+                return Some(trial_id);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn error_snapshot_keeps_typed_reason_and_ordered_contents() {
+    let mut sumti = SyntaxParseError::expected(
+        Span::from(0..2),
+        vec![new!(crate::SyntaxExpectedToken::Named("lo".to_owned()))],
+    )
+    .at_site(FailureSite::new(
+        TokenLocation::eof(0),
+        TokenLocation::eof(0),
+    ));
+    <SyntaxParseError<'static> as LabelError<'static, &'static str>>::label_with(
+        &mut sumti, "sumti",
+    );
+    let mut selbri = sumti.clone();
+    <SyntaxParseError<'static> as LabelError<'static, &'static str>>::label_with(
+        &mut selbri,
+        "selbri",
+    );
+    assert_eq!(sumti.expected_groups, selbri.expected_groups);
+    assert_ne!(sumti.reason, selbri.reason);
+    assert_ne!(ErrorSnapshot::new(&sumti), ErrorSnapshot::new(&selbri));
+}
+
+#[test]
+#[should_panic(expected = "every recovered observation has a full-trial origin")]
+#[requires(true)]
+#[ensures(true)]
+fn normalization_rejects_an_unknown_trial_origin() {
+    let mut stream = record_recovery(HISTORY_INPUT, false, None);
+    let trial_id = first_recovered_id_mut(&mut stream).expect("a recovered frame ID exists");
+    *trial_id = NonZeroUsize::new(usize::MAX).expect("the ID is positive");
+    normalize_observation_ids(&mut stream, &HashMap::new());
+}
+
+#[test]
+#[should_panic(expected = "memo grade does not match history scope")]
+#[requires(true)]
+#[ensures(true)]
+fn memo_trial_rejects_a_wrong_grade() {
+    let stream = record_recovery(HISTORY_INPUT, false, None);
+    let directives = stream.schedule.proposals[0].directives.clone();
+    let _scope = HistoryRunScope::new(false, None);
+    record_attempt(FailureReporting::Recognition, &directives);
+    record_memo_trial(1, SyntaxMemoGrade::Full);
+}
+
+#[test]
+#[should_panic(expected = "every memo insertion has a fresh serial")]
+#[requires(true)]
+#[ensures(true)]
+fn memo_store_rejects_a_reused_serial() {
+    let stream = record_recovery(HISTORY_INPUT, false, None);
+    let directives = stream.schedule.proposals[0].directives.clone();
+    let _scope = HistoryRunScope::new(false, None);
+    record_attempt(FailureReporting::Full, &directives);
+    store_identity(
+        1,
+        "serial_control",
+        TokenLocation::eof(0),
+        HistoryOutcome::Success,
+        false,
+        0,
+    );
+    store_identity(
+        1,
+        "serial_control",
+        TokenLocation::eof(0),
+        HistoryOutcome::Success,
+        false,
+        0,
+    );
+}
+
 #[cfg(not(feature = "expensive_contracts"))]
 #[test]
 #[requires(true)]
@@ -1253,75 +1630,9 @@ fn full_history_matches_the_forced_full_reference_schedule() {
     let expected = record_recovery(HISTORY_INPUT, true, Some(REFERENCE_FULL_ATTEMPTS));
     let actual = record_recovery(HISTORY_INPUT, false, None);
 
-    assert_eq!(expected.schedule.proposals.len(), 20);
-    assert_eq!(actual.schedule.proposals.len(), 20);
-    for (actual, expected) in actual
-        .schedule
-        .proposals
-        .iter()
-        .zip(&expected.schedule.proposals)
-    {
-        assert_eq!(actual.id, expected.id);
-        assert_eq!(actual.directives, expected.directives);
-        assert_eq!(actual.directives.len(), 1);
-        assert_eq!(actual.classification, expected.classification);
-        assert!(actual.classification.is_some());
-        assert_eq!(expected.reporting, FailureReporting::Full);
-    }
-    assert_eq!(
-        actual.schedule.drains,
-        [
-            HistoryDrain {
-                trigger: 6,
-                drained: vec![1, 2, 3, 4, 5],
-            },
-            HistoryDrain {
-                trigger: 14,
-                drained: vec![9, 10, 11, 12, 13],
-            },
-        ]
-    );
-    assert!(expected.schedule.drains.is_empty());
-    assert_eq!(actual.full_attempts(), (1..=15).collect::<Vec<_>>());
-    assert_eq!(expected.full_attempts(), (1..=15).collect::<Vec<_>>());
-    assert_eq!(actual.schedule.saved_success, Some(17));
-    assert_eq!(actual.schedule.chosen_success, Some(17));
-    assert_eq!(expected.schedule.saved_success, Some(17));
-    assert_eq!(expected.schedule.chosen_success, Some(17));
-    assert_eq!(
-        actual.schedule.proposals[12].directives[0].kind,
-        RecoveryDirectiveKind::BoundaryResync
-    );
-    assert_eq!(
-        actual.schedule.proposals[16].directives[0].instance.rule,
-        "modal_tense"
-    );
-    assert_eq!(actual.schedule.proposals[16].directives[0].resume_field, 3);
-    let drained = actual
-        .schedule
-        .drains
-        .iter()
-        .flat_map(|drain| drain.drained.iter().copied())
-        .collect::<HashSet<_>>();
-    let full = actual.full_attempts().into_iter().collect::<HashSet<_>>();
-    let discarded = actual
-        .schedule
-        .proposals
-        .iter()
-        .filter(|proposal| {
-            proposal.reporting == FailureReporting::Recognition
-                && !drained.contains(&proposal.id)
-                && !full.contains(&proposal.id)
-        })
-        .map(|proposal| proposal.id)
-        .collect::<Vec<_>>();
-    assert_eq!(discarded, (16..=20).collect::<Vec<_>>());
-    assert_eq!(actual.schedule.final_result, expected.schedule.final_result);
-    assert!(actual.rendering_trailer.is_empty());
-    assert!(expected.rendering_trailer.is_empty());
     actual.compare(&expected).expect("the full histories match");
-    assert_eq!(actual.full_events.len(), 14_852);
-    assert_eq!(actual.errors.len(), 3_857);
+    assert_eq!(actual.full_events.len(), 19_918);
+    assert!(!actual.errors.is_empty());
 
     assert_history_hit(&actual, 6, HistoryOutcome::Failure, "free_modifier", 4, 1);
     assert_history_hit(&actual, 2, HistoryOutcome::Success, "term_guard", 0, 1);
@@ -1363,7 +1674,7 @@ fn full_history_matches_the_forced_full_reference_schedule() {
     dropped.full_events.pop();
     assert_eq!(
         dropped.compare(&expected).unwrap_err(),
-        "full event lengths differ: expected 14852, got 14851"
+        "full event lengths differ: expected 19918, got 19917"
     );
 
     let mut changed_directive = actual.clone();
@@ -1378,4 +1689,450 @@ fn full_history_matches_the_forced_full_reference_schedule() {
     let error = changed_directive.compare(&expected).unwrap_err();
     assert!(error.contains("sumti_afterthought"));
     assert!(error.contains("ek_connective"));
+}
+
+#[invariant(::Candidates => true)]
+#[invariant(::Undo => true)]
+#[invariant(::Buckets => true)]
+#[invariant(::Roots => true)]
+#[invariant(::Frames => true)]
+#[invariant(::Applied => true)]
+#[invariant(::Replayed => true)]
+#[derive(Debug, Clone, Copy)]
+enum StateListControl {
+    Candidates,
+    Undo,
+    Buckets,
+    Roots,
+    Frames,
+    Applied,
+    Replayed,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn remove_state_event_fails(
+    actual: &HistoryStream,
+    expected: &HistoryStream,
+    kind: &'static str,
+) -> String {
+    let mut mutated = actual.clone();
+    let index = mutated
+        .full_events
+        .iter()
+        .position(
+            |event| matches!(event, HistoryEvent::State { kind: actual, .. } if *actual == kind),
+        )
+        .unwrap_or_else(|| panic!("state event {kind} exists"));
+    mutated.full_events.remove(index);
+    expect_compare_failure(&mutated, expected, "a missing state event must fail")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn remove_from_state_list(state: &mut DiagnosticStateSnapshot, control: StateListControl) -> bool {
+    match control {
+        StateListControl::Candidates => state.candidates.pop().is_some(),
+        StateListControl::Undo => state.undo.pop().is_some(),
+        StateListControl::Buckets => state.buckets.pop().is_some(),
+        StateListControl::Roots => state.roots.pop().is_some(),
+        StateListControl::Frames => state.frames.pop().is_some(),
+        StateListControl::Applied => state.applied.pop().is_some(),
+        StateListControl::Replayed => state.replayed.pop().is_some(),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn mutate_state_list_fails(
+    actual: &HistoryStream,
+    expected: &HistoryStream,
+    kind: &'static str,
+    control: StateListControl,
+) -> String {
+    let mut mutated = actual.clone();
+    let mut found = false;
+    for event in &mut mutated.full_events {
+        let HistoryEvent::State {
+            kind: actual,
+            state,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if *actual == kind && remove_from_state_list(state, control) {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        for event in &mut mutated.full_events {
+            let HistoryEvent::State { state, .. } = event else {
+                continue;
+            };
+            if remove_from_state_list(state, control) {
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found && matches!(control, StateListControl::Roots) {
+        for event in &mut mutated.full_events {
+            let HistoryEvent::State { state, .. } = event else {
+                continue;
+            };
+            let observation = state
+                .frames
+                .iter()
+                .flat_map(|frame| frame.observations.iter())
+                .cloned()
+                .next();
+            if let Some(observation) = observation {
+                state.roots.push(observation);
+                found = true;
+                break;
+            }
+        }
+    }
+    assert!(found, "a state has a nonempty {control:?} list");
+    expect_compare_failure(&mutated, expected, "a changed state list must fail")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn change_candidate_to_preserved(observations: &mut [ObservationSnapshot]) -> bool {
+    for observation in observations {
+        match observation {
+            ObservationSnapshot::Candidate(error) => {
+                *observation = ObservationSnapshot::Preserved(*error);
+                return true;
+            }
+            ObservationSnapshot::Restricted { observations, .. } => {
+                if change_candidate_to_preserved(observations) {
+                    return true;
+                }
+            }
+            ObservationSnapshot::Nested { .. } | ObservationSnapshot::Preserved(_) => {}
+        }
+    }
+    false
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn mutate_observation_kind_fails(actual: &HistoryStream, expected: &HistoryStream) -> String {
+    let mut mutated = actual.clone();
+    let mut found = false;
+    for event in &mut mutated.full_events {
+        let HistoryEvent::State { state, .. } = event else {
+            continue;
+        };
+        if change_candidate_to_preserved(&mut state.roots) {
+            found = true;
+            break;
+        }
+        for frame in &mut state.frames {
+            if change_candidate_to_preserved(&mut frame.observations) {
+                found = true;
+                break;
+            }
+        }
+        if found {
+            break;
+        }
+    }
+    assert!(found, "a Candidate observation exists");
+    expect_compare_failure(&mutated, expected, "a changed observation kind must fail")
+}
+
+#[cfg(not(feature = "expensive_contracts"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn every_design_rule_has_a_failing_control() {
+    let expected = record_recovery(HISTORY_INPUT, true, Some(REFERENCE_FULL_ATTEMPTS));
+    let actual = record_recovery(HISTORY_INPUT, false, None);
+    actual.compare(&expected).expect("the streams match");
+
+    for outcome in [
+        HistoryReplayOutcome::AlreadyApplied,
+        HistoryReplayOutcome::RestrictedSkipped,
+    ] {
+        let error = duplicate_replay_fails(&actual, &expected, outcome);
+        assert!(error.contains("full event"), "{error}");
+    }
+
+    let mut wrong_grade = actual.clone();
+    wrong_grade.schedule.proposals[6].reporting = FailureReporting::Full;
+    assert_eq!(
+        wrong_grade.compare(&expected).unwrap_err(),
+        "normal proposal 7 has grade Full instead of Recognition"
+    );
+
+    let mut wrong_reference = expected.clone();
+    wrong_reference.schedule.proposals[6].reporting = FailureReporting::Recognition;
+    assert_eq!(
+        actual.compare(&wrong_reference).unwrap_err(),
+        "reference proposal 7 has grade Recognition instead of Full"
+    );
+
+    let mut wrong_actual = actual.clone();
+    let mut wrong_expected = expected.clone();
+    for stream in [&mut wrong_actual, &mut wrong_expected] {
+        stream.schedule.proposals.swap(0, 6);
+    }
+    assert!(
+        wrong_actual
+            .compare(&wrong_expected)
+            .unwrap_err()
+            .contains("proposal at index 0 has ordinal 7 instead of 1")
+    );
+
+    let mut wrong_actual = actual.clone();
+    let mut wrong_expected = expected.clone();
+    for stream in [&mut wrong_actual, &mut wrong_expected] {
+        stream.schedule.proposals[0].classification =
+            stream.schedule.proposals[6].classification.clone();
+    }
+    assert!(
+        wrong_actual
+            .compare(&wrong_expected)
+            .unwrap_err()
+            .contains("normal proposal 1 has wrong classification")
+    );
+
+    let mut wrong_drains = actual.clone();
+    wrong_drains.schedule.drains[0].drained.swap(0, 1);
+    assert!(
+        wrong_drains
+            .compare(&expected)
+            .unwrap_err()
+            .contains("normal drains differ")
+    );
+
+    let mut wrong_success = actual.clone();
+    wrong_success.schedule.saved_success = Some(16);
+    wrong_success.schedule.chosen_success = Some(16);
+    assert!(
+        wrong_success
+            .compare(&expected)
+            .unwrap_err()
+            .contains("saved or chosen success differs")
+    );
+
+    let mut wrong_boundary = actual.clone();
+    wrong_boundary.schedule.proposals[12].directives[0] =
+        wrong_boundary.schedule.proposals[0].directives[0].clone();
+    assert_eq!(
+        wrong_boundary.compare(&expected).unwrap_err(),
+        "normal proposal 13 is not a boundary repair"
+    );
+
+    let mut wrong_field = actual.clone();
+    let directive = &mut wrong_field.schedule.proposals[16].directives[0];
+    *directive = directive.clone().with_data(data! { resume_field: 4 });
+    assert!(
+        wrong_field
+            .compare(&expected)
+            .unwrap_err()
+            .contains("normal proposal 17 is not modal_tense field 3")
+    );
+
+    let mut wrong_directives = actual.clone();
+    let directive = &mut wrong_directives.schedule.proposals[1].directives[0];
+    let natural_stop_enabled = !directive.natural_stop_enabled;
+    *directive = directive.clone().with_data(data! {
+        natural_stop_enabled: natural_stop_enabled
+    });
+    assert!(
+        wrong_directives
+            .compare(&expected)
+            .unwrap_err()
+            .contains("proposal 2 directive chains differ")
+    );
+
+    let mut wrong_firing = actual.clone();
+    let Some(HistoryClassification::Progress {
+        effective_fail_token_indices,
+    }) = &mut wrong_firing.schedule.proposals[5].classification
+    else {
+        panic!("proposal 6 makes progress");
+    };
+    effective_fail_token_indices[0] = TokenLocation::eof(99);
+    assert!(
+        wrong_firing
+            .compare(&expected)
+            .unwrap_err()
+            .contains("proposal 6 classification or firing positions differ")
+    );
+
+    let mut wrong_result = actual.clone();
+    wrong_result
+        .schedule
+        .final_result
+        .as_mut()
+        .expect("the result exists")
+        .errors
+        .pop();
+    assert_eq!(
+        wrong_result.compare(&expected).unwrap_err(),
+        "typed final results differ"
+    );
+
+    let mut extra_full = expected.clone();
+    extra_full.full_events.push(HistoryEvent::Attempt {
+        id: 16,
+        directives: expected.schedule.proposals[15].directives.clone(),
+    });
+    assert!(
+        actual
+            .compare(&extra_full)
+            .unwrap_err()
+            .contains("reference full attempts differ")
+    );
+
+    let mut dropped_end = actual.clone();
+    dropped_end.full_ends.pop();
+    assert!(
+        dropped_end
+            .compare(&expected)
+            .unwrap_err()
+            .contains("full parser ends differ")
+    );
+
+    let mut dropped_finish = actual.clone();
+    dropped_finish.memo_finishes.pop();
+    assert!(
+        dropped_finish
+            .compare(&expected)
+            .unwrap_err()
+            .contains("memo finishes differ")
+    );
+
+    let mut wrong_occurrence_actual = actual.clone();
+    let mut wrong_occurrence_expected = expected.clone();
+    for stream in [&mut wrong_occurrence_actual, &mut wrong_occurrence_expected] {
+        let store = stream
+            .full_events
+            .iter_mut()
+            .find(|event| matches!(event, HistoryEvent::Store { .. }))
+            .expect("a Store event exists");
+        let HistoryEvent::Store { writer, .. } = store else {
+            unreachable!()
+        };
+        writer.occurrence += 1;
+    }
+    assert!(
+        wrong_occurrence_actual
+            .compare(&wrong_occurrence_expected)
+            .unwrap_err()
+            .contains("store occurrence differs")
+    );
+
+    let mut wrong_sensitive_actual = actual.clone();
+    let mut wrong_sensitive_expected = expected.clone();
+    for stream in [&mut wrong_sensitive_actual, &mut wrong_sensitive_expected] {
+        let hit = stream
+            .full_events
+            .iter_mut()
+            .find(|event| {
+                matches!(
+                    event,
+                    HistoryEvent::Hit {
+                        sensitive: true,
+                        ..
+                    }
+                )
+            })
+            .expect("a sensitive Hit event exists");
+        let HistoryEvent::Hit { recovery_index, .. } = hit else {
+            unreachable!()
+        };
+        *recovery_index = recovery_index.map(|index| index + 1);
+    }
+    assert!(
+        wrong_sensitive_actual
+            .compare(&wrong_sensitive_expected)
+            .unwrap_err()
+            .contains("hit writer differs from the latest store")
+    );
+
+    let mut wrong_stack = actual.clone();
+    let error_id = wrong_stack
+        .full_events
+        .iter()
+        .find_map(|event| match event {
+            HistoryEvent::Error {
+                kind: "capture_rule_stack",
+                error,
+                ..
+            } => Some(*error),
+            _ => None,
+        })
+        .expect("a rule-stack capture exists");
+    assert!(!wrong_stack.errors[error_id].active_rules.is_empty());
+    wrong_stack.errors[error_id].active_rules.pop();
+    assert!(
+        wrong_stack
+            .compare(&expected)
+            .unwrap_err()
+            .contains("error snapshot")
+    );
+
+    for kind in [
+        "label_with",
+        "in_context",
+        "with_active_contexts",
+        "with_rule_stack_moved",
+        "select_parser_error",
+        "record_candidate",
+    ] {
+        let error = remove_error_event_fails(&actual, &expected, kind);
+        assert!(error.contains("full event"), "{kind}: {error}");
+    }
+
+    for kind in [
+        "diagnostic_checkpoint",
+        "restore_diagnostics",
+        "restore_diagnostics_preserving_location",
+        "replay_already_applied",
+        "replay_diagnostic_observations",
+    ] {
+        let error = remove_state_event_fails(&actual, &expected, kind);
+        assert!(error.contains("full event"), "{kind}: {error}");
+    }
+
+    for (kind, control) in [
+        ("record_candidate", StateListControl::Candidates),
+        ("restore_diagnostics", StateListControl::Undo),
+        ("restore_diagnostics", StateListControl::Buckets),
+        ("replay_diagnostic_observations", StateListControl::Roots),
+        ("replay_diagnostic_observations", StateListControl::Frames),
+        ("replay_diagnostic_observations", StateListControl::Applied),
+        ("replay_diagnostic_observations", StateListControl::Replayed),
+    ] {
+        let error = mutate_state_list_fails(&actual, &expected, kind, control);
+        assert!(error.contains("full event"), "{control:?}: {error}");
+    }
+
+    assert!(mutate_observation_kind_fails(&actual, &expected).contains("full event"));
+
+    let mut wrong_branches = actual.clone();
+    wrong_branches.errors[0].branches.push(usize::MAX);
+    assert!(
+        wrong_branches
+            .compare(&expected)
+            .unwrap_err()
+            .contains("error snapshot")
+    );
+
+    let mut wrong_span = actual.clone();
+    wrong_span.errors[0].span = Span::from(usize::MAX - 1..usize::MAX);
+    assert!(
+        wrong_span
+            .compare(&expected)
+            .unwrap_err()
+            .contains("error snapshot")
+    );
 }

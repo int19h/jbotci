@@ -513,6 +513,8 @@ fn rule_exit_failure<'tokens, 'parse>(
         let error = error
             .with_active_contexts(input.state().active_syntax_context_stack())
             .with_active_rule_contexts(input.state().active_syntax_rule_stack());
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("capture_rule_stack", &error);
         input.state().pop_syntax_context();
         error
     } else {
