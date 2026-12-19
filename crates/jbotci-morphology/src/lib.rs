@@ -80,7 +80,7 @@ pub use segment::{NameSearch, RecognitionWorkCount, with_recognition_work};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[doc(hidden)]
-pub use lujvo::with_lujvo_search_budget;
+pub use lujvo::{RealizationWork, with_lujvo_search_budget, with_realization_work};
 
 #[cfg(test)]
 mod cancellation_tests;

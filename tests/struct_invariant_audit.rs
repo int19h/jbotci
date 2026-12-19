@@ -10,6 +10,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/lujvo.rs:RealizationWork",
+        "A test record of two independent counts, and any pair of counts can occur.",
+    ),
+    (
         "crates/jbotci-dictionary/src/stored_key.rs:StoredKeyRef",
         "The private fields are set only by the const constructors, which refuse an empty key.",
     ),

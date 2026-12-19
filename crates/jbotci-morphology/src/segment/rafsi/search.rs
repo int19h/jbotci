@@ -86,6 +86,8 @@ pub fn visit_rafsi_realizations<S, E>(
                 return Err(RealizationError::Interrupted);
             }
             for &kind in candidate.permitted_roles() {
+                #[cfg(any(test, feature = "lujvo_search_counter"))]
+                crate::lujvo::record_realization_work(|work| work.inspected_roles += 1);
                 if role_permitted_at(kind, final_piece, mode) {
                     permitted.push(new!(RafsiSelection { candidate, kind }));
                 }
@@ -118,6 +120,8 @@ fn select_forms<'a, S, E>(
     cancellation: &CancellationToken,
     visitor: &mut impl FnMut(&RafsiPlan<'_>, &[RafsiSelection<'_, S>]) -> Result<(), E>,
 ) -> Result<(), RealizationError<E>> {
+    #[cfg(any(test, feature = "lujvo_search_counter"))]
+    crate::lujvo::record_realization_work(|work| work.selection_calls += 1);
     if cancellation.is_cancelled() {
         return Err(RealizationError::Interrupted);
     }
@@ -408,57 +412,69 @@ mod tests {
         // `k` rows of `klama` (`kla`, `klam`) and a final row of `mib`. On
         // main each prefix row doubled the selection calls (`2^(k+1)-1`)
         // before the walk found that no spelling exists. Now the pre-scan
-        // reads each row once and the visitor sees nothing.
+        // reads each offered role once, `2k+1` roles in all, and the walk
+        // makes no selection call. The control replaces `mib` with `kla`,
+        // which can end a lujvo, so the same counters see the full walk.
         let never = CancellationToken::never();
+        let form = |text: &str, kind: RafsiFormKind| {
+            RafsiCandidate::propose(
+                text.to_owned(),
+                vec![kind],
+                (),
+                RafsiOrigin::Pinned,
+                NameHyphenConstraint::Generated,
+            )
+            .unwrap()
+        };
         for count in [1usize, 2, 4, 8] {
-            let mut choices = (0..count)
+            let prefix = (0..count)
                 .map(|_| {
                     vec![
-                        RafsiCandidate::propose(
-                            "kla".to_owned(),
-                            vec![RafsiFormKind::Ccv],
-                            (),
-                            RafsiOrigin::Pinned,
-                            NameHyphenConstraint::Generated,
-                        )
-                        .unwrap(),
-                        RafsiCandidate::propose(
-                            "klam".to_owned(),
-                            vec![RafsiFormKind::Long],
-                            (),
-                            RafsiOrigin::Pinned,
-                            NameHyphenConstraint::Generated,
-                        )
-                        .unwrap(),
+                        form("kla", RafsiFormKind::Ccv),
+                        form("klam", RafsiFormKind::Long),
                     ]
                 })
                 .collect::<Vec<_>>();
-            choices.push(vec![
-                RafsiCandidate::propose(
-                    "mib".to_owned(),
-                    vec![RafsiFormKind::Cvc],
-                    (),
-                    RafsiOrigin::Pinned,
-                    NameHyphenConstraint::Generated,
-                )
-                .unwrap(),
-            ]);
-            let mut visits = 0;
-            let outcome = visit_rafsi_realizations::<_, ()>(
-                crate::LujvoBuildMode::Lujvo,
-                &choices,
-                &never,
-                |_, _| {
-                    visits += 1;
-                    Ok(())
-                },
-            );
-            assert_eq!(
-                outcome,
-                Ok(RealizationOutcome::NoRoleAtPosition { row: count }),
-                "{count}"
-            );
-            assert_eq!(visits, 0, "{count}");
+            for (last, ends) in [
+                (form("mib", RafsiFormKind::Cvc), false),
+                (form("kla", RafsiFormKind::Ccv), true),
+            ] {
+                let mut choices = prefix.clone();
+                choices.push(vec![last]);
+                let mut visits = 0;
+                let (outcome, work) = crate::lujvo::with_realization_work(|| {
+                    visit_rafsi_realizations::<_, ()>(
+                        crate::LujvoBuildMode::Lujvo,
+                        &choices,
+                        &never,
+                        |_, _| {
+                            visits += 1;
+                            Ok(())
+                        },
+                    )
+                });
+                assert_eq!(work.inspected_roles, 2 * count + 1, "{count} {ends}");
+                if ends {
+                    assert_eq!(outcome, Ok(RealizationOutcome::Visited), "{count}");
+                    // One call for each prefix of the selection tree: 2^d
+                    // calls at depth d for d = 0..=k, and one leaf call
+                    // for each of the 2^k selections.
+                    assert_eq!(
+                        work.selection_calls,
+                        (1 << (count + 1)) - 1 + (1 << count),
+                        "{count}"
+                    );
+                    assert!(visits >= 1 << count, "{count}: {visits}");
+                } else {
+                    assert_eq!(
+                        outcome,
+                        Ok(RealizationOutcome::NoRoleAtPosition { row: count }),
+                        "{count}"
+                    );
+                    assert_eq!(work.selection_calls, 0, "{count}");
+                    assert_eq!(visits, 0, "{count}");
+                }
+            }
         }
     }
 

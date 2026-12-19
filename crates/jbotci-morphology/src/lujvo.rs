@@ -25,6 +25,49 @@ pub(crate) fn charge_lujvo_search() {
     LUJVO_SEARCHES.with(jbotci_budget::WorkCounter::charge);
 }
 
+/// The work of the rafsi realization walks in one test run, counted where it
+/// happens.
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[invariant(true)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RealizationWork {
+    /// The roles that the row pre-scan read, one for each role of each
+    /// offered form that it reached.
+    pub inspected_roles: usize,
+    /// The entries into the recursive selection of one form for each row.
+    pub selection_calls: usize,
+}
+
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+thread_local! {
+    static REALIZATION_WORK: std::cell::Cell<Option<RealizationWork>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `run` and count the work of its rafsi realization walks. Outside such
+/// a run nothing is counted.
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[requires(REALIZATION_WORK.get().is_none(), "realization work runs do not nest")]
+#[ensures(REALIZATION_WORK.get().is_none())]
+pub fn with_realization_work<R>(run: impl FnOnce() -> R) -> (R, RealizationWork) {
+    REALIZATION_WORK.set(Some(RealizationWork::default()));
+    let result = run();
+    let work = REALIZATION_WORK
+        .take()
+        .expect("the run keeps its realization work counter");
+    (result, work)
+}
+
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn record_realization_work(update: impl FnOnce(&mut RealizationWork)) {
+    if let Some(mut work) = REALIZATION_WORK.get() {
+        update(&mut work);
+        REALIZATION_WORK.set(Some(work));
+    }
+}
+
 pub use crate::segment::ConsonantPairClass;
 use crate::{BondingHyphen, RafsiDomain, RafsiFormKind};
 

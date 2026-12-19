@@ -1444,6 +1444,54 @@ mod tests {
         assert_eq!(offered[0].form, "mib");
     }
 
+    /// The `klama` growth family of the design: `k` copies of `klama` and a
+    /// final `mi`. Each `klama` row offers `kla` and `klam`, and the `mi` row
+    /// offers only `mib`. The row pre-scan reads `2k+1` roles, and the
+    /// request makes no selection call and no diagnosis pass. On main the
+    /// evaluation and the diagnosis each made `2^(k+1)-1` selection calls.
+    /// The control ends with `klama` instead, and the same counters see its
+    /// selections and its word.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_klama_growth_family_reads_each_role_once_and_selects_nothing() {
+        let dictionary = jbotci_dictionary_data::english();
+        for k in [1usize, 2, 4, 8] {
+            for last in ["mi", "klama"] {
+                let mut words = vec!["klama"; k];
+                words.push(last);
+                let raw = inputs(&words);
+                let _ = crate::kept_joints::take_diagnosis_passes();
+                let (result, work) = jbotci_morphology::with_realization_work(|| {
+                    build_best_jvozba_detailed(
+                        JvozbaMode::Lujvo,
+                        dictionary,
+                        &raw,
+                        &CancellationToken::never(),
+                    )
+                });
+                let diagnosis = crate::kept_joints::take_diagnosis_passes();
+                if last == "mi" {
+                    let Err(JvozbaError::Rejected { failure, .. }) = result else {
+                        panic!("k={k}: {result:?}");
+                    };
+                    let data!(JvozbaFailure::NoRoleAtPosition { input, .. }) = failure.as_data()
+                    else {
+                        panic!("k={k}: {failure:?}");
+                    };
+                    assert_eq!(input.ordinal, k + 1);
+                    assert_eq!(work.inspected_roles, 2 * k + 1, "k={k}");
+                    assert_eq!(work.selection_calls, 0, "k={k}");
+                    assert_eq!(diagnosis, 0, "k={k}");
+                } else {
+                    assert_eq!(result.unwrap().word, "kla".repeat(k + 1));
+                    assert!(work.inspected_roles > 2 * k + 1, "k={k}: {work:?}");
+                    assert!(work.selection_calls > k + 1, "k={k}: {work:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

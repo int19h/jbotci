@@ -2850,7 +2850,7 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn with_source_dictionary(
+    pub(crate) fn with_source_dictionary(
         entries: &[jbotci_dictionary::DictionaryEntry<'_>],
         test: impl FnOnce(&Dictionary<'_>),
     ) {

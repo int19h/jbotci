@@ -67,6 +67,20 @@ struct JointObservations {
     context_failure: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    static DIAGNOSIS_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of full-context diagnosis passes on this thread since the last
+/// call, which resets it.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(DIAGNOSIS_PASSES.get() == 0)]
+pub(crate) fn take_diagnosis_passes() -> usize {
+    DIAGNOSIS_PASSES.replace(0)
+}
+
 #[requires(choices.len() == context.inputs.len())]
 #[ensures(true)]
 fn find_blocked_kept_joints(
@@ -77,6 +91,8 @@ fn find_blocked_kept_joints(
     budget: &mut WorkBudget,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<BlockedKeptJoint>, JvozbaError> {
+    #[cfg(test)]
+    DIAGNOSIS_PASSES.set(DIAGNOSIS_PASSES.get() + 1);
     let cancellation = recognition.cancellation();
     let dictionary = context.dictionary;
     let inputs = context.inputs;
@@ -737,6 +753,146 @@ mod tests {
         assert!(
             seeded.placements < fresh.placements,
             "only a new retry evaluates spellings: {seeded:?} {fresh:?}"
+        );
+    }
+
+    /// The groups, the refusals and the charged placements of one search of
+    /// a kept `bau` before `onji`, in which the source of `bau` lists
+    /// `listed`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn search_kept_bau_onji(listed: &[jbotci_dictionary::Rafsi<'_>]) -> (SearchRun, SearchSummary) {
+        let english = jbotci_dictionary_data::english();
+        let lookup = |word| *english.lookup_word(&LookupKey::from_stored(word)).unwrap();
+        // A cmavo has no generated gismu forms, so the listed forms are the
+        // only switch alternatives.
+        let source = jbotci_dictionary::DictionaryEntry {
+            word_type: jbotci_dictionary::WordType::Cmavo,
+            rafsi: listed,
+            ..lookup("bangu")
+        };
+        let mut outcome = None;
+        crate::tests::with_source_dictionary(&[source, lookup("onji")], |dictionary| {
+            let index = |word| {
+                dictionary
+                    .lookup_word_index(&LookupKey::from_stored(word))
+                    .unwrap()
+            };
+            let inputs = [
+                ExpandedInput::FinalPart(new!(FinalPart {
+                    form: "bau".to_owned(),
+                    kind: FinalPartKind::Rafsi,
+                    source: Some(index("bangu")),
+                })),
+                ExpandedInput::DictionaryWord(index("onji")),
+            ];
+            let token = CancellationToken::never();
+            let recognition = RafsiSpellingSession::new(&token);
+            with_context(dictionary, &inputs, |context| {
+                let choices =
+                    build_candidate_lists(JvozbaMode::Lujvo, context, &recognition).unwrap();
+                assert_eq!(choices[0].len(), 1, "the kept form alone");
+                let limits = JvozbaBuildLimits::unlimited();
+                let mut budget = new!(WorkBudget {
+                    used: 0,
+                    limit: limits.max_placements,
+                    spelling_limit: limits.max_spelling_letters,
+                });
+                let mut visited = std::collections::HashSet::new();
+                let mut log = RejectionLog::new();
+                let mut search = Search {
+                    mode: JvozbaMode::Lujvo,
+                    context,
+                    limits,
+                    budget: &mut budget,
+                    visited: &mut visited,
+                    log: &mut log,
+                    recognition: &recognition,
+                };
+                let root = search
+                    .context(&choices, &std::collections::BTreeSet::new())
+                    .unwrap();
+                let found = matches!(root, RootOutcome::Searched { candidate: Some(_) });
+                let refused = log.evaluated();
+                outcome = Some((
+                    SearchRun {
+                        found,
+                        refused,
+                        placements: budget.used,
+                    },
+                    log.into_summary().expect("the search refused something"),
+                ));
+            });
+        });
+        outcome.expect("the search ran")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_retry_with_no_role_at_its_position_adds_a_position_certificate() {
+        use jbotci_dictionary::{Rafsi, RafsiClaimKind};
+
+        let listed = |form| Rafsi {
+            form,
+            standing: RafsiClaimKind::Official,
+        };
+        // The control lists only the kept `bau`, so the blocked joint has no
+        // alternative and the root context is the whole search.
+        let (control, control_summary) = search_kept_bau_onji(&[listed("bau")]);
+        // `u'u` has only a final role. The joint of `bau` is blocked, so
+        // the search switches row 1 to `u'u`, and that retry has no
+        // spelling at all.
+        let (probe, probe_summary) = search_kept_bau_onji(&[listed("bau"), listed("u'u")]);
+        assert!(!control.found && !probe.found);
+        assert!(
+            control_summary
+                .groups()
+                .iter()
+                .all(|group| group.rule != FailedRule::NoRoleAtPosition)
+        );
+        // The retry evaluates no spelling and charges no placement. Its
+        // certificate is a group of its own, after the groups of the root.
+        assert_eq!(probe.refused, control.refused);
+        assert_eq!(probe.placements, control.placements);
+        assert_eq!(
+            probe_summary.evaluated_spellings(),
+            control_summary.evaluated_spellings()
+        );
+        let (certificate, root_groups) = probe_summary.groups().split_last().unwrap();
+        assert_eq!(root_groups, control_summary.groups());
+        assert_eq!(certificate.rule, FailedRule::NoRoleAtPosition);
+        assert_eq!(certificate.count, 1);
+        let witness = &certificate.witness;
+        assert_eq!(witness.spelling, None);
+        let piece = witness.piece.as_ref().unwrap();
+        assert_eq!((piece.input.ordinal, piece.form.as_str()), (1, "u'u"));
+        let data!(CandidateFailure::NoRoleAtPosition {
+            final_position,
+            offered,
+        }) = witness.failure.as_data()
+        else {
+            panic!("{witness:?}");
+        };
+        assert!(!final_position);
+        assert_eq!(
+            offered
+                .iter()
+                .map(|form| form.form.as_str())
+                .collect::<Vec<_>>(),
+            ["u'u"]
+        );
+        assert_eq!(
+            failure::render_failure(
+                JvozbaMode::Lujvo,
+                &new!(JvozbaFailure::Exhausted {
+                    summary: probe_summary
+                })
+            ),
+            "No spelling of these inputs is a valid lujvo. The spellings fail these rules: \
+             1 of 1: input 1 (`input0`) fails the CVV body rule before `onji` in `bauonji`; \
+             1 switched context: input 1 (`input0`) has no form for its position after a kept \
+             form was switched."
         );
     }
 
