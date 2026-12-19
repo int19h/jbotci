@@ -98,15 +98,6 @@ impl<'a> StoredKeyRef<'a> {
     pub fn searchable_text(self) -> &'a str {
         self.canonical_text().unwrap_or("")
     }
-
-    #[requires(true)]
-    #[ensures(ret.kind == self.kind && ret.text == self.text)]
-    pub fn to_owned(self) -> StoredKey {
-        new!(StoredKey {
-            kind: self.kind,
-            text: self.text.to_owned(),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -142,7 +133,11 @@ impl StoredKey {
     /// The key of a stored spelling, or `None` for empty text.
     #[requires(true)]
     #[ensures(ret.is_some() == !raw.is_empty())]
-    #[ensures(ret.as_ref().is_none_or(|key| key.kind == StoredKeyKind::Canonical || key.text == raw))]
+    #[ensures(ret.as_ref().is_none_or(|key| key.kind == StoredKeyKind::Canonical || key.text.len() == raw.len()))]
+    #[bityzba::expensive_ensures(
+        ret.as_ref().is_none_or(|key| key.kind == StoredKeyKind::Canonical || key.text == raw),
+        "a literal key is the spelling itself"
+    )]
     pub fn of(raw: &str) -> Option<Self> {
         Self::of_cancellable(raw, &jbotci_interrupt::CancellationToken::never())
             .expect("a never-cancelled token never interrupts stored key normalization")
@@ -177,7 +172,7 @@ impl StoredKey {
     }
 
     #[requires(true)]
-    #[ensures(ret.kind() == self.kind && ret.text() == self.text)]
+    #[ensures(ret.kind() == self.kind && std::ptr::eq(ret.text(), self.text.as_str()))]
     pub fn as_key_ref(&self) -> StoredKeyRef<'_> {
         StoredKeyRef {
             kind: self.kind,

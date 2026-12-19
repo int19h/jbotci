@@ -6242,6 +6242,13 @@ mod tests {
                         )
                     })
                     .collect::<Vec<_>>();
+                // The unlimited window prints a fixed label, so the
+                // transcript does not depend on the pointer width.
+                let count = if count == usize::MAX {
+                    "all".to_owned()
+                } else {
+                    count.to_string()
+                };
                 writeln!(
                     transcript,
                     "valsi {query} skip={skip} count={count}: {cards:?} {:?} hidden={} {:?}",
@@ -6276,37 +6283,40 @@ mod tests {
     /// The transcript of [`literal_entry_search_transcript`] on main
     /// (7bedb21d55), where every spelling with no readable letter shared the
     /// empty key. Set `JBOTCI_PRINT_LITERAL_TRANSCRIPT` to print it again.
-    const LITERAL_ENTRY_SEARCH_ON_MAIN: &str = r##"valsi /^$/ skip=0 count=18446744073709551615: ["語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true", ", fu'ivla known=true invalid=true"] Found hidden=false []
+    /// Main printed the unlimited window as the decimal value of
+    /// `usize::MAX`. Here it is `count=all`, the label that the transcript
+    /// prints now, and every other byte is as main printed it.
+    const LITERAL_ENTRY_SEARCH_ON_MAIN: &str = r##"valsi /^$/ skip=0 count=all: ["語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true", ", fu'ivla known=true invalid=true"] Found hidden=false []
 valsi /^$/ skip=0 count=2: ["語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true"] Found hidden=false []
 valsi /^$/ skip=2 count=2: ["# fu'ivla known=true invalid=true", ", fu'ivla known=true invalid=true"] Found hidden=false []
 valsi /^$/ skip=4 count=2: [] ValidMissing hidden=false []
 valsi /^$/ skip=6 count=2: [] ValidMissing hidden=false []
 valsi /^$/ skip=8 count=2: [] ValidMissing hidden=false []
-valsi * skip=0 count=18446744073709551615: ["klama gismu known=true invalid=false", "語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true", "klaku gismu known=true invalid=false", ", fu'ivla known=true invalid=true", "bangu gismu known=true invalid=false"] Found hidden=false []
+valsi * skip=0 count=all: ["klama gismu known=true invalid=false", "語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true", "klaku gismu known=true invalid=false", ", fu'ivla known=true invalid=true", "bangu gismu known=true invalid=false"] Found hidden=false []
 valsi * skip=0 count=2: ["klama gismu known=true invalid=false", "語 fu'ivla known=true invalid=true"] Found hidden=false []
 valsi * skip=2 count=2: ["字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true"] Found hidden=false []
 valsi * skip=4 count=2: ["klaku gismu known=true invalid=false", ", fu'ivla known=true invalid=true"] Found hidden=false []
 valsi * skip=6 count=2: ["bangu gismu known=true invalid=false"] Found hidden=false []
 valsi * skip=8 count=2: [] ValidMissing hidden=false []
-valsi kla* skip=0 count=18446744073709551615: ["klama gismu known=true invalid=false", "klaku gismu known=true invalid=false"] Found hidden=false []
+valsi kla* skip=0 count=all: ["klama gismu known=true invalid=false", "klaku gismu known=true invalid=false"] Found hidden=false []
 valsi kla* skip=0 count=2: ["klama gismu known=true invalid=false", "klaku gismu known=true invalid=false"] Found hidden=false []
 valsi kla* skip=2 count=2: [] ValidMissing hidden=false []
 valsi kla* skip=4 count=2: [] ValidMissing hidden=false []
 valsi kla* skip=6 count=2: [] ValidMissing hidden=false []
 valsi kla* skip=8 count=2: [] ValidMissing hidden=false []
-valsi 語 skip=0 count=18446744073709551615: ["語 fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 語 skip=0 count=all: ["語 fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
 valsi 語 skip=0 count=2: ["語 fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
 valsi 語 skip=2 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
 valsi 語 skip=4 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
 valsi 語 skip=6 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
 valsi 語 skip=8 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
-valsi 書 skip=0 count=18446744073709551615: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi 書 skip=0 count=all: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
 valsi 書 skip=0 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
 valsi 書 skip=2 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
 valsi 書 skip=4 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
 valsi 書 skip=6 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
 valsi 書 skip=8 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
-valsi # skip=0 count=18446744073709551615: ["# fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+valsi # skip=0 count=all: ["# fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
 valsi # skip=0 count=2: ["# fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
 valsi # skip=2 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
 valsi # skip=4 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]

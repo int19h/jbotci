@@ -443,7 +443,8 @@ fn leak_word_index(index: &[OwnedWordIndexEntry]) -> &'static [WordIndexEntry<'s
 }
 
 #[requires(true)]
-#[ensures(ret.kind() == key.kind() && ret.text() == key.text())]
+#[ensures(ret.kind() == key.kind() && ret.text().len() == key.text().len())]
+#[bityzba::expensive_ensures(ret.text() == key.text())]
 fn leak_stored_key(key: &StoredKey) -> StoredKeyRef<'static> {
     key.clone().into_leaked()
 }

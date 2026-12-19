@@ -710,7 +710,8 @@ impl<'a> Dictionary<'a> {
     /// The row of the stored key of `query`. A query with no stored key,
     /// which is empty text, has no row.
     #[requires(true)]
-    #[ensures(ret.is_none_or(|row| query.stored_key() == Some(row.key)))]
+    #[ensures(ret.is_none_or(|row| query.stored_key().is_some_and(|key| key.kind() == row.key.kind() && key.text().len() == row.key.text().len())))]
+    #[bityzba::expensive_ensures(ret.is_none_or(|row| query.stored_key() == Some(row.key)))]
     fn word_index_entry(&self, query: &LookupKey) -> Option<&WordIndexEntry<'a>> {
         let key = query.stored_key()?;
         self.word_index
@@ -725,7 +726,8 @@ impl<'a> Dictionary<'a> {
 
     /// See [`Self::word_index_entry`].
     #[requires(true)]
-    #[ensures(ret.is_none_or(|row| query.stored_key() == Some(row.key)))]
+    #[ensures(ret.is_none_or(|row| query.stored_key().is_some_and(|key| key.kind() == row.key.kind() && key.text().len() == row.key.text().len())))]
+    #[bityzba::expensive_ensures(ret.is_none_or(|row| query.stored_key() == Some(row.key)))]
     fn rafsi_index_entry(&self, query: &LookupKey) -> Option<&RafsiIndexEntry<'a>> {
         let key = query.stored_key()?;
         self.rafsi_index
@@ -1681,7 +1683,8 @@ impl LookupKey {
     /// which has no stored key. Nonblank text with no key characters gives
     /// an error.
     #[requires(true)]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|key| key.stored_key().is_none() == text.trim().is_empty()), "only blank typed text has no stored key")]
+    #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|key| key.stored_key().is_none() == text.trim().is_empty()), "only blank typed text has no stored key")]
     pub fn from_typed(text: &str) -> Result<Self, LookupPatternError> {
         Self::from_typed_cancellable(text, &jbotci_interrupt::CancellationToken::never())
             .expect("a never-cancelled token never interrupts typed key normalization")

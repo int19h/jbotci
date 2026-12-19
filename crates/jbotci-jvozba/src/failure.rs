@@ -41,7 +41,8 @@ pub struct OfferedForm {
 /// `語`. Such a spelling is never a pronounceable form, so the entry offers
 /// only the listed rafsi that do have a reading. `unread_rafsi` holds the
 /// listed rafsi that have none either, in their stored order.
-#[invariant(!word.is_empty() && unread_rafsi.iter().all(|form| !form.is_empty()))]
+#[invariant(!word.is_empty())]
+#[expensive_invariant(unread_rafsi.iter().all(|form| !form.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadEntry {
     pub word: String,

@@ -908,7 +908,7 @@ impl<'input> PlannedInput<'input> {
     /// later failure can name the input that the user wrote.
     #[requires(destination.len() == origins.len())]
     #[ensures(destination.len() == origins.len())]
-    #[ensures(origins[old(origins.len())..].iter().all(|origin| *origin == self.ordinal))]
+    #[expensive_ensures(origins[old(origins.len())..].iter().all(|origin| *origin == self.ordinal))]
     fn append_to(self, destination: &mut Vec<ExpandedInput<'input>>, origins: &mut Vec<usize>) {
         self.plan.append_to(destination);
         origins.resize(destination.len(), self.ordinal);
