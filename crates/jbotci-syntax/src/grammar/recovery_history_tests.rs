@@ -427,8 +427,38 @@ struct HistoryStream {
 impl HistoryStream {
     #[requires(true)]
     #[ensures(true)]
+    fn discarded_attempts(&self) -> Vec<usize> {
+        let drained = self
+            .schedule
+            .drains
+            .iter()
+            .flat_map(|drain| drain.drained.iter().copied())
+            .collect::<HashSet<_>>();
+        let full = self.full_attempts().into_iter().collect::<HashSet<_>>();
+        self.schedule
+            .proposals
+            .iter()
+            .filter(|proposal| {
+                proposal.reporting == FailureReporting::Recognition
+                    && !drained.contains(&proposal.id)
+                    && !full.contains(&proposal.id)
+            })
+            .map(|proposal| proposal.id)
+            .collect()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn validate_schedule(&self, reference: bool) -> Result<(), String> {
         let role = if reference { "reference" } else { "normal" };
+        if !reference {
+            let discarded = self.discarded_attempts();
+            if discarded != (16..=20).collect::<Vec<_>>() {
+                return Err(format!(
+                    "normal discarded tail differs: expected 16 through 20, got {discarded:?}"
+                ));
+            }
+        }
         if self.schedule.proposals.len() != 20 {
             return Err(format!(
                 "{role} schedule has {} proposals instead of 20",
@@ -517,31 +547,6 @@ impl HistoryStream {
         }
         if self.schedule.final_result.is_none() {
             return Err(format!("{role} schedule has no typed final result"));
-        }
-        if !reference {
-            let drained = self
-                .schedule
-                .drains
-                .iter()
-                .flat_map(|drain| drain.drained.iter().copied())
-                .collect::<HashSet<_>>();
-            let full = full_attempts.into_iter().collect::<HashSet<_>>();
-            let discarded = self
-                .schedule
-                .proposals
-                .iter()
-                .filter(|proposal| {
-                    proposal.reporting == FailureReporting::Recognition
-                        && !drained.contains(&proposal.id)
-                        && !full.contains(&proposal.id)
-                })
-                .map(|proposal| proposal.id)
-                .collect::<Vec<_>>();
-            if discarded != (16..=20).collect::<Vec<_>>() {
-                return Err(format!(
-                    "normal discarded tail differs: expected 16 through 20, got {discarded:?}"
-                ));
-            }
         }
         Ok(())
     }
@@ -1877,6 +1882,31 @@ fn every_design_rule_has_a_failing_control() {
         "reference proposal 7 has grade Recognition instead of Full"
     );
 
+    let mut missing_directive = actual.clone();
+    missing_directive.schedule.proposals[0].directives.clear();
+    assert_eq!(
+        missing_directive.compare(&expected).unwrap_err(),
+        "normal proposal 1 has 0 directives instead of 1"
+    );
+
+    let mut wrong_reference_drains = expected.clone();
+    wrong_reference_drains.schedule.drains = actual.schedule.drains.clone();
+    assert!(
+        actual
+            .compare(&wrong_reference_drains)
+            .unwrap_err()
+            .contains("reference drains differ")
+    );
+
+    let mut wrong_tail = actual.clone();
+    wrong_tail.schedule.proposals[19].reporting = FailureReporting::Full;
+    assert!(
+        wrong_tail
+            .compare(&expected)
+            .unwrap_err()
+            .contains("normal discarded tail differs")
+    );
+
     let mut wrong_actual = actual.clone();
     let mut wrong_expected = expected.clone();
     for stream in [&mut wrong_actual, &mut wrong_expected] {
@@ -1996,6 +2026,15 @@ fn every_design_rule_has_a_failing_control() {
     dropped_end.full_ends.pop();
     assert!(
         dropped_end
+            .compare(&expected)
+            .unwrap_err()
+            .contains("full parser ends differ")
+    );
+
+    let mut wrong_end_status = actual.clone();
+    wrong_end_status.full_ends[0].succeeded = !wrong_end_status.full_ends[0].succeeded;
+    assert!(
+        wrong_end_status
             .compare(&expected)
             .unwrap_err()
             .contains("full parser ends differ")
