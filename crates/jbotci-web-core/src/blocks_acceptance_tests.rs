@@ -206,9 +206,10 @@ fn analyze_and_verify_projection(
     .unwrap_or_else(|err| panic!("segmentation failed for {source:?}: {err}"));
 
     let parse_opts = ParseOptions::default().with_dialect_definition(&parsed_dialect);
-    let recovery = jbotci_syntax::parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+    let recovery = jbotci_syntax::parse_syntax_entry_with_recovery_indexed(
+        jbotci_syntax::SyntaxParseEntry::Text,
         &words,
-        source,
+        &jbotci_source::IndexedSource::borrowed(source),
         &parse_opts,
     )
     .result;
@@ -693,16 +694,16 @@ fn grouped_acceptance_examples_and_annotations_match_design_table() {
             Some((25, 25))
         );
 
-        let GentufaWebResult::Success(web_res) = parse_gentufa_for_web(&GentufaWebRequest {
-            text: kooi_src.to_owned(),
-            options: GentufaWebOptions {
+        let GentufaWebResult::Success(web_res) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(kooi_src),
+            &GentufaWebOptions {
                 show_compounds: true,
                 show_elided: true,
                 show_glosses: true,
                 dialect: Some(kooi_dialect.to_owned()),
                 ..GentufaWebOptions::default()
             },
-        }) else {
+        ) else {
             panic!("expected web success for kooi quote expansion");
         };
         let bare_vaus: Vec<&GentufaBlock> = sorted_leaf_blocks(&kooi_proj.bare)
@@ -1021,10 +1022,10 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                 empty_leaves.iter().all(|l| !l.role.is_normal()),
                 "empty input must have zero normal word leaves"
             );
-            let web_blank = parse_gentufa_for_web(&GentufaWebRequest {
-                text: String::new(),
-                options: GentufaWebOptions::default(),
-            });
+            let web_blank = parse_gentufa_indexed_for_web(
+                &jbotci_source::IndexedSource::borrowed(""),
+                &GentufaWebOptions::default(),
+            );
             assert!(
                 matches!(web_blank, GentufaWebResult::Blank),
                 "blank web input must yield Blank, got {web_blank:?}"
@@ -1088,7 +1089,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                 char_end: 1,
             });
             let mk_leaf = |id: &str, parent: &str, col: usize, text: &str| {
-                new!(jbotci_gentufa::GentufaBlock::<(), ()> {
+                new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
                     block_id: id.to_owned(),
                     parent_block_id: Some(parent.to_owned()),
                     node_ids: vec![col + 10],
@@ -1117,7 +1118,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                 })
             };
             let mk_container = |id: &str, col: usize, nid: usize| {
-                new!(jbotci_gentufa::GentufaBlock::<(), ()> {
+                new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
                     block_id: id.to_owned(),
                     parent_block_id: Some("n0".to_owned()),
                     node_ids: vec![nid],
@@ -1145,7 +1146,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                     tooltip: None,
                 })
             };
-            let root = new!(jbotci_gentufa::GentufaBlock::<(), ()> {
+            let root = new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
                 block_id: "n0".to_owned(),
                 parent_block_id: None,
                 node_ids: vec![0],
@@ -1233,7 +1234,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
     });
     let mk_elided_ku = |id: &str, col: usize, span: Option<WebSourceRange>, color: &str| {
         new!(
-            jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
+            struct jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
                 block_id: id.to_owned(),
                 parent_block_id: Some("n0".to_owned()),
                 node_ids: vec![col + 1],
@@ -1263,7 +1264,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
         )
     };
     let root_block = new!(
-        jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
+        struct jbotci_gentufa::GentufaBlock::<DictionaryTooltipCard, ReferenceTooltip> {
             block_id: "n0".to_owned(),
             parent_block_id: None,
             node_ids: vec![0],
@@ -1294,7 +1295,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
 
     // Case A: `ku(None), ku(20..20)` where ONLY `ku(20..20)` (`n2`) is annotated!
     // Ranged target at `20..20` MUST NOT claim leading spanless `ku(None)` (`n1`)!
-    let layout_a = new!(jbotci_gentufa::GentufaBlocksLayout::<
+    let layout_a = new!(struct jbotci_gentufa::GentufaBlocksLayout::<
         DictionaryTooltipCard,
         ReferenceTooltip,
     > {
@@ -1406,7 +1407,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
     }
 
     // Case B: Two `ku(20..20)` twins with distinct cards AND distinct colors!
-    let layout_b = new!(jbotci_gentufa::GentufaBlocksLayout::<
+    let layout_b = new!(struct jbotci_gentufa::GentufaBlocksLayout::<
         DictionaryTooltipCard,
         ReferenceTooltip,
     > {
@@ -1954,7 +1955,7 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
         };
 
         // -----------------------------------------------------------------
-        // Family 1: Shipped `parse_gentufa_for_web` on wide multi-statement
+        // Family 1: Shipped `parse_gentufa_indexed_for_web` on wide multi-statement
         // inputs containing compounds (`ui nai`, `se pi'o`) and repeated
         // elided closers (`ku`, `kei`, `vau`).
         // -----------------------------------------------------------------
@@ -1970,8 +1971,12 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
                 options: options.clone(),
             };
             let t0 = std::time::Instant::now();
-            let (res, counts) =
-                measure_web_core_projection_work(|| parse_gentufa_for_web(&request));
+            let (res, counts) = measure_web_core_projection_work(|| {
+                parse_gentufa_indexed_for_web(
+                    &jbotci_source::IndexedSource::borrowed(&request.text),
+                    &request.options,
+                )
+            });
             let elapsed_us = t0.elapsed().as_micros();
             assert!(
                 matches!(res, GentufaWebResult::Success(_)),

@@ -33,7 +33,7 @@ pub(crate) const RESULT_ATTACHMENT_FILENAME: &str = "jbotci-result.txt";
 pub(crate) const DIAGRAM_ATTACHMENT_FILENAME: &str = "gentufa.png";
 /// Units of the primary source shown inline when the source is attached.
 const INPUT_PREVIEW_UNITS: usize = 200;
-use super::transport::TEXT_CONTENT_TYPE;
+use super::transport::{DiscordApi, PreparedDelivery, TEXT_CONTENT_TYPE};
 const PNG_CONTENT_TYPE: &str = "image/png";
 const FENCE_CLOSE: &str = "\n```";
 /// Most units a presenter's notice keeps in the message under overflow, so an
@@ -44,11 +44,23 @@ const OVERFLOW_NOTICE_RESERVE_UNITS: usize = 300;
 const ATTACHMENT_CUT_NOTE: &str =
     "\n[cut here: the complete result exceeds this server's attachment size limit]";
 
+#[cfg(feature = "memory_probe")]
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub(crate) struct PreparationProbe {
+    pub(crate) before_encoding: Option<crate::memory::MemoryUsage>,
+    pub(crate) after_encoding: Option<crate::memory::MemoryUsage>,
+    pub(crate) clear_before_encoding: bool,
+    pub(crate) crossed_during_encoding: bool,
+}
+
 /// A message ready to publish, with the transport decisions it embodies.
 #[invariant(header.store == *store)]
+#[invariant(admission.is_some() == wire.is_some())]
 #[derive(Debug, Clone)]
 pub(crate) struct AssembledMessage {
     pub(crate) admission: Option<crate::execution::AdmittedWorkContext>,
+    pub(crate) wire: Option<std::sync::Arc<PreparedDelivery>>,
     pub(crate) payload: MessagePayload,
     /// Where the source fields live (inline block or attachment).
     pub(crate) store: SourceStore,
@@ -350,6 +362,7 @@ fn assemble_in_scope(
     )?;
     Ok(new!(AssembledMessage {
         admission: None,
+        wire: None,
         payload,
         store,
         header,
@@ -615,6 +628,47 @@ mod tests {
             initiator: Snowflake::parse("123456789012345678").expect("snowflake"),
             build_tag: BuildTag::current(),
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn clipped_multiline_diagnostic_keeps_the_complete_result_attachment() {
+        let text = format!("zoi gy. {}\ntwo\nthree", "a".repeat(120));
+        let indexed = jbotci_source::IndexedSource::borrowed(&text);
+        let cancellation = jbotci_interrupt::CancellationToken::never();
+        let analysis =
+            jbotci_web_core::analyze_vlasei_indexed(&indexed, None, None, &cancellation).unwrap();
+        let published = published_vlasei(&text);
+        let DiscordRequest::Vlasei(request) = &published.request else {
+            unreachable!();
+        };
+        let scope = jbotci_output::budget::TextScope::new(
+            jbotci_output::budget::ByteLimit::new(16_384).unwrap(),
+        );
+        let rendered = vlasei::render_in_scope(&analysis, &indexed, request, &scope, &cancellation);
+        assert!(rendered.diagnostics.as_ref().unwrap().is_excerpt);
+
+        let message = assemble_in_scope(&rendered, &published, 16_384, &scope).unwrap();
+        assert!(!scope.is_exceeded());
+        assert!(message.payload.text_units() <= MESSAGE_TEXT_BUDGET_UNITS);
+        assert!(
+            text_displays(&message)
+                .iter()
+                .any(|text| text.contains("The message shows an excerpt"))
+        );
+
+        let complete = upload_bytes(&message, RESULT_ATTACHMENT_FILENAME);
+        let complete = String::from_utf8(complete).unwrap();
+        let primary = format!(
+            "{0}\n        {1}\ntwo\n^^^\nthree\n^^^^^ expected closing delimiter `gy`",
+            &text[..128],
+            "^".repeat(120)
+        );
+        let context = format!("{0}\n   ^^^^^ while parsing ZOI quote", &text[..128]);
+        assert!(complete.ends_with(&format!(
+            "Diagnostics\n\nerror morphology.unterminated-zoi-quote: unterminated ZOI quote\n{primary}\n{context}",
+        )));
     }
 
     #[requires(true)]
@@ -972,8 +1026,8 @@ mod tests {
             dialect: None,
             options: VlaseiOptions::default(),
         };
-        let analysis = jbotci_web_core::analyze_vlasei(
-            &source,
+        let analysis = jbotci_web_core::analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(&source),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -1019,7 +1073,7 @@ mod tests {
     #[ensures(true)]
     fn a_dictionary_card_cut_short_is_attached_in_full() {
         let definition = format!("x1 {} x2", "very long gloss ".repeat(40));
-        let card = new!(jbotci_search::vlacku::VlackuCard {
+        let card = new!(struct jbotci_search::vlacku::VlackuCard {
             entry_index: None,
             word: "brodavla".to_owned(),
             word_type: "gismu".to_owned(),
@@ -1072,8 +1126,8 @@ mod tests {
     #[ensures(true)]
     fn diagnostics_beyond_the_shown_few_travel_complete() {
         let source = "'a 'b 'c 'd 'e 'zukte";
-        let analysis = jbotci_web_core::analyze_vlasei(
-            source,
+        let analysis = jbotci_web_core::analyze_vlasei_indexed(
+            &jbotci_source::IndexedSource::borrowed(source),
             None,
             None,
             &jbotci_interrupt::CancellationToken::never(),
@@ -1085,7 +1139,10 @@ mod tests {
             analysis.diagnostics.len()
         );
         let mut result = rendered(vec!["**Recovered.**".to_owned()]);
-        result.set_diagnostics(render_diagnostics(source, &analysis.diagnostics));
+        result.set_diagnostics(render_diagnostics(
+            &jbotci_source::IndexedSource::borrowed(source),
+            &analysis.diagnostics,
+        ));
         assert!(
             result.shows_excerpt,
             "more diagnostics than the message shows"
@@ -1153,8 +1210,8 @@ mod tests {
 
 #[invariant(true)]
 struct DeliveryKeepalive {
-    admission: Option<crate::execution::AdmittedWorkContext>,
-    interaction: Option<crate::work::WorkKeepalive>,
+    _admission: Option<crate::execution::AdmittedWorkContext>,
+    _interaction: Option<crate::work::WorkKeepalive>,
 }
 impl AssembledMessage {
     #[requires(true)]
@@ -1181,8 +1238,8 @@ pub(crate) fn retain_delivery(
     interaction: Option<crate::work::WorkKeepalive>,
 ) -> crate::work::WorkKeepalive {
     std::sync::Arc::new(DeliveryKeepalive {
-        admission,
-        interaction,
+        _admission: admission,
+        _interaction: interaction,
     })
 }
 
@@ -1190,16 +1247,38 @@ pub(crate) fn retain_delivery(
 #[requires(rendered.tool() == published.request.tool())]
 #[requires(attachment_size_limit > 0)]
 #[ensures(ret.as_ref().is_ok_and(|message| message.admission.is_some()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|message| message.wire.is_some()) || ret.is_err())]
 pub(crate) fn assemble_admitted(
     rendered: &RenderedResult,
     published: &PublishedRequest,
     attachment_size_limit: usize,
+    api: &DiscordApi,
     admission: crate::execution::AdmittedWorkContext,
+    #[cfg(feature = "memory_probe")] observation: Option<
+        std::sync::Arc<std::sync::Mutex<PreparationProbe>>,
+    >,
 ) -> Result<AssembledMessage, AssembleError> {
     let limit = jbotci_output::budget::ByteLimit::new(admission.execution.policy.text_bytes)
         .expect("validated text limit");
-    assemble_with_limit(rendered, published, attachment_size_limit, limit)
-        .map(|message| message.with_data(data! { admission: Some(admission) }))
+    let message = assemble_with_limit(rendered, published, attachment_size_limit, limit)?;
+    #[cfg(feature = "memory_probe")]
+    if let Some(observation) = observation.as_ref() {
+        let mut observation = observation.lock().unwrap();
+        observation.before_encoding = admission.memory_account().snapshot();
+        observation.clear_before_encoding = !admission.memory_account().memory_limit_exceeded();
+    }
+    let wire = api.prepare_message(&message.payload);
+    #[cfg(feature = "memory_probe")]
+    if let Some(observation) = observation.as_ref() {
+        let mut observation = observation.lock().unwrap();
+        observation.after_encoding = admission.memory_account().snapshot();
+        observation.crossed_during_encoding =
+            observation.clear_before_encoding && admission.memory_account().memory_limit_exceeded();
+    }
+    Ok(message.with_data(data! {
+        admission: Some(admission),
+        wire: Some(std::sync::Arc::new(wire)),
+    }))
 }
 
 #[cfg(test)]

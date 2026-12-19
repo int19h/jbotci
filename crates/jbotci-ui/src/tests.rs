@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) use crate::page_find_fixtures::{gentufa_outputs_success, test_diagnostic};
 use jbotci_cll::CllCmavoListCellData;
 use std::num::NonZeroUsize;
 
@@ -49,11 +50,9 @@ fn compounds_display_state_round_trips_disabled_and_explicit_empty_routes() {
 #[requires(true)]
 #[ensures(true)]
 fn compounds_page_find_and_client_export_use_the_same_wide_leaf() {
-    let request = GentufaWebRequest {
-        text: "batke zei uidje".to_owned(),
-        options: GentufaWebOptions::default(),
-    };
-    let result = jbotci_web_core::parse_gentufa_for_web(&request);
+    let source = IndexedSource::borrowed("batke zei uidje");
+    let result =
+        jbotci_web_core::parse_gentufa_indexed_for_web(&source, &GentufaWebOptions::default());
     let GentufaWebResult::Success(success) = &result else {
         panic!("valid ZEI syntax");
     };
@@ -64,21 +63,21 @@ fn compounds_page_find_and_client_export_use_the_same_wide_leaf() {
         .find(|block| block.compound_kind.is_some())
         .unwrap();
     assert_eq!(compound.col_span, 3);
-    assert_eq!(compound.raw_text, request.text);
-    let mut entries = Vec::new();
-    collect_gentufa_page_find_entries(
-        &mut entries,
-        &result,
-        Some(&request),
-        GentufaWebViewMode::Blocks,
-        GentufaTextOutput::Groups,
-        GentufaDisplayState {
-            show_glosses: true,
-            ..GentufaDisplayState::default()
-        },
-        GentufaScript::Latin,
-    );
-    assert!(page_find_entry_texts(&entries).contains(&compound.label));
+    assert_eq!(compound.raw_text, source.text());
+    let view_result = result.clone();
+    let texts = page_find_view_tests::page_find_view_leaf_texts(move || {
+        page_find_view_tests::gentufa_test_view(
+            &view_result,
+            "batke zei uidje",
+            page_find_view_tests::gentufa_test_values(
+                GentufaWebViewMode::Blocks,
+                GentufaTextOutput::Groups,
+                true,
+                true,
+            ),
+        )
+    });
+    assert!(texts.contains(&compound.label));
     let export_request = WebComputeRequest::GentufaBlocksSvg {
         layout: success.blocks_layout.clone(),
         show_glosses: true,
@@ -475,10 +474,25 @@ fn gimfihi_result_cache_misses_highlight_outside_cached_rows() {
     assert!(gimfihi_cached_result_for_state("", &state, cached).is_none());
 }
 
+/// Find content of standalone leaves with the given texts.
 #[requires(true)]
-#[ensures(true)]
-fn page_find_entry_texts(entries: &[PageFindTextEntry]) -> Vec<String> {
-    entries.iter().map(|entry| entry.text.clone()).collect()
+#[ensures(ret.leaves.len() == texts.len())]
+fn page_find_test_content(texts: &[&str]) -> PageFindContent {
+    new!(PageFindContent {
+        leaves: texts
+            .iter()
+            .enumerate()
+            .map(|(position, text)| {
+                new!(PageFindLeafEntry {
+                    id: PageFindLeafId(position),
+                    text: Rc::from(*text),
+                    joins_previous: false,
+                    crossing_only: false,
+                })
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    })
 }
 
 #[test]
@@ -501,61 +515,6 @@ fn page_find_matching_handles_empty_overlap_and_unicode_ranges() {
     assert_eq!(
         &unicode_text[unicode[0].byte_start..unicode[0].byte_end],
         unicode_text
-    );
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn page_find_text_keys_are_content_stable() {
-    let mut entries = Vec::new();
-    push_page_find_entry(&mut entries, "alpha");
-    push_page_find_entry(&mut entries, "beta");
-    push_page_find_entry(&mut entries, "alpha");
-
-    let first_alpha = entries[0].key;
-    let beta = entries[1].key;
-    let second_alpha = entries[2].key;
-    assert_eq!(first_alpha.content_hash, second_alpha.content_hash);
-    assert_ne!(first_alpha.occurrence, second_alpha.occurrence);
-
-    let mut shifted = Vec::new();
-    push_page_find_entry(&mut shifted, "inserted");
-    push_page_find_entry(&mut shifted, "alpha");
-    push_page_find_entry(&mut shifted, "beta");
-    push_page_find_entry(&mut shifted, "alpha");
-
-    assert_eq!(shifted[1].key, first_alpha);
-    assert_eq!(shifted[2].key, beta);
-    assert_eq!(shifted[3].key, second_alpha);
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn page_find_render_keys_do_not_shift_after_skipped_unrelated_text() {
-    let mut entries = Vec::new();
-    push_page_find_entry(&mut entries, "alpha");
-    push_page_find_entry(&mut entries, "beta");
-    push_page_find_entry(&mut entries, "gamma");
-
-    let index = build_page_find_index("gamma", &entries);
-    let context = PageFindContext::new(&index, &PageFindRouteState::default());
-
-    let gamma_key_without_prior_renders = context.text_key("gamma");
-    assert_eq!(gamma_key_without_prior_renders, entries[2].key);
-    assert_eq!(
-        context.matches_for_key(gamma_key_without_prior_renders),
-        index.matches.as_slice()
-    );
-
-    let context = PageFindContext::new(&index, &PageFindRouteState::default());
-    assert_eq!(context.text_key("alpha"), entries[0].key);
-    let gamma_key_after_skipped_beta = context.text_key("gamma");
-    assert_eq!(gamma_key_after_skipped_beta, entries[2].key);
-    assert_eq!(
-        context.matches_for_key(gamma_key_after_skipped_beta),
-        index.matches.as_slice()
     );
 }
 
@@ -594,19 +553,133 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
     assert_eq!(state.cukta.query, "brode");
     assert_eq!(state.cukta.active_index, None);
 
+    let first = page_find_test_content(&["brode"]);
+    let second = page_find_test_content(&["brode brode"]);
     state.cukta = state.cukta.clone().with_data(data! {
         active_index: Some(2),
-        result_signature: 10,
+        result_content: Some(first.clone()),
     });
-    sync_page_find_result_signature(&mut state, AppRoute::Cukta, 11, 3);
+    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(second.clone()), 3);
     assert_eq!(state.cukta.active_index, None);
 
-    state.cukta = state.cukta.clone().with_data(data! {
-        active_index: Some(5),
-        result_signature: 11,
-    });
-    sync_page_find_result_signature(&mut state, AppRoute::Cukta, 11, 3);
+    // Equal content in a new allocation keeps the active match.
+    state.cukta = state
+        .cukta
+        .clone()
+        .with_data(data! { active_index: Some(1) });
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(page_find_test_content(&["brode brode"])),
+        3,
+    );
+    assert_eq!(state.cukta.active_index, Some(1));
+
+    state.cukta = state
+        .cukta
+        .clone()
+        .with_data(data! { active_index: Some(5) });
+    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(second), 3);
     assert_eq!(state.cukta.active_index, None);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_page_find_step_runs_only_in_the_current_result_set() {
+    let content = page_find_test_content(&["broda broda"]);
+    let index = build_page_find_index("broda", content.clone());
+    let mut state = PageFindState::default();
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "broda".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    // The control can draw before the sync effect records the content.
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&index),
+    ));
+    assert_eq!(state.cukta.active_index, None);
+
+    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(content.clone()), 2);
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Previous,
+        Some(&index),
+    ));
+    assert_eq!(state.cukta.active_index, Some(1));
+
+    // A new query keeps the content, so the new result set can step at once.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "BRODA".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    assert_eq!(state.cukta.result_content, Some(content.clone()));
+    // The control still holds the old index: the query no longer owns it.
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&index),
+    ));
+    assert_eq!(state, before);
+    let renamed = build_page_find_index("BRODA", content.clone());
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&renamed),
+    ));
+    assert_eq!(state.cukta.active_index, Some(0));
+
+    // A clear followed by Enter before the page draws again. The old count
+    // must not set an active result on the empty query.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        String::new(),
+        PageFindRouteQueryUpdate::Clear,
+    );
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&renamed),
+    ));
+    assert_eq!(state, before);
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        None
+    ));
+
+    // Other results under the same query own the route after the sync.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "broda".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    let other = page_find_test_content(&["broda"]);
+    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(other), 1);
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&index),
+    ));
+    assert_eq!(state, before);
 }
 
 #[test]
@@ -664,10 +737,7 @@ fn page_find_collects_cukta_content_but_not_toc() {
             }],
         },
     };
-    let mut entries = Vec::new();
-
-    collect_cukta_page_find_entries(&mut entries, &page, GentufaScript::Latin);
-    let texts = page_find_entry_texts(&entries);
+    let texts = crate::page_find_view_tests::cukta_test_page_texts(&page, GentufaScript::Latin);
 
     assert!(texts.contains(&"Section heading".to_owned()));
     assert!(texts.contains(&"Visible CLL body".to_owned()));
@@ -695,15 +765,14 @@ fn page_find_indexes_a_cmavo_dictionary_link_in_zbalermorna() {
             valsi_words: Vec::new(),
         })]],
     };
-    let mut entries = Vec::new();
-    collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Zbalermorna);
-    assert_eq!(page_find_entry_texts(&entries), vec![rendered.clone()]);
+    let entries =
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
+    let entries_script = GentufaScript::Zbalermorna;
+    assert_eq!(entries.clone(), vec![rendered.clone()]);
     assert!(
-        !build_page_find_index(&rendered, &entries)
-            .matches
-            .is_empty()
+        crate::page_find_view_tests::cll_test_block_count(&rendered, &block, entries_script) > 0
     );
-    assert!(build_page_find_index(word, &entries).matches.is_empty());
+    assert!(crate::page_find_view_tests::cll_test_block_count(word, &block, entries_script) == 0);
 }
 
 #[invariant(::CmavoBracketFindPage => true)]
@@ -724,22 +793,8 @@ fn CmavoBracketFindApp() -> Element {
 #[requires(true)]
 #[ensures(true)]
 fn CmavoBracketFindPage() -> Element {
-    let pending = use_signal(|| None);
-    let rows = vec![vec![bracketed_dictionary_cell("jundi")]];
-    let mut entries = Vec::new();
-    collect_cmavo_cell_page_find_entries(&mut entries, &rows[0][0], GentufaScript::Latin);
-    let index = build_page_find_index("[jundi", &entries);
-    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-    render_cll_cmavo_list(
-        None,
-        &[],
-        &[],
-        &rows,
-        pending,
-        "",
-        GentufaScript::Latin,
-        &page_find,
-    )
+    let block = cmavo_list_of(vec![vec![bracketed_dictionary_cell("jundi")]]);
+    crate::page_find_view_tests::render_cll_test_block(&block, "[jundi", GentufaScript::Latin)
 }
 
 #[requires(true)]
@@ -808,23 +863,23 @@ fn cmavo_list_of(rows: Vec<Vec<CllCmavoListCell>>) -> CllBlock {
 #[ensures(true)]
 fn page_find_keeps_a_bracketed_cmavo_word_as_one_entry() {
     let block = cmavo_list_of(vec![vec![bracketed_dictionary_cell("jundi")]]);
-    let mut latin = Vec::new();
-    collect_cll_block_page_find_entries(&mut latin, None, &block, GentufaScript::Latin);
-    assert_eq!(page_find_entry_texts(&latin), vec!["[jundi]".to_owned()]);
-    assert!(!build_page_find_index("[jundi", &latin).matches.is_empty());
+    let latin = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
+    let latin_script = GentufaScript::Latin;
+    assert_eq!(latin.clone(), vec!["[jundi]".to_owned()]);
+    assert!(crate::page_find_view_tests::cll_test_block_count("[jundi", &block, latin_script) > 0);
 
     let shown = display_lojban_text(GentufaScript::Zbalermorna, "jundi");
     assert_ne!(shown, "jundi");
-    let mut zbalermorna = Vec::new();
-    collect_cll_block_page_find_entries(&mut zbalermorna, None, &block, GentufaScript::Zbalermorna);
-    let texts = page_find_entry_texts(&zbalermorna);
+    let zbalermorna =
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
+    let zbalermorna_script = GentufaScript::Zbalermorna;
+    let texts = zbalermorna.clone();
     assert_eq!(texts, vec![format!("[{shown}]")]);
     assert!(texts[0].starts_with('['));
     assert!(texts[0].ends_with(']'));
     assert!(
-        build_page_find_index("[jundi", &zbalermorna)
-            .matches
-            .is_empty()
+        crate::page_find_view_tests::cll_test_block_count("[jundi", &block, zbalermorna_script)
+            == 0
     );
 }
 
@@ -845,9 +900,8 @@ fn page_find_scripts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
                 inlines: vec![CllInline::Text("COI".to_owned())],
             }),
         ]]);
-        let mut entries = Vec::new();
-        collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Zbalermorna);
-        let texts = page_find_entry_texts(&entries);
+        let texts =
+            crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
         assert_ne!(expected, word, "{word}");
         assert_eq!(texts, vec![expected.to_owned(), "COI".to_owned()], "{word}");
     }
@@ -861,28 +915,26 @@ fn page_find_keeps_adjacent_valsi_parts_as_one_spelling() {
         inlines: vec![dictionary_part("roi"), dictionary_part("nai")],
         valsi_words: Vec::new(),
     })]]);
-    let mut latin = Vec::new();
-    collect_cll_block_page_find_entries(&mut latin, None, &block, GentufaScript::Latin);
-    assert_eq!(page_find_entry_texts(&latin), vec!["roinai".to_owned()]);
-    assert!(!build_page_find_index("roinai", &latin).matches.is_empty());
+    let latin = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
+    let latin_script = GentufaScript::Latin;
+    assert_eq!(latin.clone(), vec!["roinai".to_owned()]);
+    assert!(crate::page_find_view_tests::cll_test_block_count("roinai", &block, latin_script) > 0);
 
     let roi = display_cmavo_word(GentufaScript::Zbalermorna, "roi");
     let nai = display_cmavo_word(GentufaScript::Zbalermorna, "nai");
     let whole = format!("{roi}{nai}");
     assert_ne!(roi, "roi");
     assert_ne!(nai, "nai");
-    let mut zbalermorna = Vec::new();
-    collect_cll_block_page_find_entries(&mut zbalermorna, None, &block, GentufaScript::Zbalermorna);
-    assert_eq!(page_find_entry_texts(&zbalermorna), vec![whole.clone()]);
+    let zbalermorna =
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
+    let zbalermorna_script = GentufaScript::Zbalermorna;
+    assert_eq!(zbalermorna.clone(), vec![whole.clone()]);
     assert!(
-        !build_page_find_index(&whole, &zbalermorna)
-            .matches
-            .is_empty()
+        crate::page_find_view_tests::cll_test_block_count(&whole, &block, zbalermorna_script) > 0
     );
     assert!(
-        build_page_find_index("roinai", &zbalermorna)
-            .matches
-            .is_empty()
+        crate::page_find_view_tests::cll_test_block_count("roinai", &block, zbalermorna_script)
+            == 0
     );
 }
 
@@ -946,17 +998,12 @@ fn page_find_joins_every_rule_twelve_shape_without_a_space() {
             valsi_words: Vec::new(),
         })]]);
         for script in [GentufaScript::Latin, GentufaScript::Zbalermorna] {
-            let mut entries = Vec::new();
-            collect_cll_block_page_find_entries(&mut entries, None, &block, script);
+            let entries = crate::page_find_view_tests::cll_test_block_texts(&block, script);
             let expected: String = parts
                 .iter()
                 .map(|part| display_cmavo_word(script, part))
                 .collect();
-            assert_eq!(
-                page_find_entry_texts(&entries),
-                vec![expected.clone()],
-                "{name} {script:?}"
-            );
+            assert_eq!(entries.clone(), vec![expected.clone()], "{name} {script:?}");
             assert!(!expected.contains(' '), "{name} {script:?} {expected}");
             if script == GentufaScript::Latin {
                 assert_eq!(expected, latin_text, "{name}");
@@ -983,7 +1030,6 @@ fn CmavoPartsFindApp() -> Element {
 #[requires(true)]
 #[ensures(true)]
 fn CmavoPartsFindPage() -> Element {
-    let pending = use_signal(|| None);
     let rows = vec![
         vec![new!(CllCmavoListCell::Adjacent {
             inlines: vec![dictionary_part("roi"), lojban_part("zzzz")],
@@ -998,21 +1044,12 @@ fn CmavoPartsFindPage() -> Element {
             valsi_words: Vec::new(),
         })],
     ];
-    let mut entries = Vec::new();
-    collect_cmavo_cell_page_find_entries(&mut entries, &rows[0][0], GentufaScript::Zbalermorna);
     let roi = display_cmavo_word(GentufaScript::Zbalermorna, "roi");
     let missing = display_cmavo_word(GentufaScript::Zbalermorna, "zzzz");
-    let index = build_page_find_index(&format!("{roi}{missing}"), &entries);
-    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-    render_cll_cmavo_list(
-        None,
-        &[],
-        &[],
-        &rows,
-        pending,
-        "",
+    crate::page_find_view_tests::render_cll_test_block(
+        &cmavo_list_of(rows),
+        &format!("{roi}{missing}"),
         GentufaScript::Zbalermorna,
-        &page_find,
     )
 }
 
@@ -1072,9 +1109,6 @@ fn cll_zbalermorna_span() -> CllInline {
 #[requires(true)]
 #[ensures(true)]
 fn cll_role_render_probe(script: GentufaScript) -> Element {
-    let pending = use_signal(|| None);
-    let index = build_page_find_index("", &[]);
-    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
     let zbalermorna = cll_zbalermorna_span();
     let hangul = CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::Phrase {
@@ -1083,12 +1117,13 @@ fn cll_role_render_probe(script: GentufaScript) -> Element {
         language: Some("ko".to_owned()),
         inlines: vec![CllInline::Text("자모".to_owned())],
     };
-    rsx! {
-        p {
-            { render_cll_inline(&zbalermorna, pending, "", script, false, &page_find) }
-            { render_cll_inline(&hangul, pending, "", script, false, &page_find) }
-        }
-    }
+    let block = CllBlock::Paragraph {
+        anchor_id: None,
+        role: None,
+        inlines: vec![zbalermorna, hangul],
+        text: String::new(),
+    };
+    crate::page_find_view_tests::render_cll_test_block(&block, "", script)
 }
 
 #[test]
@@ -1120,15 +1155,12 @@ fn cll_reader_renders_phrase_role_classes() {
 #[requires(true)]
 #[ensures(true)]
 fn cll_find_preserves_zbalermorna_spans_under_cyrillic() {
-    let mut entries = Vec::new();
-    collect_cll_inlines_page_find_entries(
-        &mut entries,
-        &[cll_zbalermorna_span()],
-        GentufaScript::Cyrillic,
-        true,
-    );
     assert_eq!(
-        page_find_entry_texts(&entries),
+        crate::page_find_view_tests::cll_test_inline_texts(
+            &[cll_zbalermorna_span()],
+            GentufaScript::Cyrillic,
+            true
+        ),
         ["\u{eda0}\u{ed86}\u{eda2}"]
     );
 }
@@ -1136,7 +1168,6 @@ fn cll_find_preserves_zbalermorna_spans_under_cyrillic() {
 #[requires(true)]
 #[ensures(true)]
 fn render_cll_find_probe(props: (Vec<CllInline>, String)) -> Element {
-    let pending = use_signal(|| None);
     let (inlines, query) = props;
     let block = CllBlock::Paragraph {
         anchor_id: None,
@@ -1144,21 +1175,7 @@ fn render_cll_find_probe(props: (Vec<CllInline>, String)) -> Element {
         inlines,
         text: String::new(),
     };
-    let mut entries = Vec::new();
-    collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Latin);
-    let index = build_page_find_index(&query, &entries);
-    let state = new!(PageFindRouteState {
-        query,
-        active_index: (!index.matches.is_empty()).then_some(0),
-        result_signature: index.signature,
-        scroll_request: 0,
-    });
-    let page_find = PageFindContext::new(&index, &state);
-    rsx! {
-        div { "data-match-count": "{page_find.match_count}",
-            { render_cll_block(None, &block, pending, "", GentufaScript::Latin, &page_find) }
-        }
-    }
+    crate::page_find_view_tests::render_cll_test_block(&block, &query, GentufaScript::Latin)
 }
 
 #[requires(true)]
@@ -1251,19 +1268,29 @@ fn cll_find_preserves_matches_inside_elements() {
 #[requires(true)]
 #[ensures(true)]
 fn cll_find_keeps_inline_boundaries_within_their_block() {
-    let mut entries = Vec::new();
-    for text in ["one block ", "another block"] {
-        collect_cll_inlines_page_find_entries(
-            &mut entries,
-            &[CllInline::Text(text.to_owned())],
-            GentufaScript::Latin,
-            false,
-        );
-    }
-    assert!(
-        build_page_find_index("block another", &entries)
-            .matches
-            .is_empty()
+    let block = CllBlock::BlockQuote {
+        id: None,
+        blocks: ["one block ", "another block"]
+            .into_iter()
+            .map(|text| CllBlock::Paragraph {
+                anchor_id: None,
+                role: None,
+                inlines: vec![CllInline::Text(text.to_owned())],
+                text: text.to_owned(),
+            })
+            .collect(),
+    };
+    assert_eq!(
+        crate::page_find_view_tests::cll_test_block_count(
+            "block another",
+            &block,
+            GentufaScript::Latin
+        ),
+        0
+    );
+    assert_eq!(
+        crate::page_find_view_tests::cll_test_block_count("block", &block, GentufaScript::Latin),
+        2
     );
 }
 
@@ -1287,10 +1314,12 @@ fn cll_find_keeps_aligned_gloss_cells_separate() {
             natlang: Vec::new(),
             comments: Vec::new(),
         };
-        let mut entries = Vec::new();
-        collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Latin);
         assert_eq!(
-            build_page_find_index("miklama", &entries).matches.len(),
+            crate::page_find_view_tests::cll_test_block_count(
+                "miklama",
+                &block,
+                GentufaScript::Latin
+            ),
             count,
             "{aligned}"
         );
@@ -1312,11 +1341,29 @@ fn cll_find_keeps_ebnf_choice_lines_separate() {
             body: "klama".to_owned(),
         },
     ];
-    let mut entries = Vec::new();
-    collect_cll_ebnf_tokens_page_find_entries(&mut entries, &tokens);
-    assert_eq!(build_page_find_index("mi|", &entries).matches.len(), 1);
-    assert_eq!(build_page_find_index("klama", &entries).matches.len(), 1);
-    assert!(build_page_find_index("|klama", &entries).matches.is_empty());
+    let block = CllBlock::Ebnf {
+        id: None,
+        entries: vec![new!(CllEbnfEntry {
+            rule_name: "test-rule".to_owned(),
+            anchor_id: "cll-ebnf-test".to_owned(),
+            rule_href: None,
+            rhs: tokens.to_vec(),
+            source_anchor_ids: Vec::new(),
+        })],
+    };
+    let latin = GentufaScript::Latin;
+    assert_eq!(
+        crate::page_find_view_tests::cll_test_block_count("mi|", &block, latin),
+        1
+    );
+    assert_eq!(
+        crate::page_find_view_tests::cll_test_block_count("klama", &block, latin),
+        1
+    );
+    assert_eq!(
+        crate::page_find_view_tests::cll_test_block_count("|klama", &block, latin),
+        0
+    );
 }
 
 #[test]
@@ -1430,7 +1477,6 @@ fn cll_find_marks_inline_math_as_one_object_in_a_crossing_match() {
 #[requires(true)]
 #[ensures(true)]
 fn MarkupPartApp() -> Element {
-    let pending = use_signal(|| None);
     let rows = vec![
         vec![new!(CllCmavoListCell::Adjacent {
             inlines: vec![
@@ -1447,17 +1493,10 @@ fn MarkupPartApp() -> Element {
             valsi_words: Vec::new(),
         })],
     ];
-    let index = build_page_find_index("", &[]);
-    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-    render_cll_cmavo_list(
-        None,
-        &[],
-        &[],
-        &rows,
-        pending,
+    crate::page_find_view_tests::render_cll_test_block(
+        &cmavo_list_of(rows),
         "",
         GentufaScript::Latin,
-        &page_find,
     )
 }
 
@@ -1498,31 +1537,24 @@ fn page_find_keeps_an_english_bracket_in_latin() {
     let block = cmavo_list_of(vec![vec![new!(CllCmavoListCell::Other {
         inlines: vec![CllInline::Text("[idiom]".to_owned())],
     })]]);
-    let mut entries = Vec::new();
-    collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Zbalermorna);
-    assert_eq!(page_find_entry_texts(&entries), vec!["[idiom]".to_owned()]);
+    assert_eq!(
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna),
+        vec!["[idiom]".to_owned()]
+    );
 }
 
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
 fn UnlinkedCmavoBracketApp() -> Element {
-    let pending = use_signal(|| None);
     let rows = vec![vec![new!(CllCmavoListCell::Word {
         inlines: vec![CllInline::Text("[pino'o]".to_owned())],
         valsi_words: Vec::new(),
     })]];
-    let index = build_page_find_index("", &[]);
-    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-    render_cll_cmavo_list(
-        None,
-        &[],
-        &[],
-        &rows,
-        pending,
+    crate::page_find_view_tests::render_cll_test_block(
+        &cmavo_list_of(rows),
         "",
         GentufaScript::Latin,
-        &page_find,
     )
 }
 
@@ -1567,340 +1599,6 @@ fn page_find_marks_a_bracketed_cmavo_word_outside_the_brackets() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn page_find_collects_vlacku_card_text_without_controls() {
-    let result = new!(VlackuWebResult {
-        hidden_by_vote_filter: false,
-        state: VlackuWebState::default(),
-        cards: vec![new!(VlackuWebCard {
-            entry_index: None,
-            rank: 1,
-            word: "broda".to_owned(),
-            display_word: "broda".to_owned(),
-            word_type: "gismu".to_owned(),
-            word_type_key: "gismu".to_owned(),
-            invalid_lojban_word: false,
-            selmaho: Some("BRIVLA".to_owned()),
-            author: Some(new!(VlackuWebAuthor {
-                username: "alice".to_owned(),
-                realname: Some("Alice A.".to_owned()),
-            })),
-            ipa: Some("bɾoda".to_owned()),
-            similarity: Some(0.42),
-            votes: VlackuVoteDisplay::Known("+7".to_owned()),
-            rafsi: vec!["bro".to_owned()],
-            glosses: vec!["predicate".to_owned()],
-            definition_source: "definition source".to_owned(),
-            definition: vec![
-                new!(VlackuInline::Text("definition body ".to_owned())),
-                new!(VlackuInline::WordRef {
-                    label: "klama".to_owned(),
-                    href: "/vlacku?mode=word&q=klama".to_owned(),
-                    can_add_to_jvozba: true,
-                }),
-            ],
-            notes: vec![new!(VlackuInline::Text("note body".to_owned()))],
-            etymology: vec![new!(VlackuInline::Text("etymology body".to_owned()))],
-            decomposition: vec![VlackuCompositionPiece {
-                kind: VlackuCompositionPieceKind::Rafsi,
-                surface: "bro".to_owned(),
-                display_surface: "bro".to_owned(),
-                sources: vec![new!(jbotci_web_core::VlackuCompositionSource {
-                    entry_index: None,
-                    word: "broda".to_owned(),
-                    href: "/vlacku/broda".to_owned(),
-                    is_surface: false,
-                })],
-            }],
-            can_add_to_jvozba: true,
-        })],
-        word_type_options: Vec::new(),
-        dictionary_info: None,
-        has_more: true,
-        message: Some("semantic message".to_owned()),
-        errors: vec!["visible error".to_owned()],
-    });
-    let fallback_card = result.cards[0].clone().with_data(data! {
-        rank: 2,
-        word: "fa'onai".to_owned(),
-        display_word: "fa'onai".to_owned(),
-        invalid_lojban_word: true,
-        ipa: None,
-        decomposition: Vec::new(),
-        can_add_to_jvozba: false,
-    });
-    let cards = vec![result.cards[0].clone(), fallback_card];
-    let result = result.with_data(data! { cards: cards });
-    let mut entries = Vec::new();
-
-    collect_vlacku_page_find_entries(&mut entries, &result, GentufaScript::Latin);
-    let texts = page_find_entry_texts(&entries);
-
-    for expected in [
-        "semantic message",
-        "visible error",
-        "broda",
-        "/bɾoda/",
-        "bro",
-        "by alice (Alice A.)",
-        "gismu",
-        "BRIVLA",
-        "42%",
-        "+7",
-        "definition body ",
-        "klama",
-        "predicate",
-        "note body",
-        "etymology: ",
-        "etymology body",
-        jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE,
-        "Load more",
-    ] {
-        assert!(texts.contains(&expected.to_owned()), "missing {expected}");
-    }
-    let vote_index = texts
-        .iter()
-        .rposition(|text| text == "+7")
-        .expect("vote index");
-    let warning_index = texts
-        .iter()
-        .position(|text| text == jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE)
-        .expect("warning index");
-    let definition_index = texts
-        .iter()
-        .rposition(|text| text == "definition body ")
-        .expect("definition index");
-    assert!(vote_index < warning_index && warning_index < definition_index);
-    assert!(!texts.contains(&"Dictionary query".to_owned()));
-    assert!(!texts.contains(&"jvozba".to_owned()));
-
-    for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
-        let converted = display_lojban_text(script, "fa'onai");
-        assert_ne!(converted, "fa'onai", "{script:?}");
-        let mut entries = Vec::new();
-        collect_vlacku_page_find_entries(&mut entries, &result, script);
-        let texts = page_find_entry_texts(&entries);
-        assert!(texts.contains(&"fa'onai".to_owned()), "{script:?}");
-        assert!(!texts.contains(&converted), "{script:?}");
-    }
-}
-
-/// A vlacku card for the page-find tests, with no text outside the headword
-/// and the decomposition.
-#[requires(!word.is_empty())]
-#[ensures(ret.word == word)]
-fn page_find_vlacku_card(word: &str, decomposition: Vec<VlackuCompositionPiece>) -> VlackuWebCard {
-    new!(VlackuWebCard {
-        entry_index: None,
-        rank: 1,
-        word: word.to_owned(),
-        display_word: word.to_owned(),
-        word_type: "lujvo".to_owned(),
-        word_type_key: "lujvo".to_owned(),
-        invalid_lojban_word: false,
-        selmaho: None,
-        author: None,
-        ipa: None,
-        similarity: None,
-        votes: VlackuVoteDisplay::Hidden,
-        rafsi: Vec::new(),
-        glosses: Vec::new(),
-        definition_source: String::new(),
-        definition: Vec::new(),
-        notes: Vec::new(),
-        etymology: Vec::new(),
-        decomposition,
-        can_add_to_jvozba: false,
-    })
-}
-
-/// A decomposition piece with one source for the page-find tests.
-#[requires(!surface.is_empty() && !source.is_empty())]
-#[ensures(ret.kind == kind && ret.sources.len() == 1)]
-fn page_find_piece(
-    kind: VlackuCompositionPieceKind,
-    surface: &str,
-    source: &str,
-) -> VlackuCompositionPiece {
-    VlackuCompositionPiece {
-        kind,
-        surface: surface.to_owned(),
-        display_surface: surface.to_owned(),
-        sources: vec![new!(jbotci_web_core::VlackuCompositionSource {
-            entry_index: None,
-            word: source.to_owned(),
-            href: format!("/vlacku/{source}"),
-            is_surface: surface == source,
-        })],
-    }
-}
-
-/// A hyphen piece, which has no source.
-#[requires(!surface.is_empty())]
-#[ensures(ret.kind == VlackuCompositionPieceKind::Hyphen && ret.sources.is_empty())]
-fn page_find_hyphen(surface: &str) -> VlackuCompositionPiece {
-    VlackuCompositionPiece {
-        kind: VlackuCompositionPieceKind::Hyphen,
-        surface: surface.to_owned(),
-        display_surface: surface.to_owned(),
-        sources: Vec::new(),
-    }
-}
-
-/// The cards of `spageti'ykukte`, of its source `spageti`, of the short form
-/// `actce'ybau`, and of `spageti'yspageti`, which repeats the full form and
-/// ends in a whole-word part with the same spelling.
-#[requires(true)]
-#[ensures(ret.len() == 4)]
-fn page_find_composition_cards() -> Vec<VlackuWebCard> {
-    use VlackuCompositionPieceKind::{FuivlaRafsi, Rafsi};
-    vec![
-        page_find_vlacku_card(
-            "spageti'ykukte",
-            vec![
-                page_find_piece(FuivlaRafsi, "spageti", "spageti"),
-                page_find_hyphen("'y"),
-                page_find_piece(Rafsi, "kukte", "kukte"),
-            ],
-        ),
-        page_find_vlacku_card("spageti", Vec::new()),
-        page_find_vlacku_card(
-            "actce'ybau",
-            vec![
-                page_find_piece(FuivlaRafsi, "actce", "actce'o"),
-                page_find_hyphen("'y"),
-                page_find_piece(Rafsi, "bau", "bangu"),
-            ],
-        ),
-        page_find_vlacku_card(
-            "spageti'yspageti",
-            vec![
-                page_find_piece(FuivlaRafsi, "spageti", "spageti"),
-                page_find_hyphen("'y"),
-                page_find_piece(Rafsi, "spageti", "spageti"),
-            ],
-        ),
-    ]
-}
-
-thread_local! {
-    static PAGE_FIND_COMPOSITION_CASE: RefCell<(String, GentufaScript)> =
-        RefCell::new((String::new(), GentufaScript::Latin));
-}
-
-#[invariant(::CompositionFindPage => true)]
-#[derive(Clone, PartialEq, Routable)]
-enum CompositionFindRoute {
-    #[route("/")]
-    CompositionFindPage {},
-}
-
-#[allow(non_snake_case)]
-#[requires(true)]
-#[ensures(true)]
-fn CompositionFindApp() -> Element {
-    rsx! { Router::<CompositionFindRoute> {} }
-}
-
-/// Render the setup message for semantic search and the composition cards
-/// under the page query of the current case. The page also prints the
-/// number of matches in the page-find index.
-#[allow(non_snake_case)]
-#[requires(true)]
-#[ensures(true)]
-fn CompositionFindPage() -> Element {
-    let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
-    let pending_cukta_scroll = use_signal(|| None);
-    let (query, script) = PAGE_FIND_COMPOSITION_CASE.with(|case| case.borrow().clone());
-    let cards = page_find_composition_cards();
-    let mut entries = Vec::new();
-    push_semantic_search_message_page_find_entries(&mut entries, SEMANTIC_SEARCH_SETUP_MESSAGE);
-    for card in &cards {
-        collect_vlacku_card_page_find_entries(&mut entries, card, script);
-    }
-    let index = build_page_find_index(&query, &entries);
-    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-    rsx! {
-        span { "data-index-matches": "{index.matches.len()}" }
-        { render_semantic_search_message("dictionary-empty", SEMANTIC_SEARCH_SETUP_MESSAGE, Some(&page_find)) }
-        for card in cards.iter() {
-            { render_vlacku_card(card, jvozba_pane, false, pending_cukta_scroll, "", script, &page_find) }
-        }
-    }
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn page_find_marks_every_composition_and_message_label_in_index_order() {
-    // Each case is a page query and the number of labels on the page that
-    // contain it. `spageti`: the headword `spageti'ykukte`, its fu'ivla
-    // rafsi pill (surface and source), the headword `spageti`, the headword
-    // `spageti'yspageti` (twice), its pill (twice), and its last part, a
-    // whole word that shows one combined label. `actce`: the headword, the
-    // pill surface and the source `actce'o`. `kukte`: one headword and one
-    // combined label. The setup message renders its link label and the
-    // rest as two texts, in English in every script: `Download` and `model`
-    // each match once.
-    //
-    // Zbalermorna writes a word from its morphology, with stress, so a
-    // query word matches only where the page writes the same glyphs. A
-    // fu'ivla rafsi before `'y` has other glyphs than the word alone. For
-    // `spageti` that leaves the headword `spageti` and the two pill source
-    // labels, which are the labels that the old collector missed. `actce`
-    // matches the start of the source label `actce'o`. `kukte` ends each
-    // compound with its own glyphs, so it matches as in Latin.
-    assert_eq!(
-        format!("{SEMANTIC_SEARCH_SETUP_LINK_LABEL}{SEMANTIC_SEARCH_SETUP_LINK_SUFFIX}"),
-        SEMANTIC_SEARCH_SETUP_MESSAGE
-    );
-    for script in [
-        GentufaScript::Latin,
-        GentufaScript::Cyrillic,
-        GentufaScript::Zbalermorna,
-    ] {
-        let zbalermorna = script == GentufaScript::Zbalermorna;
-        for (query, expected) in [
-            (
-                display_lojban_text(script, "spageti"),
-                if zbalermorna { 3 } else { 9 },
-            ),
-            (
-                display_lojban_text(script, "actce"),
-                if zbalermorna { 1 } else { 3 },
-            ),
-            (display_lojban_text(script, "kukte"), 2),
-            ("Download".to_owned(), 1),
-            ("model".to_owned(), 1),
-        ] {
-            PAGE_FIND_COMPOSITION_CASE.with(|case| *case.borrow_mut() = (query.clone(), script));
-            let mut dom = VirtualDom::new(CompositionFindApp);
-            dom.rebuild_in_place();
-            let html = dioxus::ssr::render(&dom);
-            let marks = html
-                .split("data-page-find-match-index=\"")
-                .skip(1)
-                .map(|rest| {
-                    rest[..rest.find('"').expect("closed attribute")]
-                        .parse::<usize>()
-                        .expect("match index")
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                marks,
-                (0..expected).collect::<Vec<_>>(),
-                "{script:?} {query}: {html}"
-            );
-            assert!(
-                html.contains(&format!("data-index-matches=\"{expected}\"")),
-                "{script:?} {query}: {html}"
-            );
-        }
-    }
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn dictionary_tooltip_renders_the_missing_morphology_notice() {
     let card = dictionary_tooltip_for_word("", "fa'onai").expect("fallback tooltip");
     for script in [
@@ -1936,127 +1634,21 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn rafsi_pills_respect_the_jvozba_guard() {
-    for can_add_to_jvozba in [false, true] {
-        let mut dom = VirtualDom::new(|| {
-            let can_add_to_jvozba = consume_context::<bool>();
-            let index = build_page_find_index("", &[]);
-            let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-            render_rafsi_pill(
-                Signal::new(VlackuJvozbaPaneState {
-                    open: true,
-                    ..VlackuJvozbaPaneState::default()
-                }),
-                true,
-                can_add_to_jvozba,
-                "fa'onai",
-                "fa",
-                GentufaScript::Latin,
-                &page_find,
-            )
-        })
-        .with_root_context(can_add_to_jvozba);
-        dom.rebuild_in_place();
-        let html = dioxus::ssr::render(&dom);
-        assert_eq!(
-            html.contains("dictionary-jvozba-add-pill"),
-            can_add_to_jvozba,
-            "{html}"
-        );
-        assert!(html.contains("rafsi-chip"), "{html}");
-    }
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn page_find_collects_gentufa_outputs_and_excludes_edge_labels() {
-    let edge_marker = ReferenceMarker {
-        role: ReferenceMarkerRole::Reference,
-        kind: ReferenceMarkerKind::Reference,
-        label: ReferenceLabel::new("edgeonly", None, None),
-        source: None,
-        tooltip: None,
-    };
-    let success = GentufaSuccess {
-        ipa_text: "ipa-visible".to_owned(),
-        surface_text: String::new(),
-        brackets_text: "bracket visible".to_owned(),
-        bracket_fragments: vec![GentufaBracketFragment::Text {
-            text: "bracket visible".to_owned(),
-            role: GentufaBlockRole::Normal,
-        }],
-        plain_fragments: Vec::new(),
-        blocks_layout: new!(GentufaBlocksLayout {
-            blocks: vec![new!(GentufaBlock {
-                compound_kind: None,
-                block_id: "block-1".to_owned(),
-                parent_block_id: None,
-                node_ids: vec![1],
-                label: "block label".to_owned(),
-                is_leaf: true,
-                role: GentufaBlockRole::Normal,
-                error_index: None,
-                token_kind: None,
-                ref_markers: Vec::new(),
-                span: None,
-                node_types: Vec::new(),
-                ancestors: Vec::new(),
-                col: 0,
-                col_span: 1,
-                row: 0,
-                row_span: 1,
-                color: "#cccccc".to_owned(),
-                word_key: None,
-                raw_text: "block label".to_owned(),
-                display_text: "block label".to_owned(),
-                glosses: vec!["block gloss".to_owned()],
-                definition: None,
-                computed_gloss: None,
-                tooltip: None,
-            })],
-            max_col: 1,
-            max_row: 1,
-        }),
-        tree_rows: vec![GentufaTreeRow {
-            node_id: 1,
-            parent_id: None,
-            depth: 0,
-            label: "tree category".to_owned(),
-            color: "#cccccc".to_owned(),
-            guides: Vec::new(),
-            has_children: false,
-            cells: vec![GentufaCell {
-                text: "tree token".to_owned(),
-                is_word: true,
-                quoted: false,
-                tooltip: None,
-                role: GentufaBlockRole::Normal,
-            }],
-            computed_gloss: None,
-            ref_markers: vec![edge_marker],
-            glosses: Vec::new(),
-            definition: None,
-            rafsi_breakdown: Vec::new(),
-        }],
-        diagnostics: Vec::new(),
-        features: WebFeatureAvailability::default(),
-    };
-    let mut tree_entries = Vec::new();
-    collect_gentufa_page_find_entries(
-        &mut tree_entries,
-        &GentufaWebResult::Success(success.clone()),
-        None,
-        GentufaWebViewMode::Tree,
-        GentufaTextOutput::Groups,
-        GentufaDisplayState {
-            show_elided: false,
-            show_glosses: true,
-            show_compounds: true,
-        },
-        GentufaScript::Latin,
-    );
-    let tree_texts = page_find_entry_texts(&tree_entries);
+    let success = gentufa_outputs_success();
+    let tree_result = GentufaWebResult::Success(success.clone());
+    let tree_texts = page_find_view_tests::page_find_view_leaf_texts(move || {
+        page_find_view_tests::gentufa_test_view(
+            &tree_result,
+            "",
+            page_find_view_tests::gentufa_test_values(
+                GentufaWebViewMode::Tree,
+                GentufaTextOutput::Groups,
+                true,
+                true,
+            ),
+        )
+    });
     assert!(tree_texts.contains(&"bracket visible".to_owned()));
     assert!(tree_texts.contains(&"tree category".to_owned()));
     assert!(tree_texts.contains(&"tree token".to_owned()));
@@ -2064,95 +1656,36 @@ fn page_find_collects_gentufa_outputs_and_excludes_edge_labels() {
     assert!(!tree_texts.contains(&"edge-only-kind".to_owned()));
     assert!(!tree_texts.contains(&"ipa-visible".to_owned()));
 
-    let mut block_entries = Vec::new();
-    collect_gentufa_page_find_entries(
-        &mut block_entries,
-        &GentufaWebResult::Success(success.clone()),
-        None,
-        GentufaWebViewMode::Blocks,
-        GentufaTextOutput::Groups,
-        GentufaDisplayState {
-            show_elided: false,
-            show_glosses: true,
-            show_compounds: true,
-        },
-        GentufaScript::Latin,
-    );
-    let block_texts = page_find_entry_texts(&block_entries);
+    let block_result = GentufaWebResult::Success(success.clone());
+    let block_texts = page_find_view_tests::page_find_view_leaf_texts(move || {
+        page_find_view_tests::gentufa_test_view(
+            &block_result,
+            "",
+            page_find_view_tests::gentufa_test_values(
+                GentufaWebViewMode::Blocks,
+                GentufaTextOutput::Groups,
+                true,
+                true,
+            ),
+        )
+    });
     assert!(block_texts.contains(&"block label".to_owned()));
     assert!(block_texts.contains(&"block gloss".to_owned()));
 
-    let mut ipa_entries = Vec::new();
-    collect_gentufa_page_find_entries(
-        &mut ipa_entries,
-        &GentufaWebResult::Success(success),
-        None,
-        GentufaWebViewMode::Blocks,
-        GentufaTextOutput::Ipa,
-        GentufaDisplayState {
-            show_elided: false,
-            show_glosses: true,
-            show_compounds: true,
-        },
-        GentufaScript::Latin,
-    );
-    let ipa_texts = page_find_entry_texts(&ipa_entries);
+    let ipa_result = GentufaWebResult::Success(success.clone());
+    let ipa_texts = page_find_view_tests::page_find_view_leaf_texts(move || {
+        page_find_view_tests::gentufa_test_view(
+            &ipa_result,
+            "",
+            page_find_view_tests::gentufa_test_values(
+                GentufaWebViewMode::Blocks,
+                GentufaTextOutput::Ipa,
+                true,
+                true,
+            ),
+        )
+    });
     assert!(ipa_texts.contains(&"ipa-visible".to_owned()));
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn page_find_collects_settings_static_text_without_editable_values() {
-    let dialect_settings = DialectSettings {
-        custom_dialects: vec![CustomDialect {
-            name: "custom-visible".to_owned(),
-            definition: "()".to_owned(),
-            show_in_gentufa: true,
-        }],
-        hidden_builtin_gentufa_dialects: BTreeSet::new(),
-    };
-    let mut entries = Vec::new();
-
-    collect_settings_page_find_entries(
-        &mut entries,
-        UserSettings {
-            theme: ThemeMode::Day,
-            script: GentufaScript::Latin,
-            stress: StressMark::None,
-            glides: GlideMark::None,
-            error_context_depth: 2,
-        },
-        &dialect_settings,
-        "custom-visible",
-        &EmbeddingSettingsState::default(),
-    );
-    let texts = page_find_entry_texts(&entries);
-
-    for expected in [
-        "Settings",
-        "Semantic search",
-        "Embedding model",
-        "Status",
-        "Download",
-        "Parsing",
-        "Error context depth",
-        "Output",
-        "Stress",
-        "none",
-        "Glides",
-        "Lojban dialects",
-        "Builtins",
-        "Custom",
-        "custom-visible",
-        "Name",
-        "Show in gentufa",
-        "Definition",
-        "Definition is valid.",
-    ] {
-        assert!(texts.contains(&expected.to_owned()), "missing {expected}");
-    }
-    assert!(!texts.contains(&"()".to_owned()));
 }
 
 #[test]
@@ -2495,7 +2028,8 @@ fn diagnostic_location_uses_one_indexed_line_column() {
         "expected selbri",
     );
 
-    let location = diagnostic_label_location(source, diagnostic.primary_label());
+    let location =
+        diagnostic_label_location(&IndexedSource::borrowed(source), diagnostic.primary_label());
 
     assert_eq!(location.line, 2);
     assert_eq!(location.column, 1);
@@ -2516,10 +2050,55 @@ fn diagnostic_location_uses_character_offsets_for_unicode() {
         "invalid character",
     );
 
-    let location = diagnostic_label_location(source, diagnostic.primary_label());
+    let location =
+        diagnostic_label_location(&IndexedSource::borrowed(source), diagnostic.primary_label());
 
     assert_eq!(location.line, 2);
     assert_eq!(location.column, 4);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn overlay_sweep_preserves_unicode_carets_and_coverage_precedence() {
+    let text = "a😀bc";
+    let source = IndexedSource::borrowed(text);
+    let warning = test_diagnostic(
+        text,
+        DiagnosticSeverity::Warning,
+        "warning",
+        "warning",
+        0,
+        3,
+        "L",
+    );
+    let error = test_diagnostic(text, DiagnosticSeverity::Error, "error", "error", 1, 2, "L");
+    let caret = test_diagnostic(text, DiagnosticSeverity::Error, "caret", "caret", 2, 2, "L");
+    let eof = test_diagnostic(text, DiagnosticSeverity::Error, "eof", "eof", 4, 4, "L");
+    let diagnostics = [warning, error, caret, eof];
+    let fragments = diagnostic_overlay_fragments(&source, &diagnostics, None);
+    let observed = fragments
+        .iter()
+        .map(|fragment| {
+            (
+                fragment.text.as_str(),
+                fragment.source_start.0,
+                fragment.diagnostic_index,
+                css_class_contains(&fragment.class_name, "gentufa-diagnostic-overlay-caret"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        [
+            ("a", 0, Some(0), false),
+            ("😀", 1, Some(1), false),
+            ("", 3, Some(2), true),
+            ("b", 3, Some(0), false),
+            ("c", 4, None, false),
+            ("", 5, Some(3), true),
+        ],
+    );
 }
 
 #[test]
@@ -2571,8 +2150,10 @@ fn recovered_two_error_result_drives_blocks_cards_tooltips_and_overlay_spans() {
         text: source.to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("syntax recovery must produce a success-shaped web result");
     };
     let mut error_blocks = success
@@ -2601,7 +2182,8 @@ fn recovered_two_error_result_drives_blocks_cards_tooltips_and_overlay_spans() {
             .all(|class| css_class_contains(class, "is-error"))
     );
 
-    let overlay = diagnostic_overlay_fragments(source, &success.diagnostics, None);
+    let overlay =
+        diagnostic_overlay_fragments(&IndexedSource::borrowed(source), &success.diagnostics, None);
     for block in error_blocks {
         let error_index = block.error_index.expect("error block diagnostic index");
         let diagnostic = success
@@ -2674,10 +2256,7 @@ fn stale_gentufa_input_disables_decorations() {
         1,
         "expected text",
     );
-    let request = GentufaWebRequest {
-        text: source.to_owned(),
-        options: GentufaWebOptions::default(),
-    };
+    let indexed = IndexedSource::borrowed(source);
     let result = GentufaWebResult::Error(GentufaError {
         phase: None,
         message: "unexpected cmavo".to_owned(),
@@ -2685,10 +2264,10 @@ fn stale_gentufa_input_disables_decorations() {
     });
 
     assert_eq!(
-        current_gentufa_input_diagnostics(source, &result, Some(&request)).len(),
+        current_gentufa_input_diagnostics(source, &result, Some(&indexed)).len(),
         1
     );
-    assert!(current_gentufa_input_diagnostics("coi mi", &result, Some(&request)).is_empty());
+    assert!(current_gentufa_input_diagnostics("coi mi", &result, Some(&indexed)).is_empty());
 }
 
 #[test]
@@ -2705,7 +2284,12 @@ fn primary_overlay_target_does_not_activate_context_span() {
         8,
         "expected selbri",
     );
-    let context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 2)
+    let context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(2),
+        )
         .expect("test context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2717,7 +2301,7 @@ fn primary_overlay_target_does_not_activate_context_span() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Primary {
             diagnostic_index: 0,
@@ -2761,7 +2345,12 @@ fn active_overlay_context_prefix_extends_to_primary_span() {
         8,
         "expected selbri",
     );
-    let context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 2)
+    let context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(2),
+        )
         .expect("test context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2773,7 +2362,7 @@ fn active_overlay_context_prefix_extends_to_primary_span() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Context {
             diagnostic_index: 0,
@@ -2832,9 +2421,19 @@ fn selected_overlay_context_does_not_activate_outer_context_span() {
         11,
         "expected selbri",
     );
-    let inner_context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 3, 5)
+    let inner_context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(3),
+            jbotci_source::ScalarOffset(5),
+        )
         .expect("test inner context span is valid");
-    let outer_context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 5)
+    let outer_context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(5),
+        )
         .expect("test outer context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2851,7 +2450,7 @@ fn selected_overlay_context_does_not_activate_outer_context_span() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Context {
             diagnostic_index: 0,
@@ -2893,7 +2492,7 @@ fn selected_overlay_context_does_not_activate_outer_context_span() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
+fn diagnostic_overlay_source_offsets_are_utf16_offsets() {
     let source = "a 😀 broda";
     let diagnostic = test_diagnostic(
         source,
@@ -2904,7 +2503,12 @@ fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
         9,
         "expected selbri",
     );
-    let context_span = jbotci_diagnostics::source_span_from_char_offsets(None, source, 0, 1)
+    let context_span = jbotci_source::IndexedSource::borrowed(source)
+        .span_from_scalars(
+            None,
+            jbotci_source::ScalarOffset(0),
+            jbotci_source::ScalarOffset(1),
+        )
         .expect("test context span is valid");
     let mut labels = diagnostic.labels.clone();
     labels.push(DiagnosticLabel::new(
@@ -2916,7 +2520,7 @@ fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
     let diagnostics = vec![diagnostic];
 
     let fragments = diagnostic_overlay_fragments(
-        source,
+        &IndexedSource::borrowed(source),
         &diagnostics,
         Some(ActiveDiagnosticTarget::Context {
             diagnostic_index: 0,
@@ -2928,10 +2532,7 @@ fn diagnostic_overlay_selection_offsets_are_utf16_offsets() {
         .find(|fragment| fragment.text == "broda")
         .expect("primary span should be present");
 
-    assert_eq!(
-        primary.selection_start,
-        "a 😀 ".encode_utf16().count() as u32
-    );
+    assert_eq!(primary.source_start.0, "a 😀 ".encode_utf16().count());
 }
 
 #[test]
@@ -5125,34 +4726,6 @@ fn test_reference_tooltip() -> ReferenceTooltip {
     })
 }
 
-#[requires(char_start <= char_end)]
-#[requires(!code.is_empty())]
-#[requires(!message.is_empty())]
-#[requires(!label.is_empty())]
-#[ensures(!ret.labels.is_empty())]
-fn test_diagnostic(
-    source: &str,
-    severity: DiagnosticSeverity,
-    code: &str,
-    message: &str,
-    char_start: usize,
-    char_end: usize,
-    label: &str,
-) -> Diagnostic {
-    let span =
-        jbotci_diagnostics::source_span_from_char_offsets(None, source, char_start, char_end)
-            .expect("test span is valid");
-    Diagnostic::new(
-        severity,
-        jbotci_diagnostics::DiagnosticPhase::Syntax,
-        code.to_owned(),
-        message.to_owned(),
-        vec![DiagnosticLabel::new(span, label.to_owned(), true)],
-        Vec::new(),
-        None,
-    )
-}
-
 #[requires(!text.is_empty())]
 #[ensures(ret.role == role)]
 fn diagnostic_test_part(role: DiagnosticTextRole, text: &str) -> DiagnosticTextRenderPart {
@@ -6120,11 +5693,10 @@ fn switching_gentufa_output_alone_sends_no_compute_request_and_keeps_meta_in_ste
         let WebRoute::Gentufa(base_state) = &base_route.web_route else {
             panic!("expected gentufa route");
         };
-        let parsed = jbotci_web_core::parse_gentufa_for_web(&GentufaWebRequest {
-            text: base_state.text.clone(),
-            options: GentufaWebOptions::default(),
-        });
-        let computed_meta = build_gentufa_page_meta_from_result("", base_state, &parsed);
+        let source = IndexedSource::borrowed(&base_state.text);
+        let parsed =
+            jbotci_web_core::parse_gentufa_indexed_for_web(&source, &GentufaWebOptions::default());
+        let computed_meta = build_gentufa_page_meta_from_result("", base_state, &parsed, &source);
         for path in [
             "/gentufa?text=coi",
             "/gentufa?text=coi&output=plain",

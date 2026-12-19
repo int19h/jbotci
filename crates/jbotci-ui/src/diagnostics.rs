@@ -1,12 +1,9 @@
+use jbotci_source::Utf16Offset;
+
 use super::*;
 
-#[invariant(self.line > 0)]
-#[invariant(self.column > 0)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DiagnosticSourceLocation {
-    pub(super) line: usize,
-    pub(super) column: usize,
-}
+mod overlay;
+pub(super) use overlay::diagnostic_overlay_fragments;
 
 #[invariant(self.errors <= usize::MAX - self.warnings)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +47,7 @@ pub(super) struct DiagnosticOverlayMark {
 pub(super) struct DiagnosticOverlayFragment {
     pub(super) text: String,
     pub(super) class_name: String,
-    pub(super) selection_start: u32,
+    pub(super) source_start: Utf16Offset,
     pub(super) diagnostic_index: Option<usize>,
 }
 
@@ -81,7 +78,7 @@ pub(super) struct DiagnosticContextLabel<'a> {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_gentufa_diagnostic_overlay(
-    text: &str,
+    source: &IndexedSource<'static>,
     diagnostics: &[Diagnostic],
     active_diagnostic: Option<ActiveDiagnosticTarget>,
     diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
@@ -89,9 +86,17 @@ pub(super) fn render_gentufa_diagnostic_overlay(
     if diagnostics.is_empty() {
         return rsx! {};
     }
-    let fragments = diagnostic_overlay_fragments(text, diagnostics, active_diagnostic);
+    let fragments = diagnostic_overlay_fragments(source, diagnostics, active_diagnostic);
+    let source = source.clone();
     rsx! {
-        div { class: "gentufa-text-overlay", aria_hidden: "true",
+        div {
+            class: "gentufa-text-overlay",
+            aria_hidden: "true",
+            onmousedown: move |event| {
+                event.prevent_default();
+                let coordinates = event.data().client_coordinates();
+                place_gentufa_textarea_caret_from_overlay_click(&source, coordinates.x, coordinates.y);
+            },
             for fragment in fragments.iter() {
                 { render_gentufa_diagnostic_overlay_fragment(
                     fragment,
@@ -109,6 +114,7 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
     diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
 ) -> Element {
     let diagnostic_index = fragment.diagnostic_index;
+    let source_start = fragment.source_start.0;
     let mut over_tooltip = diagnostic_tooltip;
     let mut enter_tooltip = diagnostic_tooltip;
     let mut move_tooltip = diagnostic_tooltip;
@@ -117,7 +123,7 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
     rsx! {
         span {
             class: "{fragment.class_name}",
-            "data-selection-start": "{fragment.selection_start}",
+            "data-selection-start": "{source_start}",
             onmouseover: move |event| {
                 if let Some(diagnostic_index) = diagnostic_index {
                     let coordinates = event.data().client_coordinates();
@@ -158,14 +164,6 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
                     leave_tooltip.set(None);
                 }
             },
-            onmousedown: move |event| {
-                event.prevent_default();
-                let coordinates = event.data().client_coordinates();
-                place_gentufa_textarea_caret_from_overlay_click(
-                    coordinates.x,
-                    coordinates.y,
-                );
-            },
             "{fragment.text}"
         }
     }
@@ -176,7 +174,7 @@ pub(super) fn render_gentufa_diagnostic_overlay_fragment(
 pub(super) fn render_gentufa_diagnostic_input_tooltip(
     tooltip: Option<DiagnosticInputTooltip>,
     diagnostics: &[Diagnostic],
-    source: &str,
+    source: &IndexedSource<'_>,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
@@ -194,29 +192,48 @@ pub(super) fn render_gentufa_diagnostic_input_tooltip(
     );
     rsx! {
         div { class: "gentufa-diagnostic-input-tooltip", style: "{style}",
-            { render_diagnostic_card(
-                tooltip.diagnostic_index,
-                diagnostic,
-                source,
-                active_diagnostic,
-                pending_cukta_scroll,
-                base_path,
-                script,
-                None,
+            { render_page_find_node(
+                &diagnostic_card_view(
+                    tooltip.diagnostic_index,
+                    diagnostic,
+                    source,
+                    active_diagnostic,
+                    pending_cukta_scroll,
+                    base_path,
+                    script,
+                ),
+                &PageFindPaint::default(),
             ) }
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
+#[invariant(true)]
+struct TextareaOffset(u32);
+
+#[cfg(target_arch = "wasm32")]
+impl TextareaOffset {
+    #[requires(true)]
+    #[ensures(ret.0 as usize <= offset.0)]
+    fn from_source(source: &IndexedSource<'_>, offset: Utf16Offset) -> Self {
+        let byte_end = source.clamp_utf16(offset).byte.0;
+        let crlf_count = source.text()[..byte_end].matches("\r\n").count();
+        // Count complete pairs in the prefix. Keep the exact UTF-16 position
+        // if the browser supplies an offset inside a surrogate pair.
+        let units = offset.0.min(source.utf16_count()) - crlf_count;
+        Self(u32::try_from(units).unwrap_or(u32::MAX))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn place_gentufa_textarea_caret_from_overlay_click(x: f64, y: f64) {
+fn place_gentufa_textarea_caret_from_overlay_click(source: &IndexedSource<'_>, x: f64, y: f64) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
-    let Some(selection_start) = diagnostic_overlay_selection_offset_from_point(&document, x, y)
-    else {
+    let Some(source_offset) = diagnostic_overlay_source_offset_from_point(&document, x, y) else {
         return;
     };
     let Some(textarea) = document
@@ -225,24 +242,24 @@ pub(super) fn place_gentufa_textarea_caret_from_overlay_click(x: f64, y: f64) {
     else {
         return;
     };
+    let selection = TextareaOffset::from_source(source, source_offset);
     let _ = textarea.focus();
-    let _ = textarea.set_selection_start(Some(selection_start));
-    let _ = textarea.set_selection_end(Some(selection_start));
+    let _ = textarea.set_selection_range(selection.0, selection.0);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn place_gentufa_textarea_caret_from_overlay_click(_x: f64, _y: f64) {}
+fn place_gentufa_textarea_caret_from_overlay_click(_source: &IndexedSource<'_>, _x: f64, _y: f64) {}
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_selection_offset_from_point(
+fn diagnostic_overlay_source_offset_from_point(
     document: &web_sys::Document,
     x: f64,
     y: f64,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     diagnostic_overlay_caret_position_offset_from_point(document, x, y)
         .or_else(|| diagnostic_overlay_caret_range_offset_from_point(document, x, y))
 }
@@ -250,11 +267,11 @@ pub(super) fn diagnostic_overlay_selection_offset_from_point(
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_caret_position_offset_from_point(
+fn diagnostic_overlay_caret_position_offset_from_point(
     document: &web_sys::Document,
     x: f64,
     y: f64,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     let document_value = document.as_ref();
     let function = js_sys::Reflect::get(
         document_value,
@@ -280,17 +297,17 @@ pub(super) fn diagnostic_overlay_caret_position_offset_from_point(
     let offset = js_sys::Reflect::get(&position, &wasm_bindgen::JsValue::from_str("offset"))
         .ok()?
         .as_f64()? as u32;
-    diagnostic_overlay_selection_offset_from_node_offset(node, offset)
+    diagnostic_overlay_source_offset_from_node_offset(node, offset)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_caret_range_offset_from_point(
+fn diagnostic_overlay_caret_range_offset_from_point(
     document: &web_sys::Document,
     x: f64,
     y: f64,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     let document_value = document.as_ref();
     let function = js_sys::Reflect::get(
         document_value,
@@ -316,16 +333,16 @@ pub(super) fn diagnostic_overlay_caret_range_offset_from_point(
     let offset = js_sys::Reflect::get(&range, &wasm_bindgen::JsValue::from_str("startOffset"))
         .ok()?
         .as_f64()? as u32;
-    diagnostic_overlay_selection_offset_from_node_offset(node, offset)
+    diagnostic_overlay_source_offset_from_node_offset(node, offset)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn diagnostic_overlay_selection_offset_from_node_offset(
+fn diagnostic_overlay_source_offset_from_node_offset(
     node: web_sys::Node,
     offset: u32,
-) -> Option<u32> {
+) -> Option<Utf16Offset> {
     let mut element = node
         .dyn_ref::<web_sys::Element>()
         .cloned()
@@ -333,9 +350,21 @@ pub(super) fn diagnostic_overlay_selection_offset_from_node_offset(
     while let Some(current) = element {
         if let Some(start) = current
             .get_attribute("data-selection-start")
-            .and_then(|value| value.parse::<u32>().ok())
+            .and_then(|value| value.parse::<usize>().ok())
         {
-            return Some(start.saturating_add(offset));
+            let local_offset = if node.node_type() == web_sys::Node::ELEMENT_NODE {
+                // An element hit counts child nodes. A text hit counts UTF-16 units.
+                let children = node.child_nodes();
+                (0..offset.min(children.length()))
+                    .filter_map(|index| children.item(index))
+                    .filter(|child| child.node_type() != web_sys::Node::COMMENT_NODE)
+                    .filter_map(|child| child.text_content())
+                    .map(|text| text.encode_utf16().count())
+                    .sum()
+            } else {
+                offset as usize
+            };
+            return Some(Utf16Offset(start.saturating_add(local_offset)));
         }
         element = current.parent_element();
     }
@@ -344,191 +373,12 @@ pub(super) fn diagnostic_overlay_selection_offset_from_node_offset(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_diagnostics_pane(
-    diagnostics: &[Diagnostic],
-    source: &str,
-    fallback_error: Option<&str>,
-    mut diagnostics_open: Signal<bool>,
-    diagnostics_open_value: bool,
-    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let fallback_error = fallback_error.filter(|message| !message.is_empty());
-    if diagnostics.is_empty() && fallback_error.is_none() {
-        return rsx! {};
-    }
-    let counts = diagnostic_counts(diagnostics, fallback_error);
-    let title = diagnostic_pane_title(counts);
-    let toggle_label = diagnostics_toggle_label(diagnostics_open_value);
-    rsx! {
-        section { class: "gentufa-diagnostics-pane", role: "alert", aria_live: "polite",
-            div { class: "gentufa-diagnostics-header",
-                h2 { class: "gentufa-diagnostics-title",
-                    { render_optional_page_find_text(page_find, &title) }
-                }
-                button {
-                    class: "gentufa-diagnostics-toggle",
-                    r#type: "button",
-                    aria_expanded: if diagnostics_open_value { "true" } else { "false" },
-                    onclick: move |_| diagnostics_open.set(!diagnostics_open_value),
-                    { render_optional_page_find_text(page_find, toggle_label) }
-                }
-            }
-            if diagnostics_open_value {
-                div { class: "gentufa-diagnostics-list",
-                    if diagnostics.is_empty() {
-                        if let Some(message) = fallback_error {
-                            article { class: "gentufa-diagnostic-card is-error",
-                                div { class: "gentufa-diagnostic-main",
-                                    span { class: "gentufa-diagnostic-severity",
-                                        { render_optional_page_find_text(page_find, "error") }
-                                    }
-                                    span { class: "gentufa-diagnostic-message",
-                                        { render_optional_page_find_text(page_find, message) }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for (index, diagnostic) in diagnostics.iter().enumerate() {
-                            { render_diagnostic_card(
-                                index,
-                                diagnostic,
-                                source,
-                                active_diagnostic,
-                                pending_cukta_scroll,
-                                base_path,
-                                script,
-                                page_find,
-                            ) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_diagnostic_card(
-    index: usize,
-    diagnostic: &Diagnostic,
-    source: &str,
-    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let mut enter_active = active_diagnostic;
-    let mut leave_active = active_diagnostic;
-    let card_class = diagnostic_card_class(diagnostic);
-    let primary = diagnostic.primary_label();
-    let location = diagnostic_label_location(source, primary);
-    let location_text = format!(
-        "{}:{}: {}",
-        location.line, location.column, diagnostic.message
-    );
-    let context_labels = diagnostic_context_label_entries(diagnostic);
-    let styled_notes = diagnostic_styled_notes_for_web(diagnostic);
-    let plain_notes = diagnostic_plain_note_segments_for_web(diagnostic);
-    let primary_detail_segments = diagnostic_primary_detail_parts(diagnostic);
-    rsx! {
-        article {
-            class: "{card_class}",
-            onmouseenter: move |_| {
-                enter_active.set(Some(ActiveDiagnosticTarget::Primary {
-                    diagnostic_index: index,
-                }))
-            },
-            onmouseleave: move |_| leave_active.set(None),
-            div { class: "gentufa-diagnostic-main",
-                span { class: "gentufa-diagnostic-severity",
-                    { render_optional_page_find_text(page_find, diagnostic_severity_text(diagnostic.severity)) }
-                }
-                code { class: "gentufa-diagnostic-code",
-                    { render_optional_page_find_text(page_find, &diagnostic.code) }
-                }
-                span { class: "gentufa-diagnostic-message",
-                    { render_optional_page_find_text(page_find, &location_text) }
-                }
-            }
-            for label in context_labels {
-                { render_diagnostic_context_label(index, label.label_index, label.label, active_diagnostic, page_find) }
-            }
-            if !primary_detail_segments.is_empty() {
-                div { class: "gentufa-diagnostic-primary-detail",
-                    for segment in primary_detail_segments.iter() {
-                        { render_diagnostic_text_part(segment, pending_cukta_scroll, base_path, script, page_find) }
-                    }
-                }
-            }
-            if !plain_notes.is_empty() || !styled_notes.is_empty() {
-                div { class: "gentufa-diagnostic-notes",
-                    for note in plain_notes.iter() {
-                        div { class: "gentufa-diagnostic-note",
-                            for segment in note.iter() {
-                                { render_diagnostic_text_part(segment, pending_cukta_scroll, base_path, script, page_find) }
-                            }
-                        }
-                    }
-                    for note in styled_notes {
-                        { render_styled_diagnostic_note(note, pending_cukta_scroll, base_path, script, page_find) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_styled_diagnostic_note(
-    note: &DiagnosticStyledNote,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let class_name = diagnostic_styled_note_class(note);
-    rsx! {
-        div { class: "{class_name}",
-            for segment in note.segments.iter() {
-                { render_diagnostic_note_segment(segment, pending_cukta_scroll, base_path, script, page_find) }
-            }
-        }
-    }
-}
-
-#[requires(!segment.text.is_empty())]
-#[ensures(true)]
-pub(super) fn render_diagnostic_note_segment(
-    segment: &DiagnosticTextSegment,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let parts = diagnostic_text_segment_render_parts(std::slice::from_ref(segment));
-    rsx! {
-        for part in parts.iter() {
-            { render_diagnostic_text_part(part, pending_cukta_scroll, base_path, script, page_find) }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn current_gentufa_input_diagnostics<'a>(
     input_text: &str,
     result: &'a GentufaWebResult,
-    request: Option<&GentufaWebRequest>,
+    source: Option<&IndexedSource<'_>>,
 ) -> &'a [Diagnostic] {
-    if diagnostics_decorate_current_input(input_text, request) {
+    if diagnostics_decorate_current_input(input_text, source) {
         gentufa_result_diagnostics(result)
     } else {
         &[]
@@ -536,12 +386,12 @@ pub(super) fn current_gentufa_input_diagnostics<'a>(
 }
 
 #[requires(true)]
-#[ensures(ret -> request.is_some())]
+#[ensures(ret -> source.is_some())]
 pub(super) fn diagnostics_decorate_current_input(
     input_text: &str,
-    request: Option<&GentufaWebRequest>,
+    source: Option<&IndexedSource<'_>>,
 ) -> bool {
-    request.is_some_and(|request| request.text == input_text)
+    source.is_some_and(|source| source.text() == input_text)
 }
 
 #[requires(true)]
@@ -552,12 +402,6 @@ pub(super) fn gentufa_result_diagnostics(result: &GentufaWebResult) -> &[Diagnos
         GentufaWebResult::Success(success) => &success.diagnostics,
         GentufaWebResult::Error(error) => &error.diagnostics,
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gentufa_request_source(request: Option<&GentufaWebRequest>) -> &str {
-    request.map_or("", |request| request.text.as_str())
 }
 
 #[requires(true)]
@@ -639,33 +483,10 @@ pub(super) fn diagnostic_severity_text(severity: DiagnosticSeverity) -> &'static
 #[ensures(ret.line > 0)]
 #[ensures(ret.column > 0)]
 pub(super) fn diagnostic_label_location(
-    source: &str,
+    source: &IndexedSource<'_>,
     label: &DiagnosticLabel,
-) -> DiagnosticSourceLocation {
-    source_location_for_char_offset(source, label.span.char_start)
-}
-
-#[requires(true)]
-#[ensures(ret.line > 0)]
-#[ensures(ret.column > 0)]
-pub(super) fn source_location_for_char_offset(
-    source: &str,
-    char_offset: usize,
-) -> DiagnosticSourceLocation {
-    let mut line = 1;
-    let mut column = 1;
-    for (index, character) in source.chars().enumerate() {
-        if index == char_offset {
-            return new!(DiagnosticSourceLocation { line, column });
-        }
-        if character == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    new!(DiagnosticSourceLocation { line, column })
+) -> LineColumn {
+    source.lf_location(ScalarOffset(label.span.char_start))
 }
 
 #[requires(true)]
@@ -809,44 +630,6 @@ pub(super) fn diagnostic_context_label_entries(
         .filter(|(_, label)| !label.primary)
         .map(|(label_index, label)| new!(DiagnosticContextLabel { label_index, label }))
         .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_diagnostic_context_label(
-    diagnostic_index: usize,
-    label_index: usize,
-    label: &DiagnosticLabel,
-    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let descriptor = diagnostic_context_descriptor(&label.message);
-    let mut enter_active = active_diagnostic;
-    let mut leave_active = active_diagnostic;
-    rsx! {
-        div {
-            class: "gentufa-diagnostic-context",
-            onmouseenter: move |_| {
-                enter_active.set(Some(ActiveDiagnosticTarget::Context {
-                    diagnostic_index,
-                    label_index,
-                }))
-            },
-            onmouseleave: move |_| {
-                leave_active.set(Some(ActiveDiagnosticTarget::Primary { diagnostic_index }))
-            },
-            em {
-                if let Some(descriptor) = descriptor {
-                    { render_optional_page_find_text(page_find, "while parsing ") }
-                    span { class: "gentufa-diagnostic-context-descriptor",
-                        { render_optional_page_find_text(page_find, descriptor) }
-                    }
-                } else {
-                    { render_optional_page_find_text(page_find, &label.message) }
-                }
-            }
-        }
-    }
 }
 
 #[requires(true)]
@@ -1005,36 +788,6 @@ pub(super) fn merge_diagnostic_text_parts(
 }
 
 #[requires(!part.text.is_empty())]
-#[ensures(true)]
-pub(super) fn render_diagnostic_text_part(
-    part: &DiagnosticTextRenderPart,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let class_name = diagnostic_text_role_class(part.role);
-    let href = diagnostic_text_part_href(part, base_path);
-    let label = diagnostic_display_text_part_for_script(part, script);
-    if let Some(href) = href {
-        render_diagnostic_text_link(
-            class_name,
-            &href,
-            base_path,
-            &label,
-            pending_cukta_scroll,
-            page_find,
-        )
-    } else {
-        rsx! {
-            span { class: "{class_name}",
-                { render_optional_page_find_text(page_find, &label) }
-            }
-        }
-    }
-}
-
-#[requires(!part.text.is_empty())]
 #[ensures(!ret.is_empty())]
 pub(super) fn diagnostic_display_text_part_for_script(
     part: &DiagnosticTextRenderPart,
@@ -1044,48 +797,6 @@ pub(super) fn diagnostic_display_text_part_for_script(
         display_lojban_text(script, &part.text)
     } else {
         part.text.clone()
-    }
-}
-
-#[requires(!class_name.is_empty())]
-#[requires(!href.is_empty())]
-#[requires(!label.is_empty())]
-#[ensures(true)]
-pub(super) fn render_diagnostic_text_link(
-    class_name: &str,
-    href: &str,
-    base_path: &str,
-    label: &str,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    let class_name = format!("{class_name} diagnostic-text-link");
-    if let Some(route) = jbotci_route_from_href(base_path, href) {
-        let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
-        let click_route = route.clone();
-        rsx! {
-            Link {
-                class: "{class_name}",
-                to: route,
-                onclick_only: true,
-                onclick: move |_| {
-                    if let Some(pending_scroll) = pending_scroll.clone() {
-                        push_route_with_cukta_scroll_intent(
-                            pending_cukta_scroll,
-                            Some(pending_scroll),
-                            click_route.clone(),
-                        );
-                    }
-                },
-                { render_optional_page_find_text(page_find, label) }
-            }
-        }
-    } else {
-        rsx! {
-            a { class: "{class_name}", href: "{href}",
-                { render_optional_page_find_text(page_find, label) }
-            }
-        }
     }
 }
 
@@ -1146,98 +857,6 @@ pub(super) fn diagnostic_ebnf_rule_href(base_path: &str, rule_name: &str) -> Str
         "section-EBNF",
         Some(jbotci_cll::ebnf_rule_anchor_id(rule_name).as_str()),
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn diagnostic_overlay_fragments(
-    text: &str,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) -> Vec<DiagnosticOverlayFragment> {
-    let chars = text.chars().collect::<Vec<_>>();
-    let mut fragments = Vec::new();
-    let mut run_text = String::new();
-    let mut run_class = String::new();
-    let mut run_selection_start = 0u32;
-    let mut run_diagnostic_index = None;
-    let mut selection_offset = 0u32;
-
-    for index in 0..=chars.len() {
-        if has_diagnostic_caret_at(index, chars.len(), diagnostics, active_diagnostic) {
-            flush_diagnostic_overlay_run(
-                &mut fragments,
-                &mut run_text,
-                &mut run_class,
-                &mut run_selection_start,
-                &mut run_diagnostic_index,
-            );
-            push_diagnostic_overlay_carets(
-                &mut fragments,
-                index,
-                chars.len(),
-                selection_offset,
-                diagnostics,
-                active_diagnostic,
-            );
-        }
-        let Some(character) = chars.get(index) else {
-            break;
-        };
-        let mark =
-            diagnostic_overlay_mark_for_char(index, chars.len(), diagnostics, active_diagnostic);
-        let class_name = diagnostic_overlay_class(mark, diagnostics);
-        let diagnostic_index = mark.map(|mark| mark.diagnostic_index);
-        if !run_text.is_empty()
-            && (run_class != class_name || run_diagnostic_index != diagnostic_index)
-        {
-            flush_diagnostic_overlay_run(
-                &mut fragments,
-                &mut run_text,
-                &mut run_class,
-                &mut run_selection_start,
-                &mut run_diagnostic_index,
-            );
-        }
-        if run_text.is_empty() {
-            run_class = class_name;
-            run_selection_start = selection_offset;
-            run_diagnostic_index = diagnostic_index;
-        }
-        run_text.push(*character);
-        selection_offset += character.len_utf16() as u32;
-    }
-    flush_diagnostic_overlay_run(
-        &mut fragments,
-        &mut run_text,
-        &mut run_class,
-        &mut run_selection_start,
-        &mut run_diagnostic_index,
-    );
-    mark_active_context_overlay_groups(&mut fragments);
-    fragments
-}
-
-#[requires(true)]
-#[ensures(run_text.is_empty())]
-pub(super) fn flush_diagnostic_overlay_run(
-    fragments: &mut Vec<DiagnosticOverlayFragment>,
-    run_text: &mut String,
-    run_class: &mut String,
-    run_selection_start: &mut u32,
-    run_diagnostic_index: &mut Option<usize>,
-) {
-    if run_text.is_empty() {
-        return;
-    }
-    fragments.push(new!(DiagnosticOverlayFragment {
-        text: std::mem::take(run_text),
-        class_name: std::mem::take(run_class),
-        selection_start: *run_selection_start,
-        diagnostic_index: *run_diagnostic_index,
-    }));
-    *run_selection_start = 0;
-    *run_diagnostic_index = None;
 }
 
 #[requires(true)]
@@ -1317,186 +936,6 @@ pub(super) fn css_class_contains(class_name: &str, expected: &str) -> bool {
         .any(|class_name| class_name == expected)
 }
 
-#[requires(index <= char_len)]
-#[ensures(true)]
-pub(super) fn has_diagnostic_caret_at(
-    index: usize,
-    char_len: usize,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) -> bool {
-    diagnostics
-        .iter()
-        .enumerate()
-        .any(|(diagnostic_index, diagnostic)| {
-            diagnostic
-                .labels
-                .iter()
-                .enumerate()
-                .any(|(label_index, label)| {
-                    diagnostic_label_is_visible_in_overlay(
-                        diagnostic_index,
-                        label_index,
-                        label,
-                        active_diagnostic,
-                    ) && label_span_char_range(label, char_len) == (index, index)
-                })
-        })
-}
-
-#[requires(index <= char_len)]
-#[ensures(true)]
-pub(super) fn push_diagnostic_overlay_carets(
-    fragments: &mut Vec<DiagnosticOverlayFragment>,
-    index: usize,
-    char_len: usize,
-    selection_offset: u32,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) {
-    for (diagnostic_index, diagnostic) in diagnostics.iter().enumerate() {
-        for (label_index, label) in diagnostic.labels.iter().enumerate() {
-            if !diagnostic_label_is_visible_in_overlay(
-                diagnostic_index,
-                label_index,
-                label,
-                active_diagnostic,
-            ) {
-                continue;
-            }
-            if label_span_char_range(label, char_len) != (index, index) {
-                continue;
-            }
-            let role = if label.primary {
-                match active_diagnostic {
-                    Some(ActiveDiagnosticTarget::Primary {
-                        diagnostic_index: active_index,
-                    }) if active_index == diagnostic_index => DiagnosticOverlayRole::ActivePrimary,
-                    Some(ActiveDiagnosticTarget::Context {
-                        diagnostic_index: active_index,
-                        ..
-                    }) if active_index == diagnostic_index => {
-                        DiagnosticOverlayRole::ActivePrimaryWithContext
-                    }
-                    _ => DiagnosticOverlayRole::Primary,
-                }
-            } else {
-                DiagnosticOverlayRole::ActiveContextPrefix
-            };
-            let mark = Some(DiagnosticOverlayMark {
-                diagnostic_index,
-                role,
-            });
-            fragments.push(new!(DiagnosticOverlayFragment {
-                text: String::new(),
-                class_name: diagnostic_overlay_caret_class(mark, diagnostics),
-                selection_start: selection_offset,
-                diagnostic_index: mark.map(|mark| mark.diagnostic_index),
-            }));
-        }
-    }
-}
-
-#[requires(index < char_len)]
-#[ensures(true)]
-pub(super) fn diagnostic_overlay_mark_for_char(
-    index: usize,
-    char_len: usize,
-    diagnostics: &[Diagnostic],
-    active_diagnostic: Option<ActiveDiagnosticTarget>,
-) -> Option<DiagnosticOverlayMark> {
-    if let Some(target) = active_diagnostic {
-        match target {
-            ActiveDiagnosticTarget::Primary { diagnostic_index }
-            | ActiveDiagnosticTarget::Context {
-                diagnostic_index, ..
-            } => {
-                if let Some(diagnostic) = diagnostics.get(diagnostic_index) {
-                    if label_contains_char(diagnostic.primary_label(), index, char_len) {
-                        let role = match target {
-                            ActiveDiagnosticTarget::Primary { .. } => {
-                                DiagnosticOverlayRole::ActivePrimary
-                            }
-                            ActiveDiagnosticTarget::Context { .. } => {
-                                DiagnosticOverlayRole::ActivePrimaryWithContext
-                            }
-                        };
-                        return Some(DiagnosticOverlayMark {
-                            diagnostic_index,
-                            role,
-                        });
-                    }
-                    if let ActiveDiagnosticTarget::Context { label_index, .. } = target
-                        && active_context_label_range_contains_char(
-                            diagnostic,
-                            label_index,
-                            index,
-                            char_len,
-                        )
-                    {
-                        return Some(DiagnosticOverlayMark {
-                            diagnostic_index,
-                            role: DiagnosticOverlayRole::ActiveContextPrefix,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    primary_overlay_mark_for_char(index, char_len, diagnostics)
-}
-
-#[requires(index < char_len)]
-#[ensures(true)]
-pub(super) fn active_context_label_range_contains_char(
-    diagnostic: &Diagnostic,
-    label_index: usize,
-    index: usize,
-    char_len: usize,
-) -> bool {
-    let Some(label) = diagnostic.labels.get(label_index) else {
-        return false;
-    };
-    if label.primary {
-        return false;
-    }
-    let (primary_start, primary_end) = label_span_char_range(diagnostic.primary_label(), char_len);
-    let (context_start, _) = label_span_char_range(label, char_len);
-    let start = context_start.min(primary_start);
-    let end = primary_end.max(primary_start);
-    start <= index && index < end
-}
-
-#[requires(index < char_len)]
-#[ensures(true)]
-pub(super) fn primary_overlay_mark_for_char(
-    index: usize,
-    char_len: usize,
-    diagnostics: &[Diagnostic],
-) -> Option<DiagnosticOverlayMark> {
-    diagnostics
-        .iter()
-        .enumerate()
-        .filter(|(_, diagnostic)| diagnostic.severity == DiagnosticSeverity::Error)
-        .find(|(_, diagnostic)| label_contains_char(diagnostic.primary_label(), index, char_len))
-        .map(|(diagnostic_index, _)| DiagnosticOverlayMark {
-            diagnostic_index,
-            role: DiagnosticOverlayRole::Primary,
-        })
-        .or_else(|| {
-            diagnostics
-                .iter()
-                .enumerate()
-                .find(|(_, diagnostic)| {
-                    label_contains_char(diagnostic.primary_label(), index, char_len)
-                })
-                .map(|(diagnostic_index, _)| DiagnosticOverlayMark {
-                    diagnostic_index,
-                    role: DiagnosticOverlayRole::Primary,
-                })
-        })
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn diagnostic_label_is_visible_in_overlay(
@@ -1515,22 +954,6 @@ pub(super) fn diagnostic_label_is_visible_in_overlay(
             label_index: active_label_index,
         }) if active_index == diagnostic_index && active_label_index == label_index
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn label_contains_char(label: &DiagnosticLabel, index: usize, char_len: usize) -> bool {
-    let (start, end) = label_span_char_range(label, char_len);
-    start <= index && index < end
-}
-
-#[requires(true)]
-#[ensures(ret.0 <= ret.1)]
-#[ensures(ret.1 <= char_len)]
-pub(super) fn label_span_char_range(label: &DiagnosticLabel, char_len: usize) -> (usize, usize) {
-    let start = label.span.char_start.min(char_len);
-    let end = label.span.char_end.min(char_len).max(start);
-    (start, end)
 }
 
 #[requires(true)]
@@ -1592,4 +1015,291 @@ pub(super) fn diagnostic_overlay_mark_class(
             ),
         ],
     )
+}
+
+/// The diagnostics pane as part of a page view.
+///
+/// The pane reads whether it is open from the value that it draws, so a
+/// collapsed pane gives page find its title and its "Show" button only.
+#[allow(clippy::too_many_arguments)]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn diagnostics_pane_view(
+    diagnostics: &[Diagnostic],
+    source: &IndexedSource<'_>,
+    fallback_error: Option<&str>,
+    mut diagnostics_open: Signal<bool>,
+    diagnostics_open_value: bool,
+    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
+    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let fallback_error = fallback_error.filter(|message| !message.is_empty());
+    if diagnostics.is_empty() && fallback_error.is_none() {
+        return page_find_empty();
+    }
+    let title = diagnostic_pane_title(diagnostic_counts(diagnostics, fallback_error));
+    let toggle_label = diagnostics_toggle_label(diagnostics_open_value);
+    let header = page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(page_find_text(title), |children| {
+                rsx! { h2 { class: "gentufa-diagnostics-title", {children} } }
+            }),
+            page_find_wrap(page_find_text(toggle_label), move |children| {
+                rsx! {
+                    button {
+                        class: "gentufa-diagnostics-toggle",
+                        r#type: "button",
+                        aria_expanded: if diagnostics_open_value { "true" } else { "false" },
+                        onclick: move |_| diagnostics_open.set(!diagnostics_open_value),
+                        {children}
+                    }
+                }
+            }),
+        ]),
+        |children| rsx! { div { class: "gentufa-diagnostics-header", {children} } },
+    );
+    let mut children = vec![header];
+    if diagnostics_open_value {
+        let list = if diagnostics.is_empty() {
+            let message = fallback_error.expect("an empty pane was left out above");
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(page_find_text("error"), |children| {
+                        rsx! { span { class: "gentufa-diagnostic-severity", {children} } }
+                    }),
+                    page_find_wrap(page_find_text(message), |children| {
+                        rsx! { span { class: "gentufa-diagnostic-message", {children} } }
+                    }),
+                ]),
+                |children| {
+                    rsx! {
+                        article { class: "gentufa-diagnostic-card is-error",
+                            div { class: "gentufa-diagnostic-main", {children} }
+                        }
+                    }
+                },
+            )
+        } else {
+            page_find_seq(
+                diagnostics
+                    .iter()
+                    .enumerate()
+                    .map(|(index, diagnostic)| {
+                        diagnostic_card_view(
+                            index,
+                            diagnostic,
+                            source,
+                            active_diagnostic,
+                            pending_cukta_scroll,
+                            base_path,
+                            script,
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        children.push(page_find_wrap(list, |children| {
+            rsx! { div { class: "gentufa-diagnostics-list", {children} } }
+        }));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! {
+            section { class: "gentufa-diagnostics-pane", role: "alert", aria_live: "polite", {children} }
+        }
+    })
+}
+
+/// One diagnostic card. The pane and the input tooltip draw the same view;
+/// only the pane is part of a page view that page find indexes.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn diagnostic_card_view(
+    index: usize,
+    diagnostic: &Diagnostic,
+    source: &IndexedSource<'_>,
+    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
+    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let card_class = diagnostic_card_class(diagnostic);
+    let location = diagnostic_label_location(source, diagnostic.primary_label());
+    let location_text = format!(
+        "{}:{}: {}",
+        location.line, location.column, diagnostic.message
+    );
+    let part_view = |part: &DiagnosticTextRenderPart| {
+        diagnostic_text_part_view(part, pending_cukta_scroll, base_path, script)
+    };
+    let mut children = vec![page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(
+                page_find_text(diagnostic_severity_text(diagnostic.severity)),
+                |children| rsx! { span { class: "gentufa-diagnostic-severity", {children} } },
+            ),
+            page_find_wrap(page_find_text(diagnostic.code.as_str()), |children| {
+                rsx! { code { class: "gentufa-diagnostic-code", {children} } }
+            }),
+            page_find_wrap(page_find_text(location_text), |children| {
+                rsx! { span { class: "gentufa-diagnostic-message", {children} } }
+            }),
+        ]),
+        |children| rsx! { div { class: "gentufa-diagnostic-main", {children} } },
+    )];
+    children.extend(
+        diagnostic_context_label_entries(diagnostic)
+            .into_iter()
+            .map(|entry| {
+                diagnostic_context_label_view(
+                    index,
+                    entry.label_index,
+                    entry.label,
+                    active_diagnostic,
+                )
+            }),
+    );
+    let primary_detail = diagnostic_primary_detail_parts(diagnostic);
+    if !primary_detail.is_empty() {
+        children.push(page_find_wrap(
+            page_find_seq(primary_detail.iter().map(part_view).collect()),
+            |children| rsx! { div { class: "gentufa-diagnostic-primary-detail", {children} } },
+        ));
+    }
+    let plain_notes = diagnostic_plain_note_segments_for_web(diagnostic);
+    let styled_notes = diagnostic_styled_notes_for_web(diagnostic);
+    if !plain_notes.is_empty() || !styled_notes.is_empty() {
+        let mut notes = plain_notes
+            .iter()
+            .map(|note| {
+                page_find_wrap(
+                    page_find_seq(note.iter().map(part_view).collect()),
+                    |children| rsx! { div { class: "gentufa-diagnostic-note", {children} } },
+                )
+            })
+            .collect::<Vec<_>>();
+        notes.extend(styled_notes.into_iter().map(|note| {
+            // Each segment keeps its own parts, so two segments with the
+            // same role and link stay two drawn texts.
+            let parts = note
+                .segments
+                .iter()
+                .flat_map(|segment| {
+                    diagnostic_text_segment_render_parts(std::slice::from_ref(segment))
+                })
+                .map(|part| part_view(&part))
+                .collect();
+            let class_name = diagnostic_styled_note_class(note);
+            page_find_wrap(page_find_seq(parts), move |children| {
+                rsx! { div { class: "{class_name}", {children} } }
+            })
+        }));
+        children.push(page_find_wrap(page_find_seq(notes), |children| {
+            rsx! { div { class: "gentufa-diagnostic-notes", {children} } }
+        }));
+    }
+    page_find_wrap(page_find_seq(children), move |children| {
+        let mut enter_active = active_diagnostic;
+        let mut leave_active = active_diagnostic;
+        rsx! {
+            article {
+                class: "{card_class}",
+                onmouseenter: move |_| {
+                    enter_active.set(Some(ActiveDiagnosticTarget::Primary {
+                        diagnostic_index: index,
+                    }))
+                },
+                onmouseleave: move |_| leave_active.set(None),
+                {children}
+            }
+        }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn diagnostic_context_label_view(
+    diagnostic_index: usize,
+    label_index: usize,
+    label: &DiagnosticLabel,
+    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
+) -> PageFindNode {
+    let content = match diagnostic_context_descriptor(&label.message) {
+        Some(descriptor) => page_find_seq(vec![
+            page_find_text("while parsing "),
+            page_find_wrap(page_find_text(descriptor), |children| {
+                rsx! { span { class: "gentufa-diagnostic-context-descriptor", {children} } }
+            }),
+        ]),
+        None => page_find_text(label.message.as_str()),
+    };
+    page_find_wrap(content, move |children| {
+        let mut enter_active = active_diagnostic;
+        let mut leave_active = active_diagnostic;
+        rsx! {
+            div {
+                class: "gentufa-diagnostic-context",
+                onmouseenter: move |_| {
+                    enter_active.set(Some(ActiveDiagnosticTarget::Context {
+                        diagnostic_index,
+                        label_index,
+                    }))
+                },
+                onmouseleave: move |_| {
+                    leave_active.set(Some(ActiveDiagnosticTarget::Primary { diagnostic_index }))
+                },
+                em { {children} }
+            }
+        }
+    })
+}
+
+/// One text part of a diagnostic: a link when the part names a word or a
+/// grammar rule that the app can show, plain text otherwise.
+#[requires(!part.text.is_empty())]
+#[ensures(true)]
+pub(super) fn diagnostic_text_part_view(
+    part: &DiagnosticTextRenderPart,
+    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let class_name = diagnostic_text_role_class(part.role);
+    let label = page_find_text(diagnostic_display_text_part_for_script(part, script));
+    let Some(href) = diagnostic_text_part_href(part, base_path) else {
+        return page_find_wrap(label, move |children| {
+            rsx! { span { class: "{class_name}", {children} } }
+        });
+    };
+    let class_name = format!("{class_name} diagnostic-text-link");
+    match jbotci_route_from_href(base_path, &href) {
+        Some(route) => {
+            let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
+            page_find_wrap(label, move |children| {
+                let pending_scroll = pending_scroll.clone();
+                let click_route = route.clone();
+                rsx! {
+                    Link {
+                        class: "{class_name}",
+                        to: route.clone(),
+                        onclick_only: true,
+                        onclick: move |_| {
+                            if let Some(pending_scroll) = pending_scroll.clone() {
+                                push_route_with_cukta_scroll_intent(
+                                    pending_cukta_scroll,
+                                    Some(pending_scroll),
+                                    click_route.clone(),
+                                );
+                            }
+                        },
+                        {children}
+                    }
+                }
+            })
+        }
+        None => page_find_wrap(label, move |children| {
+            rsx! { a { class: "{class_name}", href: "{href}", {children} } }
+        }),
+    }
 }

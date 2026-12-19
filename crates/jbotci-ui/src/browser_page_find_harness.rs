@@ -1,0 +1,785 @@
+// Test-only host for the page-find browser test.
+//
+// The host mounts the real find control and the real page component of one
+// route with an injected page state, through the same view builder and the
+// same find hook as the shell. The browser test types into the control and
+// reads the marks on the page. The host is built only with the
+// `web-page-find-tests` feature, so the shipping bundle has none of it.
+//
+// The test drives the renderer with `pump`, so it decides when timers and
+// renders run. That lets it queue a scroll and act before the scroll runs.
+
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Waker};
+
+use wasm_bindgen::prelude::wasm_bindgen;
+use web_sys::{Event as BrowserEvent, EventTarget};
+
+use super::browser_dom::DomListener;
+use super::page_find_fixtures::*;
+use super::*;
+
+type Renderer = Pin<Box<dyn Future<Output = ()>>>;
+
+/// A change that the test asks the mounted host to make. The host applies it
+/// in its own scope, so its signal writes reach the renderer.
+#[invariant(::Script(_) => true)]
+#[invariant(::GentufaView { .. } => true)]
+#[invariant(::RepaintRow(row) => *row < KEYED_ROWS.len())]
+#[derive(Clone, Copy)]
+enum HostRequest {
+    Script(GentufaScript),
+    /// Bump the local signal of one row of the `keyed-rows` case.
+    RepaintRow(usize),
+    GentufaView {
+        mode: GentufaWebViewMode,
+        output: GentufaTextOutput,
+        glosses: bool,
+    },
+}
+
+/// The case that the host mounts, and the channel for later requests.
+#[invariant(!case.is_empty())]
+struct HostSlot {
+    case: String,
+    target: EventTarget,
+    request: Cell<Option<HostRequest>>,
+}
+
+thread_local! {
+    static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+    static SLOT: RefCell<Option<Rc<HostSlot>>> = const { RefCell::new(None) };
+    /// The indexed leaves of the last render, as `id|text`.
+    static LEAVES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Renders of the host, the parent of every page.
+    static HOST_RENDERS: Cell<u32> = const { Cell::new(0) };
+    /// Builds of the find view. Each build assigns the leaf IDs again.
+    static VIEW_BUILDS: Cell<u32> = const { Cell::new(0) };
+    /// The local signals of the rows of the `keyed-rows` case.
+    static ROW_SIGNALS: RefCell<Vec<Signal<u32>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The rows of the `keyed-rows` case. Each row has its own key and holds one
+/// result for the query `ta`.
+const KEYED_ROWS: [&str; 3] = ["cacta", "tamca", "zbata"];
+
+#[invariant(::Host => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum HostRoute {
+    #[route("/")]
+    Host {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn HostApp() -> Element {
+    rsx! { Router::<HostRoute> {} }
+}
+
+/// Mount the host with the injected state of `case`.
+#[requires(!case.is_empty())]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn mount(case: String) {
+    let slot = Rc::new(new!(HostSlot {
+        case,
+        target: EventTarget::new().expect("host event target"),
+        request: Cell::new(None),
+    }));
+    SLOT.with_borrow_mut(|current| *current = Some(slot.clone()));
+    let config =
+        dioxus::web::Config::new().history(Rc::new(dioxus::history::MemoryHistory::default()));
+    let dom = VirtualDom::new(HostApp).with_root_context(slot);
+    RENDERER.with_borrow_mut(|renderer| {
+        assert!(renderer.is_none(), "one host at a time");
+        *renderer = Some(Box::pin(async { dioxus::web::run(dom, config).await }));
+    });
+    pump();
+}
+
+/// Run every render and task that is ready.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn pump() {
+    RENDERER.with_borrow_mut(|renderer| {
+        let renderer = renderer.as_mut().expect("mounted host");
+        assert!(
+            renderer
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    });
+}
+
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn unmount() {
+    RENDERER.with_borrow_mut(|renderer| drop(renderer.take()));
+    SLOT.with_borrow_mut(|slot| drop(slot.take()));
+}
+
+/// The leaves that the find index of the last render holds, in order, as
+/// `id|text`. It is empty when the query is empty.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn leaf_ids() -> Vec<String> {
+    LEAVES.with_borrow(Clone::clone)
+}
+
+/// The renders of the host and the builds of its find view so far.
+#[requires(true)]
+#[ensures(ret.len() == 2)]
+#[wasm_bindgen]
+pub fn render_counts() -> Vec<u32> {
+    vec![HOST_RENDERS.with(Cell::get), VIEW_BUILDS.with(Cell::get)]
+}
+
+/// Repaint row `row` of the `keyed-rows` case through its own signal.
+#[requires(row < KEYED_ROWS.len())]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn repaint_row(row: usize) {
+    request(new!(HostRequest::RepaintRow(row)));
+}
+
+/// Show Lojban text in `script`: `latin`, `cyrillic` or `zbalermorna`.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn set_script(script: String) {
+    request(new!(HostRequest::Script(parse_script(&script))));
+}
+
+/// Show the gentufa result as `blocks` or `tree`, with the text output
+/// `groups`, `plain` or `ipa`, and with or without glosses.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
+    let mode = match mode.as_str() {
+        "blocks" => GentufaWebViewMode::Blocks,
+        "tree" => GentufaWebViewMode::Tree,
+        other => panic!("unknown gentufa view {other}"),
+    };
+    let output = match output.as_str() {
+        "groups" => GentufaTextOutput::Groups,
+        "plain" => GentufaTextOutput::Plain,
+        "ipa" => GentufaTextOutput::Ipa,
+        other => panic!("unknown gentufa output {other}"),
+    };
+    request(new!(HostRequest::GentufaView {
+        mode: mode,
+        output: output,
+        glosses: glosses,
+    }));
+}
+
+/// `text` as the page shows Lojban text in `script`.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn lojban_text(script: String, text: String) -> String {
+    display_lojban_text(parse_script(&script), &text)
+}
+
+/// The warning text of a card for a word that is not valid Lojban.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+#[wasm_bindgen]
+pub fn invalid_card_message() -> String {
+    jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE.to_owned()
+}
+
+/// The validation message of the custom dialect in the `settings-stale`
+/// case.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+#[wasm_bindgen]
+pub fn stale_dialect_message() -> String {
+    let dialects = broken_dialect_settings();
+    custom_dialect_is_valid(&dialects.custom_dialects, &dialects.custom_dialects[0])
+        .expect_err("an unclosed formula is invalid")
+        .message()
+        .to_owned()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_script(script: &str) -> GentufaScript {
+    match script {
+        "latin" => GentufaScript::Latin,
+        "cyrillic" => GentufaScript::Cyrillic,
+        "zbalermorna" => GentufaScript::Zbalermorna,
+        other => panic!("unknown script {other}"),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn request(request: HostRequest) {
+    SLOT.with_borrow(|slot| {
+        let slot = slot.as_ref().expect("mounted host");
+        slot.request.set(Some(request));
+        slot.target
+            .dispatch_event(&BrowserEvent::new("request").expect("host event"))
+            .expect("dispatch host request");
+    });
+}
+
+/// Route page signals with the initial values of a fresh shell.
+#[requires(true)]
+#[ensures(true)]
+fn use_host_route_page_signals() -> RoutePageSignals {
+    let gentufa = GentufaWebState::default();
+    RoutePageSignals {
+        settings: use_signal(UserSettings::default),
+        dialect_settings: use_signal(DialectSettings::default),
+        settings_dialect_selection: use_signal(String::new),
+        embedding_settings: use_signal(EmbeddingSettingsState::default),
+        activity: use_signal(AsyncActivityState::default),
+        input_text: use_signal(String::new),
+        dialect: use_signal(String::new),
+        gentufa_dialect_picker_open: use_signal(|| false),
+        parsed_text_explicit: use_signal(|| true),
+        parsed_text: use_signal(String::new),
+        parsed_dialect: use_signal(String::new),
+        gentufa_url_write_intent: use_signal(|| GentufaUrlWriteIntent::ReplaceCurrent),
+        gentufa_page: use_signal(GentufaAsyncPageState::default),
+        gentufa_diagnostics_open: use_signal(|| true),
+        gentufa_active_diagnostic: use_signal(|| None),
+        gentufa_input_diagnostic_tooltip: use_signal(|| None),
+        view_mode: use_signal(move || gentufa.view_mode),
+        gentufa_output: use_signal(move || gentufa.output),
+        toolbar_layout: use_signal(|| GentufaToolbarLayout::OneRow),
+        gentufa_display: use_signal(move || GentufaDisplayState {
+            show_elided: gentufa.show_elided,
+            show_glosses: gentufa.show_glosses,
+            show_compounds: gentufa.show_compounds,
+        }),
+        reference_hover: use_signal(ReferenceInteractionState::default),
+        export_task: use_signal(|| None),
+        cukta_page: use_signal(CuktaAsyncPageState::default),
+        cukta_draft_state: use_signal(CuktaWebState::default),
+        cukta_committed_state: use_signal(CuktaWebState::default),
+        cukta_toc_filter: use_signal(String::new),
+        cukta_toc_pinned: use_signal(|| false),
+        cukta_toc_expansion: use_signal(load_cukta_toc_expansion),
+        cukta_toc_width: use_signal(load_cukta_toc_width),
+        cukta_toc_resize: use_signal(|| None),
+        cukta_toc_overlay_visible: use_signal(|| false),
+        cukta_toc_forced_autohide: use_signal(cukta_toc_forced_autohide_active),
+        cukta_edition_release_fits: CuktaEditionReleaseFitState {
+            verdict: use_signal(cukta_edition_release_fit_unmounted),
+            claim: use_signal(CuktaEditionFitClaim::new),
+        },
+        pending_cukta_scroll: use_signal(|| None),
+        vlacku_draft_state: use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
+        vlacku_committed_state: use_signal(VlackuWebState::default),
+        vlacku_result: use_signal(VlackuAsyncResultState::default),
+        vlacku_controls: VlackuControlsState::use_new(),
+        jvozba_pane: use_signal(VlackuJvozbaPaneState::default),
+        jvozba_available: use_signal(|| false),
+        jvozba_drag: use_signal(|| None),
+        pending_vlacku_scroll_restore: use_signal(|| None),
+        gimfihi_draft_state: use_signal(GimfihiWebState::default),
+        gimfihi_committed_state: use_signal(GimfihiWebState::default),
+        gimfihi_result: use_signal(GimfihiAsyncResultState::default),
+        gimfihi_source_word_memory: use_signal(BTreeMap::new),
+    }
+}
+
+/// The custom dialect of the `settings-stale` case: its definition does
+/// not parse.
+#[requires(true)]
+#[ensures(ret.custom_dialects.len() == 1)]
+fn broken_dialect_settings() -> DialectSettings {
+    DialectSettings {
+        custom_dialects: vec![CustomDialect {
+            name: "broken".to_owned(),
+            definition: "(".to_owned(),
+            show_in_gentufa: true,
+        }],
+        hidden_builtin_gentufa_dialects: Default::default(),
+    }
+}
+
+/// Write the page state of `case` into the host signals, and give its
+/// route.
+#[requires(!case.is_empty())]
+#[ensures(true)]
+fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
+    match case {
+        "settings-default" => AppRoute::Settings,
+        "settings-remove" => {
+            pages.embedding_settings.set(EmbeddingSettingsState {
+                remove_confirmation_open: true,
+                selected_model_label: "Parsing".to_owned(),
+                ..EmbeddingSettingsState::default()
+            });
+            AppRoute::Settings
+        }
+        "settings-stale" => {
+            pages.dialect_settings.set(broken_dialect_settings());
+            pages.settings_dialect_selection.set("gone".to_owned());
+            AppRoute::Settings
+        }
+        "settings-mirror" => {
+            pages.dialect_settings.set(DialectSettings {
+                custom_dialects: vec![CustomDialect {
+                    name: "mirror".to_owned(),
+                    definition: "((po ↦ lo su'u))".to_owned(),
+                    show_in_gentufa: true,
+                }],
+                hidden_builtin_gentufa_dialects: Default::default(),
+            });
+            pages.settings_dialect_selection.set("mirror".to_owned());
+            AppRoute::Settings
+        }
+        "cukta-them" => {
+            inject_cukta(
+                pages,
+                cukta_test_section(vec![cukta_test_paragraph(vec![
+                    CllInline::Text("Only ".to_owned()),
+                    CllInline::Emphasis {
+                        language: None,
+                        inlines: vec![CllInline::Text("describes".to_owned())],
+                    },
+                    CllInline::Text(" ".to_owned()),
+                    CllInline::Link {
+                        target: "#them".to_owned(),
+                        inlines: vec![CllInline::Text("them".to_owned())],
+                        kind: CllLinkKind::Section,
+                    },
+                ])]),
+            );
+            AppRoute::Cukta
+        }
+        "cukta-ebnf" => {
+            let rule = |name: &str, token: CllEbnfToken| {
+                new!(CllEbnfEntry {
+                    rule_name: name.to_owned(),
+                    anchor_id: format!("rule-{name}"),
+                    rule_href: None,
+                    rhs: vec![token],
+                    source_anchor_ids: Vec::new(),
+                })
+            };
+            inject_cukta(
+                pages,
+                cukta_test_section(vec![CllBlock::Ebnf {
+                    id: None,
+                    entries: vec![
+                        rule(
+                            "a",
+                            CllEbnfToken::Text {
+                                body: "/KU#/".to_owned(),
+                            },
+                        ),
+                        rule(
+                            "b",
+                            CllEbnfToken::ElidableTerminator {
+                                body: "/KU#/".to_owned(),
+                                href: None,
+                            },
+                        ),
+                    ],
+                }]),
+            );
+            AppRoute::Cukta
+        }
+        "cukta-index" => {
+            inject_cukta(
+                pages,
+                cukta_test_page(CuktaPageKind::Index {
+                    entries: vec![jbotci_web_core::CuktaIndexEntry {
+                        key: "needle".to_owned(),
+                        references: vec![jbotci_web_core::CuktaSectionLink {
+                            label: "needle".to_owned(),
+                            href: "/cukta/needle".to_owned(),
+                        }],
+                    }],
+                }),
+            );
+            AppRoute::Cukta
+        }
+        "cukta-search" => {
+            inject_cukta(
+                pages,
+                cukta_test_page(CuktaPageKind::Search {
+                    state: CuktaWebSearchState::default(),
+                    mode_options: Vec::new(),
+                    target_options: Vec::new(),
+                    results: vec![new!(CuktaSearchResultCard {
+                        rank: 1,
+                        similarity_label: None,
+                        kind: jbotci_cll::CllSearchChunkKind::Paragraph,
+                        role: None,
+                        label: "Label".to_owned(),
+                        href: "/cukta/label".to_owned(),
+                        section_label: "Section".to_owned(),
+                        preview: "needle".to_owned(),
+                    })],
+                    message: Some(SEMANTIC_SEARCH_SETUP_MESSAGE.to_owned()),
+                    has_more: true,
+                    load_more_href: None,
+                }),
+            );
+            AppRoute::Cukta
+        }
+        "cukta-error" => {
+            inject_cukta(
+                pages,
+                cukta_test_page(CuktaPageKind::Error {
+                    message: "needle".to_owned(),
+                }),
+            );
+            AppRoute::Cukta
+        }
+        "cukta-math" => {
+            inject_cukta(
+                pages,
+                cukta_test_section(vec![cukta_test_paragraph(vec![
+                    CllInline::InlineMath {
+                        text: "L".to_owned(),
+                        latex: "L".to_owned(),
+                        markup: "<math><mi>L</mi></math>".to_owned(),
+                    },
+                    CllInline::Text(" score".to_owned()),
+                ])]),
+            );
+            AppRoute::Cukta
+        }
+        "vlacku-hidden-y" => {
+            use VlackuCompositionPieceKind::Rafsi;
+            inject_vlacku(
+                pages,
+                vec![page_find_vlacku_card(
+                    "bau",
+                    vec![page_find_hyphen("y"), page_find_piece(Rafsi, "y", "y")],
+                )],
+                None,
+            );
+            AppRoute::Vlacku
+        }
+        "vlacku-matrix" => {
+            inject_vlacku(
+                pages,
+                page_find_composition_cards(),
+                Some(SEMANTIC_SEARCH_SETUP_MESSAGE.to_owned()),
+            );
+            AppRoute::Vlacku
+        }
+        "vlacku-card" => {
+            pages.jvozba_pane.set(VlackuJvozbaPaneState {
+                open: true,
+                ..VlackuJvozbaPaneState::default()
+            });
+            pages.jvozba_available.set(true);
+            let result = vlacku_card_test_result();
+            pages.vlacku_result.set(vlacku_test_result_state(&result));
+            AppRoute::Vlacku
+        }
+        "vlacku-vote-filter" => {
+            let result = vlacku_card_test_result().with_data(data! {
+                hidden_by_vote_filter: true,
+                cards: Vec::new(),
+            });
+            pages.vlacku_result.set(vlacku_test_result_state(&result));
+            AppRoute::Vlacku
+        }
+        "vlacku-stale" => {
+            // The result is for another query, so the page waits for its own.
+            let result = vlacku_card_test_result();
+            let mut stale = vlacku_test_result_state(&result);
+            stale.state = Some(VlackuWebState {
+                query: "other".to_owned(),
+                ..VlackuWebState::default()
+            });
+            pages.vlacku_result.set(stale);
+            AppRoute::Vlacku
+        }
+        "gimfihi-cat" => {
+            let state = gimfihi_test_state(3, false);
+            let candidates = ["cacta", "cakta", "canta"]
+                .into_iter()
+                .map(|word| gimfihi_test_candidate(word, serde_json::json!([])))
+                .collect();
+            let result = gimfihi_test_result(&state, 4, candidates);
+            inject_gimfihi(pages, state, result);
+            AppRoute::Gimfihi
+        }
+        "gimfihi-empty" => {
+            let state = gimfihi_test_state(3, false);
+            let result = gimfihi_test_result(&state, 0, Vec::new());
+            inject_gimfihi(pages, state, result);
+            AppRoute::Gimfihi
+        }
+        "gimfihi-loading" => {
+            let state = gimfihi_test_state(3, false);
+            let mut result = gimfihi_test_result(&state, 0, Vec::new());
+            result.state = Some(GimfihiWebState::default());
+            inject_gimfihi(pages, state, result);
+            AppRoute::Gimfihi
+        }
+        "gimfihi-error" => {
+            let state = gimfihi_test_state(3, false);
+            let mut result = gimfihi_test_result(&state, 0, Vec::new());
+            result.error = Some("the worker failed".to_owned());
+            inject_gimfihi(pages, state, result);
+            AppRoute::Gimfihi
+        }
+        "gimfihi-blank" => {
+            let state = GimfihiWebState::default();
+            let mut result = gimfihi_test_result(&state, 0, Vec::new());
+            result.loading = true;
+            inject_gimfihi(pages, state, result);
+            AppRoute::Gimfihi
+        }
+        "gimfihi-collisions" | "gimfihi-collisions-hidden" => {
+            let state = gimfihi_test_state(3, case == "gimfihi-collisions");
+            let result = gimfihi_test_result(&state, 2, gimfihi_collision_candidates());
+            inject_gimfihi(pages, state, result);
+            AppRoute::Gimfihi
+        }
+        "gentufa-styled-note" => {
+            let note = DiagnosticStyledNote::new(
+                jbotci_diagnostics::DiagnosticNoteMode::Always,
+                vec![
+                    DiagnosticTextSegment::new(DiagnosticTextRole::Plain, "red".to_owned()),
+                    DiagnosticTextSegment::new(DiagnosticTextRole::Plain, "red".to_owned()),
+                ],
+            );
+            inject_gentufa(pages, "zoi", gentufa_diagnostic_result(vec![note]));
+            AppRoute::Gentufa
+        }
+        "gentufa-outputs" => {
+            inject_gentufa(
+                pages,
+                "lo mlatu",
+                GentufaWebResult::Success(gentufa_outputs_success()),
+            );
+            AppRoute::Gentufa
+        }
+        "gentufa-blank" => {
+            inject_gentufa(pages, "", GentufaWebResult::Blank);
+            AppRoute::Gentufa
+        }
+        "gentufa-error-fallback" => {
+            inject_gentufa(
+                pages,
+                "zoi",
+                GentufaWebResult::Error(GentufaError {
+                    phase: None,
+                    message: "fallback needle".to_owned(),
+                    diagnostics: Vec::new(),
+                }),
+            );
+            AppRoute::Gentufa
+        }
+        // The page is `keyed_rows_view`, not a route page. It is found on
+        // the gimfi'i route, whose results are keyed rows too.
+        "keyed-rows" => AppRoute::Gimfihi,
+        other => panic!("unknown page-find case {other}"),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn inject_cukta(mut pages: RoutePageSignals, page: CuktaPageData) {
+    pages.cukta_page.set(CuktaAsyncPageState {
+        state: Some(CuktaWebState::default()),
+        page,
+        meta: None,
+        loading: false,
+        error: None,
+    });
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn inject_vlacku(mut pages: RoutePageSignals, cards: Vec<VlackuWebCard>, message: Option<String>) {
+    let result = new!(VlackuWebResult {
+        hidden_by_vote_filter: false,
+        state: VlackuWebState::default(),
+        cards,
+        word_type_options: Vec::new(),
+        dictionary_info: None,
+        has_more: false,
+        message,
+        errors: Vec::new(),
+    });
+    pages.vlacku_result.set(vlacku_test_result_state(&result));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn inject_gimfihi(
+    mut pages: RoutePageSignals,
+    state: GimfihiWebState,
+    result: GimfihiAsyncResultState,
+) {
+    pages.gimfihi_draft_state.set(state.clone());
+    pages.gimfihi_committed_state.set(state);
+    pages.gimfihi_result.set(result);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebResult) {
+    pages.input_text.set(text.to_owned());
+    pages.parsed_text.set(text.to_owned());
+    pages.gentufa_page.set(GentufaAsyncPageState {
+        state: None,
+        source: Some(IndexedSource::owned(text.into())),
+        result,
+        meta: None,
+        loading: false,
+        error: None,
+    });
+}
+
+/// The host: the find control above the page component of the case's route.
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn Host() -> Element {
+    let slot = use_context::<Rc<HostSlot>>();
+    let pages = use_host_route_page_signals();
+    let keyed_rows = slot.case == "keyed-rows";
+    let case = slot.case.clone();
+    let route = use_signal(move || inject_case(&case, pages));
+    let page_find_state = use_signal(PageFindState::default);
+
+    let on_request = use_callback({
+        let slot = slot.clone();
+        let mut pages = pages;
+        move |_: BrowserEvent| match slot.request.take().expect("a host request").into_data() {
+            data!(HostRequest::Script(script)) => pages.settings.with_mut(|settings| {
+                settings.script = script;
+            }),
+            data!(HostRequest::GentufaView {
+                mode,
+                output,
+                glosses,
+            }) => {
+                pages.view_mode.set(mode);
+                pages.gentufa_output.set(output);
+                pages
+                    .gentufa_display
+                    .with_mut(|display| display.show_glosses = glosses);
+            }
+            data!(HostRequest::RepaintRow(row)) => {
+                let mut signal = ROW_SIGNALS.with_borrow(|signals| signals[row]);
+                signal += 1;
+            }
+        }
+    });
+    let mut listener = use_hook(|| CopyValue::new(None::<DomListener>));
+    use_drop(move || drop(listener.write().take()));
+    use_hook(move || {
+        listener.set(Some(
+            DomListener::attach(&slot.target, "request", false, on_request.into_closure())
+                .expect("host request listener"),
+        ));
+    });
+
+    HOST_RENDERS.with(|renders| renders.set(renders.get() + 1));
+    let find = use_page_find_presentation(route, page_find_state, move || {
+        VIEW_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        if keyed_rows {
+            keyed_rows_view()
+        } else {
+            route_find_view(*route.read(), pages, "")
+        }
+    });
+    LEAVES.with_borrow_mut(|leaves| {
+        leaves.clear();
+        if let Some(index) = &find.paint().index {
+            leaves.extend(
+                index
+                    .content
+                    .leaves
+                    .iter()
+                    .map(|leaf| format!("{}|{}", leaf.id.0, leaf.text)),
+            );
+        }
+    });
+    let route_value = *route.read();
+    rsx! {
+        div { class: "spa-shell",
+            div { class: "app-topbar page-find-host-topbar",
+                { render_page_find_control(route_value, page_find_state, find.paint()) }
+            }
+            main { class: "spa-main", "data-app-scroll": "main",
+                div { class: "spa-stack",
+                    if keyed_rows {
+                        { render_page_find_presentation(&find) }
+                    } else {
+                        { render_route_page(route_value, pages, "", find) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The page of the `keyed-rows` case: a table of keyed rows. Each row is
+/// drawn by a `KeyedRow` component with its own signal, so a test can
+/// repaint one row without a render of the host.
+#[requires(true)]
+#[ensures(ret.leaf_count == KEYED_ROWS.len())]
+fn keyed_rows_view() -> PageFindView {
+    let rows = KEYED_ROWS
+        .iter()
+        .enumerate()
+        .map(|(row, word)| {
+            page_find_keyed(
+                (*word).to_owned(),
+                page_find_wrap(page_find_text(*word), move |children| {
+                    rsx! { KeyedRow { row, children } }
+                }),
+            )
+        })
+        .collect();
+    freeze_page_find_view(page_find_wrap(page_find_seq(rows), |children| {
+        rsx! {
+            table { class: "gimfihi-results-table",
+                tbody { {children} }
+            }
+        }
+    }))
+}
+
+/// One row of the `keyed-rows` case. Only this row reads its signal. Its
+/// children were drawn by the host, so a repaint of the row must keep their
+/// marks.
+#[allow(non_snake_case)]
+#[requires(row < KEYED_ROWS.len())]
+#[ensures(true)]
+#[component]
+fn KeyedRow(row: usize, children: Element) -> Element {
+    let signal = use_hook(|| {
+        let signal = Signal::new(0_u32);
+        ROW_SIGNALS.with_borrow_mut(|signals| {
+            if signals.len() <= row {
+                signals.resize(row + 1, signal);
+            }
+            signals[row] = signal;
+        });
+        signal
+    });
+    let repaints = *signal.read();
+    rsx! {
+        tr { "data-row-repaints": "{repaints}",
+            td { {children} }
+        }
+    }
+}

@@ -23,7 +23,7 @@ from tools.cargo_unit_layout import (
     is_fingerprint_hash_name, inside_unit_out, profile_inside_target,
 )
 
-VERSION = 1
+VERSION = 2
 OLD_TIME_NS = 946684800_000000000
 HASH = re.compile(r"[0-9a-f]{64}")
 
@@ -734,9 +734,11 @@ def make_record(layout: Layout, unit: Unit, descriptor: dict, snapshots: dict[Pa
     paths: list[Path] = [package / "Cargo.toml"]
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).absolute()
     if package.is_relative_to(layout.workspace) and not package.is_relative_to(cargo_home) and not package.is_relative_to(layout.target):
-        # Cargo's manifests, lockfile, and configuration are implicit unit inputs.
+        # Cargo's workspace manifest and configuration are implicit unit inputs.
+        # Cargo resolves Cargo.lock into each unit's dependency graph and fingerprint.
+        # A unit that reads Cargo.lock directly still declares it through dep-info or rerun-if-changed.
         paths.extend(path for path in [layout.workspace / name for name in (
-            "Cargo.toml", "Cargo.lock", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain")]
+            "Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain")]
                      if path.is_file())
     directories: dict[str, dict] = {}
     env: dict[str, str | None] = {}

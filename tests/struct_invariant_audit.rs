@@ -10,6 +10,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayBucket",
+        "The three lists are independent. Their bounds depend on the event arena.",
+    ),
+    (
+        "crates/jbotci-ui/src/diagnostics/overlay.rs:OverlayEvent",
+        "The link points into the event arena. A single event does not own that arena.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:WordRegionGuard",
         "The guard closes the frame that it opened when it drops.",
     ),
@@ -158,6 +166,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The slot is a shared list of handler failure texts. Any list is valid.",
     ),
     (
+        "crates/jbotci-embeddings/src/pack_inventory.rs:PackFileInventory",
+        "The filesystem supplies the entries, and any set of protected paths is valid.",
+    ),
+    (
         "crates/jbotci-embeddings/src/client_corpus.rs:VerifiedCorpus",
         "LoadedCorpus enforces vector shape and item counts. The private constructor supplies identity and byte proofs, with no additional field relation.",
     ),
@@ -183,7 +195,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "xtask-common/src/stub_io.rs:StopOnceChild",
-        "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
+        "The stop attempt and wait outcome are separate observations. A child can exit before any stop signal.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:InterruptedChild",
+        "The fixture tracks the wait, poll, and signal calls independently. The real status arrives in its blocking wait.",
     ),
     (
         "xtask-common/src/stub_io.rs:HangFlag",
@@ -272,6 +288,82 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-budget/src/json_text.rs:TextCompound",
         "The compound serializer carries the same budget as its nested values.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:AllocationPrefix",
+        "The owner pointer is null for uncharged blocks or references a live BudgetAccount.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:ReservePause",
+        "Each barrier belongs to one test account and has a fixed party count.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:BudgetAccount",
+        "The limits, locked counters, stop state, and cancellation source are independently valid.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:ScopeRestore",
+        "The closure retains the account Arc while the private guard restores the previous owner on drop.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:CountingAllocator",
+        "The stateless allocator delegates storage to System and charges the current account.",
+    ),
+    (
+        "apps/jbotci-server/src/memory.rs:ReservePauseHandle",
+        "The handle owns one account pause and clears that same pause on drop.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeBatch",
+        "The guard owns the current receiver, queued receivers, and collected results until they are returned or restored.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeRegistry",
+        "The registry retains pending receivers and completed samples until a call returns them.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:MemoryProbe",
+        "The probe handle reads final samples from one execution.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedResult",
+        "The prepared message and its typed tool status come from the production preparation path.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/assemble.rs:PreparationProbe",
+        "The observation records the account immediately before and after body encoding.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/mod.rs:DiscordMemoryProbe",
+        "A Discord sizing row carries an optional quiescent snapshot, its tool status, and encoding observations.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/mod.rs:DiscordProbeRequest",
+        "A recorded Discord request carries its method and encoded body.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:ProbeScript",
+        "The scripted sender records each Discord request for its probe.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:MeasurementRow",
+        "Each probe row records one request, dialect, format, and any observed response or peak.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:MeasurementSelection",
+        "A selected sizing row identifies a fixture, dialect mode, and observed peak.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:OverAligned",
+        "The over-aligned test block accepts every byte pattern.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:ProbeResponse",
+        "A probe may carry an account snapshot, any HTTP status, and an optional public error code.",
+    ),
+    (
+        "apps/jbotci-server/src/main.rs:ResourceUsage",
+        "A process CPU duration and peak RSS sample can take any representable value.",
     ),
     (
         "apps/jbotci-server/src/mcp.rs:StructuredToolError",
@@ -2630,6 +2722,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The fixture exercises raw identifiers on an ordinary struct. Any field value is valid.",
     ),
     (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:AtomCount",
+        "The walker counts any number of atoms that the tree visits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:DebugOnlyValue",
+        "Every usize is valid for the atom that must not acquire a Serialize impl.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignDerive",
+        "The newtype can hold any instance of the test atom.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:ForeignRead",
+        "The recovery fixture can hold any instance of the test atom.",
+    ),
+    (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Leaf",
         "The leaf can hold any instance of the test atom.",
     ),
@@ -2640,6 +2748,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:Names",
         "The visitor records any sequence of names that the tree emits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Nodes",
+        "The visitor records any sequence of constructor names that the tree emits.",
     ),
     (
         "crates/jbotci-tree/tests/raw_identifiers.rs:type",
@@ -2858,6 +2970,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic overlay marks are transient render annotations whose index is validated against the paired diagnostics slice at render time",
     ),
     (
+        "crates/jbotci-ui/src/diagnostics.rs:TextareaOffset",
+        "The conversion bounds the position using the source text and its CRLF pairs.",
+    ),
+    (
         "crates/jbotci-ui/src/f2llm_webgpu_runtime.rs:JbotciF2LlmTokenizer",
         "F2LLM tokenizer facade wraps tokenizer state already validated during artifact loading",
     ),
@@ -2884,10 +3000,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/gentufa.rs:GentufaPageSnapshot",
         "gentufa page snapshots group memoized diagnostic render inputs whose source state owns validity",
-    ),
-    (
-        "crates/jbotci-ui/src/gimfihi.rs:GimfihiPageSnapshot",
-        "gimfihi page snapshots group memoized source-word render inputs with no invalid field combinations",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:GimfihiTestSlot",
@@ -3070,12 +3182,44 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "vlacku semantic result state mirrors browser worker hits and is keyed by the committed search state",
     ),
     (
+        "crates/jbotci-ui/src/page_find.rs:PageFindWork",
+        "test-only work counters; every count is a valid count",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find_view_tests.rs:FindHostSignals",
+        "the struct only bundles the signals of a test find host",
+    ),
+    (
+        "crates/jbotci-ui/src/shell.rs:RoutePageSignals",
+        "the struct only bundles the signals that the route pages read",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindPresentation",
+        "the fields are private to the inline module, and its constructors build the paint index from the stored view",
+    ),
+    (
         "crates/jbotci-ui/src/page_find.rs:PageFindState",
         "page-find state is a transient UI aggregate whose per-route fields are validated by PageFindRouteState",
     ),
     (
-        "crates/jbotci-ui/src/page_find.rs:PageFindTextKey",
-        "page-find text keys are transient content identity tokens and every hash plus occurrence pair is a valid key",
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafId",
+        "every position is a valid leaf ID; the frozen view checks that its IDs are dense",
+    ),
+    (
+        "crates/jbotci-ui/src/cukta.rs:CllViewContext",
+        "every site, signal, base path and script is a valid context for a CLL view",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultSignals",
+        "the struct only bundles the signals that the gentufa result view writes",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultValues",
+        "every combination of the current gentufa values is a valid page state",
+    ),
+    (
+        "crates/jbotci-ui/src/vlacku.rs:VlackuCardSignals",
+        "the struct only bundles the signals that the vlacku card actions write",
     ),
     (
         "crates/jbotci-ui/src/platform.rs:EmbeddingSearchRequest",
@@ -3150,10 +3294,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "route sync action pairs parsed route state with a hydration flag derived by browser navigation handlers",
     ),
     (
-        "crates/jbotci-ui/src/settings.rs:SettingsPageSnapshot",
-        "settings page snapshots group memoized render inputs whose source settings states own validity",
-    ),
-    (
         "crates/jbotci-ui/src/tests.rs:VlackuControlsFixture",
         "test fixture naming the layout, the dropdown flag and the dictionary state that a rendering test starts from; the tests choose every combination on purpose",
     ),
@@ -3172,10 +3312,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuDraftState",
         "draft stores independent text inputs and shared search choices. Every field combination is valid, including empty inputs and unnormalized URL values",
-    ),
-    (
-        "crates/jbotci-ui/src/vlacku.rs:VlackuPageSnapshot",
-        "vlacku page snapshots group memoized dictionary render inputs whose source states own validity",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaIndexEntry",
@@ -3227,7 +3363,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSuccess",
-        "successful gentufa response is assembled by parse_gentufa_for_web and checked by focused tests",
+        "successful gentufa response is assembled by parse_gentufa_indexed_for_web and checked by focused tests",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaTreeGuide",

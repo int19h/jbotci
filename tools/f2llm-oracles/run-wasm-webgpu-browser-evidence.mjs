@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+
+const CHROME_STOP_GRACE_MS = 1_000;
 
 function parseArgs() {
   const values = new Map();
@@ -21,15 +25,25 @@ function parseArgs() {
   return values;
 }
 
-function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+async function stopChrome(chrome, exited) {
+  const running = () =>
+    chrome.pid !== undefined && chrome.exitCode === null && chrome.signalCode === null;
+  if (running()) {
+    chrome.kill("SIGTERM");
+    await Promise.race([exited, delay(CHROME_STOP_GRACE_MS, undefined, { ref: false })]);
+    if (running()) {
+      chrome.kill("SIGKILL");
+    }
+  }
+  await exited;
 }
 
-async function waitForDebugger(port, deadline) {
+async function waitForDebugger(port, signal) {
   const endpoint = `http://127.0.0.1:${port}/json/list`;
-  while (Date.now() < deadline) {
+  for (;;) {
+    signal.throwIfAborted();
     try {
-      const response = await fetch(endpoint);
+      const response = await fetch(endpoint, { signal });
       if (response.ok) {
         const targets = await response.json();
         const page = targets.find((target) => target.type === "page");
@@ -40,21 +54,41 @@ async function waitForDebugger(port, deadline) {
     } catch {
       // Chrome has not opened the debugger socket yet.
     }
-    await delay(100);
+    await delay(100, undefined, { signal });
   }
-  throw new Error("timed out waiting for the Chrome DevTools endpoint");
 }
 
-function connectCdp(webSocketUrl) {
+function connectCdp(webSocketUrl, signal) {
+  signal.throwIfAborted();
   const socket = new WebSocket(webSocketUrl);
   const pending = new Map();
   let nextId = 1;
+  let failure;
+  const { promise: opened, resolve: open, reject: rejectOpen } = Promise.withResolvers();
+  const fail = (error) => {
+    failure ??= error;
+    rejectOpen(failure);
+    for (const request of pending.values()) {
+      request.reject(failure);
+    }
+    pending.clear();
+  };
+  const abort = () => fail(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  socket.addEventListener("open", open, { once: true });
+  socket.addEventListener("error", (event) => {
+    fail(new Error("Chrome DevTools WebSocket failed", { cause: event.error }));
+  });
+  socket.addEventListener("close", () => fail(new Error("Chrome DevTools WebSocket closed")));
   socket.addEventListener("message", (event) => {
-    const message = JSON.parse(event.data);
-    if (message.id === undefined) {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch (error) {
+      fail(error);
       return;
     }
-    const request = pending.get(message.id);
+    const request = pending.get(message?.id);
     if (!request) {
       return;
     }
@@ -65,22 +99,24 @@ function connectCdp(webSocketUrl) {
       request.resolve(message.result);
     }
   });
-  const opened = new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
-  });
   return {
     async send(method, params = {}) {
       await opened;
+      if (failure) throw failure;
       const id = nextId;
       nextId += 1;
-      const result = new Promise((resolve, reject) => {
+      return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
+        try {
+          socket.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          pending.delete(id);
+          reject(error);
+        }
       });
-      socket.send(JSON.stringify({ id, method, params }));
-      return result;
     },
     close() {
+      signal.removeEventListener("abort", abort);
       socket.close();
     },
   };
@@ -89,8 +125,12 @@ function connectCdp(webSocketUrl) {
 async function main() {
   const args = parseArgs();
   const timeoutSeconds = Number(args.get("timeout-seconds") ?? "1200");
+  const timeoutMs = Math.ceil(timeoutSeconds * 1_000);
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
     throw new Error("--timeout-seconds must be a positive number");
+  }
+  if (timeoutMs > 2_147_483_647) {
+    throw new Error("--timeout-seconds exceeds the Node timer limit");
   }
   const port = Number(args.get("debug-port") ?? "9224");
   if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) {
@@ -110,6 +150,7 @@ async function main() {
     `--user-data-dir=${args.get("profile-dir")}`,
     args.get("url"),
   ];
+  const signal = AbortSignal.timeout(timeoutMs);
   const chrome = spawn(args.get("chrome"), chromeArgs, {
     env: {
       ...process.env,
@@ -118,19 +159,26 @@ async function main() {
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
-  let chromeLog = "";
-  chrome.stderr.setEncoding("utf8");
-  chrome.stderr.on("data", (chunk) => {
-    chromeLog += chunk;
+  const exited = new Promise((resolve) => {
+    chrome.once("exit", resolve);
+    chrome.on("error", () => {
+      // A failed spawn has no child and emits no exit event.
+      if (chrome.pid === undefined) resolve();
+    });
   });
 
-  const deadline = Date.now() + timeoutSeconds * 1000;
+  let chromeLog = "";
   let cdp;
   try {
-    const webSocketUrl = await waitForDebugger(port, deadline);
-    cdp = connectCdp(webSocketUrl);
+    chrome.stderr.setEncoding("utf8");
+    chrome.stderr.on("data", (chunk) => {
+      chromeLog += chunk;
+    });
+    if (chrome.pid === undefined) await once(chrome, "spawn", { signal });
+    const webSocketUrl = await waitForDebugger(port, signal);
+    cdp = connectCdp(webSocketUrl, signal);
     await cdp.send("Runtime.enable");
-    while (Date.now() < deadline) {
+    for (;;) {
       const evaluated = await cdp.send("Runtime.evaluate", {
         expression: "document.getElementById('result')?.textContent ?? null",
         returnByValue: true,
@@ -144,13 +192,20 @@ async function main() {
         await writeFile(args.get("output"), `${JSON.stringify(evidence, null, 2)}\n`);
         return;
       }
-      await delay(250);
+      await delay(250, undefined, { signal });
     }
-    throw new Error("timed out waiting for browser evidence");
+  } catch (error) {
+    if (signal.aborted && (error === signal.reason || error?.cause === signal.reason)) {
+      throw new Error("timed out waiting for browser evidence", { cause: error });
+    }
+    throw error;
   } finally {
-    cdp?.close();
-    chrome.kill("SIGTERM");
-    await writeFile(args.get("chrome-log"), chromeLog);
+    try {
+      cdp?.close();
+    } finally {
+      await stopChrome(chrome, exited);
+      await writeFile(args.get("chrome-log"), chromeLog);
+    }
   }
 }
 

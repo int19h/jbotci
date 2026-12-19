@@ -5299,7 +5299,7 @@ pub(crate) fn expected_continuations(
             &tokens, options, cut, time_limit,
         )
     };
-    let data!(generated::generated_model::GeneratedParsedTextDetailedAttempt {
+    let data!(struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
         result,
         trace,
         mut continuation_expectations,
@@ -5480,7 +5480,7 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         generated::generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, options)
     };
     let data!(
-        generated::generated_model::GeneratedParsedTextDetailedAttempt {
+        struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
             result,
             trace,
             continuation_expectations: _,
@@ -6141,7 +6141,7 @@ fn replay_winning_continuation_expectations<'tokens>(
         continuation_cut,
         continuation_time_limit,
     );
-    let data!(generated::generated_model::GeneratedRecoveredParsedTextAttempt {
+    let data!(struct generated::generated_model::GeneratedRecoveredParsedTextAttempt {
         result,
         mut continuation_expectations,
         unconsumed_directives,
@@ -6205,7 +6205,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
         continuation_time_limit,
     );
     let data!(
-        generated::generated_model::GeneratedRecoveredParsedTextAttempt {
+        struct generated::generated_model::GeneratedRecoveredParsedTextAttempt {
             result,
             continuation_expectations,
             unconsumed_directives,
@@ -6358,7 +6358,7 @@ fn classify_recovery_trial(
     previous_reported_location: TokenLocation,
 ) -> RecoveryTrialClassification {
     let data!(
-        generated::generated_model::GeneratedRecoveredParsedTextAttempt {
+        struct generated::generated_model::GeneratedRecoveredParsedTextAttempt {
             result,
             trace,
             unconsumed_directives,
@@ -8573,7 +8573,7 @@ mod tests {
                         &options,
                     );
                     let data!(
-                        generated::generated_model::GeneratedParsedTextDetailedAttempt {
+                        struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
                             result,
                             ..
                         }
@@ -10622,7 +10622,7 @@ mod tests {
                     ),
                 };
                 let data!(
-                    generated::generated_model::GeneratedParsedTextDetailedAttempt {
+                    struct generated::generated_model::GeneratedParsedTextDetailedAttempt {
                         result,
                         trace,
                         continuation_expectations: _,
@@ -10904,7 +10904,12 @@ mod tests {
             error_index: 0,
             tokens: Vec1::try_from_vec(vec![skipped_token]).expect("one skipped token"),
         });
-        let missing_span = jbotci_diagnostics::source_span_from_byte_offsets(None, source, 2, 2)
+        let missing_span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                None,
+                jbotci_source::ByteOffset(2),
+                jbotci_source::ByteOffset(2),
+            )
             .expect("valid zero-width source span");
         let missing_item = new!(SyntaxRecoveryItem::MissingRequiredField {
             error_index: 1,

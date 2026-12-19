@@ -2537,6 +2537,25 @@ class CargoUnitTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assert_unfinished_dependency_drops_its_consumer(mode)
 
+    def test_restore_evicts_previous_record_version(self) -> None:
+        target = self.root / "old-record-version"
+        profile = target / "debug"
+        layout = c.Layout(self.workspace, target)
+        stale_dir = profile / f"build/old/{'a' * 16}/fingerprint"
+        current_dir = profile / f"build/new/{'b' * 16}/fingerprint"
+        self.write_record(layout, stale_dir, "lib-old")
+        self.write_record(layout, current_dir, "lib-new")
+        stale_unit = c.read_unit(layout, stale_dir)
+        assert stale_unit is not None
+        stale_data = c.load_record(stale_unit)
+        stale_data["version"] = c.VERSION - 1
+        c.atomic_json(stale_dir / c.RECORD, {"data": stale_data, "sha256": c.record_signature(stale_data)})
+
+        stats = c.restore(layout, normalize=False)
+        self.assertEqual(stats, {"retained": 1, "invalidated": 1})
+        self.assertFalse(stale_dir.exists())
+        self.assertTrue(current_dir.is_dir())
+
     def assert_unfinished_dependency_drops_its_consumer(self, mode: str) -> None:
         library = "a" * 16
         consumer = "b" * 16
@@ -3496,6 +3515,35 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(status, 0, journal.read_text(encoding="utf-8") if journal.exists() else "")
         self.assertEqual(marker.read_text(encoding="utf-8"), "0")
         compiler.assert_called_once_with(workspace)
+
+    def test_trace_joins_the_reader_after_a_spawn_failure(self) -> None:
+        from threading import Thread
+
+        workspace = Path(__file__).resolve().parents[2]
+        target = self.layout.target.resolve()
+        journal = self.root / "failed-spawn.jsonl"
+        joined = []
+
+        class Reader(Thread):
+            def join(self, timeout=None):
+                super().join(timeout)
+                joined.append(not self.is_alive())
+
+        with patch.dict(os.environ, {
+            "GITHUB_ACTIONS": "true",
+            "RUSTUP_HOME": shared_rustup_home(),
+            "CARGO_TARGET_DIR": str(target),
+        }):
+            os.environ.pop("RUSTUP_TOOLCHAIN", None)
+            with (
+                patch("tools.cargo_inputs_trace.supported_compiler", return_value=Path("/usr/bin/rustc")),
+                patch("tools.cargo_inputs_trace.pinned_dx", return_value=None),
+                patch("tools.cargo_inputs_trace.threading.Thread", Reader),
+                patch("tools.cargo_inputs_trace.subprocess.Popen", side_effect=OSError("planned spawn failure")),
+            ):
+                with self.assertRaisesRegex(OSError, "planned spawn failure"):
+                    trace(workspace, target, journal, ["/bin/true"])
+        self.assertEqual(joined, [True])
 
     def test_trace_rejects_each_unpinned_environment(self) -> None:
         workspace = Path(__file__).resolve().parents[2]

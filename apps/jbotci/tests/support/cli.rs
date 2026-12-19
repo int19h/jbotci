@@ -963,6 +963,10 @@ fn parses_embedding_setup_precomputed_policy_and_validation_skip() {
         "--skip-validation",
         "--report-json",
         "setup-report.json",
+        "--protect-index-dir",
+        "other-index",
+        "--protect-index-dir",
+        "third-index",
     ])
     .expect("setup command")
     .command
@@ -973,6 +977,10 @@ fn parses_embedding_setup_precomputed_policy_and_validation_skip() {
     assert_eq!(input.use_precomputed, CliUsePrecomputed::Always);
     assert!(input.skip_validation);
     assert_eq!(input.report_json, Some(PathBuf::from("setup-report.json")));
+    assert_eq!(
+        input.protected_index_dirs,
+        [PathBuf::from("other-index"), PathBuf::from("third-index")]
+    );
 }
 
 #[test]
@@ -5400,7 +5408,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
                     VlackuCompositionPiece {
                         kind: VlackuCompositionKind::Rafsi,
                         surface: "brod".to_owned(),
-                        sources: vec![new!(jbotci_search::vlacku::VlackuCompositionSource {
+                        sources: vec![new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                             entry_index: jbotci_dictionary::EntryIndex(0),
                             word: "broda".to_owned(),
                         })],
@@ -5408,7 +5416,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
                     VlackuCompositionPiece {
                         kind: VlackuCompositionKind::Rafsi,
                         surface: "dau".to_owned(),
-                        sources: vec![new!(jbotci_search::vlacku::VlackuCompositionSource {
+                        sources: vec![new!(struct jbotci_search::vlacku::VlackuCompositionSource {
                             entry_index: jbotci_dictionary::EntryIndex(1),
                             word: "darlu".to_owned(),
                         })],

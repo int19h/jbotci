@@ -197,8 +197,9 @@ pub fn expensive_invariant(attr: TokenStream, item: TokenStream) -> TokenStream 
 /// When this attribute is applied to an `impl Trait for Type` item, the
 /// implementation gets modified so it matches the trait definition.
 ///
-/// **When the `#[contract_trait]` is not applied to either the trait or an
-/// `impl` it will cause compile errors**.
+/// Apply `#[contract_trait]` to the trait and every implementation. An impl
+/// that omits the attribute can replace a default public method without the
+/// trait's contract checks. Stable Rust cannot forbid that override.
 ///
 /// ## Example
 ///

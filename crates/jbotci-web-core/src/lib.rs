@@ -9,8 +9,8 @@ mod compound_tests;
 pub mod morphology_reports;
 
 pub use morphology_reports::{
-    VlaseiAnalysis, VlataiReport, analyze_vlasei, analyze_vlasei_indexed, analyze_vlatai,
-    possible_rafsi_for_gismu, vlatai_diagnostics, vlatai_indexed_diagnostics,
+    VlaseiAnalysis, VlataiReport, analyze_vlasei_indexed, analyze_vlatai, possible_rafsi_for_gismu,
+    vlatai_diagnostics, vlatai_indexed_diagnostics,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -94,7 +94,7 @@ use jbotci_semantics::references::{
     GeneratedReferenceAnalysis, PlaceSlot, RawSyntaxNodeId, SelbriPlaceFrameId,
     SumtiPlaceAssignmentId,
 };
-use jbotci_source::{IndexedSource, SourceId};
+use jbotci_source::{IndexedSource, ScalarOffset, SourceId};
 use jbotci_syntax::{
     ParseOptions, RecoveredSyntaxParse, SyntaxParseEntry, SyntaxRecoveryParse,
     SyntaxRecoveryParseData, parse_syntax_entry_with_recovery_indexed,
@@ -554,20 +554,6 @@ impl GentufaMorphologyAnalysis {
     }
 }
 
-/// Segment `source` until `cancellation` is set.
-///
-/// A set flag is [`GentufaWebError::Interrupted`]. It is not a dialect error
-/// and the word list from the stopped call is not returned.
-#[requires(true)]
-#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.morphology.errors.is_empty() || analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
-pub fn analyze_gentufa_morphology_source(
-    source: &str,
-    options: &GentufaWebOptions,
-    cancellation: &CancellationToken,
-) -> Result<GentufaMorphologyAnalysis, GentufaWebError> {
-    analyze_gentufa_morphology_indexed(&IndexedSource::borrowed(source), options, cancellation)
-}
-
 /// Segment an indexed document.
 #[requires(true)]
 #[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|analysis| analysis.morphology.errors.is_empty() || analysis.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology)))]
@@ -613,26 +599,6 @@ pub fn analyze_gentufa_morphology_indexed(
         morphology,
         diagnostics,
     }))
-}
-
-/// Parse the segmented words until `cancellation` is set.
-///
-/// The returned analysis may be [`SyntaxRecoveryParse::Interrupted`]. Callers
-/// match that before they render a syntax error.
-#[requires(true)]
-#[bityzba::expensive_ensures(ret.morphology.errors.is_empty() || ret.diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Morphology))]
-pub fn complete_gentufa_source_analysis(
-    source: &str,
-    options: &GentufaWebOptions,
-    morphology: GentufaMorphologyAnalysis,
-    cancellation: &CancellationToken,
-) -> GentufaSourceAnalysis {
-    complete_gentufa_indexed_analysis(
-        &IndexedSource::borrowed(source),
-        options,
-        morphology,
-        cancellation,
-    )
 }
 
 /// Complete syntax analysis against the same indexed document.
@@ -728,31 +694,6 @@ fn assemble_gentufa_diagnostics_for_parse(
     }
 }
 
-/// Parse one morphology-owned word slice from the grammar rule `entry` and return its
-/// syntax diagnostics.
-///
-/// The source remains the complete document so every diagnostic span stays in
-/// document coordinates. Callers are responsible for offsetting the returned
-/// word indices when `words` is not the document prefix. Recovered syntax errors
-/// precede syntax warnings; a valid parse returns its syntax warnings alone.
-#[requires(morphology.morphology.errors.is_empty())]
-#[bityzba::expensive_ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
-pub fn analyze_gentufa_syntax_diagnostics_for_words(
-    entry: SyntaxParseEntry,
-    source: &str,
-    options: &GentufaWebOptions,
-    morphology: &GentufaMorphologyAnalysis,
-    words: &[WordLike],
-) -> Vec<Diagnostic> {
-    analyze_gentufa_indexed_syntax_diagnostics_for_words(
-        entry,
-        &IndexedSource::borrowed(source),
-        options,
-        morphology,
-        words,
-    )
-}
-
 /// Convert a syntax diagnostic batch against an indexed document.
 #[requires(morphology.morphology.errors.is_empty())]
 #[bityzba::expensive_ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
@@ -772,11 +713,15 @@ pub fn analyze_gentufa_indexed_syntax_diagnostics_for_words(
     assemble_gentufa_diagnostics_for_parse(&parse, source_id, source, Vec::new())
 }
 
+/// Parse and render the indexed document without a render limit.
 #[requires(true)]
-#[ensures(!request.text.is_empty() || matches!(ret, GentufaWebResult::Blank))]
-#[bityzba::expensive_ensures(matches!(ret, GentufaWebResult::Blank) == request.text.trim().is_empty())]
-pub fn parse_gentufa_for_web(request: &GentufaWebRequest) -> GentufaWebResult {
-    parse_gentufa_for_web_with_limits(request, None, &jbotci_interrupt::CancellationToken::never())
+#[ensures(!source.text().is_empty() || matches!(ret, GentufaWebResult::Blank))]
+#[bityzba::expensive_ensures(matches!(ret, GentufaWebResult::Blank) == source.text().trim().is_empty())]
+pub fn parse_gentufa_indexed_for_web(
+    source: &IndexedSource<'_>,
+    options: &GentufaWebOptions,
+) -> GentufaWebResult {
+    parse_gentufa_indexed_for_web_with_limits(source, options, None, &CancellationToken::never())
         .expect("unrestricted web rendering")
 }
 
@@ -1934,8 +1879,22 @@ pub fn run_web_compute_request(
             state,
             request,
         } => {
-            let result = parse_gentufa_for_web(&request);
-            let meta = build_gentufa_page_meta_from_result(&base_path, &state, &result);
+            let source = IndexedSource::borrowed(&request.text);
+            let cancellation = CancellationToken::never();
+            let result = parse_gentufa_indexed_for_web_with_limits(
+                &source,
+                &request.options,
+                None,
+                &cancellation,
+            )?;
+            let meta = build_gentufa_page_meta_for_source(
+                &base_path,
+                &normalize_gentufa_state(&state),
+                &result,
+                &source,
+                None,
+                &cancellation,
+            )?;
             Ok(WebComputeResponse::GentufaPage { result, meta })
         }
         WebComputeRequest::CuktaPage { base_path, state } => {
@@ -3707,25 +3666,29 @@ pub mod blocking {
     ) -> Result<PageMeta, WebComputeError> {
         if let WebRoute::Gentufa(state) = route {
             let state = normalize_gentufa_state(state);
-            let request = GentufaWebRequest {
-                text: state.text.clone(),
-                options: GentufaWebOptions {
-                    dialect: state.dialect.clone(),
-                    view_mode: state.view_mode,
-                    script: GentufaScript::Latin,
-                    show_elided: state.show_elided,
-                    show_glosses: state.show_glosses,
-                    show_compounds: state.show_compounds,
-                    show_definitions: false,
-                    error_context_depth: 1,
-                    phonemes: PhonemeRenderOptions::default(),
-                },
+            let options = GentufaWebOptions {
+                dialect: state.dialect.clone(),
+                view_mode: state.view_mode,
+                script: GentufaScript::Latin,
+                show_elided: state.show_elided,
+                show_glosses: state.show_glosses,
+                show_compounds: state.show_compounds,
+                show_definitions: false,
+                error_context_depth: 1,
+                phonemes: PhonemeRenderOptions::default(),
             };
-            let result = parse_gentufa_for_web_with_limits(&request, Some(render), cancellation)?;
-            return build_gentufa_page_meta_from_result_with_limits(
+            let source = IndexedSource::borrowed(&state.text);
+            let result = parse_gentufa_indexed_for_web_with_limits(
+                &source,
+                &options,
+                Some(render),
+                cancellation,
+            )?;
+            return build_gentufa_page_meta_for_source(
                 base_path,
                 &state,
                 &result,
+                &source,
                 Some(diagram),
                 cancellation,
             );
@@ -3787,22 +3750,22 @@ pub mod blocking {
     #[ensures(true)]
     fn build_gentufa_page_meta(base_path: &str, state: &GentufaWebState) -> PageMeta {
         let state = normalize_gentufa_state(state);
-        let request = GentufaWebRequest {
-            text: state.text.clone(),
-            options: GentufaWebOptions {
-                dialect: state.dialect.clone(),
-                view_mode: state.view_mode,
-                script: GentufaScript::Latin,
-                show_elided: state.show_elided,
-                show_glosses: state.show_glosses,
-                show_compounds: state.show_compounds,
-                show_definitions: false,
-                error_context_depth: 1,
-                phonemes: PhonemeRenderOptions::default(),
-            },
+        let options = GentufaWebOptions {
+            dialect: state.dialect.clone(),
+            view_mode: state.view_mode,
+            script: GentufaScript::Latin,
+            show_elided: state.show_elided,
+            show_glosses: state.show_glosses,
+            show_compounds: state.show_compounds,
+            show_definitions: false,
+            error_context_depth: 1,
+            phonemes: PhonemeRenderOptions::default(),
         };
-        let result = parse_gentufa_for_web(&request);
-        build_gentufa_page_meta_from_result(base_path, &state, &result)
+        let source = IndexedSource::borrowed(&state.text);
+        let cancellation = CancellationToken::never();
+        let result = parse_gentufa_indexed_for_web(&source, &options);
+        build_gentufa_page_meta_for_source(base_path, &state, &result, &source, None, &cancellation)
+            .expect("unrestricted metadata rendering")
     }
 
     #[requires(true)]
@@ -4141,23 +4104,6 @@ pub fn render_gentufa_blocks_web_export_with_limits(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|export| !export.bytes.is_empty()) || ret.is_err())]
-pub fn render_gentufa_state_web_export(
-    state: &GentufaWebState,
-    script: GentufaScript,
-    format: GentufaExportFormat,
-) -> Result<GentufaWebExport, WebComputeError> {
-    render_gentufa_state_web_export_with_limits(
-        state,
-        script,
-        format,
-        None,
-        None,
-        &jbotci_interrupt::CancellationToken::never(),
-    )
-}
-
-#[requires(true)]
 #[ensures(true)]
 pub fn render_gentufa_state_web_export_with_limits(
     state: &GentufaWebState,
@@ -4173,25 +4119,19 @@ pub fn render_gentufa_state_web_export_with_limits(
             "gentufa export requires input text".to_owned(),
         ));
     }
-    let request = GentufaWebRequest {
-        text: state.text.clone(),
-        options: GentufaWebOptions {
-            dialect: state.dialect.clone(),
-            view_mode: GentufaWebViewMode::Blocks,
-            script,
-            show_elided: state.show_elided,
-            show_glosses: state.show_glosses,
-            show_compounds: state.show_compounds,
-            show_definitions: false,
-            error_context_depth: 1,
-            phonemes: PhonemeRenderOptions::default(),
-        },
+    let options = GentufaWebOptions {
+        dialect: state.dialect.clone(),
+        view_mode: GentufaWebViewMode::Blocks,
+        script,
+        show_elided: state.show_elided,
+        show_glosses: state.show_glosses,
+        show_compounds: state.show_compounds,
+        show_definitions: false,
+        error_context_depth: 1,
+        phonemes: PhonemeRenderOptions::default(),
     };
-    let analysis = match gentufa_syntax_for_web(
-        &IndexedSource::borrowed(&request.text),
-        &request.options,
-        cancellation,
-    ) {
+    let source = IndexedSource::borrowed(&state.text);
+    let analysis = match gentufa_syntax_for_web(&source, &options, cancellation) {
         Ok(Some(analysis)) => analysis,
         Ok(None) => {
             return Err(WebComputeError::export(
@@ -4200,11 +4140,7 @@ pub fn render_gentufa_state_web_export_with_limits(
         }
         Err(GentufaSyntaxStop::Interrupted) => return Err(WebComputeError::interrupted()),
         Err(GentufaSyntaxStop::Failed(error)) => {
-            return Err(gentufa_export_parse_error(
-                &error,
-                &state.text,
-                render_limits,
-            ));
+            return Err(gentufa_export_parse_error(&error, &source, render_limits));
         }
     };
     let data!(GentufaSourceAnalysis {
@@ -4213,7 +4149,7 @@ pub fn render_gentufa_state_web_export_with_limits(
         diagnostics,
         ..
     }) = analysis.into_data();
-    let options = gentufa_blocks_projection_options(&request.options);
+    let options = gentufa_blocks_projection_options(&options);
     let projection = match parse.as_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => generated_model_gentufa_blocks_projection(
             &parse.parse_tree,
@@ -4243,7 +4179,7 @@ pub fn render_gentufa_state_web_export_with_limits(
                 message: error.to_string(),
                 diagnostics,
             },
-            &state.text,
+            &source,
             render_limits,
         )
     })?;
@@ -4261,7 +4197,7 @@ pub fn render_gentufa_state_web_export_with_limits(
 #[ensures(true)]
 fn gentufa_export_parse_error(
     error: &GentufaError,
-    source: &str,
+    source: &IndexedSource<'_>,
     limits: Option<jbotci_output::budget::RenderLimits>,
 ) -> WebComputeError {
     let limit = limits.map(|limits| limits.text).unwrap_or_else(|| {
@@ -4456,40 +4392,42 @@ pub fn build_gentufa_page_meta_from_result(
     base_path: &str,
     state: &GentufaWebState,
     result: &GentufaWebResult,
+    source: &IndexedSource<'_>,
 ) -> PageMeta {
-    build_gentufa_page_meta_from_result_with_limits(
+    build_gentufa_page_meta_for_source(
         base_path,
-        state,
+        &normalize_gentufa_state(state),
         result,
+        source,
         None,
-        &jbotci_interrupt::CancellationToken::never(),
+        &CancellationToken::never(),
     )
     .expect("unrestricted metadata rendering")
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub fn build_gentufa_page_meta_from_result_with_limits(
+fn build_gentufa_page_meta_for_source(
     base_path: &str,
     state: &GentufaWebState,
     result: &GentufaWebResult,
+    source: &IndexedSource<'_>,
     limits: Option<jbotci_gentufa::GentufaRenderLimits>,
-    cancellation: &jbotci_interrupt::CancellationToken,
+    cancellation: &CancellationToken,
 ) -> Result<PageMeta, WebComputeError> {
-    let state = normalize_gentufa_state(state);
     if state.text.is_empty() {
-        return Ok(build_gentufa_provisional_page_meta(base_path, &state));
+        return Ok(build_gentufa_provisional_page_meta(base_path, state));
     }
-    let title = gentufa_page_meta_title(&state);
+    let title = gentufa_page_meta_title(state);
     let description = match result {
         GentufaWebResult::Blank => GENTUFA_DEFAULT_METADATA_DESCRIPTION.to_owned(),
         GentufaWebResult::Success(success) => truncate_preview(&success.brackets_text, 160),
-        GentufaWebResult::Error(error) => gentufa_error_metadata_description(error, &state.text),
+        GentufaWebResult::Error(error) => gentufa_error_metadata_description(error, source),
     };
     let image = match result {
         GentufaWebResult::Success(success) => gentufa_social_image_from_success_with_limits(
             base_path,
-            &state,
+            state,
             success,
             limits,
             cancellation,
@@ -4499,7 +4437,7 @@ pub fn build_gentufa_page_meta_from_result_with_limits(
     Ok(page_meta(
         title,
         description,
-        gentufa_web_url(base_path, &state),
+        gentufa_web_url(base_path, state),
         image,
     ))
 }
@@ -4545,7 +4483,7 @@ fn gentufa_social_image_from_success_with_limits(
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn gentufa_error_metadata_description(error: &GentufaError, source: &str) -> String {
+fn gentufa_error_metadata_description(error: &GentufaError, source: &IndexedSource<'_>) -> String {
     let scope = jbotci_output::budget::TextScope::new(
         jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     );
@@ -4560,17 +4498,19 @@ fn gentufa_error_metadata_description(error: &GentufaError, source: &str) -> Str
 #[ensures(ret.len() <= scope.limit().get())]
 fn gentufa_error_metadata_description_in_scope(
     error: &GentufaError,
-    source: &str,
+    source: &IndexedSource<'_>,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
     let Some(diagnostic) = error_metadata_diagnostic(&error.diagnostics) else {
         return scope.copy(&error.message);
     };
-    let (line, column) = diagnostic_line_column(source, diagnostic);
+    let location = source.lf_location(ScalarOffset(diagnostic.primary_label().span.char_start));
     let mut output = scope.buffer_with(&scope.format(format_args!(
-        "{} {} {line}:{column}:\n{}",
+        "{} {} {}:{}:\n{}",
         diagnostic_severity_metadata_text(diagnostic.severity),
         diagnostic.code,
+        location.line,
+        location.column,
         diagnostic.message,
     )));
     for label in diagnostic.labels.iter().filter(|label| !label.primary) {
@@ -4605,32 +4545,6 @@ fn error_metadata_diagnostic(diagnostics: &[Diagnostic]) -> Option<&Diagnostic> 
         .iter()
         .find(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
         .or_else(|| diagnostics.last())
-}
-
-#[requires(true)]
-#[ensures(ret.0 > 0 && ret.1 > 0)]
-fn diagnostic_line_column(source: &str, diagnostic: &Diagnostic) -> (usize, usize) {
-    let primary = diagnostic.primary_label();
-    char_offset_line_column(source, primary.span.char_start)
-}
-
-#[requires(true)]
-#[ensures(ret.0 > 0 && ret.1 > 0)]
-fn char_offset_line_column(source: &str, char_offset: usize) -> (usize, usize) {
-    let mut line = 1usize;
-    let mut column = 1usize;
-    for (index, ch) in source.chars().enumerate() {
-        if index == char_offset {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    (line, column)
 }
 
 #[requires(true)]
@@ -7533,7 +7447,8 @@ fn web_card_from_search_card(
 #[requires(true)]
 #[ensures(true)]
 fn web_author_from_search_author(author: jbotci_search::vlacku::VlackuAuthor) -> VlackuWebAuthor {
-    let data!(jbotci_search::vlacku::VlackuAuthor { username, realname }) = author.into_data();
+    let data!(struct jbotci_search::vlacku::VlackuAuthor { username, realname }) =
+        author.into_data();
     new!(VlackuWebAuthor { username, realname })
 }
 
@@ -8374,8 +8289,8 @@ mod tests {
             dialect: Some(chain.clone()),
             ..GentufaWebOptions::default()
         };
-        let analysis = analyze_gentufa_morphology_source(
-            "mi",
+        let analysis = analyze_gentufa_morphology_indexed(
+            &jbotci_source::IndexedSource::borrowed("mi"),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
@@ -8393,8 +8308,8 @@ mod tests {
             dialect: Some(oversized),
             ..GentufaWebOptions::default()
         };
-        let error = analyze_gentufa_morphology_source(
-            "mi",
+        let error = analyze_gentufa_morphology_indexed(
+            &jbotci_source::IndexedSource::borrowed("mi"),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
@@ -8494,7 +8409,10 @@ mod tests {
             text: text.to_owned(),
             options,
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -8869,7 +8787,13 @@ mod tests {
             text: "  \n ".to_owned(),
             options: GentufaWebOptions::default(),
         };
-        assert_eq!(parse_gentufa_for_web(&request), GentufaWebResult::Blank);
+        assert_eq!(
+            parse_gentufa_indexed_for_web(
+                &jbotci_source::IndexedSource::borrowed(&request.text),
+                &request.options
+            ),
+            GentufaWebResult::Blank
+        );
     }
 
     #[test]
@@ -8880,7 +8804,10 @@ mod tests {
             text: "mi klama".to_owned(),
             options: GentufaWebOptions::default(),
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -8897,14 +8824,14 @@ mod tests {
         const SOURCE: &str = "mi cusku zo'oi kitten";
 
         let options = GentufaWebOptions::default();
-        let morphology = analyze_gentufa_morphology_source(
-            SOURCE,
+        let morphology = analyze_gentufa_morphology_indexed(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("the built-in default dialect must compile");
-        let analysis = complete_gentufa_source_analysis(
-            SOURCE,
+        let analysis = complete_gentufa_indexed_analysis(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             morphology,
             &jbotci_interrupt::CancellationToken::never(),
@@ -8916,7 +8843,10 @@ mod tests {
                     parse.warnings[0].kind,
                     jbotci_syntax::ExperimentalConstruct::ExperimentalZohOiQuote,
                 );
-                parse.warnings[0].to_diagnostic(Some(SourceId("<web-input>".to_owned())), SOURCE)
+                parse.warnings[0].to_indexed_diagnostic(
+                    Some(SourceId("<web-input>".to_owned())),
+                    &IndexedSource::borrowed(SOURCE),
+                )
             }
             data!(SyntaxRecoveryParse::Recovered { parse }) => {
                 panic!(
@@ -8940,8 +8870,8 @@ mod tests {
     fn valid_diagnostics_order_morphology_before_generated_syntax_warnings() {
         const SOURCE: &str = "mi cusku zo'oi kitten la kuenias";
         let options = GentufaWebOptions::default();
-        let morphology = analyze_gentufa_morphology_source(
-            SOURCE,
+        let morphology = analyze_gentufa_morphology_indexed(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
@@ -8956,9 +8886,9 @@ mod tests {
             vec!["morphology.warning.experimental-cgv"],
         );
 
-        let syntax_only = analyze_gentufa_syntax_diagnostics_for_words(
+        let syntax_only = analyze_gentufa_indexed_syntax_diagnostics_for_words(
             SyntaxParseEntry::Text,
-            SOURCE,
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             &morphology,
             &morphology.morphology.words,
@@ -8971,8 +8901,8 @@ mod tests {
             vec!["syntax.warning.experimental-zoh-oi-quote"],
         );
 
-        let analysis = complete_gentufa_source_analysis(
-            SOURCE,
+        let analysis = complete_gentufa_indexed_analysis(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             morphology,
             &jbotci_interrupt::CancellationToken::never(),
@@ -9000,26 +8930,26 @@ mod tests {
     fn warning_free_valid_source_keeps_all_diagnostic_surfaces_empty() {
         const SOURCE: &str = "mi klama";
         let options = GentufaWebOptions::default();
-        let morphology = analyze_gentufa_morphology_source(
-            SOURCE,
+        let morphology = analyze_gentufa_morphology_indexed(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("the built-in default dialect must compile");
         assert!(morphology.diagnostics().is_empty());
         assert!(
-            analyze_gentufa_syntax_diagnostics_for_words(
+            analyze_gentufa_indexed_syntax_diagnostics_for_words(
                 SyntaxParseEntry::Text,
-                SOURCE,
+                &jbotci_source::IndexedSource::borrowed(SOURCE),
                 &options,
                 &morphology,
-                &morphology.morphology.words,
+                &morphology.morphology.words
             )
             .is_empty()
         );
 
-        let analysis = complete_gentufa_source_analysis(
-            SOURCE,
+        let analysis = complete_gentufa_indexed_analysis(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             morphology,
             &jbotci_interrupt::CancellationToken::never(),
@@ -9038,8 +8968,8 @@ mod tests {
     fn recovered_diagnostics_keep_errors_then_morphology_then_syntax_warnings() {
         const SOURCE: &str = "mi ku i do .i mi cusku zo'oi kitten .i la kuenias cu klama";
         let options = GentufaWebOptions::default();
-        let morphology = analyze_gentufa_morphology_source(
-            SOURCE,
+        let morphology = analyze_gentufa_morphology_indexed(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             &jbotci_interrupt::CancellationToken::never(),
         )
@@ -9054,9 +8984,9 @@ mod tests {
             vec!["morphology.warning.experimental-cgv"],
         );
 
-        let syntax_only = analyze_gentufa_syntax_diagnostics_for_words(
+        let syntax_only = analyze_gentufa_indexed_syntax_diagnostics_for_words(
             SyntaxParseEntry::Text,
-            SOURCE,
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             &morphology,
             &morphology.morphology.words,
@@ -9084,8 +9014,8 @@ mod tests {
         );
 
         let syntax_error_count = syntax_warning_index;
-        let analysis = complete_gentufa_source_analysis(
-            SOURCE,
+        let analysis = complete_gentufa_indexed_analysis(
+            &jbotci_source::IndexedSource::borrowed(SOURCE),
             &options,
             morphology,
             &jbotci_interrupt::CancellationToken::never(),
@@ -9393,7 +9323,10 @@ mod tests {
             text: cadga.to_owned(),
             options: GentufaWebOptions::default(),
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         assert!(
             matches!(result, GentufaWebResult::Success(_)),
             "web gentufa produces a structured result"
@@ -9432,7 +9365,10 @@ mod tests {
             text: "mi @@@ do ### mi".to_owned(),
             options: GentufaWebOptions::default(),
         };
-        let GentufaWebResult::Error(error) = parse_gentufa_for_web(&request) else {
+        let GentufaWebResult::Error(error) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        ) else {
             panic!("morphology errors must not produce a recovered syntax result");
         };
         let diagnostics = error
@@ -9526,10 +9462,16 @@ mod tests {
                 &CancellationToken::never(),
             )
             .expect("unrestricted strict-entry result");
-            let strict_first_result = parse_gentufa_for_web(&GentufaWebRequest {
-                text: source.to_owned(),
-                options: options.clone(),
-            });
+            let strict_first_result = {
+                let request = GentufaWebRequest {
+                    text: source.to_owned(),
+                    options: options.clone(),
+                };
+                parse_gentufa_indexed_for_web(
+                    &jbotci_source::IndexedSource::borrowed(&request.text),
+                    &request.options,
+                )
+            };
 
             assert_eq!(
                 serde_json::to_vec(&strict_first_result).expect("serialize strict-first result"),
@@ -9627,7 +9569,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let GentufaWebResult::Success(shown) = parse_gentufa_for_web(&request) else {
+        let GentufaWebResult::Success(shown) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        ) else {
             panic!("expected successful parse");
         };
         assert!(shown.tree_rows.iter().any(|row| {
@@ -9798,7 +9743,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let GentufaWebResult::Success(success) = parse_gentufa_for_web(&request) else {
+        let GentufaWebResult::Success(success) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        ) else {
             panic!("expected successful parse");
         };
         let elided_blocks = success
@@ -9840,7 +9788,10 @@ mod tests {
             text: "mi klama le zarci".to_owned(),
             options: GentufaWebOptions::default(),
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -10237,9 +10188,15 @@ mod tests {
     fn known_lujvo_leaf_tooltips_match_reference_cards() {
         for word in ["itku'ilybau", "almybo'o"] {
             let text = format!("mi {word}");
-            let GentufaWebResult::Success(success) = parse_gentufa_for_web(&GentufaWebRequest {
-                text: text.clone(),
-                options: GentufaWebOptions::default(),
+            let GentufaWebResult::Success(success) = ({
+                let request = GentufaWebRequest {
+                    text: text.clone(),
+                    options: GentufaWebOptions::default(),
+                };
+                parse_gentufa_indexed_for_web(
+                    &jbotci_source::IndexedSource::borrowed(&request.text),
+                    &request.options,
+                )
             }) else {
                 panic!("the leaf tooltip fixture must parse");
             };
@@ -10322,9 +10279,15 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn gentufa_and_reference_tooltips_keep_missing_lujvo_components() {
-        let GentufaWebResult::Success(success) = parse_gentufa_for_web(&GentufaWebRequest {
-            text: "mi klabajra".to_owned(),
-            options: GentufaWebOptions::default(),
+        let GentufaWebResult::Success(success) = ({
+            let request = GentufaWebRequest {
+                text: "mi klabajra".to_owned(),
+                options: GentufaWebOptions::default(),
+            };
+            parse_gentufa_indexed_for_web(
+                &jbotci_source::IndexedSource::borrowed(&request.text),
+                &request.options,
+            )
         }) else {
             panic!("the tooltip fixture must parse");
         };
@@ -10740,7 +10703,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         assert!(matches!(result, GentufaWebResult::Error(_)));
     }
 
@@ -10755,7 +10721,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -10773,7 +10742,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -10813,7 +10785,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -10835,7 +10810,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let result = parse_gentufa_for_web(&request);
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let GentufaWebResult::Success(success) = result else {
             panic!("expected successful parse");
         };
@@ -10853,7 +10831,10 @@ mod tests {
                 ..GentufaWebOptions::default()
             },
         };
-        let zbalermorna_result = parse_gentufa_for_web(&zbalermorna_request);
+        let zbalermorna_result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&zbalermorna_request.text),
+            &zbalermorna_request.options,
+        );
         let GentufaWebResult::Success(zbalermorna_success) = zbalermorna_result else {
             panic!("expected successful parse");
         };
@@ -11737,11 +11718,47 @@ mod tests {
         let WebComputeResponse::GentufaPage { result, meta } = response else {
             panic!("expected gentufa page response");
         };
-        let direct = parse_gentufa_for_web(&request);
+        let direct = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         assert_eq!(result, direct);
         assert_eq!(
             meta,
-            build_gentufa_page_meta_from_result("/jbotci", &state, &direct)
+            build_gentufa_page_meta_from_result(
+                "/jbotci",
+                &state,
+                &direct,
+                &IndexedSource::borrowed(&request.text)
+            )
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn web_compute_diagnostic_metadata_uses_the_request_coordinates() {
+        let state = GentufaWebState {
+            text: " \nzoi gy. 😀".to_owned(),
+            ..GentufaWebState::default()
+        };
+        let request = GentufaWebRequest {
+            text: state.text.clone(),
+            options: GentufaWebOptions::default(),
+        };
+        let response = run_web_compute_request(WebComputeRequest::GentufaPage {
+            base_path: "/jbotci".to_owned(),
+            state,
+            request,
+        })
+        .unwrap();
+        let WebComputeResponse::GentufaPage { result, meta } = response else {
+            panic!("expected gentufa page response");
+        };
+        assert!(matches!(result, GentufaWebResult::Error(_)));
+        assert_eq!(
+            meta.description,
+            "error morphology.unterminated-zoi-quote 2:9:\nunterminated ZOI quote\nwhile parsing ZOI quote\nmorphology detail: unterminated ZOI quote (gy)\nreason: expected closing delimiter",
         );
     }
 

@@ -27,20 +27,18 @@ fn CompoundDomPage() -> Element {
             ..GentufaWebOptions::default()
         },
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("the DOM fixture is valid syntax");
     };
     let hover = use_signal(ReferenceInteractionState::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
-    let page_find = PageFindContext::new(
-        &build_page_find_index("", &[]),
-        &PageFindRouteState::default(),
-    );
     rsx! {
         { gentufa::render_compounds_checkbox(display, state.show_compounds, false) }
-        { gentufa::render_blocks(&success, true, GentufaScript::Latin, hover, activity, export_task, &page_find) }
+        { render_page_find_node(&gentufa::gentufa_blocks_view(&success, true, GentufaScript::Latin, hover, activity, export_task), &PageFindPaint::default()) }
     }
 }
 

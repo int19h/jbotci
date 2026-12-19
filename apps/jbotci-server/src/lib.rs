@@ -6,7 +6,13 @@ use jbotci_web_core::GentufaWebResult;
 mod delivery;
 mod error;
 mod execution;
+#[doc(hidden)]
+pub mod memory;
+mod stop;
 use execution::{AdmittedWorkContext, ServerExecution};
+#[cfg(feature = "memory_probe")]
+#[doc(hidden)]
+pub use execution::{FinalSample, MemoryProbe};
 pub use policy::{PolicyError, ServerPolicy};
 mod policy;
 mod work;
@@ -19,6 +25,12 @@ mod mcp;
 mod stub_failure;
 
 pub use discord::register_discord_commands_from_env;
+#[cfg(feature = "memory_probe")]
+#[doc(hidden)]
+pub use discord::{
+    DiscordMemoryProbe, measure_cukta_projection_for_probe, measure_gentufa_preparation_for_probe,
+    measure_gentufa_publication_for_probe, measure_private_note_for_probe,
+};
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -51,7 +63,10 @@ use jbotci_cll::{
     CuktaSearchOutput, CuktaSearchWindow, CuktaTargetFilter, cll_search_all_chunks,
     embedded_cll_site,
 };
-use jbotci_embeddings::{DictionarySemanticHit, EmbeddingError, model_spec};
+use jbotci_embeddings::{
+    DictionarySemanticHit, EmbeddingError, default_index_root, model_spec,
+    preload_native_search_corpora,
+};
 use jbotci_search::vlacku::{VlackuSearchOptions, dictionary_entry_passes_vlacku_entry_filters};
 use jbotci_web_core::{
     FAVICON_ASSET_PATH, GentufaExportFormat, GentufaWebRequest, MANIFEST_ASSET_PATH,
@@ -137,8 +152,18 @@ impl AppState {
     #[requires(true)]
     #[ensures(ret.base_path.starts_with('/'))]
     fn new(config: ServerConfig, page_meta_builder: PageMetaBuilder, policy: ServerPolicy) -> Self {
+        Self::with_execution(config, page_meta_builder, ServerExecution::new(policy))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.base_path.starts_with('/'))]
+    fn with_execution(
+        config: ServerConfig,
+        page_meta_builder: PageMetaBuilder,
+        execution: Arc<ServerExecution>,
+    ) -> Self {
         let config = config.into_data();
-        let tool_services = ToolServices::with_execution(ServerExecution::new(policy));
+        let tool_services = ToolServices::with_execution(execution);
         let discord = discord::configured_service(tool_services.clone());
         new!(AppState {
             base_path: config.base_path,
@@ -272,6 +297,33 @@ struct AdmittedEmbeddingJob {
     context: AdmittedWorkContext,
 }
 
+impl AdmittedEmbeddingJob {
+    #[requires(true)]
+    #[ensures(true)]
+    fn run(self, cache: &mut EmbeddingSearchCache) {
+        ensure_embedding_service_loaded(cache);
+        if self
+            .context
+            .cancellation_error_for(WorkLane::Embedding)
+            .is_some()
+            || jbotci_interrupt::Clock::now(&self.context.clock) >= self.context.deadline.into_std()
+        {
+            self.expire();
+            return;
+        }
+        crate::memory::with_budget_scope(self.context.memory_account(), || {
+            self.job.run(cache, &self.context);
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn expire(self) {
+        let error = self.context.stop_at_deadline(WorkLane::Compute);
+        self.job.expire(error);
+    }
+}
+
 #[invariant(::Cukta { .. } => true)]
 #[invariant(::Vlacku { .. } => true)]
 #[invariant(::VlackuHits { .. } => true)]
@@ -326,10 +378,7 @@ impl EmbeddingJob {
 
     #[requires(true)]
     #[ensures(true)]
-    fn expire(self) {
-        let error = WorkError::TimedOut {
-            lane: WorkLane::Compute,
-        };
+    fn expire(self, error: WorkError) {
         match self {
             Self::Cukta { reply, .. } | Self::Vlacku { reply, .. } => {
                 let _ = reply.send(Err(anyhow!(error)));
@@ -351,7 +400,7 @@ impl EmbeddingJob {
     /// admission cancellation flag in the middle of the ranking.
     #[requires(true)]
     #[ensures(true)]
-    fn run(self, cache: &mut EmbeddingSearchCache) {
+    fn run(self, cache: &mut EmbeddingSearchCache, admission: &AdmittedWorkContext) {
         match self {
             Self::Cukta {
                 request,
@@ -363,7 +412,7 @@ impl EmbeddingJob {
                         request,
                         Some(context),
                         &limits,
-                        &jbotci_interrupt::CancellationToken::never(),
+                        &admission.token(),
                     )
                 }));
             }
@@ -377,7 +426,7 @@ impl EmbeddingJob {
                         request,
                         Some(context),
                         &limits,
-                        &jbotci_interrupt::CancellationToken::never(),
+                        &admission.token(),
                     )
                 }));
             }
@@ -548,7 +597,7 @@ impl ToolServices {
     fn with_worker_and_execution<B, H>(execution: Arc<ServerExecution>, build_handler: B) -> Self
     where
         B: FnOnce() -> H + Send + 'static,
-        H: FnMut(EmbeddingJob),
+        H: FnMut(AdmittedEmbeddingJob),
     {
         let queue_capacity = execution.policy.work.compute_workers;
         let (sender, mut receiver) = mpsc::channel::<AdmittedEmbeddingJob>(queue_capacity);
@@ -557,15 +606,26 @@ impl ToolServices {
             .spawn(move || {
                 let mut handler = build_handler();
                 while let Some(envelope) = receiver.blocking_recv() {
-                    let AdmittedEmbeddingJob { job, context } = envelope;
-                    if job.abandoned() {
+                    if envelope.job.abandoned() {
                         continue;
                     }
-                    if jbotci_interrupt::Clock::now(&context.clock) >= context.deadline.into_std() {
-                        job.expire();
+                    if envelope
+                        .context
+                        .cancellation_error_for(WorkLane::Embedding)
+                        .is_some()
+                    {
+                        envelope.expire();
                         continue;
                     }
-                    handler(job);
+                    if jbotci_interrupt::Clock::now(&envelope.context.clock)
+                        >= envelope.context.deadline.into_std()
+                    {
+                        envelope.expire();
+                        continue;
+                    }
+                    let admission = envelope.context.clone();
+                    handler(envelope);
+                    drop(admission);
                 }
             })
             .expect("embedding search worker thread starts");
@@ -594,7 +654,7 @@ impl ToolServices {
             )
             .await
             .map_err(anyhow::Error::new)?;
-            await_rendered_reply(received, context.deadline).await
+            await_rendered_reply(received, context).await
         } else {
             let limits = context.execution.policy.tool_limits();
             let cancellation = context.token();
@@ -636,7 +696,7 @@ impl ToolServices {
             )
             .await
             .map_err(anyhow::Error::new)?;
-            await_rendered_reply(received, context.deadline).await
+            await_rendered_reply(received, context).await
         } else {
             let limits = context.execution.policy.tool_limits();
             let cancellation = context.token();
@@ -694,7 +754,7 @@ impl ToolServices {
             context,
         )
         .await?;
-        await_typed_reply(received, Some(context.deadline)).await
+        await_typed_reply(received, context).await
     }
 
     /// Meaning search over the CLL from the server's embedding index, for the
@@ -722,7 +782,7 @@ impl ToolServices {
             context,
         )
         .await?;
-        await_typed_reply(received, Some(context.deadline)).await
+        await_typed_reply(received, context).await
     }
 
     #[requires(true)]
@@ -734,8 +794,11 @@ impl ToolServices {
     ) -> std::result::Result<(), SemanticSearchError> {
         let lane = WorkLane::Embedding;
         let deadline = Some(context.deadline);
+        if let Some(error) = context.cancellation_error_for(lane) {
+            return Err(SemanticSearchError::lane(error));
+        }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(SemanticSearchError::lane(WorkError::TimedOut { lane }));
+            return Err(SemanticSearchError::lane(context.stop_at_deadline(lane)));
         }
         let not_running = || SemanticSearchError::lane(WorkError::Panicked { lane });
         let permit = match deadline {
@@ -745,11 +808,11 @@ impl ToolServices {
                 match tokio::time::timeout_at(deadline, self.embedding_worker.reserve()).await {
                     Ok(Ok(permit)) if Instant::now() < deadline => permit,
                     Ok(Ok(_permit)) => {
-                        return Err(SemanticSearchError::lane(WorkError::TimedOut { lane }));
+                        return Err(SemanticSearchError::lane(context.stop_at_deadline(lane)));
                     }
                     Ok(Err(_closed)) => return Err(not_running()),
                     Err(_elapsed) => {
-                        return Err(SemanticSearchError::lane(WorkError::TimedOut { lane }));
+                        return Err(SemanticSearchError::lane(context.stop_at_deadline(lane)));
                     }
                 }
             }
@@ -759,6 +822,12 @@ impl ToolServices {
                 .await
                 .map_err(|_closed| not_running())?,
         };
+        if let Some(error) = context.cancellation_error_for(lane) {
+            return Err(SemanticSearchError::lane(error));
+        }
+        if Instant::now() >= context.deadline {
+            return Err(SemanticSearchError::lane(context.stop_at_deadline(lane)));
+        }
         permit.send(AdmittedEmbeddingJob {
             job,
             context: context.clone(),
@@ -768,27 +837,32 @@ impl ToolServices {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 async fn await_rendered_reply(
     received: oneshot::Receiver<Result<ToolRenderedOutput>>,
-    deadline: Instant,
+    context: &AdmittedWorkContext,
 ) -> Result<ToolRenderedOutput> {
-    // The clock is read after the reply arrives.
-    // A rendered result at the deadline or later is a timeout.
-    // A closed channel stays a panic.
-    // A job error stays that error.
-    match tokio::time::timeout_at(deadline, received).await {
-        Err(_) => Err(anyhow!(WorkError::TimedOut {
-            lane: WorkLane::Compute
-        })),
-        Ok(Err(_)) => Err(anyhow!(WorkError::Panicked {
+    if let Some(error) = context.cancellation_error() {
+        return Err(anyhow!(error));
+    }
+    let outcome = match tokio::time::timeout_at(context.deadline, received).await {
+        Ok(outcome) => outcome,
+        Err(_) => return Err(anyhow!(context.stop_at_deadline(WorkLane::Compute))),
+    };
+    // Expiry wins over a channel close or error that became ready at the same time.
+    if let Some(error) = context.cancellation_error() {
+        return Err(anyhow!(error));
+    }
+    if Instant::now() >= context.deadline {
+        return Err(anyhow!(context.stop_at_deadline(WorkLane::Compute)));
+    }
+    match outcome {
+        Err(_) => Err(anyhow!(WorkError::Panicked {
             lane: WorkLane::Embedding
         })),
-        Ok(Ok(Ok(value))) if Instant::now() < deadline => Ok(value),
-        Ok(Ok(Ok(_value))) => Err(anyhow!(WorkError::TimedOut {
-            lane: WorkLane::Compute
-        })),
-        Ok(Ok(Err(error))) => Err(error),
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(error),
     }
 }
 
@@ -798,36 +872,33 @@ async fn await_rendered_reply(
 #[ensures(true)]
 async fn await_typed_reply<T>(
     received: oneshot::Receiver<std::result::Result<T, SemanticSearchError>>,
-    deadline: Option<Instant>,
+    context: &AdmittedWorkContext,
 ) -> std::result::Result<T, SemanticSearchError> {
-    // The clock is read after the reply arrives.
-    // A value at the deadline or later is a timeout.
-    // A search error stays that error.
-    // A closed channel stays a panic.
-    let outcome = match deadline {
-        Some(deadline) => match tokio::time::timeout_at(deadline, received).await {
-            Ok(outcome) => outcome,
-            Err(_elapsed) => {
-                return Err(SemanticSearchError::lane(WorkError::TimedOut {
-                    lane: WorkLane::Embedding,
-                }));
-            }
-        },
-        None => received.await,
+    if let Some(error) = context.cancellation_error_for(WorkLane::Embedding) {
+        return Err(SemanticSearchError::lane(error));
+    }
+    let outcome = match tokio::time::timeout_at(context.deadline, received).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            return Err(SemanticSearchError::lane(
+                context.stop_at_deadline(WorkLane::Embedding),
+            ));
+        }
     };
+    // Expiry wins over a channel close or error that became ready at the same time.
+    if let Some(error) = context.cancellation_error_for(WorkLane::Embedding) {
+        return Err(SemanticSearchError::lane(error));
+    }
+    if Instant::now() >= context.deadline {
+        return Err(SemanticSearchError::lane(
+            context.stop_at_deadline(WorkLane::Embedding),
+        ));
+    }
     let value = outcome.map_err(|_stopped| {
         SemanticSearchError::lane(WorkError::Panicked {
             lane: WorkLane::Embedding,
         })
     })?;
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        if value.is_err() {
-            return value;
-        }
-        return Err(SemanticSearchError::lane(WorkError::TimedOut {
-            lane: WorkLane::Embedding,
-        }));
-    }
     value
 }
 
@@ -835,6 +906,141 @@ async fn await_typed_reply<T>(
 mod deadline_reply_tests {
     use super::*;
     use jbotci_cli::{ToolRenderedOutput, ToolStatus};
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn expired_context() -> AdmittedWorkContext {
+        let execution = ServerExecution::new(ServerPolicy::default());
+        execution
+            .admit(None)
+            .await
+            .unwrap()
+            .with_data(bityzba::data! { deadline: Instant::now() })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn refusal_after_deadline(
+        response: impl std::future::Future<Output = Response<Body>>,
+        execution: &Arc<ServerExecution>,
+    ) -> Response<Body> {
+        use std::task::Poll;
+        let mut response = Box::pin(response);
+        std::future::poll_fn(|cx| {
+            assert!(response.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::advance(execution.policy.deadline).await;
+        let response = response.await;
+        crate::work::paused_blocking::drain_blocking_thread().await;
+        response
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn one_nanosecond_policy() -> ServerPolicy {
+        ServerPolicy::default().with_data(bityzba::data! {
+            deadline: std::time::Duration::from_nanos(1),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_refusal_released_permit(
+        response: Response<Body>,
+        execution: &Arc<ServerExecution>,
+        stage: &str,
+    ) {
+        assert_eq!(execution.governor.snapshot().compute_active, 0, "{stage}");
+        drop(response);
+        assert_eq!(execution.governor.snapshot().compute_active, 0, "{stage}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_work_error_refusal_does_not_hold_the_compute_permit() {
+        use crate::work::paused_blocking::{block_on_hang_guard, paused_runtime};
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(one_nanosecond_policy());
+            let context = execution
+                .admit(None)
+                .await
+                .unwrap()
+                .with_data(bityzba::data! { deadline: Instant::now() });
+            let output = ToolRenderedOutput {
+                status: ToolStatus::Success,
+                stdout: vec![b'x'; 1024 * 1024],
+                stderr: String::new(),
+                content_type: Some("text/plain".to_owned()),
+            };
+            let response = rest_tool_output_admitted(output, context).await;
+            assert_refusal_released_permit(response, &execution, "REST output");
+
+            let execution = ServerExecution::new(one_nanosecond_policy());
+            let context = execution
+                .admit(None)
+                .await
+                .unwrap()
+                .with_data(bityzba::data! { deadline: Instant::now() });
+            let response = execution::admitted_json_response(
+                StatusCode::OK,
+                serde_json::json!({"text": "x".repeat(1024 * 1024)}),
+                context,
+            )
+            .await;
+            assert_refusal_released_permit(response, &execution, "JSON response");
+
+            let execution = ServerExecution::new(one_nanosecond_policy());
+            let deadline = Instant::now() + execution.policy.deadline;
+            let response = refusal_after_deadline(
+                gentufa_export_response(
+                    GentufaExportFormat::Svg,
+                    "text=mi+klama".to_owned(),
+                    Arc::clone(&execution),
+                    deadline,
+                ),
+                &execution,
+            )
+            .await;
+            assert_refusal_released_permit(response, &execution, "export response");
+
+            let policy = one_nanosecond_policy();
+            let state = Arc::new(AppState::new(
+                ServerConfig::new("127.0.0.1:0".parse().unwrap(), "/", PathBuf::from("public")),
+                production_page_meta_builder,
+                policy,
+            ));
+            let execution = Arc::clone(&state.tool_services.execution);
+            let deadline = Instant::now() + execution.policy.deadline;
+            let request = ToolGimfihiRequest {
+                sources: vec![jbotci_cli::ToolGimfihiSource {
+                    language: "eng".to_owned(),
+                    word: "ˈkla.ma".to_owned(),
+                    weight: Some(100),
+                }],
+                scorer: jbotci_cli::ToolGimfihiScorer::Phonetic,
+                c_vwl: 8.0,
+                shapes: vec!["ccvcv".to_owned()],
+                check_collisions: jbotci_cli::ToolCollisionScope::None,
+                count: Some(1),
+                highlight: Some("klama".to_owned()),
+                format: jbotci_cli::ToolGimfihiFormat::Json,
+                ..ToolGimfihiRequest::default()
+            };
+            let response = refusal_after_deadline(
+                gimfihi(
+                    Extension(state),
+                    Extension(delivery::OperationDeadline(deadline)),
+                    Json(request),
+                ),
+                &execution,
+            )
+            .await;
+            assert_refusal_released_permit(response, &execution, "Gimfihi response");
+        });
+    }
 
     #[tokio::test]
     #[requires(true)]
@@ -852,7 +1058,7 @@ mod deadline_reply_tests {
                 content_type: None,
             }))
             .expect("the test sends the reply");
-        let error = await_rendered_reply(receiver, Instant::now())
+        let error = await_rendered_reply(receiver, &expired_context().await)
             .await
             .expect_err("a late rendered reply is a timeout");
         assert!(
@@ -866,18 +1072,14 @@ mod deadline_reply_tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_closed_rendered_reply_at_the_deadline_stays_a_panic() {
+    async fn a_closed_rendered_reply_at_the_deadline_is_a_deadline() {
         let (sender, receiver) = oneshot::channel();
         drop(sender);
-        let error = await_rendered_reply(receiver, Instant::now())
+        let error = await_rendered_reply(receiver, &expired_context().await)
             .await
-            .expect_err("a closed reply is a panic");
+            .expect_err("a closed reply after the deadline is a deadline");
         assert!(
-            error.to_string().contains("The operation failed."),
-            "{error}"
-        );
-        assert!(
-            !error
+            error
                 .to_string()
                 .contains("The operation did not finish before its deadline."),
             "{error}"
@@ -890,7 +1092,7 @@ mod deadline_reply_tests {
     async fn a_typed_value_at_the_deadline_is_a_timeout() {
         let (sender, receiver) = oneshot::channel();
         sender.send(Ok(7_u8)).expect("the test sends the value");
-        let error = await_typed_reply(receiver, Some(Instant::now()))
+        let error = await_typed_reply(receiver, &expired_context().await)
             .await
             .expect_err("a late value is a timeout");
         assert!(
@@ -904,17 +1106,16 @@ mod deadline_reply_tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_typed_search_error_at_the_deadline_stays_that_error() {
+    async fn a_typed_search_error_at_the_deadline_is_a_deadline() {
         let (sender, receiver) = oneshot::channel();
         sender
             .send(Err(SemanticSearchError::failed("index offline".to_owned())))
             .expect("the test sends the search error");
-        let error = await_typed_reply::<u8>(receiver, Some(Instant::now()))
+        let error = await_typed_reply::<u8>(receiver, &expired_context().await)
             .await
-            .expect_err("a late search error stays a search error");
-        assert!(error.to_string().contains("index offline"), "{error}");
+            .expect_err("a search error after the deadline is a deadline");
         assert!(
-            !error
+            error
                 .to_string()
                 .contains("The operation did not finish before its deadline."),
             "{error}"
@@ -928,9 +1129,34 @@ mod deadline_reply_tests {
 #[ensures(true)]
 fn embedding_job_runner(
     startup: std::result::Result<ServerEmbeddingModelKey, CachedEmbeddingError>,
-) -> impl FnMut(EmbeddingJob) {
+) -> impl FnMut(AdmittedEmbeddingJob) {
     let mut cache = embedding_search_cache_from_startup(startup);
-    move |job: EmbeddingJob| job.run(&mut cache)
+    let startup = match &cache {
+        EmbeddingSearchCache::Unloaded { model_key, paths } => {
+            Some((model_key.clone(), paths.index_dir.clone()))
+        }
+        _ => None,
+    };
+    if let Some((model_key, index_dir)) = startup {
+        let index_root = match index_dir {
+            Some(path) => Ok(path),
+            None => default_index_root(),
+        };
+        let preloaded =
+            index_root.and_then(|root| preload_native_search_corpora(&root, model_key.as_str()));
+        if let Err(error) = preloaded {
+            cache = EmbeddingSearchCache::Unavailable {
+                error: new!(CachedEmbeddingError {
+                    message: format!(
+                        "server embedding artifacts for `{}` are unavailable: {error}",
+                        model_key.as_str()
+                    ),
+                }),
+            };
+        }
+    }
+    ensure_embedding_service_loaded(&mut cache);
+    move |job: AdmittedEmbeddingJob| job.run(&mut cache)
 }
 
 /// Load the embedding service on first use; afterwards the cache is either
@@ -1120,6 +1346,8 @@ pub fn config_from_env() -> ServerConfig {
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub async fn run_server(config: ServerConfig) -> Result<()> {
     let policy = ServerPolicy::from_env()?;
+    let _ = embedded_cll_site().context("failed to initialize the embedded CLL")?;
+    let _ = jbotci_dictionary_data::english();
     let listener = tokio::net::TcpListener::bind(config.address)
         .await
         .with_context(|| format!("failed to bind `{}`", config.address))?;
@@ -1179,6 +1407,20 @@ pub fn router(config: ServerConfig) -> Router {
 #[ensures(true)]
 pub fn router_with_policy(config: ServerConfig, policy: ServerPolicy) -> Router {
     router_with_builder_and_policy(config, production_page_meta_builder, policy)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "memory_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub fn router_with_policy_for_probe(
+    config: ServerConfig,
+    policy: ServerPolicy,
+) -> (Router, MemoryProbe) {
+    let execution = ServerExecution::new_with_probe(policy);
+    let probe = MemoryProbe::new(Arc::clone(&execution));
+    let state = AppState::with_execution(config, production_page_meta_builder, execution);
+    (router_with_state(Arc::new(state)), probe)
 }
 
 #[requires(true)]
@@ -1359,7 +1601,7 @@ async fn rest_tool_output_admitted(
 ) -> Response<Body> {
     let owner = context.clone();
     match context
-        .run(move || build_rest_tool_output(output, owner))
+        .run_final(move || build_rest_tool_output(output, owner))
         .await
     {
         Ok(response) => response,
@@ -1625,7 +1867,7 @@ async fn computed_spa_index_response(
     let limits = spa_head_render_limits(&context.execution.policy);
     let cancellation = context.token();
     let rendered = context
-        .run(move || {
+        .run_final_result(move || {
             // The splice is bounded by the projection byte limit. Read the
             // flag first so a deadline that already passed does not start it.
             if cancellation.is_cancelled() {
@@ -1725,7 +1967,7 @@ async fn gentufa_export_response(
     let diagram = limits.diagram.with_data(bityzba::data! { max_bytes: limits.diagram.max_bytes.min(context.execution.policy.response_bytes) });
     let cancellation = context.token();
     let task = context
-        .run(move || {
+        .run_final_result(move || {
             jbotci_web_core::render_gentufa_state_web_export_with_limits(
                 &request.state,
                 request.script,
@@ -2225,6 +2467,13 @@ fn plain_response(status: StatusCode, message: &str) -> Response<Body> {
     (status, message.to_owned()).into_response()
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../tests/support/test_child_limits.rs"]
+mod test_child_limits;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2242,7 +2491,7 @@ mod tests {
         ToolAlineSaliences, ToolCollisionScope, ToolGimfihiFormat, ToolGimfihiScorer,
         ToolGimfihiSource,
     };
-    use jbotci_web_core::parse_gentufa_for_web;
+    use jbotci_web_core::parse_gentufa_indexed_for_web;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use tower::ServiceExt;
 
@@ -2384,6 +2633,21 @@ mod tests {
             // Hold the admitted permit until the caller drops this future.
             let _permit = context;
             std::future::pending::<PageMetaTaskResult>().await
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn memory_page_meta_builder(
+        _base_path: String,
+        _route: WebRoute,
+        context: AdmittedWorkContext,
+    ) -> PageMetaFuture {
+        Box::pin(async move {
+            let _ = context;
+            Err(WorkError::MemoryLimit {
+                lane: WorkLane::Compute,
+            })
         })
     }
 
@@ -2775,7 +3039,7 @@ mod tests {
             reply,
             keepalive: None,
         }
-        .run(&mut cache);
+        .run(&mut cache, &admitted_test_context());
         let hits = received.blocking_recv().expect("reply");
         assert!(
             hits.as_ref().is_err_and(|error| {
@@ -2791,7 +3055,7 @@ mod tests {
             reply,
             keepalive: None,
         }
-        .run(&mut cache);
+        .run(&mut cache, &admitted_test_context());
         let search = received.blocking_recv().expect("reply");
         assert!(
             search.as_ref().is_err_and(|error| {
@@ -2835,6 +3099,17 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
+    fn admitted_test_context() -> AdmittedWorkContext {
+        crate::work::paused_blocking::paused_runtime().block_on(async {
+            ServerExecution::new(ServerPolicy::default())
+                .admit(None)
+                .await
+                .expect("test admission")
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn run_vlacku_job(
         request: jbotci_cli::ToolVlackuRequest,
         cache: &mut EmbeddingSearchCache,
@@ -2845,7 +3120,7 @@ mod tests {
             reply,
             limits: ServerPolicy::default().tool_limits(),
         }
-        .run(cache);
+        .run(cache, &admitted_test_context());
         received.blocking_recv().expect("reply delivered")
     }
 
@@ -2874,10 +3149,10 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn reply_empty_hits(job: EmbeddingJob) {
+    fn reply_empty_hits(envelope: AdmittedEmbeddingJob) {
         if let EmbeddingJob::VlackuHits {
             reply, keepalive, ..
-        } = job
+        } = envelope.job
         {
             // The reply is sent first, exactly as the real evaluator ends:
             // what the job retained is released only as the job is dropped.
@@ -3648,7 +3923,10 @@ mod tests {
             text: "mi klama".to_owned(),
             options: Default::default(),
         };
-        let expected = parse_gentufa_for_web(&request);
+        let expected = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        );
         let response = app
             .oneshot(
                 Request::builder()
@@ -4036,26 +4314,26 @@ mod tests {
         const CHILD_FLAG: &str = "JBOTCI_INDENTATION_PROBE_CHILD";
         if std::env::var_os(CHILD_FLAG).is_none() {
             // A removed bound must fail this child instead of exhausting the test host.
-            let output = std::process::Command::new("prlimit")
-                .args(["--as=2147483648", "--cpu=20", "--"])
-                .arg(std::env::current_exe().expect("test executable"))
-                .args([
-                    "--exact",
-                    "tests::mcp_indentation_abuse_is_rejected_in_constrained_process",
-                    "--nocapture",
-                ])
-                .env(CHILD_FLAG, "1")
-                .output()
-                .expect("start constrained local probe");
-            assert!(
-                output.status.success(),
-                "status={}\n{}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--exact",
+                        "tests::mcp_indentation_abuse_is_rejected_in_constrained_process",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_FLAG, "1")
+                    .spawn()
+                    .expect("start constrained local probe");
+            let status = super::test_child_deadline::wait_for_test_child(
+                &mut child,
+                std::time::Duration::from_secs(30),
+            )
+            .expect("the constrained probe exits before its deadline");
+            assert!(status.success(), "status={status}");
             return;
         }
+        super::test_child_limits::limit_test_child(2 * 1024 * 1024 * 1024, 20)
+            .expect("limit the test child's address space and CPU time");
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let app = router(test_config(test_static_dir()));
             for name in ["gentufa", "vlasei"] {
@@ -5381,6 +5659,32 @@ mod tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn memory_metadata_failure_serves_the_bounded_route_only_page() {
+        let app = router_with_builder_and_policy(
+            test_config(test_static_dir()),
+            memory_page_meta_builder,
+            single_compute_permit_policy(),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/jbotci/gentufa?text=mi+klama")
+                    .header(HOST, "example.test")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_spa_index_vary(&response);
+        let body = response_text(response).await;
+        assert_route_only_gentufa(&body);
+        assert!(!body.contains("memory_limit_exceeded"), "{body}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn gentufa_without_fetch_metadata_calls_the_metadata_builder() {
         let _guard = PAGE_META_BUILDER_TEST.lock().await;
         COUNTING_PAGE_META_CALLS.store(0, Ordering::SeqCst);
@@ -6233,4 +6537,56 @@ fn router_with_page_meta_builder(
     page_meta_builder: PageMetaBuilder,
 ) -> Router {
     router_with_builder_and_policy(config, page_meta_builder, ServerPolicy::default())
+}
+
+#[cfg(test)]
+mod memory_semantic_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn embedding_reply_discards_success_after_memory_and_runs_no_further_job() {
+        let policy = ServerPolicy::default().with_data(bityzba::data! {
+            request_memory_bytes: NonZeroUsize::MIN,
+        });
+        let execution = ServerExecution::new(policy);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_calls = Arc::clone(&calls);
+        let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), move || {
+            move |envelope: AdmittedEmbeddingJob| {
+                worker_calls.fetch_add(1, Ordering::AcqRel);
+                let AdmittedEmbeddingJob { job, context } = envelope;
+                context.memory_account().charge_for_test(2);
+                match job {
+                    EmbeddingJob::VlackuHits { reply, .. } => {
+                        let _ = reply.send(Ok(Vec::new()));
+                    }
+                    _ => panic!("the test submits only typed dictionary searches"),
+                }
+            }
+        });
+        let context = execution.admit(None).await.unwrap();
+        for _ in 0..2 {
+            let result = services
+                .semantic_vlacku_hits_admitted(
+                    SearchQuery::new("go").unwrap(),
+                    NonZeroUsize::MIN,
+                    VlackuSearchOptions::default(),
+                    &context,
+                    None,
+                )
+                .await;
+            assert!(result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.as_data(),
+                    bityzba::data!(SemanticSearchError::Lane(WorkError::MemoryLimit {
+                        lane: WorkLane::Embedding,
+                    }))
+                )
+            }));
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
 }

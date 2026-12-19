@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "bityzba"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bityzba-contract-syntax",
  "bityzba-macros",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "bityzba-contract-syntax"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "bityzba-macros"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bityzba-contract-syntax",
  "proc-macro2",
@@ -3723,6 +3723,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "terminal_size",
  "tokio",
  "tokio-util",
@@ -3747,6 +3748,8 @@ name = "jbotci-budget"
 version = "0.3.0"
 dependencies = [
  "bityzba",
+ "jbotci-interrupt",
+ "libc",
  "serde",
  "serde_json",
  "serde_stacker",
@@ -4135,6 +4138,7 @@ dependencies = [
  "jbotci-search",
  "jbotci-source",
  "jbotci-web-core",
+ "libc",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
@@ -4245,6 +4249,7 @@ dependencies = [
  "jbotci-gentufa",
  "jbotci-output",
  "jbotci-search",
+ "jbotci-source",
  "jbotci-web-core",
  "js-sys",
  "png 0.18.1",

@@ -7,6 +7,7 @@ pub(crate) mod data;
 pub(crate) mod doc;
 pub(crate) mod ensures;
 pub(crate) mod invariant;
+mod names;
 pub(crate) mod parse;
 pub(crate) mod requires;
 pub(crate) mod traits;

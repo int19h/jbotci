@@ -48,23 +48,6 @@ impl Default for DiagnosticRenderOptions {
     }
 }
 
-#[requires(!source_label.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|text| text.is_empty() == diagnostics.is_empty()) || ret.is_err())]
-pub fn render_diagnostics(
-    source_label: &str,
-    source: &str,
-    diagnostics: &[Diagnostic],
-    options: DiagnosticRenderOptions,
-) -> Result<String, OutputError> {
-    render_diagnostics_with_limit(
-        source_label,
-        source,
-        diagnostics,
-        options,
-        ByteLimit::new(usize::MAX).expect("positive limit"),
-    )
-}
-
 /// Bytes of line records the renderer allocates before it folds.
 ///
 /// `LineInfo` is a borrowed string and four `usize` fields: 16 + 32 = 48.
@@ -119,24 +102,6 @@ fn prepare_terminal_note<'a>(
         .charge(bytes)
         .map_err(|error| OutputError::Limit { limit: error.limit })?;
     Ok(crate::styled::escape_terminal_note(text))
-}
-
-#[requires(!source_label.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-pub fn render_diagnostics_with_limit(
-    source_label: &str,
-    source: &str,
-    diagnostics: &[Diagnostic],
-    options: DiagnosticRenderOptions,
-    limit: ByteLimit,
-) -> Result<String, OutputError> {
-    render_indexed_diagnostics_with_limit(
-        source_label,
-        &IndexedSource::borrowed(source),
-        diagnostics,
-        options,
-        limit,
-    )
 }
 
 /// Render diagnostics against the source used to construct their spans.
@@ -665,7 +630,7 @@ fn label_span(label: &DiagnosticLabel) -> Range<usize> {
 mod tests {
     use jbotci_diagnostics::{
         DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity, DiagnosticStyledNote,
-        DiagnosticTextRole, DiagnosticTextSegment, source_span_from_byte_offsets,
+        DiagnosticTextRole, DiagnosticTextSegment,
     };
     use jbotci_source::{ByteOffset, SourceId};
 
@@ -777,7 +742,14 @@ mod tests {
                 expected.push('\n');
             }
             assert_eq!(
-                render_diagnostics("source", source, &[diagnostic], options).unwrap(),
+                render_indexed_diagnostics_with_limit(
+                    "source",
+                    &IndexedSource::borrowed(source),
+                    &[diagnostic],
+                    options,
+                    ByteLimit::new(usize::MAX).unwrap()
+                )
+                .unwrap(),
                 expected
             );
         }
@@ -814,9 +786,13 @@ mod tests {
     #[requires(true)]
     #[ensures(!ret.labels.is_empty())]
     fn warning_diagnostic(source: &str) -> Diagnostic {
-        let span =
-            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), source, 9, 14)
-                .expect("test span is valid");
+        let span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                Some(SourceId("<input>".to_owned())),
+                jbotci_source::ByteOffset(9),
+                jbotci_source::ByteOffset(14),
+            )
+            .expect("test span is valid");
         Diagnostic::new(
             DiagnosticSeverity::Warning,
             DiagnosticPhase::Syntax,
@@ -837,9 +813,9 @@ mod tests {
     #[ensures(true)]
     fn renders_plain_warning_with_source_label_and_span_text() {
         let source = "mi klama fi'oi broda";
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[warning_diagnostic(source)],
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -847,6 +823,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("render diagnostic");
 
@@ -864,9 +841,9 @@ mod tests {
     #[ensures(true)]
     fn renders_color_when_requested() {
         let source = "mi klama fi'oi broda";
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[warning_diagnostic(source)],
             new!(DiagnosticRenderOptions {
                 color: true,
@@ -874,6 +851,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("render diagnostic");
 
@@ -885,9 +863,9 @@ mod tests {
     #[ensures(true)]
     fn ascii_decor_style_preserves_source_snippet() {
         let source = "mi kláma fi'oi broda";
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[warning_diagnostic(source)],
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -895,6 +873,7 @@ mod tests {
                 glyphs: GlyphStyle::Ascii,
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("render ASCII diagnostic");
 
@@ -908,9 +887,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn empty_diagnostics_render_empty_text() {
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            "coi",
+            &IndexedSource::borrowed("coi"),
             &[],
             new!(DiagnosticRenderOptions {
                 color: true,
@@ -918,6 +897,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("render diagnostics");
 
@@ -949,9 +929,9 @@ mod tests {
             ),
         ]);
 
-        let summary = render_diagnostics(
+        let summary = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             std::slice::from_ref(&diagnostic),
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -959,14 +939,15 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("summary diagnostic");
         assert!(summary.contains("expected one of: {lo}"));
         assert!(!summary.contains("needs one of:"));
 
-        let detailed = render_diagnostics(
+        let detailed = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[diagnostic],
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -974,6 +955,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("detailed diagnostic");
         assert!(detailed.contains("needs one of:"));
@@ -1036,9 +1018,9 @@ mod tests {
                 )],
             )]);
 
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[diagnostic],
             new!(DiagnosticRenderOptions {
                 color: true,
@@ -1046,6 +1028,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("color diagnostic");
         assert!(rendered.contains("\x1b["));
@@ -1174,9 +1157,13 @@ mod tests {
         let source = "mi klama lo mutce mutce mutce mutce mutce mutce mutce mutce zdani";
         let start = source.find("zdani").expect("highlight word");
         let end = start + "zdani".len();
-        let span =
-            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), source, start, end)
-                .expect("highlight span");
+        let span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                Some(SourceId("<input>".to_owned())),
+                jbotci_source::ByteOffset(start),
+                jbotci_source::ByteOffset(end),
+            )
+            .expect("highlight span");
         let diagnostic = Diagnostic::new(
             DiagnosticSeverity::Warning,
             DiagnosticPhase::Syntax,
@@ -1186,9 +1173,9 @@ mod tests {
             Vec::new(),
             None,
         );
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[diagnostic],
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -1196,6 +1183,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: 44,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("render long source diagnostic");
 
@@ -1286,9 +1274,13 @@ mod tests {
         let source = "mi kláma fi'oi broda";
         let start = source.find("kláma").expect("non-ASCII word");
         let end = start + "kláma".len();
-        let span =
-            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), source, start, end)
-                .expect("non-ASCII byte span");
+        let span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                Some(SourceId("<input>".to_owned())),
+                jbotci_source::ByteOffset(start),
+                jbotci_source::ByteOffset(end),
+            )
+            .expect("non-ASCII byte span");
         let diagnostic = Diagnostic::new(
             DiagnosticSeverity::Warning,
             DiagnosticPhase::Syntax,
@@ -1302,9 +1294,9 @@ mod tests {
             Vec::new(),
             None,
         );
-        let rendered = render_diagnostics(
+        let rendered = render_indexed_diagnostics_with_limit(
             "<input>",
-            source,
+            &IndexedSource::borrowed(source),
             &[diagnostic],
             new!(DiagnosticRenderOptions {
                 color: false,
@@ -1312,6 +1304,7 @@ mod tests {
                 glyphs: GlyphStyle::default(),
                 terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
             }),
+            ByteLimit::new(usize::MAX).unwrap(),
         )
         .expect("render non-ASCII diagnostic");
 
@@ -1523,12 +1516,19 @@ mod tests {
             glyphs: GlyphStyle::default(),
             terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
         });
-        let rendered = render_diagnostics("<input>", &source, &[], options).expect("empty");
+        let rendered = render_indexed_diagnostics_with_limit(
+            "<input>",
+            &IndexedSource::borrowed(&source),
+            &[],
+            options,
+            ByteLimit::new(usize::MAX).unwrap(),
+        )
+        .expect("empty");
         assert_eq!(rendered, "");
         let (limited, work) = jbotci_source::measure_source_index_work(|| {
-            render_diagnostics_with_limit(
+            render_indexed_diagnostics_with_limit(
                 "<input>",
-                &source,
+                &IndexedSource::borrowed(&source),
                 &[],
                 options,
                 ByteLimit::new(32).expect("positive limit"),
@@ -1552,9 +1552,9 @@ mod tests {
         let source = "a".repeat(200);
         let diagnostic = primary_on_first_byte(&source);
         let options = plain_options();
-        let limited = render_diagnostics_with_limit(
+        let limited = render_indexed_diagnostics_with_limit(
             "<input>",
-            &source,
+            &IndexedSource::borrowed(&source),
             &[diagnostic],
             options,
             ByteLimit::new(150).expect("positive limit"),
@@ -1575,9 +1575,9 @@ mod tests {
         assert!(source.len() <= 104);
         let diagnostic = primary_on_first_byte(&source);
         let options = plain_options();
-        let limited = render_diagnostics_with_limit(
+        let limited = render_indexed_diagnostics_with_limit(
             "<input>",
-            &source,
+            &IndexedSource::borrowed(&source),
             &[diagnostic],
             options,
             ByteLimit::new(104).expect("positive limit"),
@@ -1596,20 +1596,15 @@ mod tests {
         let many_lines = format!("a{}", "\n".repeat(20));
         let options = plain_options();
         for source in [&long_source, &many_lines] {
-            let rendered =
-                render_diagnostics("<input>", source, &[primary_on_first_byte(source)], options)
-                    .expect("local render");
+            let rendered = render_indexed_diagnostics_with_limit(
+                "<input>",
+                &IndexedSource::borrowed(source),
+                &[primary_on_first_byte(source)],
+                options,
+                ByteLimit::new(usize::MAX).unwrap(),
+            )
+            .expect("local render");
             assert!(rendered.contains('a'), "{rendered}");
-            assert!(!matches!(
-                render_diagnostics_with_limit(
-                    "<input>",
-                    source,
-                    &[primary_on_first_byte(source)],
-                    options,
-                    ByteLimit::new(usize::MAX).expect("positive limit"),
-                ),
-                Err(OutputError::Limit { .. })
-            ));
         }
     }
 
@@ -1620,9 +1615,13 @@ mod tests {
         let mut source = String::from("mi klama\n");
         source.push_str(&" ".repeat(1_000_000));
         source.push_str("SENTINEL_UNANNOTATED");
-        let span =
-            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), &source, 0, 2)
-                .expect("span on mi");
+        let span = jbotci_source::IndexedSource::borrowed(&source)
+            .span_from_bytes(
+                Some(SourceId("<input>".to_owned())),
+                jbotci_source::ByteOffset(0),
+                jbotci_source::ByteOffset(2),
+            )
+            .expect("span on mi");
         let diagnostic = Diagnostic::new(
             DiagnosticSeverity::Error,
             DiagnosticPhase::Syntax,
@@ -1633,14 +1632,20 @@ mod tests {
             None,
         );
         let options = plain_options();
-        let rendered = render_diagnostics("<input>", &source, &[diagnostic.clone()], options)
-            .expect("local render of a long source");
+        let rendered = render_indexed_diagnostics_with_limit(
+            "<input>",
+            &IndexedSource::borrowed(&source),
+            &[diagnostic.clone()],
+            options,
+            ByteLimit::new(usize::MAX).unwrap(),
+        )
+        .expect("local render of a long source");
         assert!(rendered.len() < 10_000, "{}", rendered.len());
         assert!(rendered.contains("mi klama"), "{rendered}");
         assert!(!rendered.contains("SENTINEL_UNANNOTATED"), "{rendered}");
-        let limited = render_diagnostics_with_limit(
+        let limited = render_indexed_diagnostics_with_limit(
             "<input>",
-            &source,
+            &IndexedSource::borrowed(&source),
             &[diagnostic],
             options,
             ByteLimit::new(32).expect("positive limit"),
@@ -1656,13 +1661,13 @@ mod tests {
     #[ensures(true)]
     fn single_line_fields_escape_breaks_and_notes_keep_both_words() {
         let source = "mi";
-        let span = source_span_from_byte_offsets(
-            Some(SourceId("<input>".to_owned())),
-            source,
-            0,
-            source.len(),
-        )
-        .expect("span on mi");
+        let span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                Some(SourceId("<input>".to_owned())),
+                jbotci_source::ByteOffset(0),
+                jbotci_source::ByteOffset(source.len()),
+            )
+            .expect("span on mi");
         let diagnostic = Diagnostic::new(
             DiagnosticSeverity::Error,
             DiagnosticPhase::Syntax,
@@ -1679,9 +1684,14 @@ mod tests {
                 "wide\rpart".to_owned(),
             )],
         )]);
-        let rendered =
-            render_diagnostics("bad\r\nFAKE.loj", source, &[diagnostic], plain_options())
-                .expect("escaped diagnostic");
+        let rendered = render_indexed_diagnostics_with_limit(
+            "bad\r\nFAKE.loj",
+            &IndexedSource::borrowed(source),
+            &[diagnostic],
+            plain_options(),
+            ByteLimit::new(usize::MAX).unwrap(),
+        )
+        .expect("escaped diagnostic");
         assert!(!rendered.contains('\r'), "{rendered:?}");
         assert!(rendered.contains("bad\\u{d}\\u{a}FAKE.loj"), "{rendered:?}");
         assert!(rendered.contains("code\\u{d}X"), "{rendered:?}");
@@ -1817,9 +1827,13 @@ mod tests {
     #[ensures(ret.labels.iter().any(|label| label.primary))]
     fn primary_on_first_byte(source: &str) -> Diagnostic {
         let end = source.chars().next().expect("source byte").len_utf8();
-        let span =
-            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), source, 0, end)
-                .expect("span on the first byte");
+        let span = jbotci_source::IndexedSource::borrowed(source)
+            .span_from_bytes(
+                Some(SourceId("<input>".to_owned())),
+                jbotci_source::ByteOffset(0),
+                jbotci_source::ByteOffset(end),
+            )
+            .expect("span on the first byte");
         Diagnostic::new(
             DiagnosticSeverity::Error,
             DiagnosticPhase::Syntax,

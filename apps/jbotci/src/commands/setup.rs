@@ -17,6 +17,7 @@ pub(crate) fn run_setup<WOut: Write>(
     let report = match setup_embeddings_with_progress(
         &SetupOptions {
             reuse_index_dir: input.reuse_index_dir,
+            protected_index_dirs: input.protected_index_dirs,
             adopt_legacy_pack: input.adopt_legacy_pack,
             model_key: input.model,
             force: input.force,

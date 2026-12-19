@@ -107,12 +107,11 @@ fn CopyBlockApp() -> Element {
 #[requires(true)]
 #[ensures(true)]
 fn CopyBlockPage() -> Element {
-    let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
-    let pending_cukta_scroll = use_signal(|| None);
-    let page_find = PageFindContext::new(
-        &build_page_find_index("", &[]),
-        &PageFindRouteState::default(),
-    );
+    let signals = VlackuCardSignals {
+        jvozba_pane: use_signal(VlackuJvozbaPaneState::default),
+        jvozba_available: use_signal(|| false),
+        pending_cukta_scroll: use_signal(|| None),
+    };
     let card = new!(VlackuWebCard {
         entry_index: None,
         rank: 1,
@@ -136,7 +135,7 @@ fn CopyBlockPage() -> Element {
         can_add_to_jvozba: false,
     });
     rsx! {
-        { render_vlacku_card(&card, jvozba_pane, false, pending_cukta_scroll, "", GentufaScript::Latin, &page_find) }
+        { render_page_find_node(&vlacku_card_view(&card, signals, "", GentufaScript::Latin), &PageFindPaint::default()) }
     }
 }
 
@@ -320,19 +319,28 @@ fn CardLinkPage() -> Element {
         text: "mi klama".to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("mi klama parses");
     };
     let hover = use_signal(ReferenceInteractionState::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
-    let page_find = PageFindContext::new(
-        &build_page_find_index("", &[]),
-        &PageFindRouteState::default(),
-    );
     let pending_cukta_scroll = use_signal(|| None);
+    let cll_context = CllViewContext {
+        site: None,
+        pending_cukta_scroll,
+        base_path: "",
+        script: GentufaScript::Latin,
+    };
     let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
+    let card_signals = VlackuCardSignals {
+        jvozba_pane,
+        jvozba_available: use_signal(|| false),
+        pending_cukta_scroll,
+    };
     rsx! {
         div { id: "jbobau-link-trigger",
             { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::for_link("", &jbobau.href, &jbobau), "", GentufaScript::Latin) }
@@ -350,25 +358,25 @@ fn CardLinkPage() -> Element {
             { render_reference_tooltip(&missing_reference, "", GentufaScript::Latin) }
         }
         div { id: "block-title",
-            { gentufa::render_blocks(&success, false, GentufaScript::Latin, hover, activity, export_task, &page_find) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaScript::Latin, hover, activity, export_task), &PageFindPaint::default()) }
         }
         div { id: "rafsi-zma",
             { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "zma" }) }
         }
         div { id: "ebnf-rafsi",
-            { render_cll_ebnf_link("cll-ebnf-rafsi", "kla", Some("../vlacku?mode=rafsi&q=kla"), pending_cukta_scroll, "", GentufaScript::Latin, &page_find) }
+            { render_page_find_node(&cll_ebnf_link_view(cll_context, "cll-ebnf-rafsi", page_find_text("kla"), Some("../vlacku?mode=rafsi&q=kla")), &PageFindPaint::default()) }
         }
         div { id: "ebnf-elidable-rafsi",
-            { render_cll_ebnf_elidable("kla", Some("../vlacku?mode=rafsi&q=kla"), pending_cukta_scroll, "", GentufaScript::Latin, &page_find) }
+            { render_page_find_node(&cll_ebnf_token_view(cll_context, &CllEbnfToken::ElidableTerminator { body: "kla".to_owned(), href: Some("../vlacku?mode=rafsi&q=kla".to_owned()) }), &PageFindPaint::default()) }
         }
         div { id: "dictionary-aa",
             { render_cll_link_with_child("a'a", CllLinkKind::Dictionary, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "a'a" }) }
         }
         div { id: "canonical-ie",
-            { render_vlacku_inline_word_ref(jvozba_pane, false, false, "ie", "/vlacku/.ie", "", GentufaScript::Latin, &page_find) }
+            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ie", "/vlacku/.ie", "", GentufaScript::Latin), &PageFindPaint::default()) }
         }
         div { id: "compound-cmavo",
-            { render_vlacku_inline_word_ref(jvozba_pane, false, false, "ma'uci'i", "/vlacku/ma'uci'i", "", GentufaScript::Latin, &page_find) }
+            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ma'uci'i", "/vlacku/ma'uci'i", "", GentufaScript::Latin), &PageFindPaint::default()) }
         }
         div { id: "base-vlacku-word",
             { render_cll_link_with_child("klama", CllLinkKind::Dictionary, pending_cukta_scroll, "/vlacku", GentufaScript::Latin, rsx! { "klama" }) }
@@ -377,14 +385,14 @@ fn CardLinkPage() -> Element {
             { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "/vlacku", GentufaScript::Latin, rsx! { "zma" }) }
         }
         div { id: "outside-base",
-            { render_vlacku_inline_word_ref(jvozba_pane, false, false, "klama", "/foo/vlacku/klama", "", GentufaScript::Latin, &page_find) }
+            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "klama", "/foo/vlacku/klama", "", GentufaScript::Latin), &PageFindPaint::default()) }
         }
         div { id: "gimfihi-klama",
-            { render_gimfihi_dictionary_word_link(Some("klama"), "/vlacku", GentufaScript::Latin, &page_find) }
+            { render_page_find_node(&dictionary_word_link_view("dictionary-tooltip-host", "klama", "/vlacku", GentufaScript::Latin), &PageFindPaint::default()) }
         }
         div { id: "bracket-klama",
             for fragment in success.bracket_fragments.iter() {
-                { gentufa::render_bracket_fragment(fragment, GentufaScript::Latin, &page_find) }
+                { render_page_find_node(&gentufa::gentufa_bracket_fragment_view(fragment, GentufaScript::Latin, ""), &PageFindPaint::default()) }
             }
         }
         div { id: "card-link-end" }
@@ -772,26 +780,24 @@ fn LabelCardsPage() -> Element {
     let state = consume_context::<Signal<ReferenceInteractionState>>();
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
-    let page_find = PageFindContext::new(
-        &build_page_find_index("", &[]),
-        &PageFindRouteState::default(),
-    );
     let request = GentufaWebRequest {
         text: "lo sampli lifri cu sepi'o pindi".to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("the label card fixture parses");
     };
     let hover_state = state.read().clone();
     rsx! {
         div { id: "label-blocks",
             { gentufa::render_reference_overlay(&hover_state) }
-            { gentufa::render_blocks(&success, false, GentufaScript::Latin, state, activity, export_task, &page_find) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaScript::Latin, state, activity, export_task), &PageFindPaint::default()) }
         }
         div { id: "label-tree",
-            { gentufa::render_tree(&success, state, &page_find) }
+            { render_page_find_node(&gentufa::gentufa_tree_view(&success, state), &PageFindPaint::default()) }
         }
         ReferenceTooltipLayer { state, route: AppRoute::Gentufa, script: GentufaScript::Latin }
     }
@@ -940,8 +946,10 @@ fn label_fixture_markers() -> (HoveredReference, HoveredReference) {
         text: "lo sampli lifri cu sepi'o pindi".to_owned(),
         options: GentufaWebOptions::default(),
     };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
-    else {
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed(&request.text),
+        &request.options,
+    ) else {
         panic!("the label card fixture parses");
     };
     let with_cards = success

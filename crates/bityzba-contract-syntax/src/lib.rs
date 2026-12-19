@@ -3,9 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
+use quote::{ToTokens, quote};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
-use syn::{Expr, ExprLit, Ident, Lit};
+use syn::{Attribute, Expr, ExprLit, FnArg, GenericParam, Generics, Ident, Lit, Signature};
 
 /// Get the name for comparison, display, or use as part of a generated name.
 pub fn unraw(ident: &Ident) -> Ident {
@@ -15,6 +16,144 @@ pub fn unraw(ident: &Ident) -> Ident {
 /// Compare a single-segment path with an identifier name.
 pub fn path_is_ident(path: &syn::Path, name: &str) -> bool {
     path.get_ident().is_some_and(|ident| unraw(ident) == name)
+}
+
+/// Derive paths for which bityzba supplies the wrapper implementation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StandardDerive {
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+}
+
+/// Recognize only bare names and the documented standard paths.
+pub fn standard_derive(path: &syn::Path) -> Option<StandardDerive> {
+    use StandardDerive::{Debug, Default, Deserialize, Serialize};
+    use syn::PathArguments::None as NoArguments;
+
+    let mut segments = path.segments.iter();
+    let first = segments.next()?;
+    let second = segments.next();
+    let third = segments.next();
+
+    if segments.next().is_some()
+        || path
+            .segments
+            .iter()
+            .any(|segment| !matches!(segment.arguments, NoArguments))
+    {
+        return None;
+    }
+
+    let first = unraw(&first.ident);
+    let second = second.map(|segment| unraw(&segment.ident));
+    let third = third.map(|segment| unraw(&segment.ident));
+
+    match (second, third) {
+        (None, None) if path.leading_colon.is_none() => match first.to_string().as_str() {
+            "Debug" => Some(Debug),
+            "Default" => Some(Default),
+            "Serialize" => Some(Serialize),
+            "Deserialize" => Some(Deserialize),
+            _ => None,
+        },
+        (Some(module), Some(name)) if first == "core" || first == "std" => {
+            match (module.to_string().as_str(), name.to_string().as_str()) {
+                ("fmt", "Debug") => Some(Debug),
+                ("default", "Default") => Some(Default),
+                _ => None,
+            }
+        }
+        (Some(name), None) if first == "serde" || first == "serde_derive" => {
+            match name.to_string().as_str() {
+                "Serialize" => Some(Serialize),
+                "Deserialize" => Some(Deserialize),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Select the generic arguments that a generated path needs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenericArgumentStyle {
+    /// Keep every declared lifetime on a type path.
+    TypePath,
+    /// Let a function or method call infer its declared lifetimes.
+    MethodCall,
+}
+
+/// Emit generic arguments without changing their parameter kinds.
+pub fn generic_arguments(generics: &Generics, style: GenericArgumentStyle) -> Vec<TokenStream> {
+    generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            GenericParam::Lifetime(param) if style == GenericArgumentStyle::TypePath => {
+                Some(param.lifetime.to_token_stream())
+            }
+            GenericParam::Lifetime(_) => None,
+            GenericParam::Type(param) => Some(param.ident.to_token_stream()),
+            GenericParam::Const(param) => {
+                let ident = &param.ident;
+                Some(quote!({ #ident }))
+            }
+        })
+        .collect()
+}
+
+fn reject_conditional_parameter(
+    attrs: &[Attribute],
+    parameter: &impl ToTokens,
+    name: &str,
+) -> syn::Result<()> {
+    if attrs
+        .iter()
+        .any(|attr| path_is_ident(attr.path(), "cfg") || path_is_ident(attr.path(), "cfg_attr"))
+    {
+        return Err(syn::Error::new_spanned(
+            parameter,
+            format!("bityzba does not support conditional parameters on this item: `{name}`"),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject generic parameters whose conditions can change generated forwarding lists.
+pub fn reject_conditional_generics(generics: &Generics) -> syn::Result<()> {
+    for param in &generics.params {
+        let name = match param {
+            GenericParam::Lifetime(param) => param.lifetime.to_string(),
+            GenericParam::Type(param) => param.ident.to_string(),
+            GenericParam::Const(param) => param.ident.to_string(),
+        };
+        let attrs = match param {
+            GenericParam::Lifetime(param) => &param.attrs,
+            GenericParam::Type(param) => &param.attrs,
+            GenericParam::Const(param) => &param.attrs,
+        };
+        reject_conditional_parameter(attrs, param, &name)?;
+    }
+    Ok(())
+}
+
+/// Reject method parameters whose conditions can change generated forwarding lists.
+pub fn reject_conditional_signature(signature: &Signature) -> syn::Result<()> {
+    reject_conditional_generics(&signature.generics)?;
+    for input in &signature.inputs {
+        match input {
+            FnArg::Receiver(receiver) => {
+                reject_conditional_parameter(&receiver.attrs, receiver, "self")?;
+            }
+            FnArg::Typed(parameter) => {
+                let name = parameter.pat.to_token_stream().to_string();
+                reject_conditional_parameter(&parameter.attrs, parameter, &name)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Get the name of a bare attribute or an attribute qualified by `bityzba`.
@@ -374,6 +513,54 @@ mod tests {
     }
 
     #[test]
+    fn generic_arguments_keep_parameter_kinds() {
+        let generics: Generics = syn::parse_quote!(<'a, T, const N: usize>);
+        let type_arguments = generic_arguments(&generics, GenericArgumentStyle::TypePath);
+        assert_eq!(
+            quote!(<#(#type_arguments),*>).to_string(),
+            quote!(<'a, T, { N }>).to_string()
+        );
+
+        let method_arguments = generic_arguments(&generics, GenericArgumentStyle::MethodCall);
+        assert_eq!(
+            quote!(::<#(#method_arguments),*>).to_string(),
+            quote!(::<T, { N }>).to_string()
+        );
+
+        let lifetimes: Generics = syn::parse_quote!(<'a>);
+        assert!(generic_arguments(&lifetimes, GenericArgumentStyle::MethodCall).is_empty());
+    }
+
+    #[test]
+    fn conditional_parameters_are_rejected_by_name() {
+        let generics: Generics = syn::parse_quote!(<T, #[cfg(any())] const N: usize>);
+        let error = reject_conditional_generics(&generics).expect_err("conditional const");
+        assert!(error.to_string().contains("`N`"));
+        assert!(
+            error
+                .to_string()
+                .contains("bityzba does not support conditional parameters on this item")
+        );
+
+        let signature: Signature = syn::parse_quote!(fn read(#[cfg(any())] value: u8));
+        let error = reject_conditional_signature(&signature).expect_err("conditional value");
+        assert!(error.to_string().contains("`value`"));
+
+        let signature: Signature =
+            syn::parse_quote!(fn read<#[cfg_attr(all(), cfg(any()))] T>(&self));
+        let error = reject_conditional_signature(&signature).expect_err("conditional type");
+        assert!(error.to_string().contains("`T`"));
+    }
+
+    #[test]
+    fn unconditional_parameters_are_accepted() {
+        let generics: Generics = syn::parse_quote!(<'a, T, const N: usize>);
+        assert!(reject_conditional_generics(&generics).is_ok());
+        let signature: Signature = syn::parse_quote!(fn read<'a, T>(&'a self, value: T));
+        assert!(reject_conditional_signature(&signature).is_ok());
+    }
+
+    #[test]
     fn rust_2024_keyword_identifiers_compile() {
         let mut definitions = TokenStream::new();
         for name in RUST_2024_KEYWORDS {
@@ -408,13 +595,13 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("start rustc");
-        rustc
+        let written = rustc
             .stdin
             .take()
             .expect("rustc source input")
-            .write_all(definitions.to_string().as_bytes())
-            .expect("write generated definitions");
+            .write_all(definitions.to_string().as_bytes());
         let output = rustc.wait_with_output().expect("wait for rustc");
+        written.expect("write generated definitions");
         assert!(
             output.status.success(),
             "{}",
@@ -463,6 +650,30 @@ mod tests {
                 .expect("variant arm")
                 .expect_err("invalid variant invariant shape");
             assert!(!error.to_string().is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod derive_tests {
+    use super::{StandardDerive::*, standard_derive};
+    use syn::parse_quote;
+
+    #[test]
+    fn matches_the_full_path() {
+        for (path, expected) in [
+            (parse_quote!(Debug), Some(Debug)),
+            (parse_quote!(::core::fmt::Debug), Some(Debug)),
+            (parse_quote!(std::fmt::Debug), Some(Debug)),
+            (parse_quote!(::core::default::Default), Some(Default)),
+            (parse_quote!(std::default::Default), Some(Default)),
+            (parse_quote!(::serde::Serialize), Some(Serialize)),
+            (parse_quote!(serde_derive::Deserialize), Some(Deserialize)),
+            (parse_quote!(foreign::Debug), None),
+            (parse_quote!(serde_derive::foreign::Serialize), None),
+            (parse_quote!(::Debug), None),
+        ] {
+            assert_eq!(standard_derive(&path), expected);
         }
     }
 }

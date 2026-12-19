@@ -202,6 +202,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies an exhausted output budget.",
     ),
     (
+        "apps/jbotci-server/src/work.rs:WorkError::MemoryLimit",
+        "admission memory error names the lane it concerns",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Text",
+        "a text payload and its prepared wire body are valid by construction",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::OutputLimit",
+        "the unit variant identifies an exhausted output budget",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:PreparedFailure::Private",
+        "the unit variant selects a private failure report",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::Finished",
+        "the usage payload needs no extra invariant",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::WriterActive",
+        "the unit variant reports a counter writer at the admission boundary",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::ScopeActive",
+        "the unit variant reports a scope that outlived its admission owners",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:FinalSample::Unfinished",
+        "the unit variant keeps an admission in the wait list",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission::Waiting",
+        "the receiver waits for a terminal sample",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ProbeAdmission::Complete",
+        "the completed sample stays in the registry until a call returns it",
+    ),
+    (
         "apps/jbotci-server/src/discord/assemble.rs:AssembleError::OutputLimit",
         "The unit variant identifies a refused output allocation.",
     ),
@@ -1590,6 +1630,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "VerifiedCorpus already proves identity and bytes and owns a validated LoadedCorpus. The variant adds no further constraint.",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Current",
+        "This variant carries decoded metadata for a later decision about compatibility.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:CachedPackManifest::Outdated",
+        "This variant records the identifiers and file names of a decoded historical manifest.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::Backend",
         "embedding error variant carries only an already formatted backend diagnostic message",
     ),
@@ -1624,6 +1672,58 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::MissingCompatiblePack",
         "embedding error variant carries the requested model key for rendering",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SkipValidationRequiresPrecomputed",
+        "this unit variant reports a setup option conflict",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SymlinkCopySource",
+        "This variant records the path where the copy found a symbolic link.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Temporary",
+        "This unit variant selects the temporary file suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Brotli",
+        "This unit variant selects the Brotli file suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Download",
+        "This unit variant selects the partial download suffix.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Primary",
+        "This unit variant selects the primary pack directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Alternate",
+        "This unit variant selects the alternate pack directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Reuse",
+        "This unit variant selects an existing pack without building it.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Rebuild",
+        "This unit variant selects a local build even when the candidate is ready.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Build",
+        "This unit variant selects the builder work directory.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:PackWork::Download",
+        "This unit variant selects work for a download or seed copy.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:InstallPackReader::Current",
+        "The current reader can use a corpus identity, a row source, or both.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/pack_install.rs:InstallPackReader::Seed",
+        "The seed reader accepts both values of the adoption flag.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::UnsupportedModel",
@@ -3146,6 +3246,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This test command carries the pass request.",
     ),
     (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Script",
+        "Every script is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::GentufaView",
+        "Every view mode, output and gloss choice is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRoute::Host",
+        "The test route carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Push",
         "The test command queues the fixture route and carries no data.",
     ),
@@ -3198,8 +3310,44 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the adjacent-valsi page-find test router has one payload-free page and no route parameters to constrain",
     ),
     (
-        "crates/jbotci-ui/src/tests.rs:CompositionFindRoute::CompositionFindPage",
-        "the composition page-find test router has one payload-free page and no route parameters to constrain",
+        "crates/jbotci-ui/src/page_find_view_tests.rs:ViewCaseRoute::ViewCasePage",
+        "the page view test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Leaf",
+        "the leaf is a validated type that carries its own invariant",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Seq",
+        "every list of children is a valid sequence",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Run",
+        "every list of children is a valid run; a nested run starts a new run",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Wrap",
+        "every decoration closure and child is valid",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Keyed",
+        "every key is a valid Dioxus key and the child is a valid node",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Excluded",
+        "every purpose and draw closure is valid; the region adds no leaves",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Plain",
+        "the variant carries no data",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Composite",
+        "the holding leaf checks that the fragments cover its text in order",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Math",
+        "every draw closure is valid; the holding leaf owns the search spelling",
     ),
     (
         "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",

@@ -244,16 +244,17 @@ fn recovered_morphology_preserves_strict_first_error_for_failure_fixtures()
 #[ensures(diagnostics.is_empty() -> ret.is_empty())]
 #[ensures(!diagnostics.is_empty() -> !ret.is_empty())]
 fn render_fixture_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> String {
-    jbotci_output::render_diagnostics(
+    jbotci_output::render_indexed_diagnostics_with_limit(
         "<fixture>",
-        source,
+        &jbotci_source::IndexedSource::borrowed(source),
         diagnostics,
-        new!(jbotci_output::DiagnosticRenderOptions {
+        new!(struct jbotci_output::DiagnosticRenderOptions {
             color: false,
             detail: jbotci_output::DiagnosticDetailMode::Summary,
             glyphs: jbotci_output::GlyphStyle::Unicode,
             terminal_width: jbotci_output::DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
         }),
+        jbotci_output::budget::ByteLimit::new(usize::MAX).unwrap(),
     )
     .expect("fixture diagnostics should render")
 }
@@ -667,12 +668,12 @@ fn assert_recovery_reachability_equivalent(
     });
     // Compare typed contents rather than pretty-printing deeply nested trees.
     // Exhaustive patterns force this check to cover any future result fields.
-    let data!(jbotci_syntax::RecoveredSyntaxParse {
+    let data!(struct jbotci_syntax::RecoveredSyntaxParse {
         parse_tree: filtered_tree,
         errors: filtered_errors,
         warnings: filtered_warnings,
     }) = filtered.as_data();
-    let data!(jbotci_syntax::RecoveredSyntaxParse {
+    let data!(struct jbotci_syntax::RecoveredSyntaxParse {
         parse_tree: unfiltered_tree,
         errors: unfiltered_errors,
         warnings: unfiltered_warnings,

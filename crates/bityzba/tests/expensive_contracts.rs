@@ -142,6 +142,29 @@ fn wrapped_implication_capture_keeps_its_binding() {
     assert!(!expensive(true, false));
 }
 
+#[cfg(test)]
+mod primitive_resolution {
+    use bityzba::expensive_requires;
+
+    mod ffi {
+        #[allow(non_camel_case_types)]
+        pub type bool = u8;
+    }
+    use ffi::bool;
+
+    #[expensive_requires(n > 0)]
+    fn positive(n: u8) -> u8 {
+        let _: bool = n;
+        n
+    }
+
+    #[test]
+    fn expensive_predicates_use_the_primitive_bool() {
+        let outcome = std::panic::catch_unwind(|| positive(0));
+        assert_eq!(outcome.is_err(), cfg!(feature = "expensive_contracts"));
+    }
+}
+
 #[test]
 fn ordinary_capture_keeps_user_parameter_names() {
     #[requires(ret == 8)]

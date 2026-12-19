@@ -194,55 +194,16 @@ pub(super) enum VlackuControlsRole {
     Probe,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-#[invariant(true)]
-pub(super) struct VlackuPageSnapshot {
-    pub(super) committed_state: VlackuWebState,
-    pub(super) result_state: VlackuAsyncResultState,
-    pub(super) draft_state: VlackuWebState,
-    pub(super) word_type_options: Vec<VlackuWordTypeOption>,
-    pub(super) jvozba_available: bool,
-    pub(super) jvozba_pane: VlackuJvozbaPaneState,
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn vlacku_page_snapshot(
-    vlacku_draft_state: Signal<VlackuDraftState>,
-    vlacku_committed_state: Signal<VlackuWebState>,
-    vlacku_result: Signal<VlackuAsyncResultState>,
-    jvozba_available: Signal<bool>,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-) -> VlackuPageSnapshot {
-    let draft_state = vlacku_draft_state.read().web_state();
-    let word_type_options = vlacku_word_type_options(&draft_state.word_types);
-    VlackuPageSnapshot {
-        committed_state: vlacku_committed_state.read().clone(),
-        result_state: vlacku_result.read().clone(),
-        draft_state,
-        word_type_options,
-        jvozba_available: *jvozba_available.read(),
-        jvozba_pane: jvozba_pane.read().clone(),
-    }
-}
-
-#[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
 #[component]
 pub(super) fn VlackuPage(
     vlacku_draft_state: Signal<VlackuDraftState>,
     vlacku_committed_state: Signal<VlackuWebState>,
-    vlacku_result: Signal<VlackuAsyncResultState>,
     jvozba_pane: Signal<VlackuJvozbaPaneState>,
     jvozba_available: Signal<bool>,
-    jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
     vlacku_controls: VlackuControlsState,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    pending_vlacku_scroll_restore: Signal<Option<i32>>,
-    base_path: String,
-    script: GentufaScript,
-    page_find: PageFindContext,
+    find: PageFindPresentation,
 ) -> Element {
     // The layout is decided from boxes the browser has laid out, so it is
     // re-decided whenever those boxes change shape, and once now that there are
@@ -272,60 +233,14 @@ pub(super) fn VlackuPage(
     // The dropdown belongs to this page: it must not still be open when the
     // page is entered again.
     use_drop(move || vlacku_controls.close_filters());
-    let snapshot = use_memo(move || {
-        vlacku_page_snapshot(
-            vlacku_draft_state,
-            vlacku_committed_state,
-            vlacku_result,
-            jvozba_available,
-            jvozba_pane,
-        )
-    });
-    let snapshot = snapshot.read().clone();
-    render_vlacku_page(
-        desktop_mount_attr,
-        desktop_mounted,
-        vlacku_draft_state,
-        vlacku_committed_state,
-        vlacku_controls,
-        &snapshot,
-        jvozba_pane,
-        jvozba_drag,
-        pending_cukta_scroll,
-        pending_vlacku_scroll_restore,
-        &base_path,
-        script,
-        &page_find,
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_page(
-    desktop_mount_attr: Option<String>,
-    desktop_mounted: Option<Callback<()>>,
-    mut vlacku_draft_state: Signal<VlackuDraftState>,
-    mut vlacku_committed_state: Signal<VlackuWebState>,
-    vlacku_controls: VlackuControlsState,
-    snapshot: &VlackuPageSnapshot,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    pending_vlacku_scroll_restore: Signal<Option<i32>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let result = if snapshot.result_state.state.as_ref() == Some(&snapshot.committed_state) {
-        snapshot.result_state.result.clone()
-    } else {
-        vlacku_loading_result(&snapshot.committed_state, "Loading dictionary results.")
-    };
-    let jvozba_open = snapshot.jvozba_available && snapshot.jvozba_pane.open;
+    let draft_state = vlacku_draft_state.read().web_state();
+    let word_type_options = vlacku_word_type_options(&draft_state.word_types);
+    let jvozba_available_value = *jvozba_available.read();
+    let jvozba_open = jvozba_available_value && jvozba_pane.read().open;
     let shell_class = class_names(
         "dictionary-shell",
         &[
-            ("dictionary-jvozba-available", snapshot.jvozba_available),
+            ("dictionary-jvozba-available", jvozba_available_value),
             ("dictionary-jvozba-hints-active", jvozba_open),
         ],
     );
@@ -339,74 +254,8 @@ pub(super) fn render_vlacku_page(
             },
             h1 { class: "sr-only", "jbotci vlacku" }
             div { class: "{shell_class}",
-                { render_vlacku_controls(vlacku_draft_state, vlacku_committed_state, vlacku_controls, &snapshot.draft_state, &snapshot.word_type_options) }
-                if let Some(info) = &result.dictionary_info {
-                    { render_dictionary_info(info) }
-                }
-                if result.hidden_by_vote_filter {
-                    p { class: "dictionary-empty",
-                        { render_page_find_text(page_find, &vote_filter_empty_text(result.state.min_votes)) }
-                        " "
-                        button { class: "dictionary-empty-action", r#type: "button",
-                            onclick: move |_| set_vlacku_vote_filter(&mut vlacku_draft_state, &mut vlacku_committed_state, new!(jbotci_web_core::VlackuVoteFilter::Any)),
-                            { render_page_find_text(page_find, "Show all entries") }
-                        }
-                    }
-                } else if let Some(message) = &result.message {
-                    { render_semantic_search_message("dictionary-empty", message, Some(page_find)) }
-                }
-                for error in result.errors.iter() {
-                    div { class: "spa-error dictionary-error",
-                        { render_page_find_text(page_find, error) }
-                    }
-                }
-                div { class: "dictionary-layout",
-                    div { class: "dictionary-main-column",
-                        { render_vlacku_body(&result, vlacku_draft_state, vlacku_committed_state, jvozba_pane, snapshot.jvozba_available, pending_cukta_scroll, pending_vlacku_scroll_restore, base_path, script, page_find) }
-                    }
-                    if snapshot.jvozba_available {
-                        { render_vlacku_jvozba_pane(jvozba_pane, jvozba_drag, script) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(!class_name.is_empty())]
-#[ensures(true)]
-pub(super) fn render_semantic_search_message(
-    class_name: &str,
-    message: &str,
-    page_find: Option<&PageFindContext>,
-) -> Element {
-    if message == SEMANTIC_SEARCH_SETUP_MESSAGE {
-        let settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
-        rsx! {
-            p { class: "{class_name}",
-                Link {
-                    to: settings_route,
-                    if let Some(page_find) = page_find {
-                        { render_page_find_text(page_find, SEMANTIC_SEARCH_SETUP_LINK_LABEL) }
-                    } else {
-                        "{SEMANTIC_SEARCH_SETUP_LINK_LABEL}"
-                    }
-                }
-                if let Some(page_find) = page_find {
-                    { render_page_find_text(page_find, SEMANTIC_SEARCH_SETUP_LINK_SUFFIX) }
-                } else {
-                    "{SEMANTIC_SEARCH_SETUP_LINK_SUFFIX}"
-                }
-            }
-        }
-    } else {
-        rsx! {
-            p { class: "{class_name}",
-                if let Some(page_find) = page_find {
-                    { render_page_find_text(page_find, message) }
-                } else {
-                    "{message}"
-                }
+                { render_vlacku_controls(vlacku_draft_state, vlacku_committed_state, vlacku_controls, &draft_state, &word_type_options) }
+                { render_page_find_presentation(&find) }
             }
         }
     }
@@ -845,51 +694,6 @@ pub(super) fn render_word_type_filter(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_vlacku_body(
-    result: &jbotci_web_core::VlackuWebResult,
-    mut vlacku_draft_state: Signal<VlackuDraftState>,
-    mut vlacku_committed_state: Signal<VlackuWebState>,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    mut pending_vlacku_scroll_restore: Signal<Option<i32>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        div { class: "dictionary-results",
-            if !result.cards.is_empty() {
-                div { class: "dictionary-results-grid", "data-jvozba-pane-anchor": "1",
-                    for card in result.cards.iter() {
-                        { render_vlacku_card(card, jvozba_pane, jvozba_available, pending_cukta_scroll, base_path, script, page_find) }
-                    }
-                }
-            }
-            if result.has_more {
-                div { class: "load-more-wrap",
-                    button {
-                        class: "btn-parse load-more-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            pending_vlacku_scroll_restore.set(Some(current_scroll_y()));
-                            let next = vlacku_load_more_state(&vlacku_draft_state.read().web_state());
-                            set_vlacku_state_immediate(
-                                &mut vlacku_draft_state,
-                                &mut vlacku_committed_state,
-                                next,
-                            );
-                        },
-                        { render_page_find_text(page_find, "Load more") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn render_dictionary_info(info: &VlackuDictionaryInfo) -> Element {
     rsx! {
         section { class: "dictionary-info-report",
@@ -948,32 +752,69 @@ pub(super) fn render_text_route_link(
     }
 }
 
+/// A searchable label that links to an app route, or to `href` when it is
+/// not one.
 #[requires(!class_name.is_empty())]
 #[ensures(true)]
-pub(super) fn render_text_route_link_with_page_find(
+pub(super) fn page_find_route_link(
+    child: PageFindNode,
     class_name: &str,
-    href: &str,
+    href: impl Into<String>,
     base_path: &str,
-    label: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    if let Some(route) = jbotci_route_from_href(base_path, href) {
-        rsx! {
-            Link {
-                class: "{class_name}",
-                to: route,
-                { render_page_find_text(page_find, label) }
+) -> PageFindNode {
+    let class_name = class_name.to_owned();
+    let href = href.into();
+    match jbotci_route_from_href(base_path, &href) {
+        Some(route) => page_find_wrap(child, move |children| {
+            rsx! {
+                Link { class: "{class_name}", to: route.clone(), {children} }
             }
-        }
-    } else {
-        rsx! {
-            a {
-                class: "{class_name}",
-                href: "{href}",
-                { render_page_find_text(page_find, label) }
+        }),
+        None => page_find_wrap(child, move |children| {
+            rsx! {
+                a { class: "{class_name}", href: "{href}", {children} }
             }
-        }
+        }),
     }
+}
+
+/// A dictionary word in its script, linked to its dictionary entry, with
+/// its tooltip card. The card copies text that find does not search.
+#[requires(!host_class.is_empty())]
+#[ensures(true)]
+pub(super) fn dictionary_word_link_view(
+    host_class: &'static str,
+    word: &str,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    if word.is_empty() {
+        return page_find_empty();
+    }
+    let href = vlacku_word_href(base_path, word);
+    let tooltip = dictionary_tooltip_for_word(base_path, word);
+    let tooltip_base_path = base_path.to_owned();
+    let tooltip_href = href.clone();
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_route_link(
+                page_find_text(display_lojban_text(script, word)),
+                "dictionary-word-link",
+                href,
+                base_path,
+            ),
+            page_find_excluded(PageFindExclusion::Tooltip, move || match &tooltip {
+                Some(card) => render_dictionary_tooltip(
+                    card,
+                    TooltipHeadwordTrigger::for_link(&tooltip_base_path, &tooltip_href, card),
+                    &tooltip_base_path,
+                    script,
+                ),
+                None => rsx! {},
+            }),
+        ]),
+        move |children| rsx! { span { class: host_class, {children} } },
+    )
 }
 
 #[requires(true)]
@@ -991,77 +832,6 @@ pub(super) fn render_dictionary_count_node(node: &VlackuDictionaryCountNode) -> 
                     for child in node.children.iter() {
                         { render_dictionary_count_node(child) }
                     }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_card(
-    card: &VlackuWebCard,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        section { class: "result-card",
-            header { class: "result-header",
-                { render_vlacku_headword_line(card, jvozba_pane, jvozba_available, base_path, script, page_find) }
-                div { class: "tag-row",
-                    if let Some(author) = &card.author {
-                        { render_vlacku_author_credit(author, page_find) }
-                    }
-                    { render_vlacku_metadata_pill(card, pending_cukta_scroll, base_path, page_find) }
-                }
-            }
-            if card.invalid_lojban_word {
-                p { class: "dictionary-note-copy",
-                    { render_page_find_text(page_find, jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE) }
-                }
-            }
-            if !card.definition.is_empty() {
-                p { class: "dictionary-definition-copy",
-                    { render_inline_spans(&card.definition, jvozba_pane, jvozba_available, base_path, script, page_find) }
-                    {
-                        let definition_source = card.definition_source.clone();
-                        rsx! {
-                            button {
-                                class: "dictionary-definition-copy-button",
-                                r#type: "button",
-                                aria_label: "Copy definition",
-                                title: "Copy definition",
-                                onclick: move |_| copy_text_to_clipboard(&definition_source),
-                                { render_copy_icon() }
-                            }
-                        }
-                    }
-                }
-            }
-            if !card.glosses.is_empty() {
-                div { class: "chip-row dictionary-gloss-row",
-                    for gloss in card.glosses.iter() {
-                        span { class: "chip dictionary-gloss-pill", title: "Gloss word",
-                            { render_page_find_text(page_find, gloss) }
-                        }
-                    }
-                }
-            }
-            if !card.notes.is_empty() {
-                p { class: "dictionary-note-copy",
-                    { render_inline_spans(&card.notes, jvozba_pane, jvozba_available, base_path, script, page_find) }
-                }
-            }
-            if !card.etymology.is_empty() {
-                p { class: "dictionary-etymology-copy",
-                    span { class: "dictionary-detail-label",
-                        { render_page_find_text(page_find, "etymology: ") }
-                    }
-                    { render_inline_spans(&card.etymology, jvozba_pane, jvozba_available, base_path, script, page_find) }
                 }
             }
         }
@@ -1250,7 +1020,7 @@ pub(super) fn render_reference_tooltip(
             } else if let Some(word) = &tooltip.missing_word {
                 {
                     let display_word = display_lojban_text(script, word);
-                    let href = super::gimfihi::vlacku_word_href(base_path, word);
+                    let href = vlacku_word_href(base_path, word);
                     rsx! {
                         span { class: "rich-dictionary-tooltip reference-missing-card",
                             span { class: "tooltip-word-line",
@@ -1460,140 +1230,6 @@ pub(super) fn render_tooltip_inline_spans(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_vlacku_headword_line(
-    card: &VlackuWebCard,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let word_href = vlacku_web_url(
-        base_path,
-        &VlackuWebState {
-            min_votes: Default::default(),
-            mode: VlackuWebMode::Word,
-            query: card.word.clone(),
-            count: VLACKU_WEB_DEFAULT_COUNT,
-            word_types: Vec::new(),
-        },
-    );
-    let display_word =
-        display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word);
-    rsx! {
-        div { class: "dictionary-word-cluster",
-            h2 { class: "word dictionary-headword-title",
-                { render_vlacku_headword_action(
-                    jvozba_pane,
-                    jvozba_available,
-                    card.can_add_to_jvozba,
-                    card.entry_index,
-                    &card.word,
-                    &display_word,
-                    &word_href,
-                    base_path,
-                    page_find,
-                ) }
-            }
-            if let Some(ipa) = &card.ipa {
-                span { class: "dictionary-headword-ipa",
-                    { render_page_find_text(page_find, &format!("/{ipa}/")) }
-                }
-            }
-            if !card.decomposition.is_empty() {
-                span { class: "dictionary-word-composition-group dictionary-word-decomposition-group",
-                    { render_vlacku_inline_separator("=") }
-                    { render_vlacku_decomposition_inline(card, jvozba_pane, jvozba_available, base_path, script, page_find) }
-                }
-            } else if !card.rafsi.is_empty() {
-                span { class: "dictionary-word-composition-group dictionary-word-rafsi-group",
-                    { render_vlacku_inline_separator("≘") }
-                    span { class: "dictionary-inline-pill-row",
-                        for rafsi in card.rafsi.iter() {
-                            { render_rafsi_pill(jvozba_pane, jvozba_available, card.can_add_to_jvozba, &card.word, rafsi, script, page_find) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_headword_action(
-    mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    can_add_to_jvozba: bool,
-    entry_index: Option<EntryIndex>,
-    word: &str,
-    display_word: &str,
-    href: &str,
-    base_path: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    let pane_open = jvozba_available && jvozba_pane.read().open;
-    let word_value = word.to_owned();
-    if pane_open && can_add_to_jvozba {
-        rsx! {
-            button {
-                class: "dictionary-headword-link dictionary-jvozba-highlighted-word",
-                r#type: "button",
-                title: "Add to jvozba",
-                onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), entry_index),
-                { render_page_find_text(page_find, display_word) }
-            }
-        }
-    } else if pane_open {
-        rsx! {
-            span { class: "dictionary-headword-link",
-                { render_page_find_text(page_find, display_word) }
-            }
-        }
-    } else {
-        render_text_route_link_with_page_find(
-            "dictionary-headword-link",
-            href,
-            base_path,
-            display_word,
-            page_find,
-        )
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_decomposition_inline(
-    card: &VlackuWebCard,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let visible_pieces = card
-        .decomposition
-        .iter()
-        .filter(|piece| piece.kind != VlackuCompositionPieceKind::Hyphen)
-        .collect::<Vec<_>>();
-    rsx! {
-        for (index, piece) in visible_pieces.iter().enumerate() {
-            if index > 0 {
-                { render_vlacku_inline_separator("+") }
-            }
-            { render_composition_piece(piece, jvozba_pane, jvozba_available, base_path, script, page_find) }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_inline_separator(text: &str) -> Element {
-    rsx! { span { class: "dictionary-word-inline-separator", "{text}" } }
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn render_copy_icon() -> Element {
     rsx! {
         svg {
@@ -1687,92 +1323,6 @@ pub(super) fn vlacku_author_credit_text(author: &VlackuWebAuthor) -> String {
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_author_credit(
-    author: &VlackuWebAuthor,
-    page_find: &PageFindContext,
-) -> Element {
-    let credit = vlacku_author_credit_text(author);
-    rsx! {
-        span { class: "dictionary-author-credit",
-            { render_page_find_text(page_find, &credit) }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_metadata_pill(
-    card: &VlackuWebCard,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        div { class: "dictionary-meta-pill",
-            span { class: word_type_tag_class(&card.word_type_key),
-                { render_page_find_text(page_find, &card.word_type) }
-            }
-            if let Some(selmaho) = &card.selmaho {
-                { render_vlacku_selmaho_segment(card, selmaho, pending_cukta_scroll, base_path, page_find) }
-            }
-            if let Some(similarity) = card.similarity {
-                span { class: "dictionary-meta-segment dictionary-meta-tooltip", title: "Phonetic similarity to the current query.",
-                    { render_page_find_text(page_find, &format_similarity(similarity)) }
-                }
-            }
-            { render_vote_display(&card.votes, page_find) }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_selmaho_segment(
-    card: &VlackuWebCard,
-    selmaho: &str,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    if card.word_type_key == "gismu" {
-        let href = format!("{}/cukta", base_path.trim_end_matches('/'));
-        if let Some(route) = jbotci_route_from_href(base_path, &href) {
-            let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
-            let click_route = route.clone();
-            rsx! {
-                Link {
-                    class: "dictionary-meta-segment dictionary-selmaho-tag",
-                    to: route,
-                    title: "CLL gismu section",
-                    onclick_only: true,
-                    onclick: move |_| {
-                        push_route_with_cukta_scroll_intent(
-                            pending_cukta_scroll,
-                            pending_scroll.clone(),
-                            click_route.clone(),
-                        );
-                    },
-                    em { { render_page_find_text(page_find, selmaho) } }
-                }
-            }
-        } else {
-            rsx! {
-                a { class: "dictionary-meta-segment dictionary-selmaho-tag", href: "{href}", title: "CLL gismu section",
-                    em { { render_page_find_text(page_find, selmaho) } }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            span { class: "dictionary-meta-segment dictionary-selmaho-tag", title: "selma'o classification",
-                em { { render_page_find_text(page_find, selmaho) } }
-            }
-        }
-    }
-}
-
-#[requires(true)]
 #[ensures(!ret.is_empty())]
 pub(super) fn word_type_tag_class(word_type_key: &str) -> String {
     format!(
@@ -1792,95 +1342,6 @@ pub(super) fn vlacku_word_type_tag_class(word_type_key: &str) -> &'static str {
         "cmavo" | "cmavo-compound" | "experimental-cmavo" | "obsolete-cmavo" => "is-cmavo",
         "letteral" | "bu-letteral" => "is-letteral",
         _ => "is-other",
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_word_action(
-    mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    entry_index: Option<EntryIndex>,
-    word: &str,
-    display_word: &str,
-    href: &str,
-    class_name: &str,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let pane_open = jvozba_available && jvozba_pane.read().open;
-    let word_value = word.to_owned();
-    let tooltip = match entry_index {
-        Some(index) => dictionary_tooltip_for_entry(base_path, index),
-        None => dictionary_tooltip_for_word(base_path, word),
-    };
-    let static_class_name = class_name
-        .split_whitespace()
-        .filter(|class| {
-            *class != "dictionary-jvozba-add-link-hint"
-                && *class != "dictionary-jvozba-highlighted-word"
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    if pane_open && let Some(card) = tooltip.as_ref().filter(|card| card.can_add_to_jvozba) {
-        rsx! {
-            span { class: "dictionary-tooltip-host",
-                button {
-                    class: "{class_name}",
-                    r#type: "button",
-                    title: "Add to jvozba",
-                    onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), entry_index),
-                    { render_page_find_text(page_find, display_word) }
-                }
-                { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script) }
-            }
-        }
-    } else if pane_open {
-        rsx! {
-            span { class: "{static_class_name}",
-                { render_page_find_text(page_find, display_word) }
-            }
-        }
-    } else {
-        if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(base_path, href, card);
-            rsx! {
-                span { class: "dictionary-tooltip-host",
-                    { render_text_route_link_with_page_find(&static_class_name, href, base_path, display_word, page_find) }
-                    { render_dictionary_tooltip(card, trigger, base_path, script) }
-                }
-            }
-        } else {
-            render_text_route_link_with_page_find(
-                &static_class_name,
-                href,
-                base_path,
-                display_word,
-                page_find,
-            )
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vote_display(
-    votes: &VlackuVoteDisplay,
-    page_find: &PageFindContext,
-) -> Element {
-    match votes {
-        VlackuVoteDisplay::Known(value) => rsx! {
-            span { class: vote_class(value), title: vote_title(value),
-                { render_page_find_text(page_find, &value.to_string()) }
-            }
-        },
-        VlackuVoteDisplay::Unknown => rsx! {
-            span { class: "dictionary-meta-segment dictionary-meta-tooltip dictionary-vote-tag is-unknown", title: "This parses as a valid Lojban word, but it is not present in the embedded dictionary, so no Lensisku vote tally is available.",
-                { render_page_find_text(page_find, "?") }
-            }
-        },
-        VlackuVoteDisplay::Hidden => rsx! {},
     }
 }
 
@@ -1928,307 +1389,6 @@ fn render_tooltip_composition_piece(
                     rsx! { { render_text_route_link("tooltip-rafsi-source", &source.href, base_path, &display_source) } }
                 }
             }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_composition_piece(
-    piece: &VlackuCompositionPiece,
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    match piece.kind {
-        VlackuCompositionPieceKind::Hyphen => {
-            let display_surface = display_lujvo_fragment(
-                script,
-                &piece.display_surface,
-                LujvoFragmentKind::BondingHyphen,
-            );
-            rsx! {
-                span { class: "dictionary-word-inline-separator",
-                    { render_page_find_text(page_find, &display_surface) }
-                }
-            }
-        }
-        VlackuCompositionPieceKind::FuivlaRafsi => {
-            let display_surface =
-                display_lujvo_fragment(script, &piece.display_surface, LujvoFragmentKind::Rafsi);
-            rsx! {
-                span { class: "rafsi-split-pill",
-                    span { class: "rafsi-split-left",
-                        span { class: "rafsi-split-surface",
-                            { render_page_find_text(page_find, &display_surface) }
-                        }
-                        small { { render_page_find_text(page_find, "fu'ivla rafsi") } }
-                    }
-                    for source in piece.separately_shown_sources() {
-                        span { class: "rafsi-split-right",
-                            { render_vlacku_word_action(
-                                jvozba_pane,
-                                jvozba_available,
-                                source.entry_index,
-                                &source.word,
-                                &display_lojban_text(script, &source.word),
-                                &vlacku_web_url(base_path, &VlackuWebState {
-                                    min_votes: Default::default(),
-                                    mode: VlackuWebMode::Word,
-                                    query: source.word.clone(),
-                                    count: VLACKU_WEB_DEFAULT_COUNT,
-                                    word_types: Vec::new(),
-                                }),
-                                "dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
-                                base_path,
-                                script,
-                                page_find,
-                            ) }
-                        }
-                    }
-                }
-            }
-        }
-        VlackuCompositionPieceKind::Rafsi => {
-            let display_surface =
-                display_lujvo_fragment(script, &piece.display_surface, LujvoFragmentKind::Rafsi);
-            if let Some(origin) = piece.sources.first() {
-                let source = &origin.word;
-                let display_source = display_lojban_text(script, source);
-                let href = vlacku_web_url(
-                    base_path,
-                    &VlackuWebState {
-                        min_votes: Default::default(),
-                        mode: VlackuWebMode::Word,
-                        query: source.clone(),
-                        count: VLACKU_WEB_DEFAULT_COUNT,
-                        word_types: Vec::new(),
-                    },
-                );
-                if piece.separately_shown_sources().is_empty() {
-                    rsx! {
-                        { render_vlacku_word_action(
-                            jvozba_pane,
-                            jvozba_available,
-                            origin.entry_index,
-                            source,
-                            &display_surface,
-                            &href,
-                            "chip rafsi-chip dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
-                            base_path,
-                            script,
-                            page_find,
-                        ) }
-                    }
-                } else {
-                    rsx! {
-                        span { class: "rafsi-split-pill",
-                            { render_vlacku_rafsi_add_piece(jvozba_pane, jvozba_available, &piece.surface, source, &display_surface, page_find) }
-                            span { class: "rafsi-split-right",
-                                { render_vlacku_word_action(
-                                    jvozba_pane,
-                                    jvozba_available,
-                                    origin.entry_index,
-                                    source,
-                                    &display_source,
-                                    &href,
-                                    "dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
-                                    base_path,
-                                    script,
-                                    page_find,
-                                ) }
-                            }
-                        }
-                    }
-                }
-            } else {
-                rsx! {
-                    span { class: "chip rafsi-chip",
-                        { render_page_find_text(page_find, &display_surface) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_rafsi_add_piece(
-    mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    rafsi: &str,
-    source_word: &str,
-    display_rafsi: &str,
-    page_find: &PageFindContext,
-) -> Element {
-    let pane_open = jvozba_available && jvozba_pane.read().open;
-    let rafsi_value = rafsi.to_owned();
-    let source_value = source_word.to_owned();
-    if pane_open {
-        rsx! {
-            button {
-                class: "rafsi-split-left dictionary-jvozba-add-pill dictionary-jvozba-add-pill-hint",
-                r#type: "button",
-                aria_label: "Add rafsi {rafsi} from {source_word}",
-                onclick: move |_| add_vlacku_jvozba_rafsi(
-                    &mut jvozba_pane,
-                    rafsi_value.clone(),
-                    Some(source_value.clone()),
-                ),
-                { render_page_find_text(page_find, display_rafsi) }
-            }
-        }
-    } else {
-        rsx! {
-            span { class: "rafsi-split-left",
-                { render_page_find_text(page_find, display_rafsi) }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_rafsi_pill(
-    mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    can_add_to_jvozba: bool,
-    source_word: &str,
-    rafsi: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let pane_open = jvozba_available && jvozba_pane.read().open;
-    let rafsi_value = rafsi.to_owned();
-    let source_value = source_word.to_owned();
-    let display_rafsi = display_lujvo_fragment(script, rafsi, LujvoFragmentKind::Rafsi);
-    if pane_open && can_add_to_jvozba {
-        rsx! {
-            button {
-                class: "chip rafsi-chip dictionary-jvozba-add-pill dictionary-jvozba-add-pill-hint",
-                r#type: "button",
-                aria_label: "Add rafsi {rafsi} from {source_word}",
-                onclick: move |_| add_vlacku_jvozba_rafsi(
-                    &mut jvozba_pane,
-                    rafsi_value.clone(),
-                    Some(source_value.clone()),
-                ),
-                { render_page_find_text(page_find, &display_rafsi) }
-            }
-        }
-    } else {
-        rsx! {
-            span { class: "chip rafsi-chip",
-                { render_page_find_text(page_find, &display_rafsi) }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_inline_spans(
-    spans: &[VlackuInline],
-    jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        for span in spans.iter() {
-            {
-                match span.as_data() {
-                    data!(VlackuInline::Text(text)) => rsx! {
-                        { render_page_find_text(page_find, text) }
-                    },
-                    data!(VlackuInline::Math(math)) => render_vlacku_math(math),
-                    data!(VlackuInline::WordRef { label, href, can_add_to_jvozba }) => {
-                        render_vlacku_inline_word_ref(
-                            jvozba_pane,
-                            jvozba_available,
-                            *can_add_to_jvozba,
-                            label,
-                            href,
-                            base_path,
-                            script,
-                            page_find,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_vlacku_inline_word_ref(
-    mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_available: bool,
-    can_add_to_jvozba: bool,
-    label: &str,
-    href: &str,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let pane_open = jvozba_available && jvozba_pane.read().open;
-    let word_value = label.to_owned();
-    let resolved_href = resolved_href_with_base_path(base_path, href);
-    let tooltip = dictionary_tooltip_for_word(base_path, label);
-    let display_label = display_lojban_text(script, label);
-    if pane_open && can_add_to_jvozba {
-        if let Some(card) = &tooltip {
-            rsx! {
-                span { class: "dictionary-tooltip-host",
-                    button {
-                        class: "dictionary-word-link dictionary-jvozba-add-link-hint",
-                        r#type: "button",
-                        title: "Add to jvozba",
-                        onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), None),
-                        { render_page_find_text(page_find, &display_label) }
-                    }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script) }
-                }
-            }
-        } else {
-            rsx! {
-                button {
-                    class: "dictionary-word-link dictionary-jvozba-add-link-hint",
-                    r#type: "button",
-                    title: "Add to jvozba",
-                    onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), None),
-                    { render_page_find_text(page_find, &display_label) }
-                }
-            }
-        }
-    } else if pane_open {
-        rsx! {
-            span { class: "dictionary-word-link",
-                { render_page_find_text(page_find, &display_label) }
-            }
-        }
-    } else {
-        if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(base_path, &resolved_href, card);
-            rsx! {
-                span { class: "dictionary-tooltip-host",
-                    { render_text_route_link_with_page_find("dictionary-word-link", &resolved_href, base_path, &display_label, page_find) }
-                    { render_dictionary_tooltip(card, trigger, base_path, script) }
-                }
-            }
-        } else {
-            render_text_route_link_with_page_find(
-                "dictionary-word-link",
-                &resolved_href,
-                base_path,
-                &display_label,
-                page_find,
-            )
         }
     }
 }
@@ -2884,4 +2044,823 @@ pub(super) fn render_vlacku_vote_filter(
 #[ensures(ret.starts_with("No matches with at least "))]
 pub(super) fn vote_filter_empty_text(filter: VlackuVoteFilter) -> String {
     format!("No matches with {}.", vote_filter_value_text(filter))
+}
+
+/// The signals that the controls on dictionary cards act on.
+#[invariant(true)]
+#[derive(Clone, Copy)]
+pub(super) struct VlackuCardSignals {
+    pub(super) jvozba_pane: Signal<VlackuJvozbaPaneState>,
+    pub(super) jvozba_available: Signal<bool>,
+    pub(super) pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+}
+
+impl VlackuCardSignals {
+    /// Whether the jvozba pane is open. Card controls read it when they are
+    /// drawn, so the pane changes their action without changing their text.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn jvozba_open(self) -> bool {
+        *self.jvozba_available.read() && self.jvozba_pane.read().open
+    }
+}
+
+/// The searchable region of the dictionary page, as one page view.
+///
+/// The view decides here whether the committed result is ready, and what
+/// the page shows for it: the vote filter notice or the message, the
+/// errors, the cards and the paging button. The dictionary report and the
+/// jvozba pane are drawn inside the region but are not searched.
+#[allow(clippy::too_many_arguments)]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_page_view(
+    committed_state: &VlackuWebState,
+    result_state: &VlackuAsyncResultState,
+    mut vlacku_draft_state: Signal<VlackuDraftState>,
+    mut vlacku_committed_state: Signal<VlackuWebState>,
+    cards: VlackuCardSignals,
+    jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
+    mut pending_vlacku_scroll_restore: Signal<Option<i32>>,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindView {
+    let result = if result_state.state.as_ref() == Some(committed_state) {
+        result_state.result.clone()
+    } else {
+        vlacku_loading_result(committed_state, "Loading dictionary results.")
+    };
+    let mut children = Vec::new();
+    if let Some(info) = result.dictionary_info.clone() {
+        children.push(page_find_excluded(PageFindExclusion::Chrome, move || {
+            render_dictionary_info(&info)
+        }));
+    }
+    if result.hidden_by_vote_filter {
+        children.push(page_find_wrap(
+            page_find_seq(vec![
+                page_find_text(vote_filter_empty_text(result.state.min_votes)),
+                page_find_excluded(PageFindExclusion::Chrome, || rsx! { " " }),
+                page_find_wrap(page_find_text("Show all entries"), move |children| {
+                    rsx! {
+                        button { class: "dictionary-empty-action", r#type: "button",
+                            onclick: move |_| set_vlacku_vote_filter(&mut vlacku_draft_state, &mut vlacku_committed_state, new!(jbotci_web_core::VlackuVoteFilter::Any)),
+                            {children}
+                        }
+                    }
+                }),
+            ]),
+            |children| rsx! { p { class: "dictionary-empty", {children} } },
+        ));
+    } else if let Some(message) = &result.message {
+        children.push(semantic_search_message_view("dictionary-empty", message));
+    }
+    children.extend(result.errors.iter().map(|error| {
+        page_find_wrap(page_find_text(error.as_str()), |children| {
+            rsx! { div { class: "spa-error dictionary-error", {children} } }
+        })
+    }));
+    let mut body = Vec::new();
+    if !result.cards.is_empty() {
+        body.push(page_find_wrap(
+            page_find_seq(
+                result
+                    .cards
+                    .iter()
+                    .map(|card| vlacku_card_view(card, cards, base_path, script))
+                    .collect(),
+            ),
+            |children| {
+                rsx! {
+                    div { class: "dictionary-results-grid", "data-jvozba-pane-anchor": "1", {children} }
+                }
+            },
+        ));
+    }
+    if result.has_more {
+        body.push(page_find_wrap(page_find_text("Load more"), move |children| {
+            rsx! {
+                div { class: "load-more-wrap",
+                    button {
+                        class: "btn-parse load-more-link",
+                        r#type: "button",
+                        onclick: move |_| {
+                            pending_vlacku_scroll_restore.set(Some(current_scroll_y()));
+                            let next = vlacku_load_more_state(&vlacku_draft_state.read().web_state());
+                            set_vlacku_state_immediate(
+                                &mut vlacku_draft_state,
+                                &mut vlacku_committed_state,
+                                next,
+                            );
+                        },
+                        {children}
+                    }
+                }
+            }
+        }));
+    }
+    children.push(page_find_wrap(
+        page_find_seq(vec![
+            page_find_wrap(page_find_seq(body), |children| {
+                rsx! {
+                    div { class: "dictionary-main-column",
+                        div { class: "dictionary-results", {children} }
+                    }
+                }
+            }),
+            page_find_excluded(PageFindExclusion::Control, move || {
+                if *cards.jvozba_available.read() {
+                    render_vlacku_jvozba_pane(cards.jvozba_pane, jvozba_drag, script)
+                } else {
+                    rsx! {}
+                }
+            }),
+        ]),
+        |children| rsx! { div { class: "dictionary-layout", {children} } },
+    ));
+    freeze_page_find_view(page_find_seq(children))
+}
+
+/// A semantic search message. The setup message links its first words to
+/// the settings page, so it has two leaves.
+#[requires(!class_name.is_empty())]
+#[ensures(true)]
+pub(super) fn semantic_search_message_view(
+    class_name: &'static str,
+    message: &str,
+) -> PageFindNode {
+    let content = if message == SEMANTIC_SEARCH_SETUP_MESSAGE {
+        page_find_seq(vec![
+            page_find_wrap(
+                page_find_text(SEMANTIC_SEARCH_SETUP_LINK_LABEL),
+                |children| {
+                    let settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
+                    rsx! { Link { to: settings_route, {children} } }
+                },
+            ),
+            page_find_text(SEMANTIC_SEARCH_SETUP_LINK_SUFFIX),
+        ])
+    } else {
+        page_find_text(message)
+    };
+    page_find_wrap(
+        content,
+        move |children| rsx! { p { class: class_name, {children} } },
+    )
+}
+
+#[requires(!word.is_empty())]
+#[ensures(true)]
+pub(super) fn vlacku_word_href(base_path: &str, word: &str) -> String {
+    vlacku_web_url(
+        base_path,
+        &VlackuWebState {
+            min_votes: Default::default(),
+            mode: VlackuWebMode::Word,
+            query: word.to_owned(),
+            count: VLACKU_WEB_DEFAULT_COUNT,
+            word_types: Vec::new(),
+        },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_card_view(
+    card: &VlackuWebCard,
+    signals: VlackuCardSignals,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let mut tags = Vec::new();
+    if let Some(author) = &card.author {
+        tags.push(page_find_wrap(
+            page_find_text(vlacku_author_credit_text(author)),
+            |children| rsx! { span { class: "dictionary-author-credit", {children} } },
+        ));
+    }
+    tags.push(vlacku_metadata_pill_view(card, signals, base_path));
+    let mut children = vec![page_find_wrap(
+        page_find_seq(vec![
+            vlacku_headword_line_view(card, signals, base_path, script),
+            page_find_wrap(page_find_seq(tags), |children| {
+                rsx! { div { class: "tag-row", {children} } }
+            }),
+        ]),
+        |children| rsx! { header { class: "result-header", {children} } },
+    )];
+    if card.invalid_lojban_word {
+        children.push(page_find_wrap(
+            page_find_text(jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE),
+            |children| rsx! { p { class: "dictionary-note-copy", {children} } },
+        ));
+    }
+    if !card.definition.is_empty() {
+        let definition_source = card.definition_source.clone();
+        let mut definition = vlacku_inline_views(&card.definition, signals, base_path, script);
+        definition.push(page_find_excluded(PageFindExclusion::Icon, move || {
+            let definition_source = definition_source.clone();
+            rsx! {
+                button {
+                    class: "dictionary-definition-copy-button",
+                    r#type: "button",
+                    aria_label: "Copy definition",
+                    title: "Copy definition",
+                    onclick: move |_| copy_text_to_clipboard(&definition_source),
+                    { render_copy_icon() }
+                }
+            }
+        }));
+        children.push(page_find_wrap(page_find_seq(definition), |children| {
+            rsx! { p { class: "dictionary-definition-copy", {children} } }
+        }));
+    }
+    if !card.glosses.is_empty() {
+        children.push(page_find_wrap(
+            page_find_seq(
+                card.glosses
+                    .iter()
+                    .map(|gloss| {
+                        page_find_wrap(page_find_text(gloss.as_str()), |children| {
+                            rsx! { span { class: "chip dictionary-gloss-pill", title: "Gloss word", {children} } }
+                        })
+                    })
+                    .collect(),
+            ),
+            |children| rsx! { div { class: "chip-row dictionary-gloss-row", {children} } },
+        ));
+    }
+    if !card.notes.is_empty() {
+        children.push(page_find_wrap(
+            page_find_seq(vlacku_inline_views(&card.notes, signals, base_path, script)),
+            |children| rsx! { p { class: "dictionary-note-copy", {children} } },
+        ));
+    }
+    if !card.etymology.is_empty() {
+        let mut etymology = vec![page_find_wrap(page_find_text("etymology: "), |children| {
+            rsx! { span { class: "dictionary-detail-label", {children} } }
+        })];
+        etymology.extend(vlacku_inline_views(
+            &card.etymology,
+            signals,
+            base_path,
+            script,
+        ));
+        children.push(page_find_wrap(page_find_seq(etymology), |children| {
+            rsx! { p { class: "dictionary-etymology-copy", {children} } }
+        }));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { section { class: "result-card", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_headword_line_view(
+    card: &VlackuWebCard,
+    signals: VlackuCardSignals,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let display_word =
+        display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word);
+    let mut children = vec![page_find_wrap(
+        vlacku_headword_action_view(card, display_word, signals, base_path),
+        |children| rsx! { h2 { class: "word dictionary-headword-title", {children} } },
+    )];
+    if let Some(ipa) = &card.ipa {
+        children.push(page_find_wrap(
+            page_find_text(format!("/{ipa}/")),
+            |children| {
+                rsx! { span { class: "dictionary-headword-ipa", {children} } }
+            },
+        ));
+    }
+    // Bonding hyphens are part of the word, not pieces of its composition,
+    // so the card draws neither them nor a separator for them.
+    let pieces = card
+        .decomposition
+        .iter()
+        .filter(|piece| piece.kind != VlackuCompositionPieceKind::Hyphen)
+        .collect::<Vec<_>>();
+    if !pieces.is_empty() {
+        let mut group = vec![vlacku_inline_separator_view("=")];
+        for (index, piece) in pieces.into_iter().enumerate() {
+            if index > 0 {
+                group.push(vlacku_inline_separator_view("+"));
+            }
+            group.push(vlacku_composition_piece_view(
+                piece, signals, base_path, script,
+            ));
+        }
+        children.push(page_find_wrap(page_find_seq(group), |children| {
+            rsx! {
+                span { class: "dictionary-word-composition-group dictionary-word-decomposition-group", {children} }
+            }
+        }));
+    } else if !card.rafsi.is_empty() {
+        let pills = card
+            .rafsi
+            .iter()
+            .map(|rafsi| {
+                vlacku_rafsi_pill_view(signals, card.can_add_to_jvozba, &card.word, rafsi, script)
+            })
+            .collect();
+        children.push(page_find_wrap(
+            page_find_seq(vec![
+                vlacku_inline_separator_view("≘"),
+                page_find_wrap(page_find_seq(pills), |children| {
+                    rsx! { span { class: "dictionary-inline-pill-row", {children} } }
+                }),
+            ]),
+            |children| {
+                rsx! { span { class: "dictionary-word-composition-group dictionary-word-rafsi-group", {children} } }
+            },
+        ));
+    }
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { div { class: "dictionary-word-cluster", {children} } }
+    })
+}
+
+/// A separator between composition pieces. It is part of the card's
+/// layout, and page find has never searched it.
+#[requires(!text.is_empty())]
+#[ensures(true)]
+pub(super) fn vlacku_inline_separator_view(text: &'static str) -> PageFindNode {
+    page_find_excluded(PageFindExclusion::Chrome, move || {
+        rsx! { span { class: "dictionary-word-inline-separator", "{text}" } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_headword_action_view(
+    card: &VlackuWebCard,
+    display_word: String,
+    signals: VlackuCardSignals,
+    base_path: &str,
+) -> PageFindNode {
+    let mut jvozba_pane = signals.jvozba_pane;
+    let can_add_to_jvozba = card.can_add_to_jvozba;
+    let entry_index = card.entry_index;
+    let word = card.word.clone();
+    let href = vlacku_word_href(base_path, &card.word);
+    let route = jbotci_route_from_href(base_path, &href);
+    page_find_wrap(page_find_text(display_word), move |children| {
+        let pane_open = signals.jvozba_open();
+        let word = word.clone();
+        if pane_open && can_add_to_jvozba {
+            rsx! {
+                button {
+                    class: "dictionary-headword-link dictionary-jvozba-highlighted-word",
+                    r#type: "button",
+                    title: "Add to jvozba",
+                    onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word.clone(), entry_index),
+                    {children}
+                }
+            }
+        } else if pane_open {
+            rsx! { span { class: "dictionary-headword-link", {children} } }
+        } else {
+            render_route_link_with_child("dictionary-headword-link", &href, route.clone(), children)
+        }
+    })
+}
+
+/// A link to an app route, or to `href` when it is not one.
+#[requires(!class_name.is_empty())]
+#[ensures(true)]
+pub(super) fn render_route_link_with_child(
+    class_name: &str,
+    href: &str,
+    route: Option<JbotciRoute>,
+    child: Element,
+) -> Element {
+    match route {
+        Some(route) => rsx! { Link { class: "{class_name}", to: route, {child} } },
+        None => rsx! { a { class: "{class_name}", href: "{href}", {child} } },
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_metadata_pill_view(
+    card: &VlackuWebCard,
+    signals: VlackuCardSignals,
+    base_path: &str,
+) -> PageFindNode {
+    let word_type_class = word_type_tag_class(&card.word_type_key);
+    let mut children = vec![page_find_wrap(
+        page_find_text(card.word_type.as_str()),
+        move |children| rsx! { span { class: "{word_type_class}", {children} } },
+    )];
+    if let Some(selmaho) = &card.selmaho {
+        children.push(vlacku_selmaho_segment_view(
+            card, selmaho, signals, base_path,
+        ));
+    }
+    if let Some(similarity) = card.similarity {
+        children.push(page_find_wrap(
+            page_find_text(format_similarity(similarity)),
+            |children| {
+                rsx! {
+                    span { class: "dictionary-meta-segment dictionary-meta-tooltip", title: "Phonetic similarity to the current query.", {children} }
+                }
+            },
+        ));
+    }
+    children.push(vlacku_vote_view(&card.votes));
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { div { class: "dictionary-meta-pill", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_selmaho_segment_view(
+    card: &VlackuWebCard,
+    selmaho: &str,
+    signals: VlackuCardSignals,
+    base_path: &str,
+) -> PageFindNode {
+    let label = page_find_wrap(
+        page_find_text(selmaho),
+        |children| rsx! { em { {children} } },
+    );
+    if card.word_type_key != "gismu" {
+        return page_find_wrap(label, |children| {
+            rsx! {
+                span { class: "dictionary-meta-segment dictionary-selmaho-tag", title: "selma'o classification", {children} }
+            }
+        });
+    }
+    let href = format!("{}/cukta", base_path.trim_end_matches('/'));
+    let pending_cukta_scroll = signals.pending_cukta_scroll;
+    match jbotci_route_from_href(base_path, &href) {
+        Some(route) => {
+            let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
+            page_find_wrap(label, move |children| {
+                let pending_scroll = pending_scroll.clone();
+                let click_route = route.clone();
+                rsx! {
+                    Link {
+                        class: "dictionary-meta-segment dictionary-selmaho-tag",
+                        to: route.clone(),
+                        title: "CLL gismu section",
+                        onclick_only: true,
+                        onclick: move |_| {
+                            push_route_with_cukta_scroll_intent(
+                                pending_cukta_scroll,
+                                pending_scroll.clone(),
+                                click_route.clone(),
+                            );
+                        },
+                        {children}
+                    }
+                }
+            })
+        }
+        None => page_find_wrap(label, move |children| {
+            rsx! {
+                a { class: "dictionary-meta-segment dictionary-selmaho-tag", href: "{href}", title: "CLL gismu section", {children} }
+            }
+        }),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_vote_view(votes: &VlackuVoteDisplay) -> PageFindNode {
+    match votes {
+        VlackuVoteDisplay::Known(value) => {
+            let value = value.to_string();
+            let class_name = vote_class(&value);
+            let title = vote_title(&value);
+            page_find_wrap(page_find_text(value), move |children| {
+                rsx! { span { class: class_name, title, {children} } }
+            })
+        }
+        VlackuVoteDisplay::Unknown => page_find_wrap(page_find_text("?"), |children| {
+            rsx! {
+                span { class: "dictionary-meta-segment dictionary-meta-tooltip dictionary-vote-tag is-unknown", title: "This parses as a valid Lojban word, but it is not present in the embedded dictionary, so no Lensisku vote tally is available.",
+                    {children}
+                }
+            }
+        }),
+        VlackuVoteDisplay::Hidden => page_find_empty(),
+    }
+}
+
+/// A dictionary word that the jvozba pane can take. With the pane open it
+/// is a button that adds the word; otherwise it links to the word. Its
+/// tooltip card is decoration, not searched text.
+#[allow(clippy::too_many_arguments)]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_word_action_view(
+    signals: VlackuCardSignals,
+    entry_index: Option<EntryIndex>,
+    word: &str,
+    display_word: String,
+    href: String,
+    class_name: &str,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let mut jvozba_pane = signals.jvozba_pane;
+    let word_value = word.to_owned();
+    let tooltip = match entry_index {
+        Some(index) => dictionary_tooltip_for_entry(base_path, index),
+        None => dictionary_tooltip_for_word(base_path, word),
+    };
+    let class_name = class_name.to_owned();
+    let static_class_name = class_name
+        .split_whitespace()
+        .filter(|class| {
+            *class != "dictionary-jvozba-add-link-hint"
+                && *class != "dictionary-jvozba-highlighted-word"
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let base_path = base_path.to_owned();
+    let route = jbotci_route_from_href(&base_path, &href);
+    page_find_wrap(page_find_text(display_word), move |children| {
+        let pane_open = signals.jvozba_open();
+        let word_value = word_value.clone();
+        if pane_open && let Some(card) = tooltip.as_ref().filter(|card| card.can_add_to_jvozba) {
+            rsx! {
+                span { class: "dictionary-tooltip-host",
+                    button {
+                        class: "{class_name}",
+                        r#type: "button",
+                        title: "Add to jvozba",
+                        onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), entry_index),
+                        {children}
+                    }
+                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), &base_path, script) }
+                }
+            }
+        } else if pane_open {
+            rsx! { span { class: "{static_class_name}", {children} } }
+        } else if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(&base_path, &href, card);
+            rsx! {
+                span { class: "dictionary-tooltip-host",
+                    { render_route_link_with_child(&static_class_name, &href, route.clone(), children) }
+                    { render_dictionary_tooltip(card, trigger, &base_path, script) }
+                }
+            }
+        } else {
+            render_route_link_with_child(&static_class_name, &href, route.clone(), children)
+        }
+    })
+}
+
+/// One piece of a word's composition, as the card shows it.
+///
+/// The piece shows its surface and, beside it, the sources that
+/// `separately_shown_sources` names. Hyphens never reach this view.
+#[requires(piece.kind != VlackuCompositionPieceKind::Hyphen)]
+#[ensures(true)]
+pub(super) fn vlacku_composition_piece_view(
+    piece: &VlackuCompositionPiece,
+    signals: VlackuCardSignals,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let display_surface =
+        display_lujvo_fragment(script, &piece.display_surface, LujvoFragmentKind::Rafsi);
+    let source_views = piece
+        .separately_shown_sources()
+        .iter()
+        .map(|source| {
+            page_find_wrap(
+                vlacku_word_action_view(
+                    signals,
+                    source.entry_index,
+                    &source.word,
+                    display_lojban_text(script, &source.word),
+                    vlacku_word_href(base_path, &source.word),
+                    "dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
+                    base_path,
+                    script,
+                ),
+                |children| rsx! { span { class: "rafsi-split-right", {children} } },
+            )
+        })
+        .collect::<Vec<_>>();
+    if piece.kind == VlackuCompositionPieceKind::FuivlaRafsi {
+        let mut children = vec![page_find_wrap(
+            page_find_seq(vec![
+                page_find_wrap(page_find_text(display_surface), |children| {
+                    rsx! { span { class: "rafsi-split-surface", {children} } }
+                }),
+                page_find_wrap(page_find_text("fu'ivla rafsi"), |children| {
+                    rsx! { small { {children} } }
+                }),
+            ]),
+            |children| rsx! { span { class: "rafsi-split-left", {children} } },
+        )];
+        children.extend(source_views);
+        return page_find_wrap(page_find_seq(children), |children| {
+            rsx! { span { class: "rafsi-split-pill", {children} } }
+        });
+    }
+    let Some(origin) = piece.sources.first() else {
+        return page_find_wrap(page_find_text(display_surface), |children| {
+            rsx! { span { class: "chip rafsi-chip", {children} } }
+        });
+    };
+    if source_views.is_empty() {
+        return vlacku_word_action_view(
+            signals,
+            origin.entry_index,
+            &origin.word,
+            display_surface,
+            vlacku_word_href(base_path, &origin.word),
+            "chip rafsi-chip dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
+            base_path,
+            script,
+        );
+    }
+    let mut children = vec![vlacku_rafsi_add_piece_view(
+        signals,
+        &piece.surface,
+        &origin.word,
+        display_surface,
+    )];
+    children.extend(source_views);
+    page_find_wrap(page_find_seq(children), |children| {
+        rsx! { span { class: "rafsi-split-pill", {children} } }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_rafsi_add_piece_view(
+    signals: VlackuCardSignals,
+    rafsi: &str,
+    source_word: &str,
+    display_rafsi: String,
+) -> PageFindNode {
+    let mut jvozba_pane = signals.jvozba_pane;
+    let rafsi_value = rafsi.to_owned();
+    let source_value = source_word.to_owned();
+    page_find_wrap(page_find_text(display_rafsi), move |children| {
+        if signals.jvozba_open() {
+            let rafsi_value = rafsi_value.clone();
+            let source_value = source_value.clone();
+            let label = format!("Add rafsi {rafsi_value} from {source_value}");
+            rsx! {
+                button {
+                    class: "rafsi-split-left dictionary-jvozba-add-pill dictionary-jvozba-add-pill-hint",
+                    r#type: "button",
+                    aria_label: "{label}",
+                    onclick: move |_| add_vlacku_jvozba_rafsi(
+                        &mut jvozba_pane,
+                        rafsi_value.clone(),
+                        Some(source_value.clone()),
+                    ),
+                    {children}
+                }
+            }
+        } else {
+            rsx! { span { class: "rafsi-split-left", {children} } }
+        }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_rafsi_pill_view(
+    signals: VlackuCardSignals,
+    can_add_to_jvozba: bool,
+    source_word: &str,
+    rafsi: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let mut jvozba_pane = signals.jvozba_pane;
+    let rafsi_value = rafsi.to_owned();
+    let source_value = source_word.to_owned();
+    let display_rafsi = display_lujvo_fragment(script, rafsi, LujvoFragmentKind::Rafsi);
+    page_find_wrap(page_find_text(display_rafsi), move |children| {
+        if signals.jvozba_open() && can_add_to_jvozba {
+            let rafsi_value = rafsi_value.clone();
+            let source_value = source_value.clone();
+            let label = format!("Add rafsi {rafsi_value} from {source_value}");
+            rsx! {
+                button {
+                    class: "chip rafsi-chip dictionary-jvozba-add-pill dictionary-jvozba-add-pill-hint",
+                    r#type: "button",
+                    aria_label: "{label}",
+                    onclick: move |_| add_vlacku_jvozba_rafsi(
+                        &mut jvozba_pane,
+                        rafsi_value.clone(),
+                        Some(source_value.clone()),
+                    ),
+                    {children}
+                }
+            }
+        } else {
+            rsx! { span { class: "chip rafsi-chip", {children} } }
+        }
+    })
+}
+
+/// The inline content of a definition, a note or an etymology. Math is
+/// drawn but not searched.
+#[requires(true)]
+#[ensures(ret.len() == spans.len())]
+pub(super) fn vlacku_inline_views(
+    spans: &[VlackuInline],
+    signals: VlackuCardSignals,
+    base_path: &str,
+    script: GentufaScript,
+) -> Vec<PageFindNode> {
+    spans
+        .iter()
+        .map(|span| match span.as_data() {
+            data!(VlackuInline::Text(text)) => page_find_text(text.as_str()),
+            data!(VlackuInline::Math(math)) => {
+                let math = math.clone();
+                page_find_excluded(PageFindExclusion::Math, move || render_vlacku_math(&math))
+            }
+            data!(VlackuInline::WordRef {
+                label,
+                href,
+                can_add_to_jvozba
+            }) => vlacku_inline_word_ref_view(
+                signals,
+                *can_add_to_jvozba,
+                label,
+                href,
+                base_path,
+                script,
+            ),
+        })
+        .collect()
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn vlacku_inline_word_ref_view(
+    signals: VlackuCardSignals,
+    can_add_to_jvozba: bool,
+    label: &str,
+    href: &str,
+    base_path: &str,
+    script: GentufaScript,
+) -> PageFindNode {
+    let mut jvozba_pane = signals.jvozba_pane;
+    let word_value = label.to_owned();
+    let resolved_href = resolved_href_with_base_path(base_path, href);
+    let tooltip = dictionary_tooltip_for_word(base_path, label);
+    let base_path = base_path.to_owned();
+    let route = jbotci_route_from_href(&base_path, &resolved_href);
+    page_find_wrap(
+        page_find_text(display_lojban_text(script, label)),
+        move |children| {
+            let pane_open = signals.jvozba_open();
+            let word_value = word_value.clone();
+            if pane_open && can_add_to_jvozba {
+                let button = rsx! {
+                    button {
+                        class: "dictionary-word-link dictionary-jvozba-add-link-hint",
+                        r#type: "button",
+                        title: "Add to jvozba",
+                        onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), None),
+                        {children}
+                    }
+                };
+                match &tooltip {
+                    Some(card) => rsx! {
+                        span { class: "dictionary-tooltip-host",
+                            {button}
+                            { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), &base_path, script) }
+                        }
+                    },
+                    None => button,
+                }
+            } else if pane_open {
+                rsx! { span { class: "dictionary-word-link", {children} } }
+            } else if let Some(card) = &tooltip {
+                let trigger = TooltipHeadwordTrigger::for_link(&base_path, &resolved_href, card);
+                rsx! {
+                    span { class: "dictionary-tooltip-host",
+                        { render_route_link_with_child("dictionary-word-link", &resolved_href, route.clone(), children) }
+                        { render_dictionary_tooltip(card, trigger, &base_path, script) }
+                    }
+                }
+            } else {
+                render_route_link_with_child(
+                    "dictionary-word-link",
+                    &resolved_href,
+                    route.clone(),
+                    children,
+                )
+            }
+        },
+    )
 }

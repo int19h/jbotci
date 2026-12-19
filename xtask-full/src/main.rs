@@ -837,7 +837,7 @@ struct BuildF2LlmWebgpuAssetsArgs {
 #[invariant(true)]
 struct BuildGgufEmbeddingsArgs {
     /// Previous index root with MODEL/v1/catalog.json for each selected model.
-    #[arg(long, conflicts_with = "skip_validation")]
+    #[arg(long)]
     reuse_index_dir: Option<PathBuf>,
     #[arg(long)]
     adopt_legacy_pack: bool,
@@ -849,8 +849,9 @@ struct BuildGgufEmbeddingsArgs {
     model_dir: Option<PathBuf>,
     #[arg(long = "model")]
     models: Vec<String>,
+    /// Rebuild the local embedding pack even if a pack already exists.
     #[arg(long)]
-    skip_validation: bool,
+    force: bool,
     /// Replace the output directory if it already exists (refused by default).
     #[arg(long)]
     overwrite: bool,
@@ -1033,7 +1034,7 @@ struct PublishGgufEmbeddingsR2Args {
     #[command(flatten)]
     publication: r2_skip::Options,
     /// Previous index root with MODEL/v1/catalog.json for each selected model.
-    #[arg(long, conflicts_with = "skip_validation")]
+    #[arg(long)]
     reuse_index_dir: Option<PathBuf>,
     #[arg(long)]
     adopt_legacy_pack: bool,
@@ -1053,8 +1054,9 @@ struct PublishGgufEmbeddingsR2Args {
     remote_catalog_url: String,
     #[arg(long, conflicts_with_all = ["reuse_index_dir", "adopt_legacy_pack"])]
     skip_build: bool,
-    #[arg(long)]
-    skip_validation: bool,
+    /// Rebuild the local embedding pack even if a pack already exists.
+    #[arg(long, conflicts_with = "skip_build")]
+    force: bool,
     /// Replace the staged pack directory if it already exists (refused by
     /// default; irrelevant with `--skip-build`).
     #[arg(long)]
@@ -1513,7 +1515,7 @@ fn main() -> Result<()> {
         Command::BuildF2LlmWebgpuModel(args) => build_f2llm_webgpu_model(args),
         Command::BuildF2LlmWebgpuVectors(args) => build_f2llm_webgpu_vectors(args),
         Command::BuildF2LlmWebgpuAssets(args) => build_f2llm_webgpu_assets(args),
-        Command::BuildGgufEmbeddings(args) => build_gguf_embeddings(args),
+        Command::BuildGgufEmbeddings(args) => build_gguf_embeddings(args, None),
         Command::F2LlmExtractionGate(args) => f2llm_extraction_gate(args),
         Command::F2LlmGoldenGate(args) => f2llm_golden_gate(args),
         Command::F2LlmWasmExportGate(args) => f2llm_wasm_export_gate(args),
@@ -2946,63 +2948,77 @@ fn publish_f2llm_webgpu_r2(args: PublishF2LlmWebgpuR2Args) -> Result<()> {
     publisher.put(&args.bucket, &catalog_object)
 }
 
-#[requires(path.is_absolute())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn resolved_build_path(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return fs::canonicalize(path).context("resolving build path");
+#[requires(true)]
+#[ensures(true)]
+fn previous_directory(path: &Path) -> Result<PathBuf> {
+    let mut name = path
+        .file_name()
+        .context("output directory has no filename")?
+        .to_owned();
+    name.push(".previous");
+    Ok(path.with_file_name(name))
+}
+
+#[invariant(output.is_absolute() && staging.is_absolute() && previous.is_absolute())]
+struct GgufExportPaths {
+    output: PathBuf,
+    staging: PathBuf,
+    previous: PathBuf,
+}
+
+impl GgufExportPaths {
+    #[requires(output.is_absolute())]
+    #[ensures(true)]
+    fn new(output: PathBuf) -> Result<Self> {
+        let mut name = output
+            .file_name()
+            .context("output directory has no filename")?
+            .to_owned();
+        name.push(".staging");
+        let staging = output.with_file_name(name);
+        let previous = previous_directory(&output)?;
+        Ok(new!(Self {
+            output,
+            staging,
+            previous
+        }))
     }
-    let parent = path.parent().context("build path has no parent")?;
-    let name = path.file_name().context("build path has no filename")?;
-    Ok(resolved_build_path(parent)?.join(name))
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn recover(&self) -> Result<()> {
+        if self.previous.exists() {
+            if self.output.exists() {
+                remove_path_if_exists(&self.previous)?;
+            } else {
+                fs::rename(&self.previous, &self.output)
+                    .with_context(|| format!("restoring export `{}`", self.output.display()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn refuse_overlapping_reuse_path(source: &Path, destinations: &[PathBuf]) -> Result<()> {
-    let source = fs::canonicalize(source).context("resolving native reuse source path")?;
-    if destinations
-        .iter()
-        .any(|destination| source.starts_with(destination) || destination.starts_with(&source))
-    {
-        bail!("reuse source must not overlap output or scratch index directories");
-    }
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn seed_native_reuse_index(
-    reuse: &jbotci_embeddings::NativeReuseSource,
-    destination: &Path,
+#[ensures(true)]
+fn copy_latest_native_pack(
+    index: &Path,
+    output: &Path,
     model: &str,
-) -> Result<()> {
+) -> Result<jbotci_embeddings::EmbeddingCatalogModel> {
     let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
-    let manifest = &reuse.manifest;
-    let target = jbotci_embeddings::pack_root(destination, model, &manifest.pack_id);
-    copy_dir_recursive(&reuse.pack_dir, &target, "native reuse source")?;
-    jbotci_embeddings::write_catalog(destination, &spec, &manifest.pack_id)?;
-    // Setup validates the copied bytes before exposing any reusable rows.
-    Ok(())
+    Ok(jbotci_embeddings::copy_native_pack_for_export(
+        index, output, &spec,
+    )?)
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn copy_latest_native_pack(index: &Path, output: &Path, model: &str) -> Result<()> {
-    let (pack, _) = jbotci_embeddings::read_latest_pack_manifest(index, model)?;
-    jbotci_embeddings::validate_pack_dir(&pack)?;
-    let relative = pack
-        .strip_prefix(index.join("v1"))
-        .context("pack is outside index")?;
-    // A reuse seed is an input, not another output pack. Export only the
-    // newly selected pack so removed rows cannot remain in an obsolete pack.
-    copy_dir_recursive(&pack, &output.join(relative), "GGUF embedding R2 pack")
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn build_gguf_embeddings(args: BuildGgufEmbeddingsArgs) -> Result<()> {
-    build_gguf_embeddings_with_setup(args, |command| {
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn build_gguf_embeddings(
+    args: BuildGgufEmbeddingsArgs,
+    merged_catalog: Option<&Path>,
+) -> Result<()> {
+    build_gguf_embeddings_with_setup_and_catalog(args, merged_catalog, |command| {
         let status = command
             .status()
             .context("failed to run native embedding setup")?;
@@ -3010,31 +3026,80 @@ fn build_gguf_embeddings(args: BuildGgufEmbeddingsArgs) -> Result<()> {
     })
 }
 
+#[cfg(test)]
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn build_gguf_embeddings_with_setup(
     args: BuildGgufEmbeddingsArgs,
+    setup: impl FnMut(&mut ProcessCommand) -> Result<()>,
+) -> Result<()> {
+    build_gguf_embeddings_with_setup_and_catalog(args, None, setup)
+}
+
+#[requires(parent.is_absolute())]
+#[ensures(true)]
+fn gguf_index_roots(parent: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    std::iter::once(parent.to_owned())
+        .chain(GGUF_MODEL_KEYS.iter().map(move |key| parent.join(key)))
+}
+
+#[requires(merged_catalog.is_none_or(Path::is_absolute))]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn build_gguf_embeddings_with_setup_and_catalog(
+    args: BuildGgufEmbeddingsArgs,
+    merged_catalog: Option<&Path>,
     mut setup: impl FnMut(&mut ProcessCommand) -> Result<()>,
 ) -> Result<()> {
-    let out_dir = absolute_path(&args.out_dir)?;
+    let export = GgufExportPaths::new(absolute_path(&args.out_dir)?)?;
     let index_dir = absolute_path(&args.index_dir)?;
-    let output_stage = PathBuf::from(format!("{}.staging", out_dir.display()));
+    let model_dir = args.model_dir.as_deref().map(absolute_path).transpose()?;
+    let model_cache = match &model_dir {
+        Some(path) => path.clone(),
+        None => absolute_path(&jbotci_embeddings::default_model_root()?)?,
+    };
     let models = selected_gguf_model_keys(&args.models)?;
     let reuse_root = args
         .reuse_index_dir
         .as_deref()
-        .map(fs::canonicalize)
-        .transpose()
-        .context("resolving previous native index root")?;
-    let mut validated_sources = std::collections::HashMap::new();
+        .map(absolute_path)
+        .transpose()?;
+    let destination_roots = gguf_index_roots(&index_dir).collect::<Vec<_>>();
+    let reuse_roots = reuse_root
+        .as_deref()
+        .into_iter()
+        .flat_map(gguf_index_roots)
+        .collect::<Vec<_>>();
+    let index_roots = destination_roots.iter().chain(&reuse_roots);
+
+    let mut reuse_inputs = jbotci_embeddings::PackFileInventory::default();
+    for root in &reuse_roots {
+        reuse_inputs.protect(root)?;
+    }
+    reuse_inputs.protect_setup_indexes(None, &reuse_roots)?;
+    reuse_inputs.refuse_overlap(&index_dir)?;
+
+    // Check the outer writes against every selection. Only a pack plan can exclude its destination.
+    let mut protected = reuse_inputs.clone();
+    for index in &destination_roots {
+        protected.protect(index)?;
+        protected.protect(&index.join(jbotci_embeddings::INDEX_BASE_VERSION))?;
+    }
+    protected.protect_setup_indexes(None, &destination_roots)?;
+    protected.protect(&model_cache)?;
+    protected.protect_models(&model_cache)?;
+    let mut export_inputs = reuse_inputs;
+    if let Some(path) = merged_catalog {
+        protected.refuse_catalog_write(path)?;
+        protected.protect_catalog_write(path)?;
+        export_inputs.protect_catalog_write(path)?;
+    }
+    for path in [&export.output, &export.staging, &export.previous] {
+        protected.refuse_overlap(path)?;
+        export_inputs.protect(path)?;
+    }
+
+    let mut validated_sources = BTreeMap::new();
     if let Some(source) = &reuse_root {
-        let destinations = [
-            resolved_build_path(&out_dir)?,
-            resolved_build_path(&index_dir)?,
-            resolved_build_path(&output_stage)?,
-        ];
-        refuse_overlapping_reuse_path(source, &destinations)?;
-        // Refuse every incompatible source before clearing any output.
         for model in &models {
             let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
             let previous = jbotci_embeddings::validate_native_reuse_source_with_adoption(
@@ -3042,43 +3107,54 @@ fn build_gguf_embeddings_with_setup(
                 &spec,
                 args.adopt_legacy_pack,
             )?;
-            // A source root can contain symlinks into a destination. Check the
-            // actual referenced files before any directory can be cleared.
-            refuse_overlapping_reuse_path(
-                &source.join(model).join("v1/catalog.json"),
-                &destinations,
-            )?;
-            refuse_overlapping_reuse_path(&previous.pack_dir.join("manifest.json"), &destinations)?;
-            for corpus in &previous.manifest.corpora {
-                refuse_overlapping_reuse_path(
-                    &previous.pack_dir.join(&corpus.items_url),
-                    &destinations,
-                )?;
-                for shard in &corpus.shards {
-                    refuse_overlapping_reuse_path(
-                        &previous.pack_dir.join(&shard.url),
-                        &destinations,
-                    )?;
-                }
-            }
+            jbotci_embeddings::refuse_pack_copy_links(&previous.pack_dir)?;
             validated_sources.insert(model.clone(), previous);
         }
     }
-    ExistingOutput::from_overwrite_flag(args.overwrite).check(&out_dir)?;
-    let final_out_dir = out_dir;
-    let out_dir = output_stage;
-    remove_path_if_exists(&out_dir)?;
+    let mut projected = jbotci_embeddings::PackFileInventory::default();
+    for model in &models {
+        let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
+        let mut external = export_inputs.clone();
+        let model_index_dir = index_dir.join(model);
+        external.protect_setup_indexes(Some(&model_index_dir), index_roots.clone())?;
+        external.extend(&projected);
+        let target = jbotci_embeddings::preflight_native_export_setup(
+            &model_index_dir,
+            &model_cache,
+            &spec,
+            validated_sources.get(model),
+            args.force,
+            args.adopt_legacy_pack,
+            &external,
+        )?;
+        projected.protect(&target)?;
+    }
+    export.recover()?;
+    let existing_output = ExistingOutput::from_overwrite_flag(args.overwrite);
+    existing_output.check(&export.output)?;
+    let out_dir = &export.staging;
+    remove_path_if_exists(out_dir)?;
     fs::create_dir_all(out_dir.join("models"))
         .with_context(|| format!("creating `{}`", out_dir.join("models").display()))?;
     let mut catalog_models = Vec::new();
     for model in &models {
         let model_index_dir = index_dir.join(model);
         // Setup checks checkpoint identity and shard hashes before resuming.
-        // Its forced rebuild replaces the selected final pack only on success.
         fs::create_dir_all(&model_index_dir)
             .with_context(|| format!("creating `{}`", model_index_dir.display()))?;
         if let Some(source) = validated_sources.remove(model) {
-            seed_native_reuse_index(&source, &model_index_dir, model)?;
+            let spec = jbotci_embeddings::model_spec(model).context("unknown native model")?;
+            let mut external = export_inputs.clone();
+            external.protect_setup_indexes(Some(&model_index_dir), index_roots.clone())?;
+            external.protect_models(&model_cache)?;
+            jbotci_embeddings::seed_native_reuse_index_with_inventory(
+                &source,
+                &model_index_dir,
+                &spec,
+                args.force,
+                args.adopt_legacy_pack,
+                external,
+            )?;
         }
         let report_path = model_index_dir.join("setup-report.json");
         match fs::remove_file(&report_path) {
@@ -3105,7 +3181,6 @@ fn build_gguf_embeddings_with_setup(
             .arg("--")
             .arg("setup")
             .arg("--embedding")
-            .arg("--force")
             .arg("--use-precomputed")
             .arg("never")
             .arg("--model")
@@ -3114,11 +3189,14 @@ fn build_gguf_embeddings_with_setup(
             .arg(&model_index_dir)
             .arg("--report-json")
             .arg(&report_path);
-        if let Some(model_dir) = &args.model_dir {
-            command.arg("--model-dir").arg(absolute_path(model_dir)?);
+        if args.force {
+            command.arg("--force");
         }
-        if args.skip_validation {
-            command.arg("--skip-validation");
+        if let Some(model_dir) = &model_dir {
+            command.arg("--model-dir").arg(model_dir);
+        }
+        for root in index_roots.clone() {
+            command.arg("--protect-index-dir").arg(root);
         }
         if reuse_root.is_some() {
             command.arg("--reuse-index-dir").arg(&model_index_dir);
@@ -3147,61 +3225,78 @@ fn build_gguf_embeddings_with_setup(
                 bail!("reuse requested for {model}, but setup reused no rows");
             }
         }
-        copy_latest_native_pack(&model_index_dir, &out_dir, model)?;
-        let catalog = read_json_file(&index_version_dir.join("catalog.json"))?;
-        let catalog_model = catalog
-            .get("models")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|models| {
-                models
-                    .iter()
-                    .find(|catalog_model| {
-                        catalog_model
-                            .get("model_key")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(model.as_str())
-                    })
-                    .cloned()
-            })
-            .with_context(|| format!("native embedding catalog is missing model `{model}`"))?;
-        catalog_models.push(catalog_model);
+        catalog_models.push(copy_latest_native_pack(&model_index_dir, out_dir, model)?);
     }
-    write_json_file(
-        &out_dir.join("catalog.json"),
-        &serde_json::json!({
-            "schema_version": 1,
-            "models": catalog_models,
-        }),
-    )?;
-    validate_native_gguf_r2_tree(&out_dir)?;
-    promote_directory(
-        &out_dir,
-        &final_out_dir,
-        ExistingOutput::from_overwrite_flag(args.overwrite),
-    )
+    let catalog = jbotci_embeddings::EmbeddingCatalog {
+        schema_version: jbotci_embeddings::INDEX_SCHEMA_VERSION,
+        models: catalog_models,
+    };
+    jbotci_embeddings::validate_native_export(out_dir, &catalog)?;
+    jbotci_embeddings::write_native_export_catalog(out_dir, &catalog)?;
+    promote_staged_directory(out_dir, &export.output, &export.previous, existing_output)
+}
+
+#[requires(out_dir.is_absolute() && merged_catalog_dir.is_absolute())]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn preflight_gguf_publication_upload(
+    model_dir: Option<&Path>,
+    out_dir: &Path,
+    merged_catalog_dir: &Path,
+) -> Result<()> {
+    let mut inputs = jbotci_embeddings::PackFileInventory::default();
+    inputs.protect(out_dir)?;
+    let model_cache = match model_dir {
+        Some(path) => absolute_path(path)?,
+        None => absolute_path(&jbotci_embeddings::default_model_root()?)?,
+    };
+    inputs.protect(&model_cache)?;
+    inputs.protect_models(&model_cache)?;
+    if !out_dir.is_dir() {
+        bail!(
+            "native GGUF export directory `{}` is missing",
+            out_dir.display()
+        );
+    }
+    inputs.protect(&out_dir.join("catalog.json"))?;
+    for relative_key in native_catalog_referenced_r2_object_keys(out_dir)? {
+        let path = object_key_local_path(out_dir, &relative_key)?;
+        inputs.protect(&path)?;
+        inputs.protect(&brotli_sidecar_path(&path)?)?;
+    }
+    inputs.refuse_catalog_write(&merged_catalog_dir.join("catalog.json"))?;
+    Ok(())
 }
 
 #[requires(!args.bucket.trim().is_empty())]
 #[requires(!args.prefix.trim().is_empty())]
 #[requires(!args.remote_catalog_url.trim().is_empty())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
     let mut publisher = r2_skip::Session::from_env(args.publication)?;
     let out_dir = absolute_path(&args.out_dir)?;
     let selected_models = selected_gguf_model_keys(&args.models)?;
+    let merged_catalog_dir = absolute_path(Path::new(".jbotci-build/r2-gguf-merged-catalog"))?;
     if !args.skip_build {
-        build_gguf_embeddings(BuildGgufEmbeddingsArgs {
-            out_dir: args.out_dir.clone(),
-            index_dir: args.index_dir,
-            reuse_index_dir: args.reuse_index_dir,
-            adopt_legacy_pack: args.adopt_legacy_pack,
-            model_dir: args.model_dir,
-            models: selected_models.to_vec(),
-            skip_validation: args.skip_validation,
-            overwrite: args.overwrite,
-            llama_backend: args.llama_backend,
-        })?;
+        build_gguf_embeddings(
+            BuildGgufEmbeddingsArgs {
+                out_dir: args.out_dir.clone(),
+                index_dir: args.index_dir,
+                reuse_index_dir: args.reuse_index_dir,
+                adopt_legacy_pack: args.adopt_legacy_pack,
+                model_dir: args.model_dir,
+                models: selected_models.to_vec(),
+                force: args.force,
+                overwrite: args.overwrite,
+                llama_backend: args.llama_backend,
+            },
+            Some(&merged_catalog_dir.join("catalog.json")),
+        )?;
     } else {
+        preflight_gguf_publication_upload(
+            args.model_dir.as_deref(),
+            &out_dir,
+            &merged_catalog_dir,
+        )?;
         validate_native_gguf_r2_tree(&out_dir)?;
     }
     let pack_objects = r2_upload_native_objects_without_catalog(&out_dir, &args.prefix)?;
@@ -3223,11 +3318,7 @@ fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
     };
     let merged_catalog =
         merge_embedding_catalog_models(remote_catalog, local_catalog, &replacement_keys)?;
-    let merged_catalog_dir = absolute_path(Path::new(".jbotci-build/r2-gguf-merged-catalog"))?;
-    fs::create_dir_all(&merged_catalog_dir)
-        .with_context(|| format!("creating `{}`", merged_catalog_dir.display()))?;
-    let catalog_path = merged_catalog_dir.join("catalog.json");
-    write_json_file(&catalog_path, &merged_catalog)?;
+    jbotci_embeddings::write_native_export_catalog(&merged_catalog_dir, &merged_catalog)?;
     let prefix = normalize_r2_prefix(&args.prefix)?;
     let catalog_object = r2_upload_object_for_key(&merged_catalog_dir, &prefix, "catalog.json")?;
     publisher.put(&args.bucket, &catalog_object)
@@ -4546,7 +4637,7 @@ fn merge_f2llm_vector_pack_parts(
 #[requires(!description.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn copy_dir_recursive(source: &Path, target: &Path, description: &str) -> Result<()> {
-    fs::remove_dir_all(target).ok();
+    remove_path_if_exists(target)?;
     for entry in WalkDir::new(source) {
         let entry = entry.with_context(|| format!("walking `{}`", source.display()))?;
         let relative = entry.path().strip_prefix(source).with_context(|| {
@@ -4584,21 +4675,24 @@ fn copy_dir_recursive(source: &Path, target: &Path, description: &str) -> Result
 }
 
 #[requires(stage.is_dir())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn promote_directory(stage: &Path, output: &Path, existing_output: ExistingOutput) -> Result<()> {
+    let backup = previous_directory(output)?;
+    promote_staged_directory(stage, output, &backup, existing_output)
+}
+
+#[requires(stage.is_dir())]
+#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn promote_staged_directory(
+    stage: &Path,
+    output: &Path,
+    backup: &Path,
+    existing_output: ExistingOutput,
+) -> Result<()> {
     existing_output.check(output)?;
-    // `<output>.previous` is promotion's own rollback copy, never a build
-    // output, so it is always removed.
-    let backup = output.with_file_name(format!(
-        "{}.previous",
-        output
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("output")
-    ));
-    fs::remove_dir_all(&backup).ok();
+    fs::remove_dir_all(backup).ok();
     if output.exists() {
-        fs::rename(output, &backup).with_context(|| {
+        fs::rename(output, backup).with_context(|| {
             format!(
                 "moving previous output `{}` to `{}`",
                 output.display(),
@@ -4608,7 +4702,7 @@ fn promote_directory(stage: &Path, output: &Path, existing_output: ExistingOutpu
     }
     fs::rename(stage, output)
         .with_context(|| format!("promoting `{}` to `{}`", stage.display(), output.display()))?;
-    fs::remove_dir_all(&backup).ok();
+    fs::remove_dir_all(backup).ok();
     Ok(())
 }
 
@@ -10326,7 +10420,7 @@ fn regenerate_morphology_fixture(fixture: &mut LoadedTestCase) -> std::result::R
         let raw = previous_raw.map(|previous| {
             refreshed_text_expectation(Some(&previous), format_debug_value(&recovered.words))
         });
-        expectation.recovered = Some(new!(fixtures::RecoveredExpectation {
+        expectation.recovered = Some(new!(struct fixtures::RecoveredExpectation {
             status,
             max_errors,
             raw,
@@ -10535,7 +10629,7 @@ fn regenerate_syntax_fixture(fixture: &mut LoadedTestCase) -> std::result::Resul
             )
         });
         let tree = has_tree.then(|| recovered_syntax_tree_expectation(&recovered));
-        expectation.recovered = Some(new!(fixtures::RecoveredExpectation {
+        expectation.recovered = Some(new!(struct fixtures::RecoveredExpectation {
             status,
             max_errors,
             raw,
@@ -15020,7 +15114,7 @@ fn recovered_syntax_tree_expectation(
         recovered.parse_tree.as_ref(),
         &mut visitor,
     );
-    new!(fixtures::RecoveredTreeExpectation {
+    new!(struct fixtures::RecoveredTreeExpectation {
         valid_tokens: visitor.valid_tokens,
         recovery_items: visitor.recovery_items,
     })
@@ -15065,7 +15159,7 @@ impl<'tree> jbotci_tree::TreeVisitor<'tree> for RecoveredSyntaxTreeExpectationVi
             byte_spans.push([span.byte_start, span.byte_end]);
         });
         self.recovery_items
-            .push(new!(fixtures::RecoveredTreeRecoveryItemExpectation {
+            .push(new!(struct fixtures::RecoveredTreeRecoveryItemExpectation {
                 kind: recovered_tree_item_kind(item.recovery_item_kind()),
                 error_index: item.recovery_error_index(),
                 byte_spans,
@@ -15547,7 +15641,7 @@ mod tests {
         let chunks = &site.search_chunks[..263];
         let mut saved_checkpoint = None;
         for attempt in 0..2 {
-            let cli = Cli::try_parse_from([
+            let mut arguments = vec![
                 "xtask-full",
                 "build-gguf-embeddings",
                 "--model",
@@ -15556,13 +15650,18 @@ mod tests {
                 index.to_str().unwrap(),
                 "--out-dir",
                 output.to_str().unwrap(),
-            ])
-            .unwrap();
+            ];
+            if attempt == 1 {
+                arguments.push("--force");
+            }
+            let cli = Cli::try_parse_from(arguments).unwrap();
             let Command::BuildGgufEmbeddings(args) = cli.command else {
                 unreachable!()
             };
             let result = build_gguf_embeddings_with_setup(args, |command| {
                 let argv = command.get_args().collect::<Vec<_>>();
+                let force = argv.iter().any(|arg| *arg == "--force");
+                assert_eq!(force, attempt == 1);
                 let position = argv.iter().position(|arg| *arg == "--index-dir").unwrap();
                 let model_index = Path::new(argv[position + 1]);
                 assert_eq!(model_index, index.join(model));
@@ -15580,9 +15679,8 @@ mod tests {
                     chunks,
                     model_index,
                     &spec,
-                    true,
+                    force,
                     None,
-                    Some(spec.native_sha256.clone()),
                     &mut |_| {},
                 )?;
                 let report_position = argv.iter().position(|arg| *arg == "--report-json").unwrap();
@@ -15710,7 +15808,6 @@ mod tests {
                     &spec,
                     true,
                     Some(reuse),
-                    Some(spec.native_sha256.clone()),
                     &mut |_| {},
                 )?;
                 assert_eq!(backend.calls, 1);
@@ -15842,7 +15939,7 @@ elif 'build-vector-pack.py' in args[0]:
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn reuse_flags_conflict_with_skip_build_and_skip_validation() {
+    fn reuse_flags_conflict_with_skip_build() {
         for flags in [
             vec!["--reuse-from", "previous"],
             vec!["--reuse-catalog", "previous"],
@@ -15865,16 +15962,7 @@ elif 'build-vector-pack.py' in args[0]:
             .is_err()
         );
         for command in ["build-gguf-embeddings", "publish-gguf-embeddings-r2"] {
-            assert!(
-                Cli::try_parse_from([
-                    "xtask-full",
-                    command,
-                    "--skip-validation",
-                    "--reuse-index-dir",
-                    "previous"
-                ])
-                .is_err()
-            );
+            assert!(Cli::try_parse_from(["xtask-full", command, "--skip-validation"]).is_err());
         }
         for command in [
             "build-f2llm-webgpu-vectors",
@@ -16014,6 +16102,7 @@ elif 'build-vector-pack.py' in args[0]:
         let manifest_url = format!("models/{model}/packs/{pack_id}/manifest.json");
         let (pack_dir, mut manifest) =
             jbotci_embeddings::read_latest_pack_manifest(&source, model).unwrap();
+        let current = serde_json::to_value(&manifest).unwrap();
         manifest.model_sha256 = None;
         manifest.build_provenance = None;
         write_json_file(
@@ -16026,7 +16115,82 @@ elif 'build-vector-pack.py' in args[0]:
         let validated =
             jbotci_embeddings::validate_native_reuse_source_with_adoption(&source, &spec, true)
                 .unwrap();
-        seed_native_reuse_index(&validated, &destination, model).expect("seed");
+        let target = jbotci_embeddings::pack_root(&destination, model, pack_id);
+        copy_dir_recursive(&pack_dir, &target, "test destination").unwrap();
+        write_primary_pack_catalog_fixture(&destination, model, pack_id);
+        let target_manifest = target.join("manifest.json");
+        let sentinel = target.join("sentinel");
+        fs::write(&sentinel, b"keep destination bytes").unwrap();
+        for field in ["model_key", "pack_id"] {
+            let mut rejected = serde_json::to_value(&validated.manifest).unwrap();
+            rejected.as_object_mut().unwrap().remove("vector_space");
+            rejected[field] = serde_json::json!("different");
+            let bytes = serde_json::to_vec(&rejected).unwrap();
+            fs::write(&target_manifest, &bytes).unwrap();
+            let before = snapshot_embedding_files(&destination);
+            let error = jbotci_embeddings::seed_native_reuse_index(
+                &validated,
+                &destination,
+                &spec,
+                false,
+                true,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("identity differ"), "{error}");
+            assert_eq!(snapshot_embedding_files(&destination), before, "{field}");
+        }
+        for (field, value, diagnostic) in [
+            ("vector_space", serde_json::json!("other"), "vector space"),
+            ("schema_version", serde_json::json!(2), "schema version"),
+            (
+                "model_sha256",
+                serde_json::json!("a".repeat(64)),
+                "GGUF SHA-256",
+            ),
+            ("pooling", serde_json::json!("mean"), "pooling differs"),
+            ("normalized", serde_json::json!(false), "normalized f32le"),
+            ("dimensions", serde_json::json!(0), "dimension mismatch"),
+            ("corpora", serde_json::json!([]), "two distinct corpora"),
+        ] {
+            let mut rejected = current.clone();
+            if field == "pooling" {
+                rejected["vector_parameters"][field] = value;
+            } else {
+                rejected[field] = value;
+            }
+            write_json_file(&target_manifest, &rejected).unwrap();
+            let before = snapshot_embedding_files(&destination);
+            let error = jbotci_embeddings::seed_native_reuse_index(
+                &validated,
+                &destination,
+                &spec,
+                false,
+                true,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{field}: {error}");
+            assert_eq!(snapshot_embedding_files(&destination), before, "{field}");
+        }
+        write_json_file(&target_manifest, &current).unwrap();
+        let catalog = jbotci_embeddings::catalog_path(&destination).unwrap();
+        let mut bad_catalog = read_json_file(&catalog).unwrap();
+        bad_catalog["models"][0]["latest_pack_id"] = serde_json::json!("other");
+        write_json_file(&catalog, &bad_catalog).unwrap();
+        let before = snapshot_embedding_files(&destination);
+        let error = jbotci_embeddings::seed_native_reuse_index(
+            &validated,
+            &destination,
+            &spec,
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("identity differ"), "{error}");
+        assert_eq!(snapshot_embedding_files(&destination), before);
+        write_primary_pack_catalog_fixture(&destination, model, pack_id);
+        fs::remove_file(&target_manifest).unwrap();
+        jbotci_embeddings::seed_native_reuse_index(&validated, &destination, &spec, false, true)
+            .expect("seed");
         fs::remove_dir_all(&source).unwrap();
         let reuse = jbotci_embeddings::validate_native_reuse_source_with_adoption(
             &destination,
@@ -16066,7 +16230,6 @@ elif 'build-vector-pack.py' in args[0]:
             &spec,
             true,
             Some(reuse),
-            Some(spec.native_sha256.clone()),
             &mut |_| {},
         )
         .unwrap();
@@ -16080,12 +16243,946 @@ elif 'build-vector-pack.py' in args[0]:
         {
             let alias = root.join("source-alias");
             std::os::unix::fs::symlink(output.join(&manifest_url), &alias).unwrap();
-            let destinations = [resolved_build_path(&output).unwrap()];
-            let error = refuse_overlapping_reuse_path(&alias, &destinations)
+            let mut inventory = jbotci_embeddings::PackFileInventory::default();
+            inventory.protect(&alias).unwrap();
+            let error = inventory
+                .refuse_overlap(&output)
                 .expect_err("source file aliases output");
             assert!(error.to_string().contains("must not overlap"));
             assert!(output.join(&manifest_url).is_file());
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[requires(!model.is_empty() && !pack_id.is_empty())]
+    #[ensures(true)]
+    fn write_primary_pack_catalog_fixture(index: &Path, model: &str, pack_id: &str) {
+        let catalog = jbotci_embeddings::EmbeddingCatalog {
+            schema_version: jbotci_embeddings::INDEX_SCHEMA_VERSION,
+            models: vec![jbotci_embeddings::EmbeddingCatalogModel {
+                model_key: model.to_owned(),
+                latest_pack_id: pack_id.to_owned(),
+                manifest_url: format!("models/{model}/packs/{pack_id}/manifest.json"),
+            }],
+        };
+        jbotci_embeddings::write_native_export_catalog(
+            &index.join(jbotci_embeddings::INDEX_BASE_VERSION),
+            &catalog,
+        )
+        .unwrap();
+    }
+
+    #[requires(root.is_dir())]
+    #[ensures(true)]
+    fn snapshot_embedding_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        WalkDir::new(root)
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| {
+                let path = entry.path();
+                (
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_refuses_overlap_before_cleanup() {
+        let root =
+            std::env::temp_dir().join(format!("native-export-overlap-{}", std::process::id()));
+        let fixture = root.join("fixture");
+        let model = jbotci_embeddings::DEFAULT_MODEL_KEY;
+        let spec = jbotci_embeddings::model_spec(model).unwrap();
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        jbotci_embeddings::build_embedding_pack(
+            &mut SeedTestBackend {
+                dimensions: spec.dimensions,
+                calls: 0,
+                fail_after: None,
+            },
+            &dictionary,
+            chunks,
+            &fixture.join(model),
+            &spec,
+            false,
+        )
+        .unwrap();
+        let (pack, _) =
+            jbotci_embeddings::read_latest_pack_manifest(&fixture.join(model), model).unwrap();
+        let manifest = pack.join("manifest.json");
+        let mut incompatible = read_json_file(&manifest).unwrap();
+        incompatible["vector_space"] = serde_json::json!("other");
+        write_json_file(&manifest, &incompatible).unwrap();
+        for role in ["index", "model-cache", "reuse"] {
+            for suffix in ["", ".staging", ".previous"] {
+                for relation in ["equal", "ancestor", "descendant"] {
+                    let case = root.join(role).join(format!("export{suffix}-{relation}"));
+                    let output = case.join("export-root/export");
+                    let export_path = output.with_file_name(format!("export{suffix}"));
+                    let protected = match relation {
+                        "ancestor" => export_path.parent().unwrap().to_owned(),
+                        "descendant" => export_path.join("nested"),
+                        _ => export_path,
+                    };
+                    copy_dir_recursive(&fixture, &protected, "test protected cache").unwrap();
+                    let index = if role == "index" {
+                        protected.clone()
+                    } else {
+                        case.join("index")
+                    };
+                    let model_dir = (role == "model-cache").then(|| protected.clone());
+                    let reuse_index_dir = (role == "reuse").then_some(protected);
+                    let before = snapshot_embedding_files(&case);
+                    let error = build_gguf_embeddings_with_setup(
+                        BuildGgufEmbeddingsArgs {
+                            out_dir: output,
+                            index_dir: index,
+                            model_dir,
+                            reuse_index_dir,
+                            models: vec![model.to_owned()],
+                            adopt_legacy_pack: false,
+                            force: false,
+                            overwrite: true,
+                            llama_backend: LlamaBackend::Cpu,
+                        },
+                        |_| panic!("overlap must refuse before setup"),
+                    )
+                    .unwrap_err();
+                    assert!(error.to_string().contains("must not overlap"), "{error}");
+                    assert_eq!(
+                        snapshot_embedding_files(&case),
+                        before,
+                        "{role} {suffix} {relation}"
+                    );
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            let case = root.join("alias");
+            let actual = case.join("actual");
+            let output_parent = case.join("output-link");
+            let rollback = actual.join("export.previous");
+            copy_dir_recursive(&fixture, &rollback, "test protected cache").unwrap();
+            std::os::unix::fs::symlink(&actual, &output_parent).unwrap();
+            let before = snapshot_embedding_files(&case);
+            let before_links = snapshot_embedding_links(&case);
+            let error = build_gguf_embeddings_with_setup(
+                BuildGgufEmbeddingsArgs {
+                    out_dir: output_parent.join("export"),
+                    index_dir: rollback,
+                    model_dir: None,
+                    reuse_index_dir: Some(fixture),
+                    models: vec![model.to_owned()],
+                    adopt_legacy_pack: false,
+                    force: true,
+                    overwrite: true,
+                    llama_backend: LlamaBackend::Cpu,
+                },
+                |_| panic!("overlap must refuse before setup"),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("must not overlap"), "{error}");
+            assert_eq!(snapshot_embedding_files(&case), before);
+            assert_eq!(snapshot_embedding_links(&case), before_links);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_protects_models_without_catalog_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "native-export-unlisted-model-{}",
+            std::process::id()
+        ));
+        let model = jbotci_embeddings::DEFAULT_MODEL_KEY;
+        let unlisted = jbotci_embeddings::model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+
+        for state in ["missing", "empty", "only-other-model"] {
+            for target in [
+                "output",
+                "staging",
+                "rollback",
+                "report",
+                "report-br",
+                "report-temp",
+                "merged",
+                "merged-temp",
+                "merged-br",
+                "merged-br-temp",
+                "merged-skip-build",
+            ] {
+                let case = root.join(state).join(target);
+                let index = case.join("index");
+                let model_cache = case.join("model-cache");
+                let output = case.join("export");
+                let merged = case.join("merged");
+                let index_for_model = index.join(model);
+                let actual = match target {
+                    "output" => output.join("model.gguf"),
+                    "staging" => output.with_file_name("export.staging").join("model.gguf"),
+                    "rollback" => output.with_file_name("export.previous").join("model.gguf"),
+                    "report" => index_for_model.join("setup-report.json"),
+                    "report-br" => index_for_model.join("setup-report.json.br"),
+                    "report-temp" => index_for_model.join("setup-report.json.br.tmp"),
+                    "merged-temp" => merged.join("catalog.json.tmp"),
+                    "merged-br" => merged.join("catalog.json.br"),
+                    "merged-br-temp" => merged.join("catalog.json.br.tmp"),
+                    "merged" | "merged-skip-build" => merged.join("catalog.json"),
+                    _ => unreachable!(),
+                };
+                fs::create_dir_all(actual.parent().unwrap()).unwrap();
+                fs::write(&actual, b"preserve unlisted GGUF bytes").unwrap();
+                let link = jbotci_embeddings::model_file_path(&model_cache, &unlisted);
+                fs::create_dir_all(link.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&actual, &link).unwrap();
+
+                let empty = jbotci_embeddings::EmbeddingCatalog {
+                    schema_version: jbotci_embeddings::INDEX_SCHEMA_VERSION,
+                    models: vec![],
+                };
+                match state {
+                    "empty" => {
+                        jbotci_embeddings::write_native_export_catalog(
+                            &index_for_model.join(jbotci_embeddings::INDEX_BASE_VERSION),
+                            &empty,
+                        )
+                        .unwrap();
+                    }
+                    "only-other-model" => {
+                        write_primary_pack_catalog_fixture(&index_for_model, model, "selected")
+                    }
+                    _ => {}
+                }
+                if target == "merged-skip-build" {
+                    let mut catalog = empty;
+                    catalog
+                        .models
+                        .push(jbotci_embeddings::EmbeddingCatalogModel {
+                            model_key: model.to_owned(),
+                            latest_pack_id: "exported".to_owned(),
+                            manifest_url: "exported/manifest.json".to_owned(),
+                        });
+                    jbotci_embeddings::write_native_export_catalog(&output, &catalog).unwrap();
+                    let pack = output.join("exported");
+                    fs::create_dir_all(&pack).unwrap();
+                    write_json_file(
+                        &pack.join("manifest.json"),
+                        &serde_json::json!({"corpora": []}),
+                    )
+                    .unwrap();
+                }
+                let before = snapshot_embedding_files(&case);
+                let before_links = snapshot_embedding_links(&case);
+                let error = if target == "merged-skip-build" {
+                    preflight_gguf_publication_upload(Some(&model_cache), &output, &merged)
+                        .unwrap_err()
+                } else {
+                    let merged_catalog = target
+                        .starts_with("merged")
+                        .then(|| merged.join("catalog.json"));
+                    build_gguf_embeddings_with_setup_and_catalog(
+                        BuildGgufEmbeddingsArgs {
+                            out_dir: output,
+                            index_dir: index,
+                            model_dir: Some(model_cache),
+                            reuse_index_dir: None,
+                            models: vec![model.to_owned()],
+                            adopt_legacy_pack: false,
+                            force: false,
+                            overwrite: true,
+                            llama_backend: LlamaBackend::Cpu,
+                        },
+                        merged_catalog.as_deref(),
+                        |_| panic!("overlap must refuse before setup"),
+                    )
+                    .unwrap_err()
+                };
+                assert!(
+                    error.to_string().contains("must not overlap"),
+                    "{state} {target}: {error}"
+                );
+                assert_eq!(snapshot_embedding_files(&case), before, "{state} {target}");
+                assert_eq!(
+                    snapshot_embedding_links(&case),
+                    before_links,
+                    "{state} {target}"
+                );
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_protects_catalogs_under_every_named_root() {
+        use jbotci_embeddings as embeddings;
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("native-export-named-root-{}", std::process::id()));
+        let fixture = root.join("fixture");
+        let model = GGUF_80M_MODEL_KEY;
+        let other = GGUF_160M_MODEL_KEY;
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        for key in [model, other] {
+            let spec = embeddings::model_spec(key).unwrap();
+            embeddings::build_embedding_pack(
+                &mut SeedTestBackend {
+                    dimensions: spec.dimensions,
+                    calls: 0,
+                    fail_after: Some(0),
+                },
+                &dictionary,
+                &[],
+                &fixture.join(key),
+                &spec,
+                false,
+            )
+            .unwrap();
+        }
+
+        let mut misses = Vec::new();
+        for group in ["destination", "reuse"] {
+            for placement in ["parent", "model"] {
+                for target in [
+                    "output",
+                    "staging",
+                    "rollback",
+                    "catalog.json",
+                    "catalog.json.tmp",
+                    "catalog.json.br",
+                    "catalog.json.br.tmp",
+                ] {
+                    let case = root.join(group).join(placement).join(target);
+                    let index = case.join("index");
+                    let reuse = case.join("reuse");
+                    let output = case.join("export");
+                    let merged = case.join("merged");
+                    let model_dir = case.join("model-cache");
+                    let parent = if group == "reuse" { &reuse } else { &index };
+                    let other_index = if placement == "model" {
+                        parent.join(model).join(other)
+                    } else {
+                        parent.join(other)
+                    };
+                    copy_dir_recursive(&fixture.join(model), &index.join(model), "model index")
+                        .unwrap();
+                    if group == "reuse" {
+                        copy_dir_recursive(&fixture.join(model), &reuse.join(model), "reuse index")
+                            .unwrap();
+                    }
+                    copy_dir_recursive(&fixture.join(other), &other_index, "other index").unwrap();
+                    let (pack, manifest) =
+                        embeddings::read_latest_pack_manifest(&other_index, other).unwrap();
+                    let mut links = Vec::new();
+                    for (corpus_index, corpus) in manifest.corpora.iter().enumerate() {
+                        let path = pack.join(&corpus.items_url);
+                        let bytes = fs::read(&path).unwrap();
+                        let file_name = format!("items-{corpus_index}.json");
+                        let selected_file = match target {
+                            "output" => output.join(file_name),
+                            "staging" => output.with_file_name("export.staging").join(file_name),
+                            "rollback" => output.with_file_name("export.previous").join(file_name),
+                            _ => merged.join(target),
+                        };
+                        fs::create_dir_all(selected_file.parent().unwrap()).unwrap();
+                        fs::write(&selected_file, &bytes).unwrap();
+                        fs::remove_file(&path).unwrap();
+                        symlink(&selected_file, &path).unwrap();
+                        links.push((path, bytes));
+                    }
+                    let before = snapshot_embedding_files(&case);
+                    let before_links = snapshot_embedding_links(&case);
+                    let mut setup_called = false;
+                    let merged_catalog = target
+                        .starts_with("catalog")
+                        .then(|| merged.join("catalog.json"));
+                    let result = build_gguf_embeddings_with_setup_and_catalog(
+                        BuildGgufEmbeddingsArgs {
+                            out_dir: output,
+                            index_dir: index,
+                            model_dir: Some(model_dir),
+                            reuse_index_dir: (group == "reuse").then_some(reuse),
+                            models: vec![model.to_owned()],
+                            adopt_legacy_pack: false,
+                            force: false,
+                            overwrite: true,
+                            llama_backend: LlamaBackend::Cpu,
+                        },
+                        merged_catalog.as_deref(),
+                        |_| {
+                            setup_called = true;
+                            bail!("setup was called")
+                        },
+                    );
+                    let label = format!("{group}/{placement}/{target}");
+                    if setup_called
+                        || !result
+                            .as_ref()
+                            .is_err_and(|error| error.to_string().contains("must not overlap"))
+                        || snapshot_embedding_files(&case) != before
+                        || snapshot_embedding_links(&case) != before_links
+                        || links
+                            .iter()
+                            .any(|(path, bytes)| fs::read(path).as_ref().ok() != Some(bytes))
+                    {
+                        misses.push(format!("{label}: {result:?}, setup called: {setup_called}"));
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(misses.is_empty(), "{}", misses.join("\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_publication_protects_the_files_its_upload_reader_selects() {
+        let root = std::env::temp_dir().join(format!(
+            "native-publication-key-alias-{}",
+            std::process::id()
+        ));
+        let output = root.join("export");
+        let pack = output.join("pack");
+        let merged = root.join("merged");
+        let catalog = jbotci_embeddings::EmbeddingCatalog {
+            schema_version: jbotci_embeddings::INDEX_SCHEMA_VERSION,
+            models: vec![jbotci_embeddings::EmbeddingCatalogModel {
+                model_key: jbotci_embeddings::DEFAULT_MODEL_KEY.to_owned(),
+                latest_pack_id: "pack".to_owned(),
+                manifest_url: "pack/manifest.json".to_owned(),
+            }],
+        };
+        jbotci_embeddings::write_native_export_catalog(&output, &catalog).unwrap();
+        fs::create_dir_all(&pack).unwrap();
+        write_json_file(
+            &pack.join("manifest.json"),
+            &serde_json::json!({
+                "corpora": [{"items_url": "items.json", "shards": []}]
+            }),
+        )
+        .unwrap();
+        fs::create_dir_all(&merged).unwrap();
+        let catalog_target = merged.join("catalog.json");
+        fs::write(&catalog_target, b"[]").unwrap();
+        std::os::unix::fs::symlink(&catalog_target, pack.join("items.json")).unwrap();
+
+        let before = snapshot_embedding_files(&root);
+        let links = snapshot_embedding_links(&root);
+        let error =
+            preflight_gguf_publication_upload(Some(&root.join("model-cache")), &output, &merged)
+                .unwrap_err();
+        assert!(error.to_string().contains("must not overlap"), "{error}");
+        assert_eq!(snapshot_embedding_files(&root), before);
+        assert_eq!(snapshot_embedding_links(&root), links);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_refuses_pack_aliases_and_linked_copy_sources() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("native-export-links-{}", std::process::id()));
+        let fixture = root.join("fixture");
+        let model = jbotci_embeddings::DEFAULT_MODEL_KEY;
+        let spec = jbotci_embeddings::model_spec(model).unwrap();
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let report = jbotci_embeddings::build_embedding_pack(
+            &mut SeedTestBackend {
+                dimensions: spec.dimensions,
+                calls: 0,
+                fail_after: None,
+            },
+            &dictionary,
+            chunks,
+            &fixture.join(model),
+            &spec,
+            false,
+        )
+        .unwrap();
+        for case in ["below-v1", "seed-alias", "linked-items", "linked-manifest"] {
+            let case_root = root.join(case);
+            let index = case_root.join("index");
+            let output = case_root.join("export");
+            let source = case_root.join("source");
+            let stage = output.with_file_name("export.staging");
+            let version = index.join(model).join("v1");
+            copy_dir_recursive(&fixture, &source, "test source").unwrap();
+            let (source_pack, manifest) =
+                jbotci_embeddings::read_latest_pack_manifest(&source.join(model), model).unwrap();
+            match case {
+                "below-v1" => {
+                    let packs = version.join("models").join(model).join("packs");
+                    fs::create_dir_all(packs.parent().unwrap()).unwrap();
+                    let staged_pack = stage.join(&report.pack_id);
+                    copy_dir_recursive(&source_pack, &staged_pack, "test selected pack").unwrap();
+                    let mut conflicting = serde_json::to_value(&manifest).unwrap();
+                    conflicting["vector_space"] = serde_json::json!("other");
+                    write_json_file(&staged_pack.join("manifest.json"), &conflicting).unwrap();
+                    symlink(&stage, &packs).unwrap();
+                    write_primary_pack_catalog_fixture(&index.join(model), model, &report.pack_id);
+                }
+                "seed-alias" => {
+                    fs::create_dir_all(version.parent().unwrap()).unwrap();
+                    symlink(source.join(model).join("v1"), &version).unwrap();
+                }
+                "linked-items" | "linked-manifest" => {
+                    copy_dir_recursive(&fixture, &index, "test destination").unwrap();
+                    let source_path = if case == "linked-items" {
+                        source_pack.join(&manifest.corpora[0].items_url)
+                    } else {
+                        source_pack.join("manifest.json")
+                    };
+                    let link_target = case_root.join("shared-file");
+                    fs::rename(&source_path, &link_target).unwrap();
+                    symlink(&link_target, &source_path).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            fs::create_dir_all(&stage).unwrap();
+            fs::write(stage.join("sentinel"), b"keep staging").unwrap();
+            let before = snapshot_embedding_files(&case_root);
+            let before_links = snapshot_embedding_links(&case_root);
+            let error = build_gguf_embeddings_with_setup(
+                BuildGgufEmbeddingsArgs {
+                    out_dir: output,
+                    index_dir: index,
+                    model_dir: None,
+                    reuse_index_dir: (case != "below-v1").then_some(source),
+                    models: vec![model.to_owned()],
+                    adopt_legacy_pack: false,
+                    force: false,
+                    overwrite: false,
+                    llama_backend: LlamaBackend::Cpu,
+                },
+                |_| panic!("refusal must precede setup"),
+            )
+            .unwrap_err();
+            if case.starts_with("linked") {
+                assert!(
+                    matches!(
+                        error.downcast_ref::<jbotci_embeddings::EmbeddingError>(),
+                        Some(jbotci_embeddings::EmbeddingError::SymlinkCopySource { .. })
+                    ),
+                    "{case}: {error}"
+                );
+            } else {
+                assert!(
+                    error.to_string().contains("must not overlap"),
+                    "{case}: {error}"
+                );
+            }
+            assert_eq!(snapshot_embedding_files(&case_root), before, "{case}");
+            assert_eq!(snapshot_embedding_links(&case_root), before_links, "{case}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[requires(root.is_dir())]
+    #[ensures(true)]
+    fn snapshot_embedding_links(root: &Path) -> BTreeMap<PathBuf, PathBuf> {
+        WalkDir::new(root)
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().is_symlink())
+            .map(|entry| {
+                let path = entry.path();
+                (
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read_link(path).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_and_setup_preserve_another_catalogs_opposite_slot() {
+        use jbotci_embeddings as embeddings;
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("native-export-next-slot-{}", std::process::id()));
+        let model = "f2llm-v2-80m-q4-k-m-320";
+        let other = "f2llm-v2-160m-q4-k-m-640";
+        let spec = embeddings::model_spec(model).unwrap();
+        let other_spec = embeddings::model_spec(other).unwrap();
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+
+        for alternate in [false, true] {
+            let case = root.join(if alternate { "alternate" } else { "primary" });
+            let indexes = case.join("indexes");
+            let destination = indexes.join(model);
+            let sibling = indexes.join(other);
+            let sources = case.join("sources");
+            let source = sources.join(model);
+            for (index, spec) in [(&source, &spec), (&sibling, &other_spec)] {
+                embeddings::build_embedding_pack(
+                    &mut SeedTestBackend {
+                        dimensions: spec.dimensions,
+                        calls: 0,
+                        fail_after: Some(0),
+                    },
+                    &dictionary,
+                    &[],
+                    index,
+                    spec,
+                    false,
+                )
+                .unwrap();
+            }
+            let (seed_pack, seed_manifest) =
+                embeddings::read_latest_pack_manifest(&source, model).unwrap();
+            let primary = embeddings::pack_root(&destination, model, &seed_manifest.pack_id);
+            let alt = primary.with_file_name(format!("{}.alt", seed_manifest.pack_id));
+            let (placed, opposite) = if alternate {
+                (&alt, &primary)
+            } else {
+                (&primary, &alt)
+            };
+            copy_dir_recursive(&seed_pack, opposite, "opposite slot fixture").unwrap();
+            let (other_pack, other_manifest) =
+                embeddings::read_latest_pack_manifest(&sibling, other).unwrap();
+            let other_pack_relative = other_pack.strip_prefix(&sibling).unwrap();
+            for (corpus, seed_corpus) in other_manifest.corpora.iter().zip(&seed_manifest.corpora) {
+                let items = other_pack.join(&corpus.items_url);
+                fs::remove_file(&items).unwrap();
+                symlink(opposite.join(&seed_corpus.items_url), &items).unwrap();
+            }
+
+            if alternate {
+                // The current selection uses the primary slot's items. The seed must use .alt.
+                let previous = embeddings::pack_root(&destination, model, "previous");
+                copy_dir_recursive(&seed_pack, &previous, "previous pack fixture").unwrap();
+                let mut manifest = seed_manifest.clone();
+                manifest.pack_id = "previous".to_owned();
+                embeddings::write_json_file(&previous.join("manifest.json"), &manifest).unwrap();
+                for corpus in &manifest.corpora {
+                    let items = previous.join(&corpus.items_url);
+                    fs::remove_file(&items).unwrap();
+                    symlink(opposite.join(&corpus.items_url), &items).unwrap();
+                }
+                write_primary_pack_catalog_fixture(&destination, model, "previous");
+            } else {
+                embeddings::write_native_export_catalog(
+                    &destination.join("v1"),
+                    &embeddings::EmbeddingCatalog {
+                        schema_version: embeddings::INDEX_SCHEMA_VERSION,
+                        models: vec![],
+                    },
+                )
+                .unwrap();
+            }
+            let before = snapshot_embedding_files(&case);
+            let links = snapshot_embedding_links(&case);
+            let error = build_gguf_embeddings_with_setup(
+                BuildGgufEmbeddingsArgs {
+                    out_dir: case.join("out"),
+                    index_dir: indexes.clone(),
+                    model_dir: Some(case.join("models")),
+                    reuse_index_dir: Some(sources),
+                    models: vec![model.to_owned()],
+                    adopt_legacy_pack: false,
+                    force: false,
+                    overwrite: true,
+                    llama_backend: LlamaBackend::Cpu,
+                },
+                |_| panic!("refuse before seeding or launching setup"),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("must not overlap"), "{error}");
+            assert_eq!(snapshot_embedding_files(&case), before);
+            assert_eq!(snapshot_embedding_links(&case), links);
+            assert!(!placed.exists());
+            assert!(!case.join("out.staging").exists());
+
+            // Start from the catalog state that the seed would have published.
+            let reuse = embeddings::validate_native_reuse_source(&source, &spec).unwrap();
+            embeddings::seed_native_reuse_index(&reuse, &destination, &spec, false, false).unwrap();
+            let (selected, _) = embeddings::read_latest_pack_manifest(&destination, model).unwrap();
+            assert_eq!(&selected, placed);
+            let mut options = embeddings::SetupOptions {
+                index_dir: Some(destination.clone()),
+                reuse_index_dir: Some(destination.clone()),
+                protected_index_dirs: vec![indexes],
+                model_key: model.to_owned(),
+                use_precomputed: embeddings::UsePrecomputed::Never,
+                ..embeddings::SetupOptions::default()
+            };
+            for placement in ["extra", "destination", "reuse"] {
+                match placement {
+                    "destination" => {
+                        let retired_model = "retired-model";
+                        let retired_index = destination.join(retired_model);
+                        fs::rename(&sibling, &retired_index).unwrap();
+                        let mut manifest = other_manifest.clone();
+                        manifest.model_key = retired_model.to_owned();
+                        embeddings::write_json_file(
+                            &retired_index
+                                .join(other_pack_relative)
+                                .join("manifest.json"),
+                            &manifest,
+                        )
+                        .unwrap();
+                        embeddings::write_native_export_catalog(
+                            &retired_index.join("v1"),
+                            &embeddings::EmbeddingCatalog {
+                                schema_version: embeddings::INDEX_SCHEMA_VERSION,
+                                models: vec![embeddings::EmbeddingCatalogModel {
+                                    model_key: retired_model.to_owned(),
+                                    latest_pack_id: manifest.pack_id.clone(),
+                                    manifest_url: format!(
+                                        "models/{other}/packs/{}/manifest.json",
+                                        manifest.pack_id
+                                    ),
+                                }],
+                            },
+                        )
+                        .unwrap();
+                        options.protected_index_dirs.clear();
+                    }
+                    "reuse" => {
+                        fs::rename(
+                            destination.join("retired-model"),
+                            source.join("retired-model"),
+                        )
+                        .unwrap();
+                        options.reuse_index_dir = Some(source.clone());
+                    }
+                    _ => {}
+                }
+                let before = snapshot_embedding_files(&case);
+                let links = snapshot_embedding_links(&case);
+                let error = embeddings::setup_embeddings_with_backend(
+                    &mut SeedTestBackend {
+                        dimensions: spec.dimensions,
+                        calls: 0,
+                        fail_after: Some(0),
+                    },
+                    &options,
+                )
+                .unwrap_err();
+                assert!(error.to_string().contains("must not overlap"), "{error}");
+                assert_eq!(snapshot_embedding_files(&case), before);
+                assert_eq!(snapshot_embedding_links(&case), links);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_export_seed_keeps_items_of_an_ancestor_manifest() {
+        let root =
+            std::env::temp_dir().join(format!("native-export-ancestor-{}", std::process::id()));
+        remove_path_if_exists(&root).unwrap();
+        let source = root.join("source");
+        let model = jbotci_embeddings::DEFAULT_MODEL_KEY;
+        let spec = jbotci_embeddings::model_spec(model).unwrap();
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let mut backend = SeedTestBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+            fail_after: None,
+        };
+        jbotci_embeddings::build_embedding_pack(
+            &mut backend,
+            &dictionary,
+            chunks,
+            &source.join(model),
+            &spec,
+            false,
+        )
+        .unwrap();
+        let (source_pack, source_manifest) =
+            jbotci_embeddings::read_latest_pack_manifest(&source.join(model), model).unwrap();
+        let source_files = snapshot_embedding_files(&source);
+        let pack_id = &source_manifest.pack_id;
+        for damaged in [false, true] {
+            let case = root.join(if damaged { "damaged" } else { "valid" });
+            let index = case.join("index");
+            let output = case.join("export");
+            let stash = index.join(model).join("v1/models").join(model);
+            let mut old = source_manifest.clone();
+            for corpus in &mut old.corpora {
+                let saved = format!("packs/{pack_id}/old-{}.json", corpus.corpus_id);
+                let target = stash.join(&saved);
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::copy(source_pack.join(&corpus.items_url), &target).unwrap();
+                if damaged {
+                    fs::write(&target, b"broken hash").unwrap();
+                }
+                corpus.items_url = saved;
+                for shard in &mut corpus.shards {
+                    let saved = format!("packs/{pack_id}/{}", shard.url);
+                    let target = stash.join(&saved);
+                    fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    fs::copy(source_pack.join(&shard.url), target).unwrap();
+                    shard.url = saved;
+                }
+            }
+            jbotci_embeddings::write_json_file(&stash.join("manifest.json"), &old).unwrap();
+            let catalog_path = jbotci_embeddings::catalog_path(&index.join(model)).unwrap();
+            jbotci_embeddings::write_json_file(
+                &catalog_path,
+                &serde_json::json!({
+                    "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+                    "models": [{
+                        "model_key": model,
+                        "latest_pack_id": pack_id,
+                        "manifest_url": format!("models/{model}/manifest.json"),
+                    }]
+                }),
+            )
+            .unwrap();
+            let before = snapshot_embedding_files(&case);
+            let selected_files = snapshot_embedding_files(&stash);
+            let result = build_gguf_embeddings_with_setup(
+                BuildGgufEmbeddingsArgs {
+                    out_dir: output,
+                    index_dir: index.clone(),
+                    model_dir: None,
+                    reuse_index_dir: Some(source.clone()),
+                    models: vec![model.to_owned()],
+                    adopt_legacy_pack: false,
+                    force: false,
+                    overwrite: false,
+                    llama_backend: LlamaBackend::Cpu,
+                },
+                |command| {
+                    assert!(!damaged);
+                    let (seeded, manifest) =
+                        jbotci_embeddings::read_latest_pack_manifest(&index.join(model), model)?;
+                    assert!(seeded.ends_with(format!("{pack_id}.alt")));
+                    assert_eq!(manifest, source_manifest);
+                    let actual = snapshot_embedding_files(&stash);
+                    for (path, bytes) in &selected_files {
+                        assert_eq!(&actual[path], bytes, "{}", path.display());
+                    }
+                    let report = jbotci_embeddings::build_embedding_pack(
+                        &mut backend,
+                        &dictionary,
+                        chunks,
+                        &index.join(model),
+                        &spec,
+                        false,
+                    )?;
+                    let argv = command.get_args().collect::<Vec<_>>();
+                    let at = argv.iter().position(|arg| *arg == "--report-json").unwrap();
+                    jbotci_embeddings::write_json_file(Path::new(argv[at + 1]), &report)?;
+                    Ok(())
+                },
+            );
+            if damaged {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("SHA-256"), "{error}");
+                assert_eq!(snapshot_embedding_files(&case), before);
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(snapshot_embedding_files(&source), source_files);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn export_recovers_an_interrupted_promotion() {
+        let root =
+            std::env::temp_dir().join(format!("native-export-recover-{}", std::process::id()));
+        for both in [false, true] {
+            let output = root.join(if both { "both" } else { "previous-only" });
+            let paths = GgufExportPaths::new(output).unwrap();
+            fs::create_dir_all(&paths.previous).unwrap();
+            fs::write(paths.previous.join("catalog.json"), b"old catalog").unwrap();
+            fs::write(paths.previous.join("pack"), b"old pack").unwrap();
+            if both {
+                fs::create_dir_all(&paths.output).unwrap();
+                fs::write(paths.output.join("catalog.json"), b"new catalog").unwrap();
+                fs::write(paths.output.join("pack"), b"new pack").unwrap();
+            }
+            let before =
+                snapshot_embedding_files(if both { &paths.output } else { &paths.previous });
+            paths.recover().unwrap();
+            assert_eq!(snapshot_embedding_files(&paths.output), before);
+            assert!(!paths.previous.exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn export_writes_canonical_paths_from_an_alternate_slot() {
+        let root =
+            std::env::temp_dir().join(format!("native-export-alternate-{}", std::process::id()));
+        let index = root.join("index");
+        let output = root.join("output");
+        let spec = jbotci_embeddings::EmbeddingModelSpec::default_f2llm();
+        let dictionary =
+            jbotci_dictionary::Dictionary::from_static_slices(&[], &[], &[], &[], &[], &[], &[], 0);
+        let chunks = &jbotci_cll::embedded_cll_site().unwrap().search_chunks[..2];
+        let mut backend = SeedTestBackend {
+            dimensions: spec.dimensions,
+            calls: 0,
+            fail_after: None,
+        };
+        for force in [false, true] {
+            jbotci_embeddings::build_embedding_pack(
+                &mut backend,
+                &dictionary,
+                chunks,
+                &index,
+                &spec,
+                force,
+            )
+            .unwrap();
+        }
+        let (root_selected, manifest) =
+            jbotci_embeddings::read_latest_pack_manifest(&index, &spec.model_key).unwrap();
+        assert!(root_selected.ends_with(format!("{}.alt", manifest.pack_id)));
+        let model = copy_latest_native_pack(&index, &output, &spec.model_key).unwrap();
+        let catalog = jbotci_embeddings::EmbeddingCatalog {
+            schema_version: jbotci_embeddings::INDEX_SCHEMA_VERSION,
+            models: vec![model],
+        };
+        jbotci_embeddings::validate_native_export(&output, &catalog).unwrap();
+        jbotci_embeddings::write_native_export_catalog(&output, &catalog).unwrap();
+        let keys = native_catalog_referenced_r2_object_keys(&output).unwrap();
+        assert!(keys.iter().all(|key| !key.contains(".alt/")));
+        assert!(keys.contains(&format!(
+            "models/{}/packs/{}/manifest.json",
+            spec.model_key, manifest.pack_id
+        )));
         fs::remove_dir_all(&root).unwrap();
     }
 

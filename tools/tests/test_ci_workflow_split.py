@@ -304,9 +304,59 @@ class CiWorkflowSplitTests(unittest.TestCase):
             (self.test_workflow, "test"),
             (self.render_workflow, "render"),
         ):
-            self.assertEqual(workflow.count(f"jbotci-{name}-target-v5-"), 2)
+            self.assertEqual(workflow.count(f"jbotci-{name}-target-v5-"), 3)
             self.assertNotIn(f"jbotci-{name}-target-v4-", workflow)
             self.assertNotIn(f"jbotci-{name}-target-${{{{", workflow)
+
+    def test_target_cache_restore_keys_fall_back_across_cargo_lock_changes(self) -> None:
+        for workflow_text, job_name, cache_name in (
+            (self.test_workflow, "cargo-test", "test"),
+            (self.render_workflow, "build-bundle", "render"),
+        ):
+            with self.subTest(cache=cache_name):
+                parsed = yaml.safe_load(workflow_text)
+                steps = parsed["jobs"][job_name]["steps"]
+                restore_step = next(step for step in steps if step.get("id") == "target-cache")
+                expected_prefix = (
+                    f"jbotci-{cache_name}-target-v5-${{{{ runner.os }}}}"
+                    "-${{ steps.build-environment.outputs.key }}-"
+                )
+                expected_lock_prefix = f"{expected_prefix}${{{{ hashFiles('Cargo.lock') }}}}-"
+                self.assertEqual(
+                    restore_step["with"]["key"],
+                    f"{expected_lock_prefix}${{{{ github.run_id }}}}",
+                )
+                restore_keys = [
+                    line.strip()
+                    for line in restore_step["with"]["restore-keys"].splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual(restore_keys, [expected_lock_prefix, expected_prefix])
+
+        checked_lock_caches = 0
+        for workflow_path in sorted(WORKFLOWS.glob("*.yml")):
+            parsed = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+            for job_name, job in (parsed.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    uses = step.get("uses")
+                    if not isinstance(uses, str) or not uses.startswith("actions/cache/restore@"):
+                        continue
+                    with_map = step.get("with") or {}
+                    key = with_map.get("key", "")
+                    if "Cargo.lock" not in key:
+                        continue
+                    checked_lock_caches += 1
+                    restore_keys = [
+                        line.strip()
+                        for line in str(with_map.get("restore-keys", "")).splitlines()
+                        if line.strip()
+                    ]
+                    with self.subTest(workflow=workflow_path.name, job=job_name, step=step.get("name")):
+                        self.assertTrue(
+                            any("Cargo.lock" not in entry for entry in restore_keys),
+                            f"Cache restore step has no Cargo.lock-free fallback: {restore_keys!r}",
+                        )
+        self.assertEqual(checked_lock_caches, 4)
 
     def test_each_cached_job_records_content_before_saving(self) -> None:
         for workflow in (self.test_workflow, self.render_workflow):

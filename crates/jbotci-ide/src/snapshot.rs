@@ -238,15 +238,15 @@ mod tests {
     use super::*;
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
-    use jbotci_web_core::{GentufaWebRequest, GentufaWebResult, parse_gentufa_for_web};
+    use jbotci_web_core::{GentufaWebResult, parse_gentufa_indexed_for_web};
 
     #[requires(true)]
     #[ensures(true)]
     fn web_diagnostics(source: &str) -> Vec<Diagnostic> {
-        let result = parse_gentufa_for_web(&GentufaWebRequest {
-            text: source.to_owned(),
-            options: GentufaWebOptions::default(),
-        });
+        let result = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(source),
+            &GentufaWebOptions::default(),
+        );
         match result {
             GentufaWebResult::Blank => Vec::new(),
             GentufaWebResult::Success(success) => success.diagnostics,
