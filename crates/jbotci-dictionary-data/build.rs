@@ -18,8 +18,8 @@ use jbotci_dictionary::{
     DictionaryPatternEntry, DictionarySoundEntry, DictionaryUser, EntryIndex, Keyword,
     OwnedCmavoSequenceIndexEntry, OwnedDictionaryIndexes, OwnedPatternIndexEntry,
     OwnedRafsiIndexEntry, OwnedWordIndexEntry, Rafsi, RafsiClaimKind, RafsiIndexEntry,
-    RafsiIndexTarget, RafsiSource, RawSelmaho, WordIndexEntry, WordType, build_owned_indexes,
-    normalize_lookup_query, universal_gismu_rafsi_forms,
+    RafsiIndexTarget, RafsiSource, RawSelmaho, StoredKey, StoredKeyKind, StoredKeyRef,
+    WordIndexEntry, WordType, build_owned_indexes, universal_gismu_rafsi_forms,
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{LujvoDecompositionOrigin, decompose_lujvo_like};
@@ -288,7 +288,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let leaked_entries = timed_stage("leak entries", || leak_entries(&imported));
     let indexes = timed_stage("build lookup indexes", || {
         build_owned_indexes(leaked_entries)
-    });
+    })?;
     let sound_entries = timed_stage("build sound index", || build_sound_index(&imported));
     let word_index = timed_stage("leak word index", || leak_word_index(&indexes.word_index));
     let rafsi_index = timed_stage("leak rafsi index", || {
@@ -435,11 +435,18 @@ fn leak_word_index(index: &[OwnedWordIndexEntry]) -> &'static [WordIndexEntry<'s
     index
         .iter()
         .map(|entry| WordIndexEntry {
-            key: leak_str(&entry.key),
+            key: leak_stored_key(&entry.key),
             targets: entry.targets.clone().leak(),
         })
         .collect::<Vec<_>>()
         .leak()
+}
+
+#[requires(true)]
+#[ensures(ret.kind() == key.kind() && ret.text().len() == key.text().len())]
+#[bityzba::expensive_ensures(ret.text() == key.text())]
+fn leak_stored_key(key: &StoredKey) -> StoredKeyRef<'static> {
+    key.clone().into_leaked()
 }
 
 #[requires(true)]
@@ -448,7 +455,7 @@ fn leak_rafsi_index(index: &[OwnedRafsiIndexEntry]) -> &'static [RafsiIndexEntry
     index
         .iter()
         .map(|entry| RafsiIndexEntry {
-            key: leak_str(&entry.key),
+            key: leak_stored_key(&entry.key),
             targets: entry.targets.clone().leak(),
         })
         .collect::<Vec<_>>()
@@ -464,11 +471,11 @@ fn leak_pattern_index(
         .iter()
         .map(|entry| DictionaryPatternEntry {
             entry_index: entry.entry_index,
-            word_key: leak_str(&entry.word_key),
+            word_key: leak_stored_key(&entry.word_key),
             rafsi_keys: entry
                 .rafsi_keys
                 .iter()
-                .map(|key| leak_str(key))
+                .map(leak_stored_key)
                 .collect::<Vec<_>>()
                 .leak(),
         })
@@ -778,7 +785,8 @@ fn merge_extracted_rafsi(
                 )
                 .into());
             }
-            let key = normalize_lookup_query(form);
+            let key = StoredKey::of(form)
+                .ok_or_else(|| format!("extracted rafsi word `{word}` has an empty rafsi form"))?;
             if let Some(claim) = claims.get(&key) {
                 return Err(format!(
                     "extracted rafsi `{form}` for `{word}` is already {} `{}`",
@@ -829,24 +837,26 @@ fn merge_extracted_rafsi(
 fn snapshot_rafsi_claims(
     dictionary: &ImportedDictionary,
     raw_structured_rafsi: &BTreeMap<String, Vec<String>>,
-) -> BTreeMap<String, RafsiClaim> {
+) -> BTreeMap<StoredKey, RafsiClaim> {
     let mut claims = BTreeMap::new();
     for (word, forms) in raw_structured_rafsi {
-        for rafsi in forms {
-            claims
-                .entry(normalize_lookup_query(rafsi))
-                .or_insert_with(|| {
-                    new!(RafsiClaim {
-                        word: word.clone(),
-                        origin: RafsiClaimOrigin::SnapshotListed,
-                    })
-                });
+        // An empty form claims nothing. The index builder refuses it if it
+        // reaches an entry.
+        for key in forms.iter().filter_map(|rafsi| StoredKey::of(rafsi)) {
+            claims.entry(key).or_insert_with(|| {
+                new!(RafsiClaim {
+                    word: word.clone(),
+                    origin: RafsiClaimOrigin::SnapshotListed,
+                })
+            });
         }
     }
     for entry in &dictionary.entries {
         if entry.word_type.is_gismu_like() {
             for (form, _) in universal_gismu_rafsi_forms(&entry.word) {
-                claims.entry(form).or_insert_with(|| {
+                let key =
+                    StoredKey::of(&form).expect("a universal rafsi form is a nonempty lookup key");
+                claims.entry(key).or_insert_with(|| {
                     new!(RafsiClaim {
                         word: entry.word.clone(),
                         origin: RafsiClaimOrigin::SnapshotUniversal,
@@ -1031,7 +1041,7 @@ fn render_user(user: &ImportedDictionaryUser) -> TokenStream {
 #[requires(true)]
 #[ensures(true)]
 fn render_word_index_entry(entry: &OwnedWordIndexEntry) -> TokenStream {
-    let key = string_literal(&entry.key);
+    let key = render_stored_key(&entry.key);
     let targets = entry.targets.iter().map(render_entry_index);
     quote! {
         jbotci_dictionary::WordIndexEntry {
@@ -1044,7 +1054,7 @@ fn render_word_index_entry(entry: &OwnedWordIndexEntry) -> TokenStream {
 #[requires(true)]
 #[ensures(true)]
 fn render_rafsi_index_entry(entry: &OwnedRafsiIndexEntry) -> TokenStream {
-    let key = string_literal(&entry.key);
+    let key = render_stored_key(&entry.key);
     let targets = entry.targets.iter().map(render_rafsi_index_target);
     quote! {
         jbotci_dictionary::RafsiIndexEntry {
@@ -1058,14 +1068,26 @@ fn render_rafsi_index_entry(entry: &OwnedRafsiIndexEntry) -> TokenStream {
 #[ensures(true)]
 fn render_pattern_index_entry(entry: &OwnedPatternIndexEntry) -> TokenStream {
     let entry_index = render_entry_index(&entry.entry_index);
-    let word_key = string_literal(&entry.word_key);
-    let rafsi_keys = entry.rafsi_keys.iter().map(|key| string_literal(key));
+    let word_key = render_stored_key(&entry.word_key);
+    let rafsi_keys = entry.rafsi_keys.iter().map(render_stored_key);
     quote! {
         jbotci_dictionary::DictionaryPatternEntry {
             entry_index: #entry_index,
             word_key: #word_key,
             rafsi_keys: &[#(#rafsi_keys,)*],
         }
+    }
+}
+
+/// A stored key as a call of its checked const constructor, so that the
+/// generated table cannot hold an empty key.
+#[requires(true)]
+#[ensures(true)]
+fn render_stored_key(key: &StoredKey) -> TokenStream {
+    let text = string_literal(key.text());
+    match key.kind() {
+        StoredKeyKind::Canonical => quote! { jbotci_dictionary::StoredKeyRef::canonical(#text) },
+        StoredKeyKind::Literal => quote! { jbotci_dictionary::StoredKeyRef::literal(#text) },
     }
 }
 

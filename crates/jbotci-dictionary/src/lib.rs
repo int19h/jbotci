@@ -6,10 +6,12 @@ pub mod import;
 pub mod places;
 
 mod compounds;
+mod stored_key;
 pub use compounds::{
     CmavoSequenceIndexEntry, OwnedCmavoSequenceIndexEntry, cmavo_sequence_key,
     is_compound_separator,
 };
+pub use stored_key::{StoredKey, StoredKeyKind, StoredKeyRef};
 
 use std::collections::BTreeMap;
 
@@ -84,7 +86,7 @@ impl<'a> Dictionary<'a> {
             validate_entry(index, entry)?;
         }
 
-        let expected = build_owned_indexes(self.entries);
+        let expected = build_owned_indexes(self.entries)?;
         if !word_index_matches(self.word_index, &expected.word_index) {
             return Err(DictionaryValidationError::WordIndexMismatch);
         }
@@ -221,20 +223,18 @@ impl<'a> Dictionary<'a> {
     #[ensures(ret.is_none_or(|index| index.0 < self.entries.len()))]
     pub fn lookup_word_index(&self, query: &LookupKey) -> Option<EntryIndex> {
         let targets = self
-            .word_index_entry(query.as_str())
+            .word_index_entry(query)
             .map(|entry| entry.targets)
             .unwrap_or(&[]);
-        targets
-            .iter()
-            .copied()
-            .filter(|index| query.matches_stored_spelling(self.entry_at(*index).word))
-            .min_by(|left, right| {
-                self.entry_at(*right)
-                    .score
-                    .get()
-                    .total_cmp(&self.entry_at(*left).score.get())
-                    .then(left.cmp(right))
-            })
+        // A literal row holds only entries with that exact spelling, so the
+        // row is the whole answer.
+        targets.iter().copied().min_by(|left, right| {
+            self.entry_at(*right)
+                .score
+                .get()
+                .total_cmp(&self.entry_at(*left).score.get())
+                .then(left.cmp(right))
+        })
     }
 
     /// Return every entry for a normalized lookup query.
@@ -248,13 +248,10 @@ impl<'a> Dictionary<'a> {
         query: &LookupKey,
     ) -> impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup {
         let mut indices = self
-            .word_index_entry(query.as_str())
+            .word_index_entry(query)
             .map(|entry| entry.targets)
             .unwrap_or(&[])
             .to_vec();
-        if query.is_empty() {
-            indices.retain(|index| query.matches_stored_spelling(self.entry_at(*index).word));
-        }
         rank_entry_indices_by_score(self, &mut indices);
         indices.into_iter().map(|index| self.entry_at(index))
     }
@@ -294,7 +291,7 @@ impl<'a> Dictionary<'a> {
         key: LookupKey,
     ) -> impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup {
         let mut targets = self
-            .word_index_entry(key.as_str())
+            .word_index_entry(&key)
             .map(|entry| entry.targets)
             .unwrap_or(&[])
             .to_vec();
@@ -312,14 +309,12 @@ impl<'a> Dictionary<'a> {
     #[ensures(entry_indices_ranked_by_score(self, &ret))]
     #[bityzba::expensive_ensures({
         let mut stored = self
-            .word_index_entry(query.as_str())
+            .word_index_entry(query)
             .map_or(&[][..], |entry| entry.targets)
             .iter()
             .copied()
             .filter(|index| {
-                index.0 < self.entries.len()
-                    && self.entries[index.0].has_definition()
-                    && query.matches_stored_spelling(self.entries[index.0].word)
+                index.0 < self.entries.len() && self.entries[index.0].has_definition()
             })
             .collect::<Vec<_>>();
         let mut ranked = ret.clone();
@@ -329,14 +324,11 @@ impl<'a> Dictionary<'a> {
     })]
     pub fn exact_definition_indices(&self, query: &LookupKey) -> Vec<EntryIndex> {
         let mut targets = self
-            .word_index_entry(query.as_str())
+            .word_index_entry(query)
             .map_or(&[][..], |entry| entry.targets)
             .iter()
             .copied()
-            .filter(|index| {
-                self.entry_at(*index).has_definition()
-                    && query.matches_stored_spelling(self.entry_at(*index).word)
-            })
+            .filter(|index| self.entry_at(*index).has_definition())
             .collect::<Vec<_>>();
         rank_entry_indices_by_score(self, &mut targets);
         targets
@@ -435,6 +427,10 @@ impl<'a> Dictionary<'a> {
     /// keys stay in lexicographic order. The iterator reads one key at a
     /// time. Entries that share one key are ordered by score, from high to
     /// low. Entries with the same score stay in source order.
+    ///
+    /// Only the empty prefix reads the literal keys, because they have no
+    /// searchable text. It reads them as one group, ranked together, before
+    /// the canonical keys.
     #[requires(true)]
     #[ensures(true)]
     pub fn entries_by_word_prefix<'lookup>(
@@ -445,10 +441,20 @@ impl<'a> Dictionary<'a> {
             .readings()
             .map(|reading| {
                 let key = reading.as_str();
-                let start = self.word_index.partition_point(|entry| entry.key < key);
-                let end = self
-                    .word_index
-                    .partition_point(|entry| entry.key < key || entry.key.starts_with(key));
+                // The empty prefix reads every row. The literal rows sort
+                // first, where the shared empty row was before.
+                if key.is_empty() {
+                    return 0..self.word_index.len();
+                }
+                let before = |entry: &WordIndexEntry<'_>| entry.key < StoredKeyRef::canonical(key);
+                let start = self.word_index.partition_point(before);
+                let end = self.word_index.partition_point(|entry| {
+                    before(entry)
+                        || entry
+                            .key
+                            .canonical_text()
+                            .is_some_and(|text| text.starts_with(key))
+                });
                 start..end
             })
             .collect::<Vec<_>>();
@@ -461,7 +467,19 @@ impl<'a> Dictionary<'a> {
                 _ => positions.push(run),
             }
         }
-        let mut positions = positions.into_iter().flatten();
+        let literal_end = self
+            .word_index
+            .partition_point(|entry| entry.key.kind() == StoredKeyKind::Literal);
+        // Split each run into its literal part, read as one group, and one
+        // group for each canonical key.
+        let mut groups = positions.into_iter().flat_map(move |run| {
+            let literal = run.start..run.end.min(literal_end).max(run.start);
+            let canonical = literal.end..run.end;
+            (!literal.is_empty())
+                .then_some(literal)
+                .into_iter()
+                .chain(canonical.map(|position| position..position + 1))
+        });
         let mut pending = Vec::new();
         let mut cursor = 0;
         std::iter::from_fn(move || {
@@ -471,8 +489,11 @@ impl<'a> Dictionary<'a> {
                     cursor += 1;
                     return Some(self.entry_at(index));
                 }
-                let position = positions.next()?;
-                pending = self.word_index[position].targets.to_vec();
+                let group = groups.next()?;
+                pending.clear();
+                for row in &self.word_index[group] {
+                    pending.extend_from_slice(row.targets);
+                }
                 rank_entry_indices_by_score(self, &mut pending);
                 cursor = 0;
             }
@@ -491,12 +512,12 @@ impl<'a> Dictionary<'a> {
         query: &LookupKey,
     ) -> impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup {
         let mut targets = self
-            .rafsi_index_entry(query.as_str())
+            .rafsi_index_entry(query)
             .map(|entry| entry.targets)
             .unwrap_or(&[])
             .to_vec();
         rank_rafsi_targets_by_entry_score(self, &mut targets);
-        let source_spelling = query.is_empty().then(|| query.source_spelling().to_owned());
+        let source_spelling = query.literal_spelling().map(str::to_owned);
         let exact_empty = source_spelling.is_some();
         let mut seen = std::collections::HashSet::new();
         targets
@@ -550,7 +571,7 @@ impl<'a> Dictionary<'a> {
         key: LookupKey,
     ) -> impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup {
         let mut targets = self
-            .rafsi_index_entry(key.as_str())
+            .rafsi_index_entry(&key)
             .map(|entry| entry.targets)
             .unwrap_or(&[])
             .to_vec();
@@ -686,20 +707,31 @@ impl<'a> Dictionary<'a> {
         }
     }
 
+    /// The row of the stored key of `query`. A query with no stored key,
+    /// which is empty text, has no row.
     #[requires(true)]
-    #[ensures(true)]
-    fn word_index_entry(&self, key: &str) -> Option<&WordIndexEntry<'a>> {
+    #[ensures(ret.is_none_or(|row| query.stored_key().is_some_and(|key| key.kind() == row.key.kind() && key.text().len() == row.key.text().len())))]
+    #[bityzba::expensive_ensures(ret.is_none_or(|row| query.stored_key() == Some(row.key)))]
+    fn word_index_entry(&self, query: &LookupKey) -> Option<&WordIndexEntry<'a>> {
+        let key = query.stored_key()?;
         self.word_index
-            .binary_search_by(|entry| entry.key.cmp(key))
+            .binary_search_by(|entry| {
+                #[cfg(test)]
+                tests::record_index_comparison();
+                entry.key.cmp(&key)
+            })
             .ok()
             .map(|index| &self.word_index[index])
     }
 
+    /// See [`Self::word_index_entry`].
     #[requires(true)]
-    #[ensures(true)]
-    fn rafsi_index_entry(&self, key: &str) -> Option<&RafsiIndexEntry<'a>> {
+    #[ensures(ret.is_none_or(|row| query.stored_key().is_some_and(|key| key.kind() == row.key.kind() && key.text().len() == row.key.text().len())))]
+    #[bityzba::expensive_ensures(ret.is_none_or(|row| query.stored_key() == Some(row.key)))]
+    fn rafsi_index_entry(&self, query: &LookupKey) -> Option<&RafsiIndexEntry<'a>> {
+        let key = query.stored_key()?;
         self.rafsi_index
-            .binary_search_by(|entry| entry.key.cmp(key))
+            .binary_search_by(|entry| entry.key.cmp(&key))
             .ok()
             .map(|index| &self.rafsi_index[index])
     }
@@ -1022,17 +1054,23 @@ impl EntryIndex {
 
 /// Word lookup index entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
+#[invariant(
+    true,
+    "the key type cannot be empty, and Dictionary::validate checks the rows"
+)]
 pub struct WordIndexEntry<'a> {
-    pub key: &'a str,
+    pub key: StoredKeyRef<'a>,
     pub targets: &'a [EntryIndex],
 }
 
 /// Rafsi lookup index entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
+#[invariant(
+    true,
+    "the key type cannot be empty, and Dictionary::validate checks the rows"
+)]
 pub struct RafsiIndexEntry<'a> {
-    pub key: &'a str,
+    pub key: StoredKeyRef<'a>,
     pub targets: &'a [RafsiIndexTarget],
 }
 
@@ -1044,8 +1082,8 @@ pub struct RafsiIndexEntry<'a> {
 )]
 pub struct DictionaryPatternEntry<'a> {
     pub entry_index: EntryIndex,
-    pub word_key: &'a str,
-    pub rafsi_keys: &'a [&'a str],
+    pub word_key: StoredKeyRef<'a>,
+    pub rafsi_keys: &'a [StoredKeyRef<'a>],
 }
 
 /// Rafsi target plus provenance.
@@ -1183,17 +1221,23 @@ pub struct OwnedDictionaryIndexes {
 
 /// Owned word index entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
+#[invariant(
+    true,
+    "the key type cannot be empty, and build_owned_indexes makes the rows"
+)]
 pub struct OwnedWordIndexEntry {
-    pub key: String,
+    pub key: StoredKey,
     pub targets: Vec<EntryIndex>,
 }
 
 /// Owned rafsi index entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
+#[invariant(
+    true,
+    "the key type cannot be empty, and build_owned_indexes makes the rows"
+)]
 pub struct OwnedRafsiIndexEntry {
-    pub key: String,
+    pub key: StoredKey,
     pub targets: Vec<RafsiIndexTarget>,
 }
 
@@ -1205,8 +1249,8 @@ pub struct OwnedRafsiIndexEntry {
 )]
 pub struct OwnedPatternIndexEntry {
     pub entry_index: EntryIndex,
-    pub word_key: String,
-    pub rafsi_keys: Vec<String>,
+    pub word_key: StoredKey,
+    pub rafsi_keys: Vec<StoredKey>,
 }
 
 /// Validation error for generated dictionary tables.
@@ -1232,23 +1276,37 @@ pub enum DictionaryValidationError {
 }
 
 /// Build owned indexes for a borrowed entry table.
+///
+/// Every stored spelling gets a nonempty key, so an empty headword or an
+/// empty listed rafsi is an error that names its entry. The check runs
+/// before any row is made.
 #[requires(true)]
-#[ensures(true)]
-pub fn build_owned_indexes(entries: &[DictionaryEntry<'_>]) -> OwnedDictionaryIndexes {
-    let mut word_map: BTreeMap<String, Vec<EntryIndex>> = BTreeMap::new();
-    let mut rafsi_map: BTreeMap<String, Vec<RafsiIndexTarget>> = BTreeMap::new();
+#[ensures(ret.as_ref().is_ok_and(|indexes| indexes.pattern_index.len() == entries.len()) || ret.is_err())]
+pub fn build_owned_indexes(
+    entries: &[DictionaryEntry<'_>],
+) -> Result<OwnedDictionaryIndexes, DictionaryValidationError> {
+    let stored = |index: usize, raw: &str, reason: &'static str| {
+        StoredKey::of(raw).ok_or(DictionaryValidationError::InvalidEntry { index, reason })
+    };
+    let mut word_map: BTreeMap<StoredKey, Vec<EntryIndex>> = BTreeMap::new();
+    let mut rafsi_map: BTreeMap<StoredKey, Vec<RafsiIndexTarget>> = BTreeMap::new();
     let mut pattern_index = Vec::with_capacity(entries.len());
     let mut cmavo_map: BTreeMap<Vec<String>, Vec<EntryIndex>> = BTreeMap::new();
+    let mut word_keys = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        word_keys.push(stored(index, entry.word, "word is empty")?);
+    }
     // Every fu'ivla F has the full form F + `'y`, which names F alone. A short
     // form equal to a full form would name a second word, so it is not
     // indexed (`eskua` would shorten to `esku`).
     let fuivla_full_forms = entries
         .iter()
-        .filter(|entry| entry.word_type.is_fuivla_like())
-        .map(|entry| normalize_lookup_query(entry.word))
+        .zip(&word_keys)
+        .filter(|(entry, _)| entry.word_type.is_fuivla_like())
+        .map(|(_, key)| key)
         .collect::<std::collections::BTreeSet<_>>();
 
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, (entry, word_key)) in entries.iter().zip(&word_keys).enumerate() {
         let entry_index = EntryIndex(index);
         if entry.has_definition()
             && let Some(components) = cmavo_sequence_key(entry.word)
@@ -1256,14 +1314,15 @@ pub fn build_owned_indexes(entries: &[DictionaryEntry<'_>]) -> OwnedDictionaryIn
             cmavo_map.entry(components).or_default().push(entry_index);
         }
         word_map
-            .entry(normalize_lookup_query(entry.word))
+            .entry(word_key.clone())
             .or_default()
             .push(entry_index);
 
         let mut pattern_rafsi_keys = Vec::new();
         for rafsi in entry.rafsi {
+            let key = stored(index, rafsi.form, "rafsi is empty")?;
             rafsi_map
-                .entry(normalize_lookup_query(rafsi.form))
+                .entry(key.clone())
                 .or_default()
                 .push(RafsiIndexTarget {
                     entry_index,
@@ -1271,13 +1330,15 @@ pub fn build_owned_indexes(entries: &[DictionaryEntry<'_>]) -> OwnedDictionaryIn
                         standing: rafsi.standing,
                     },
                 });
-            pattern_rafsi_keys.push(normalize_lookup_query(rafsi.form));
+            pattern_rafsi_keys.push(key);
         }
 
         if entry.word_type.is_gismu_like() {
             for (rafsi, source) in universal_gismu_rafsi_forms(entry.word) {
-                pattern_rafsi_keys.push(normalize_lookup_query(&rafsi));
-                rafsi_map.entry(rafsi).or_default().push(RafsiIndexTarget {
+                let key =
+                    StoredKey::of(&rafsi).expect("a universal rafsi form is a nonempty lookup key");
+                pattern_rafsi_keys.push(key.clone());
+                rafsi_map.entry(key).or_default().push(RafsiIndexTarget {
                     entry_index,
                     source,
                 });
@@ -1286,12 +1347,12 @@ pub fn build_owned_indexes(entries: &[DictionaryEntry<'_>]) -> OwnedDictionaryIn
 
         if entry.word_type.is_fuivla_like()
             && let Some(stem) = fuivla_stem_rafsi(entry.word)
-            && !fuivla_full_forms.contains(&normalize_lookup_query(&stem))
+            && let Some(key) = StoredKey::of(&stem)
+            && !fuivla_full_forms.contains(&key)
         {
             // A derived stem is in the exact rafsi index only. Wildcard rafsi
             // search keeps to listed and universal forms, because nearly every
             // fu'ivla has a stem, and those stems would bury the rafsi.
-            let key = normalize_lookup_query(&stem);
             rafsi_map.entry(key).or_default().push(RafsiIndexTarget {
                 entry_index,
                 source: RafsiSource::FuivlaStem,
@@ -1300,13 +1361,13 @@ pub fn build_owned_indexes(entries: &[DictionaryEntry<'_>]) -> OwnedDictionaryIn
 
         pattern_index.push(OwnedPatternIndexEntry {
             entry_index,
-            word_key: normalize_lookup_query(entry.word),
+            word_key: word_key.clone(),
             rafsi_keys: pattern_rafsi_keys,
         });
     }
 
     let max_cmavo_sequence_len = cmavo_map.keys().map(Vec::len).max().unwrap_or(0);
-    new!(OwnedDictionaryIndexes {
+    Ok(new!(OwnedDictionaryIndexes {
         word_index: word_map
             .into_iter()
             .map(|(key, targets)| OwnedWordIndexEntry { key, targets })
@@ -1326,7 +1387,7 @@ pub fn build_owned_indexes(entries: &[DictionaryEntry<'_>]) -> OwnedDictionaryIn
             })
             .collect(),
         max_cmavo_sequence_len,
-    })
+    }))
 }
 
 #[requires(indices.iter().all(|index| index.0 < dictionary.entries.len()))]
@@ -1536,11 +1597,15 @@ fn plain_lojban_key_cancellable(
 /// index through the index rule by accident.
 #[invariant(!text.starts_with(' ') && !text.ends_with(' ') && !text.contains("  "), "one space between key words")]
 #[invariant(text.chars().all(|value| value == ' ' || is_lookup_char(value)), "only key characters")]
-#[invariant(text.is_empty() == source_spelling.is_some(), "an empty key keeps its original spelling")]
+#[invariant(literal_spelling.as_ref().is_none_or(|spelling| text.is_empty() && !spelling.is_empty()), "only an empty key keeps a literal spelling, and that spelling is not empty")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookupKey {
     text: String,
-    source_spelling: Option<Box<str>>,
+    /// The stored spelling that an empty key probes as a literal row. A
+    /// stored spelling with no key characters, such as `#`, keeps it. Blank
+    /// typed text gives an empty key with no literal spelling: a blank query
+    /// is a query state, and it names no stored row.
+    literal_spelling: Option<Box<str>>,
 }
 
 /// The key of a typed prefix of a word, for a search by word prefix.
@@ -1614,10 +1679,12 @@ impl LookupPrefix {
 }
 
 impl LookupKey {
-    /// The key of text that a user typed. Blank text gives the empty key.
-    /// Nonblank text with no key characters gives an error.
+    /// The key of text that a user typed. Blank text gives the empty key,
+    /// which has no stored key. Nonblank text with no key characters gives
+    /// an error.
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|key| key.stored_key().is_none() == text.trim().is_empty()), "only blank typed text has no stored key")]
     pub fn from_typed(text: &str) -> Result<Self, LookupPatternError> {
         Self::from_typed_cancellable(text, &jbotci_interrupt::CancellationToken::never())
             .expect("a never-cancelled token never interrupts typed key normalization")
@@ -1647,20 +1714,17 @@ impl LookupKey {
             Err(error) => return Ok(Err(error)),
         };
         let normalized = key_text_of_cancellable(&keyed, cancellation)?;
-        let source_spelling = if normalized.is_empty() {
-            Some(copy_boxed_str_cancellable(text, cancellation)?)
-        } else {
-            None
-        };
+        // The typed rule refuses nonblank text with no key characters, so
+        // an empty typed key comes only from blank text. It names no row.
         Ok(Ok(new!(LookupKey {
             text: normalized,
-            source_spelling,
+            literal_spelling: None,
         })))
     }
 
     /// The key of stored text: a headword, a canonical rafsi, or phonemes.
     #[requires(true)]
-    #[ensures(ret.source_spelling.as_deref().map(str::len) == ret.text.is_empty().then_some(text.len()))]
+    #[ensures(ret.literal_spelling.as_deref().map(str::len) == (ret.text.is_empty() && !text.is_empty()).then_some(text.len()))]
     pub fn from_stored(text: &str) -> Self {
         Self::from_stored_cancellable(text, &jbotci_interrupt::CancellationToken::never())
             .expect("a never-cancelled token never interrupts stored key normalization")
@@ -1672,14 +1736,15 @@ impl LookupKey {
     #[ensures(
         ret.is_err()
             || ret.as_ref().is_ok_and(|key| {
-                key.source_spelling.as_deref().map(str::len)
-                    == key.text.is_empty().then_some(text.len())
+                key.literal_spelling.as_deref().map(str::len)
+                    == (key.text.is_empty() && !text.is_empty()).then_some(text.len())
             })
     )]
     #[bityzba::expensive_ensures(
         ret.is_err()
             || ret.as_ref().is_ok_and(|key| {
-                key.source_spelling.as_deref() == key.text.is_empty().then_some(text)
+                key.literal_spelling.as_deref()
+                    == (key.text.is_empty() && !text.is_empty()).then_some(text)
             })
     )]
     pub fn from_stored_cancellable(
@@ -1687,14 +1752,14 @@ impl LookupKey {
         cancellation: &jbotci_interrupt::CancellationToken,
     ) -> Result<Self, jbotci_interrupt::Interrupted> {
         let normalized = normalize_lookup_query_cancellable(text, cancellation)?;
-        let source_spelling = if normalized.is_empty() {
+        let literal_spelling = if normalized.is_empty() && !text.is_empty() {
             Some(copy_boxed_str_cancellable(text, cancellation)?)
         } else {
             None
         };
         Ok(new!(LookupKey {
             text: normalized,
-            source_spelling,
+            literal_spelling,
         }))
     }
 
@@ -1704,19 +1769,25 @@ impl LookupKey {
         &self.text
     }
 
-    /// The normalized key, or the original spelling when that key is empty.
+    /// The exact stored spelling that an empty key probes, if it has one.
     #[requires(true)]
-    #[ensures(true)]
-    pub fn source_spelling(&self) -> &str {
-        self.source_spelling
-            .as_deref()
-            .unwrap_or_else(|| self.as_str())
+    #[ensures(ret.is_some() -> self.text.is_empty())]
+    pub fn literal_spelling(&self) -> Option<&str> {
+        self.literal_spelling.as_deref()
     }
 
+    /// The index key that this key probes: the lookup key, or the literal
+    /// spelling when the lookup key is empty. An empty key with no literal
+    /// spelling has no stored key: empty stored text and blank typed text
+    /// name no stored row.
     #[requires(true)]
-    #[ensures(ret == (!self.text.is_empty() || stored == self.source_spelling()))]
-    fn matches_stored_spelling(&self, stored: &str) -> bool {
-        !self.text.is_empty() || stored == self.source_spelling()
+    #[ensures(ret.is_none() == (self.text.is_empty() && self.literal_spelling.is_none()))]
+    pub fn stored_key(&self) -> Option<StoredKeyRef<'_>> {
+        if !self.text.is_empty() {
+            Some(StoredKeyRef::canonical(&self.text))
+        } else {
+            self.literal_spelling().map(StoredKeyRef::literal)
+        }
     }
 
     #[requires(true)]
@@ -2008,11 +2079,22 @@ pub fn normalize_lookup_pattern_cancellable<T: Clone>(
 }
 
 /// Return v0-compatible universal rafsi forms for a gismu-like word.
+///
+/// The forms come from a lookup key of one word: five key characters that end
+/// in a vowel. The space is the only word separator of a lookup key. A key with
+/// a space, such as the key `kla a` of `kla.a`, is several words. A cut of it
+/// would make a form that no word has, so such a key gives no form.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.len() <= 2)]
+#[ensures(ret.iter().all(|(form, _)| form.len() == 4 || form.len() == 5))]
+#[bityzba::expensive_ensures(
+    ret.iter().all(|(form, _)| !form.contains(' ') && normalize_lookup_query(form) == *form),
+    "every form is one word and is its own lookup key"
+)]
+#[bityzba::expensive_ensures(normalize_lookup_query(word).contains(' ') -> ret.is_empty())]
 pub fn universal_gismu_rafsi_forms(word: &str) -> Vec<(String, RafsiSource)> {
     let normalized = normalize_lookup_query(word);
-    if normalized.len() != 5 {
+    if normalized.len() != 5 || normalized.contains(' ') {
         return Vec::new();
     }
     let Some(final_char) = normalized.chars().last() else {
@@ -2356,7 +2438,7 @@ fn word_index_matches(actual: &[WordIndexEntry<'_>], expected: &[OwnedWordIndexE
             .iter()
             .zip(expected.iter())
             .all(|(actual, expected)| {
-                actual.key == expected.key && actual.targets == expected.targets
+                actual.key == expected.key.as_key_ref() && actual.targets == expected.targets
             })
 }
 
@@ -2368,7 +2450,7 @@ fn rafsi_index_matches(actual: &[RafsiIndexEntry<'_>], expected: &[OwnedRafsiInd
             .iter()
             .zip(expected.iter())
             .all(|(actual, expected)| {
-                actual.key == expected.key && actual.targets == expected.targets
+                actual.key == expected.key.as_key_ref() && actual.targets == expected.targets
             })
 }
 
@@ -2384,8 +2466,12 @@ fn pattern_index_matches(
             .zip(expected.iter())
             .all(|(actual, expected)| {
                 actual.entry_index == expected.entry_index
-                    && actual.word_key == expected.word_key
-                    && actual.rafsi_keys == expected.rafsi_keys
+                    && actual.word_key == expected.word_key.as_key_ref()
+                    && actual
+                        .rafsi_keys
+                        .iter()
+                        .copied()
+                        .eq(expected.rafsi_keys.iter().map(StoredKey::as_key_ref))
             })
 }
 
@@ -2676,7 +2762,7 @@ mod tests {
             test_entry("coico'u", WordType::Cmavo, &[], None),
             test_entry("cortu", WordType::Gismu, &[], None),
         ];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -2747,8 +2833,22 @@ mod tests {
         assert_eq!(normalize_lookup_query("#"), "");
         assert_eq!(normalize_lookup_query(","), "");
         assert!(LookupKey::from_typed(" , ").is_err());
-        assert_eq!(LookupKey::from_stored(" , ").source_spelling(), " , ");
-        assert_eq!(LookupKey::from_stored("#").source_spelling(), "#");
+        assert_eq!(
+            LookupKey::from_stored(" , ").literal_spelling(),
+            Some(" , ")
+        );
+        assert_eq!(LookupKey::from_stored("#").literal_spelling(), Some("#"));
+        // Blank typed text is a query state. It names no stored row, and a
+        // stored whitespace spelling keeps its own literal row.
+        let blank = LookupKey::from_typed(" ").unwrap();
+        assert!(blank.is_empty());
+        assert_eq!(blank.literal_spelling(), None);
+        assert_eq!(blank.stored_key(), None);
+        assert_eq!(
+            LookupKey::from_stored(" ").stored_key(),
+            Some(StoredKeyRef::literal(" "))
+        );
+        assert_eq!(LookupKey::from_stored("").stored_key(), None);
     }
 
     #[test]
@@ -3114,17 +3214,42 @@ mod tests {
         );
     }
 
+    /// A key with a word break is several words. Its first four characters
+    /// are no rafsi, and the whole key is no gismu, so it gives no form.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_key_of_several_words_gives_no_universal_form() {
+        for word in [
+            "kla a",
+            "kla.a",
+            "kla .a",
+            "kl aa",
+            "k laa",
+            "kla\ta",
+            "kla\u{3000}a",
+        ] {
+            assert_eq!(normalize_lookup_query(word).len(), 5, "{word:?}");
+            assert!(normalize_lookup_query(word).contains(' '), "{word:?}");
+            assert_eq!(universal_gismu_rafsi_forms(word), Vec::new(), "{word:?}");
+        }
+        // The control: the same letters as one word give both forms.
+        assert_eq!(universal_gismu_rafsi_forms("klaia").len(), 2);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn cyrillic_fuivla_supplies_a_normalized_stem_key() {
         let word = "иерхи";
         let entries = [test_entry(word, WordType::Fuivla, &[], None)];
-        let indexes = build_owned_indexes(&entries);
+        let indexes = build_owned_indexes(&entries).unwrap();
         let stem = fuivla_stem_rafsi(word).expect("Cyrillic spelling has a stem");
         assert_eq!(stem, "i'erx");
-        let key = normalize_lookup_query(&stem);
-        assert_eq!(indexes.rafsi_index[0].key, key);
+        assert_eq!(
+            indexes.rafsi_index[0].key.as_key_ref(),
+            StoredKeyRef::canonical("i'erx")
+        );
         // A derived stem is not a wildcard rafsi key.
         assert!(indexes.pattern_index[0].rafsi_keys.is_empty());
         assert_eq!(
@@ -3142,7 +3267,7 @@ mod tests {
             test_entry("tci'ile", WordType::ObsoleteFuivla, &[], None),
             test_entry("spageti", WordType::Fuivla, &[], None),
         ];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -3321,7 +3446,7 @@ mod tests {
             test_entry("xua'ai", WordType::ObsoleteCmavo, &SAHI, None),
             test_entry("ka", WordType::Cmavo, &KAM, None),
         ];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -3530,7 +3655,7 @@ mod tests {
             test_entry("INternet", WordType::Cmevla, &[], None),
             test_entry("internet", WordType::Cmevla, &[], None),
         ];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let word_index = leak_word_index(&indexes.word_index);
         let rafsi_index = leak_rafsi_index(&indexes.rafsi_index);
         let dictionary = Dictionary::from_static_slices(
@@ -3573,7 +3698,7 @@ mod tests {
         better.score = Score(1.0);
         better.gloss_keywords = &HIGH_GLOSS;
         let entries = &[worse, better];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -3642,7 +3767,7 @@ mod tests {
         high_second.score = Score(1.0);
         high_second.definition_id = DefinitionId(13);
         let entries = &[low, high_first, high_second];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         assert_eq!(indexes.word_index.len(), 1);
         assert_eq!(
             indexes.word_index[0].targets,
@@ -3684,7 +3809,7 @@ mod tests {
         better.score = Score(3.0);
         better.definition_id = DefinitionId(22);
         let entries = &[worse, better];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         assert_eq!(indexes.cmavo_sequence_index.len(), 1);
         assert_eq!(
             indexes.cmavo_sequence_index[0].targets,
@@ -3736,7 +3861,7 @@ mod tests {
         let mut better_second = test_entry("gancy", WordType::Lujvo, &TIED_HIGH_SECOND, None);
         better_second.score = Score(1.0);
         let tied = &[better_first, worse, better_second];
-        let tied_indexes = build_owned_indexes(tied);
+        let tied_indexes = build_owned_indexes(tied).unwrap();
         let tied_dictionary = Dictionary::from_static_slices(
             tied,
             leak_word_index(&tied_indexes.word_index),
@@ -3768,7 +3893,7 @@ mod tests {
             test_entry("exprm", WordType::Fuivla, &EXPERIMENTAL_RAFSI, None);
         experimental_entry.score = Score(5.0);
         let mixed = &[official_entry, experimental_entry];
-        let mixed_indexes = build_owned_indexes(mixed);
+        let mixed_indexes = build_owned_indexes(mixed).unwrap();
         let mixed_dictionary = Dictionary::from_static_slices(
             mixed,
             leak_word_index(&mixed_indexes.word_index),
@@ -3803,7 +3928,7 @@ mod tests {
         let mut second = test_entry("barda", WordType::Gismu, &[], None);
         second.gloss_keywords = &LARGE_GLOSS;
         let entries = &[test_entry("BÁRDA", WordType::Gismu, &[], None), second];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -3835,7 +3960,7 @@ mod tests {
             test_entry("bajra", WordType::Gismu, &[], None),
             test_entry("cadzu", WordType::Gismu, &[], None),
         ];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -3881,7 +4006,7 @@ mod tests {
             &[],
             Some(RawSelmaho("")),
         )];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let word_index = leak_word_index(&indexes.word_index);
         let rafsi_index = leak_rafsi_index(&indexes.rafsi_index);
         let dictionary = Dictionary::from_static_slices(
@@ -3915,7 +4040,7 @@ mod tests {
             test_entry("pu ba", WordType::Nalvla, &[], None),
         ];
         let with_missing = [entries[0], entries[1], missing];
-        let incomplete_indexes = build_owned_indexes(&with_missing);
+        let incomplete_indexes = build_owned_indexes(&with_missing).unwrap();
         assert_eq!(
             incomplete_indexes.cmavo_sequence_index[0].targets,
             [EntryIndex(0), EntryIndex(1)]
@@ -3934,7 +4059,7 @@ mod tests {
             incomplete.exact_definition_indices(&LookupKey::from_stored("pu ba")),
             [EntryIndex(1)]
         );
-        let indexes = build_owned_indexes(&entries);
+        let indexes = build_owned_indexes(&entries).unwrap();
         assert_eq!(indexes.cmavo_sequence_index.len(), 1);
         assert_eq!(indexes.max_cmavo_sequence_len, 2);
         assert_eq!(indexes.cmavo_sequence_index[0].components, ["pu", "ba"]);
@@ -4019,7 +4144,7 @@ mod tests {
             &OFFICIAL,
             None,
         )];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -4047,7 +4172,7 @@ mod tests {
         // the same form would still outrank it.
         static MAZ: [Rafsi<'static>; 1] = [experimental("maz")];
         let entries = &[test_entry("ma", WordType::Cmavo, &MAZ, None)];
-        let indexes = build_owned_indexes(entries);
+        let indexes = build_owned_indexes(entries).unwrap();
         let dictionary = Dictionary::from_static_slices(
             entries,
             leak_word_index(&indexes.word_index),
@@ -4100,7 +4225,7 @@ mod tests {
         index
             .iter()
             .map(|entry| WordIndexEntry {
-                key: Box::leak(entry.key.clone().into_boxed_str()),
+                key: entry.key.clone().into_leaked(),
                 targets: Box::leak(entry.targets.clone().into_boxed_slice()),
             })
             .collect::<Vec<_>>()
@@ -4113,7 +4238,7 @@ mod tests {
         index
             .iter()
             .map(|entry| RafsiIndexEntry {
-                key: Box::leak(entry.key.clone().into_boxed_str()),
+                key: entry.key.clone().into_leaked(),
                 targets: Box::leak(entry.targets.clone().into_boxed_slice()),
             })
             .collect::<Vec<_>>()
@@ -4129,11 +4254,11 @@ mod tests {
             .iter()
             .map(|entry| DictionaryPatternEntry {
                 entry_index: entry.entry_index,
-                word_key: Box::leak(entry.word_key.clone().into_boxed_str()),
+                word_key: entry.word_key.clone().into_leaked(),
                 rafsi_keys: entry
                     .rafsi_keys
                     .iter()
-                    .map(|key| &*Box::leak(key.clone().into_boxed_str()))
+                    .map(|key| key.clone().into_leaked())
                     .collect::<Vec<_>>()
                     .leak(),
             })
@@ -4209,5 +4334,418 @@ mod tests {
             assert!(scanned < long_word.len());
             assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
+    }
+
+    thread_local! {
+        static INDEX_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Count one row comparison of an exact word index probe.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn record_index_comparison() {
+        INDEX_COMPARISONS.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    #[requires(true)]
+    #[ensures(INDEX_COMPARISONS.with(std::cell::Cell::get) == 0)]
+    fn take_index_comparisons() -> usize {
+        INDEX_COMPARISONS.with(|count| count.replace(0))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.entries().len() == entries.len())]
+    fn indexed_dictionary(entries: &'static [DictionaryEntry<'static>]) -> Dictionary<'static> {
+        let indexes = build_owned_indexes(entries).unwrap();
+        Dictionary::from_static_slices(
+            entries,
+            leak_word_index(&indexes.word_index),
+            leak_rafsi_index(&indexes.rafsi_index),
+            leak_pattern_index(&indexes.pattern_index),
+            &[],
+            &[],
+            &[],
+            0,
+        )
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_spelling_with_no_readable_letters_has_its_own_literal_key() {
+        let entries: &'static [DictionaryEntry<'static>] = Box::leak(Box::new([
+            test_entry("語", WordType::Fuivla, &[], None),
+            test_entry("字", WordType::Fuivla, &[], None),
+            test_entry("иерхи", WordType::Fuivla, &[], None),
+            test_entry("klama", WordType::Gismu, &[], None),
+        ]));
+        let indexes = build_owned_indexes(entries).unwrap();
+        let word_keys = indexes
+            .word_index
+            .iter()
+            .map(|row| (row.key.as_key_ref(), row.targets.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            word_keys,
+            [
+                (StoredKeyRef::literal("字"), vec![EntryIndex(1)]),
+                (StoredKeyRef::literal("語"), vec![EntryIndex(0)]),
+                (StoredKeyRef::canonical("i'erxi"), vec![EntryIndex(2)]),
+                (StoredKeyRef::canonical("klama"), vec![EntryIndex(3)]),
+            ]
+        );
+        // `語` and `字` supply no full form and no stem.
+        let rafsi_keys = indexes
+            .rafsi_index
+            .iter()
+            .map(|row| row.key.as_key_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rafsi_keys,
+            [
+                StoredKeyRef::canonical("i'erx"),
+                StoredKeyRef::canonical("klam"),
+                StoredKeyRef::canonical("klama"),
+            ]
+        );
+        let dictionary = indexed_dictionary(entries);
+        let words = |raw: &str| {
+            dictionary
+                .lookup_words(&LookupKey::from_stored(raw))
+                .map(|entry| entry.word)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words("語"), ["語"]);
+        assert_eq!(words("字"), ["字"]);
+        assert_eq!(words("иерхи"), ["иерхи"]);
+        take_index_comparisons();
+        assert!(words("書").is_empty());
+        assert!(take_index_comparisons() <= 4);
+        assert!(words("").is_empty());
+        assert_eq!(
+            dictionary
+                .lookup_word(&LookupKey::from_stored("語"))
+                .map(|entry| entry.word),
+            Some("語")
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_exact_literal_probe_compares_a_logarithmic_number_of_rows() {
+        for count in [8u32, 16, 32, 64] {
+            let words = (0..=count)
+                .map(|offset| char::from_u32(0x4e00 + offset).unwrap().to_string())
+                .collect::<Vec<_>>();
+            let entries: &'static [DictionaryEntry<'static>] = words[..count as usize]
+                .iter()
+                .map(|word| {
+                    test_entry(
+                        Box::leak(word.clone().into_boxed_str()),
+                        WordType::Fuivla,
+                        &[],
+                        None,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .leak();
+            let dictionary = indexed_dictionary(entries);
+            assert_eq!(dictionary.word_index.len(), count as usize);
+            let bound = (count as f64).log2().ceil() as usize + 2;
+            for (raw, expected) in [(&words[count as usize - 1], 1), (&words[count as usize], 0)] {
+                assert_eq!(raw.len(), 3);
+                take_index_comparisons();
+                let found = dictionary
+                    .lookup_words(&LookupKey::from_stored(raw))
+                    .count();
+                let comparisons = take_index_comparisons();
+                assert_eq!(found, expected, "{count} {raw}");
+                assert!(
+                    comparisons <= bound,
+                    "{count} {raw}: {comparisons} > {bound}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_repeated_unread_scalar_makes_one_literal_key_of_the_same_bytes() {
+        use jbotci_morphology::{LookupConverterWork, with_lookup_converter_work};
+
+        // Expensive contracts transcribe the same text again inside the
+        // counted run: `normalize_lookup_query_cancellable` compares its
+        // result with a full transcription, and the invariant of the new key
+        // normalizes its text. Each check reads the same scalars, so the test
+        // checks the work of each transcription, and the number of
+        // transcriptions only without those contracts.
+        let check_runs = |work: LookupConverterWork| {
+            if cfg!(feature = "expensive_contracts") {
+                assert!(work.runs >= 1, "{work:?}");
+            } else {
+                assert_eq!(work.runs, 1, "{work:?}");
+            }
+            work.runs
+        };
+        for count in [8, 16, 32, 64] {
+            let raw = "語".repeat(count);
+            let _ = stored_key::take_literal_bytes_copied();
+            let (key, work) = with_lookup_converter_work(|| StoredKey::of(&raw).unwrap());
+            // Each transcription reads each of the `count` scalars once and
+            // gives one unread step for each.
+            let runs = check_runs(work);
+            assert_eq!(
+                work,
+                LookupConverterWork {
+                    runs,
+                    scalars: runs * count,
+                    letters: 0,
+                    word_breaks: 0,
+                    unread: runs * count,
+                },
+                "{count}"
+            );
+            assert_eq!(stored_key::take_literal_bytes_copied(), 3 * count);
+            assert_eq!(key.kind(), StoredKeyKind::Literal);
+            assert_eq!(key.text().len(), 3 * count);
+            assert_eq!(key.text(), raw);
+            assert_eq!(key.searchable_text(), "");
+        }
+        // Controls. A supported script reads each scalar as a letter and
+        // copies no literal byte. Plain Lojban text takes the fast path, which
+        // does not run the converter.
+        for count in [8, 16] {
+            let raw = "клама".repeat(count);
+            let _ = stored_key::take_literal_bytes_copied();
+            let (key, work) = with_lookup_converter_work(|| StoredKey::of(&raw).unwrap());
+            let runs = check_runs(work);
+            assert_eq!(
+                work,
+                LookupConverterWork {
+                    runs,
+                    scalars: runs * 5 * count,
+                    letters: runs * 5 * count,
+                    word_breaks: 0,
+                    unread: 0,
+                }
+            );
+            assert_eq!(stored_key::take_literal_bytes_copied(), 0);
+            assert_eq!(key.kind(), StoredKeyKind::Canonical);
+            assert_eq!(key.text(), "klama".repeat(count));
+        }
+        let (key, work) = with_lookup_converter_work(|| StoredKey::of("klama").unwrap());
+        assert_eq!(key.text(), "klama");
+        // The same expensive contract compares the fast path with a full
+        // transcription, so the fast path shows no run only without it.
+        if !cfg!(feature = "expensive_contracts") {
+            assert_eq!(work, LookupConverterWork::default());
+        }
+    }
+
+    /// A long run of combining marks after a base, in an order that is not
+    /// canonical, keys the same as the text in the canonical order that the
+    /// `unicode-normalization` crate gives. The order decides the key here:
+    /// after `а`, the vowel `и` gives `a'i`, but `и` composes with a breve to
+    /// the glide `й`, which gives `ai`. It composes only when no mark of the
+    /// breve's class 230 comes before the breve. The run has 4096 marks of
+    /// four classes, so the counting sort of the converter sorts a long run.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_long_combining_mark_run_keys_like_the_reference_canonical_order() {
+        use jbotci_morphology::with_lookup_converter_work;
+        use unicode_normalization::UnicodeNormalization;
+
+        let key_of = |raw: &str| {
+            let reference = raw.nfd().collect::<String>();
+            let (key, work) = with_lookup_converter_work(|| StoredKey::of(raw).unwrap());
+            assert!(work.scalars >= raw.chars().count());
+            (key, StoredKey::of(&reference).unwrap(), reference)
+        };
+        // Classes 232, 220 and 202 come first in each group of five, then a
+        // breve and an acute, both of class 230. So the first class 230 mark
+        // is a breve, in this order and in the canonical order.
+        let breve_first = ['\u{0315}', '\u{0323}', '\u{0327}', '\u{0306}', '\u{0301}'];
+        // The control puts the acute first. The stable canonical order keeps
+        // it first, so the breve is blocked.
+        let acute_first = ['\u{0315}', '\u{0323}', '\u{0327}', '\u{0301}', '\u{0306}'];
+        for (marks, expected) in [(breve_first, "ai"), (acute_first, "a'i")] {
+            let run = (0..4096)
+                .map(|index| marks[index % marks.len()])
+                .collect::<String>();
+            let raw = format!("аи{run}");
+            let (key, reference_key, reference) = key_of(&raw);
+            assert_ne!(raw, reference, "the run is not in canonical order");
+            assert_eq!(key.kind(), StoredKeyKind::Canonical);
+            assert_eq!(key, reference_key, "{expected}");
+            assert_eq!(key.text(), expected);
+            // With no readable letter the same run gives a literal key. It
+            // keeps the exact bytes, so each spelling keys as itself.
+            let raw = format!("語{run}");
+            let (key, reference_key, reference) = key_of(&raw);
+            assert_eq!(key.kind(), StoredKeyKind::Literal);
+            assert_eq!(key.text(), raw);
+            assert_eq!(reference_key.kind(), StoredKeyKind::Literal);
+            assert_eq!(reference_key.text(), reference);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stored_keys_keep_punctuation_distinct_and_read_supported_scripts() {
+        let literal = ["#", ",", ".", "\u{301}"];
+        for raw in literal {
+            assert_eq!(
+                StoredKey::of(raw).unwrap().as_key_ref(),
+                StoredKeyRef::literal(raw)
+            );
+        }
+        let keys = literal.map(|raw| StoredKey::of(raw).unwrap());
+        for (index, key) in keys.iter().enumerate() {
+            assert!(keys[index + 1..].iter().all(|other| other != key));
+        }
+        assert_eq!(StoredKey::of(""), None);
+        for (raw, expected) in [
+            ("klâma", "klama"),
+            ("клама", "klama"),
+            ("\u{ed86}\u{eda8}", "coi"),
+        ] {
+            assert_eq!(
+                StoredKey::of(raw).unwrap().as_key_ref(),
+                StoredKeyRef::canonical(expected),
+                "{raw:?}"
+            );
+        }
+        // A typed query keeps its own rules: `klâ` is still an error.
+        assert!(LookupKey::from_typed("klâma").is_err());
+        // Word operations do not run while a key is built.
+        for (raw, searchable) in [
+            ("mi si klama", "mi si klama"),
+            ("fa'o klama", "fa'o klama"),
+            ("zo si", "zo si"),
+            ("mi zei fa'o", "mi zei fa'o"),
+            ("mi bu", "mi bu"),
+            ("zoi gy 語 gy", "zoi gy gy"),
+        ] {
+            assert_eq!(StoredKey::of(raw).unwrap().searchable_text(), searchable);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_empty_headword_or_rafsi_is_refused_before_any_row_is_made() {
+        let empty_word = [
+            test_entry("klama", WordType::Gismu, &[], None),
+            test_entry("", WordType::Fuivla, &[], None),
+        ];
+        assert!(matches!(
+            build_owned_indexes(&empty_word),
+            Err(DictionaryValidationError::InvalidEntry {
+                index: 1,
+                reason: "word is empty"
+            })
+        ));
+        let empty_rafsi = [test_entry(
+            "klama",
+            WordType::Gismu,
+            &[Rafsi {
+                form: "",
+                standing: RafsiClaimKind::Official,
+            }],
+            None,
+        )];
+        assert!(matches!(
+            build_owned_indexes(&empty_rafsi),
+            Err(DictionaryValidationError::InvalidEntry {
+                index: 0,
+                reason: "rafsi is empty"
+            })
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn listed_literal_rafsi_name_only_their_own_entries() {
+        let entries: &'static [DictionaryEntry<'static>] = Box::leak(Box::new([
+            test_entry(
+                "語",
+                WordType::Fuivla,
+                &[Rafsi {
+                    form: "#",
+                    standing: RafsiClaimKind::Official,
+                }],
+                None,
+            ),
+            test_entry(
+                "字",
+                WordType::Fuivla,
+                &[Rafsi {
+                    form: ",",
+                    standing: RafsiClaimKind::Experimental,
+                }],
+                None,
+            ),
+        ]));
+        let dictionary = indexed_dictionary(entries);
+        let rafsi = |raw: &str| {
+            dictionary
+                .lookup_rafsi(&LookupKey::from_stored(raw))
+                .map(|matched| (matched.entry.word, matched.source))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rafsi("#"),
+            [(
+                "語",
+                RafsiSource::Listed {
+                    standing: RafsiClaimKind::Official
+                }
+            )]
+        );
+        assert_eq!(
+            rafsi(","),
+            [(
+                "字",
+                RafsiSource::Listed {
+                    standing: RafsiClaimKind::Experimental
+                }
+            )]
+        );
+        assert!(rafsi(".").is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_empty_prefix_ranks_all_literal_entries_together_before_canonical_keys() {
+        let mut entries = [
+            test_entry("klama", WordType::Gismu, &[], None),
+            test_entry("語", WordType::Fuivla, &[], None),
+            test_entry("字", WordType::Fuivla, &[], None),
+            test_entry("#", WordType::Fuivla, &[], None),
+            test_entry("書", WordType::Fuivla, &[], None),
+        ];
+        entries[1].score = Score(1.0);
+        entries[2].score = Score(3.0);
+        entries[3].score = Score(2.0);
+        entries[4].score = Score(3.0);
+        let entries: &'static [DictionaryEntry<'static>] = Box::leak(Box::new(entries));
+        let dictionary = indexed_dictionary(entries);
+        let found = |text: &str| {
+            dictionary
+                .entries_by_word_prefix(&LookupPrefix::from_typed(text).expect("prefix"))
+                .map(|entry| entry.word)
+                .collect::<Vec<_>>()
+        };
+        // On main, the literal entries shared the empty key and were ranked
+        // together: by score, then by source order.
+        assert_eq!(found(""), ["字", "書", "#", "語", "klama"]);
+        assert_eq!(found("kl"), ["klama"]);
+        assert!(found("x").is_empty());
     }
 }

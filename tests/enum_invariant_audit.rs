@@ -10,6 +10,142 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-jvozba/src/failure.rs:CandidateFailure::Recognition",
+        "The plan rejection is a validated morphology type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:CandidateFailure::Source",
+        "The source mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::LeftProduction",
+        "The left failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::FinalBorrowingShape",
+        "Any borrowing shape rule can reject a final borrowing.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::PrescribedFinalLink",
+        "Any bonding hyphen can be the prescribed link of a last piece.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::NameHyphen",
+        "The hyphen mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::NotOneWord",
+        "Every word rule is a valid reason.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::PartMismatch",
+        "Each part kind can be missing or different.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::Prescription",
+        "The hyphen mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::RightProduction",
+        "The right failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::Source",
+        "The source rule type carries only the outcomes that each lookup gives.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:SourceRule::Ordinary",
+        "The ordinary lookup gives each of its two outcomes.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:SourceRule::Borrowing",
+        "The borrowing lookup gives each of its three outcomes.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::StressOrFinalCore",
+        "The core failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:FailedRule::WrongWordKind",
+        "The word kind mismatch is a validated type.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:JvozbaFailure::Exhausted",
+        "The search summary is a validated type that is never empty.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/failure.rs:WordRule::Invalid",
+        "Every morphology error kind can reject a spelling.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::Found",
+        "A context can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::NoRoleAtPosition",
+        "The choice row is a validated type, and the context contract ties its row count to the context.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::NoRoleAtPosition",
+        "The choice row is a validated type, and the search contract ties its row count to the root context.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::Searched",
+        "A search can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:CandidateListError::Refused",
+        "The variant carries a refusal or an interruption of the candidate list.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::Rejected",
+        "The failure is a validated type, and either mode can refuse.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lujvo.rs:SingleWordFailure::Invalid",
+        "Every error kind can occur at any character offset of the text.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:JointContextFailure::RightProduction",
+        "A right form can break any rule in its context.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiFailure::Body",
+        "The borrowing failure is a validated type, or there is none.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:JointRefusal::Blocked",
+        "The block reason is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:JointRefusal::ContextFailure",
+        "The context failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::ExtraPart",
+        "The parsed part is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::Joint",
+        "The refusal is a validated type, and the index names the joint that the recognizer tested.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::PrescribedFinalLink",
+        "Any bonding hyphen can be the prescribed link of a last piece.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/plan.rs:PlanRejection::NotOneWord",
+        "The single word failure is a validated type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/search.rs:RealizationError::Visitor",
+        "The variant carries the visitor's own error.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/search.rs:RealizationOutcome::NoRoleAtPosition",
+        "The choice row is a validated type, and the walk contract ties its row count to the choices.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameRight::Indexed",
         "The view binds the index and the spelling.",
     ),
@@ -2274,20 +2410,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the error reports the stem from a decomposition with multiple source entries",
     ),
     (
-        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::CouldNotBuildCompound",
-        "jvozba error variant carries no payload beyond the discriminant",
-    ),
-    (
-        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::CouldNotBuildLujvo",
-        "jvozba error variant carries no payload beyond the discriminant",
-    ),
-    (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FinalConsonant",
         "error payload is created only from the validated jvozba build path and rendered immediately",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FixedRafsiEmpty",
         "jvozba error variant carries no payload beyond the discriminant",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FixedRafsiNotOneWord",
+        "The string is the typed text, quoted as given. Any text can be quoted.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::WordEmpty",
@@ -2316,6 +2448,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoDictionaryEntry",
         "error payload is created only from the validated jvozba build path and rendered immediately",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoLojbanReading",
+        "The unread entry is a validated type.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoRafsiAvailable",

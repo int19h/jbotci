@@ -532,9 +532,12 @@ fn first_realization(
         },
     );
     match stopped {
-        Err(Stop::First) => {}
-        Err(Stop::Failed(error)) => panic!("the first realization failed: {error}"),
-        Ok(()) => panic!("the search ended with no spelling"),
+        Err(crate::RealizationError::Visitor(Stop::First)) => {}
+        Err(crate::RealizationError::Visitor(Stop::Failed(error))) => {
+            panic!("the first realization failed: {error}")
+        }
+        Err(crate::RealizationError::Interrupted) => panic!("the search was interrupted"),
+        Ok(_) => panic!("the search ended with no spelling"),
     }
     // `k` and `b` differ in voicing, so each joint needs the `y` hyphen.
     let expected = format!("{}{}", format!("{}y", case.first).repeat(k), case.suffix);

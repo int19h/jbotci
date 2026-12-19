@@ -1858,7 +1858,11 @@ fn cards_for_valsi_pattern(
             |entry, cancellation| {
                 #[cfg(test)]
                 record_pattern_entry_tested();
-                if glob.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if glob.matches_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -1873,7 +1877,11 @@ fn cards_for_valsi_pattern(
             |entry, cancellation| {
                 #[cfg(test)]
                 record_pattern_entry_tested();
-                if regex.is_match_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if regex.is_match_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -1915,7 +1923,11 @@ fn cards_for_rafsi_pattern(
                         rafsi_work = 0;
                         cancellation.check()?;
                     }
-                    if glob.matches_cancellable(rafsi_key, &mut scratch, cancellation)? {
+                    if glob.matches_cancellable(
+                        rafsi_key.searchable_text(),
+                        &mut scratch,
+                        cancellation,
+                    )? {
                         return Ok(dictionary.entry_for_index(entry.entry_index));
                     }
                 }
@@ -1936,7 +1948,11 @@ fn cards_for_rafsi_pattern(
                         rafsi_work = 0;
                         cancellation.check()?;
                     }
-                    if regex.is_match_cancellable(rafsi_key, &mut scratch, cancellation)? {
+                    if regex.is_match_cancellable(
+                        rafsi_key.searchable_text(),
+                        &mut scratch,
+                        cancellation,
+                    )? {
                         return Ok(dictionary.entry_for_index(entry.entry_index));
                     }
                 }
@@ -3752,18 +3768,19 @@ fn decompose_query<'borrow, 'dictionary>(
         Err(
             error @ (JvozbaError::RequiresAtLeastTwoInputs
             | JvozbaError::FixedRafsiEmpty
+            | JvozbaError::FixedRafsiNotOneWord { .. }
             | JvozbaError::InvalidCharacter { .. }
             | JvozbaError::WordEmpty
             | JvozbaError::NonFinalUniversalLongRafsi { .. }
             | JvozbaError::FinalConsonant { .. }
             | JvozbaError::NoRafsiAvailable { .. }
+            | JvozbaError::NoLojbanReading { .. }
             | JvozbaError::MissingGismuStem { .. }
             | JvozbaError::NoDictionaryEntry { .. }
             | JvozbaError::AmbiguousFuivlaRafsi { .. }
             | JvozbaError::LujvoPartWithoutSource { .. }
             | JvozbaError::TooMuchWork { .. }
-            | JvozbaError::CouldNotBuildLujvo
-            | JvozbaError::CouldNotBuildCompound
+            | JvozbaError::Rejected { .. }
             | JvozbaError::NameStemAtLujvoEnd { .. }),
         ) => {
             unreachable!("vlacku lujvo decomposition failed without the cancellation flag: {error}")
@@ -6171,7 +6188,7 @@ mod tests {
     use bityzba::requires;
     use jbotci_dictionary::{
         CmavoSequenceIndexEntry, DefinitionId, DictionaryPatternEntry, DictionaryUser, Rafsi,
-        RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, build_owned_indexes,
+        RafsiClaimKind, RafsiIndexEntry, Score, StoredKey, WordIndexEntry, build_owned_indexes,
     };
     use jbotci_interrupt::{CancellationSource, assert_exit_check};
     use jbotci_morphology::{
@@ -6185,6 +6202,130 @@ mod tests {
     fn filter(value: &str) -> WordTypeFilter {
         WordTypeFilter::parse(value).expect("known word type filter")
     }
+
+    /// The pattern, prefix and exact searches of a dictionary with literal
+    /// entries of different scores, as one transcript: membership, order,
+    /// every window of two, the outcome and the diagnostics.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn literal_entry_search_transcript() -> String {
+        use std::fmt::Write as _;
+
+        let scored = |word, word_type, score| DictionaryEntry {
+            score: Score(score),
+            ..synthetic_entry(word, word_type)
+        };
+        let dictionary = synthetic_dictionary(leak_slice(vec![
+            scored("klama", jbotci_dictionary::WordType::Gismu, 4.0),
+            scored("語", jbotci_dictionary::WordType::Fuivla, 1.0),
+            scored("字", jbotci_dictionary::WordType::Fuivla, 3.0),
+            scored("#", jbotci_dictionary::WordType::Fuivla, 2.0),
+            scored("klaku", jbotci_dictionary::WordType::Gismu, 2.0),
+            scored(",", jbotci_dictionary::WordType::Fuivla, 2.0),
+            scored("bangu", jbotci_dictionary::WordType::Gismu, 5.0),
+        ]));
+        let mut transcript = String::new();
+        for query in ["/^$/", "*", "kla*", "語", "書", "#"] {
+            for (skip, count) in [(0, usize::MAX), (0, 2), (2, 2), (4, 2), (6, 2), (8, 2)] {
+                let output = search(
+                    dictionary,
+                    &[VlackuRequest::valsi(query)],
+                    &window(skip, count),
+                );
+                let cards = output
+                    .cards
+                    .iter()
+                    .map(|card| {
+                        format!(
+                            "{} {} known={} invalid={}",
+                            card.word, card.word_type, card.known, card.invalid_lojban_word
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                // The unlimited window prints a fixed label, so the
+                // transcript does not depend on the pointer width.
+                let count = if count == usize::MAX {
+                    "all".to_owned()
+                } else {
+                    count.to_string()
+                };
+                writeln!(
+                    transcript,
+                    "valsi {query} skip={skip} count={count}: {cards:?} {:?} hidden={} {:?}",
+                    output.outcome, output.vote_filter_hid_results, output.diagnostics
+                )
+                .unwrap();
+            }
+        }
+        for prefix in ["", "kla", "x"] {
+            let words = dictionary
+                .entries_by_word_prefix(
+                    &jbotci_dictionary::LookupPrefix::from_typed(prefix).expect("prefix"),
+                )
+                .map(|entry| entry.word)
+                .collect::<Vec<_>>();
+            writeln!(transcript, "prefix {prefix:?}: {words:?}").unwrap();
+        }
+        transcript
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn literal_entries_search_as_on_main() {
+        let transcript = literal_entry_search_transcript();
+        if std::env::var_os("JBOTCI_PRINT_LITERAL_TRANSCRIPT").is_some() {
+            println!("BEGIN-TRANSCRIPT\n{transcript}END-TRANSCRIPT");
+        }
+        assert_eq!(transcript, LITERAL_ENTRY_SEARCH_ON_MAIN);
+    }
+
+    /// The transcript of [`literal_entry_search_transcript`] on main
+    /// (7bedb21d55), where every spelling with no readable letter shared the
+    /// empty key. Set `JBOTCI_PRINT_LITERAL_TRANSCRIPT` to print it again.
+    /// Main printed the unlimited window as the decimal value of
+    /// `usize::MAX`. Here it is `count=all`, the label that the transcript
+    /// prints now, and every other byte is as main printed it.
+    const LITERAL_ENTRY_SEARCH_ON_MAIN: &str = r##"valsi /^$/ skip=0 count=all: ["語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true", ", fu'ivla known=true invalid=true"] Found hidden=false []
+valsi /^$/ skip=0 count=2: ["語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true"] Found hidden=false []
+valsi /^$/ skip=2 count=2: ["# fu'ivla known=true invalid=true", ", fu'ivla known=true invalid=true"] Found hidden=false []
+valsi /^$/ skip=4 count=2: [] ValidMissing hidden=false []
+valsi /^$/ skip=6 count=2: [] ValidMissing hidden=false []
+valsi /^$/ skip=8 count=2: [] ValidMissing hidden=false []
+valsi * skip=0 count=all: ["klama gismu known=true invalid=false", "語 fu'ivla known=true invalid=true", "字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true", "klaku gismu known=true invalid=false", ", fu'ivla known=true invalid=true", "bangu gismu known=true invalid=false"] Found hidden=false []
+valsi * skip=0 count=2: ["klama gismu known=true invalid=false", "語 fu'ivla known=true invalid=true"] Found hidden=false []
+valsi * skip=2 count=2: ["字 fu'ivla known=true invalid=true", "# fu'ivla known=true invalid=true"] Found hidden=false []
+valsi * skip=4 count=2: ["klaku gismu known=true invalid=false", ", fu'ivla known=true invalid=true"] Found hidden=false []
+valsi * skip=6 count=2: ["bangu gismu known=true invalid=false"] Found hidden=false []
+valsi * skip=8 count=2: [] ValidMissing hidden=false []
+valsi kla* skip=0 count=all: ["klama gismu known=true invalid=false", "klaku gismu known=true invalid=false"] Found hidden=false []
+valsi kla* skip=0 count=2: ["klama gismu known=true invalid=false", "klaku gismu known=true invalid=false"] Found hidden=false []
+valsi kla* skip=2 count=2: [] ValidMissing hidden=false []
+valsi kla* skip=4 count=2: [] ValidMissing hidden=false []
+valsi kla* skip=6 count=2: [] ValidMissing hidden=false []
+valsi kla* skip=8 count=2: [] ValidMissing hidden=false []
+valsi 語 skip=0 count=all: ["語 fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 語 skip=0 count=2: ["語 fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 語 skip=2 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 語 skip=4 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 語 skip=6 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 語 skip=8 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: 語 (unsupported character `語`)"]
+valsi 書 skip=0 count=all: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi 書 skip=0 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi 書 skip=2 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi 書 skip=4 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi 書 skip=6 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi 書 skip=8 count=2: [] Invalid hidden=false ["Invalid Lojban word: 書 (unsupported character `書`)"]
+valsi # skip=0 count=all: ["# fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+valsi # skip=0 count=2: ["# fu'ivla known=true invalid=true"] Found hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+valsi # skip=2 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+valsi # skip=4 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+valsi # skip=6 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+valsi # skip=8 count=2: [] ValidMissing hidden=false ["Invalid Lojban word: # (unsupported character `#`)"]
+prefix "": ["字", "#", ",", "語", "bangu", "klaku", "klama"]
+prefix "kla": ["klaku", "klama"]
+prefix "x": []
+"##;
 
     #[requires(count > 0)]
     #[ensures(ret.skip == skip && ret.count == count)]
@@ -6327,12 +6468,6 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn leak_index_key(value: String) -> &'static str {
-        Box::leak(value.into_boxed_str())
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
     fn leak_slice<T>(value: Vec<T>) -> &'static [T] {
         Box::leak(value.into_boxed_slice())
     }
@@ -6365,13 +6500,13 @@ mod tests {
     fn synthetic_dictionary(
         entries: &'static [DictionaryEntry<'static>],
     ) -> &'static Dictionary<'static> {
-        let indexes = build_owned_indexes(entries).into_data();
+        let indexes = build_owned_indexes(entries).unwrap().into_data();
         let word_index = leak_slice(
             indexes
                 .word_index
                 .into_iter()
                 .map(|entry| WordIndexEntry {
-                    key: leak_index_key(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak_slice(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -6381,7 +6516,7 @@ mod tests {
                 .rafsi_index
                 .into_iter()
                 .map(|entry| RafsiIndexEntry {
-                    key: leak_index_key(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak_slice(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -6392,12 +6527,12 @@ mod tests {
                 .into_iter()
                 .map(|entry| DictionaryPatternEntry {
                     entry_index: entry.entry_index,
-                    word_key: leak_index_key(entry.word_key),
+                    word_key: entry.word_key.into_leaked(),
                     rafsi_keys: leak_slice(
                         entry
                             .rafsi_keys
                             .into_iter()
-                            .map(leak_index_key)
+                            .map(StoredKey::into_leaked)
                             .collect::<Vec<_>>(),
                     ),
                 })
@@ -8976,7 +9111,11 @@ mod tests {
             jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &VlackuSearchOptions::default().with_data(data! { count: 1 }),
             |entry, cancellation| {
-                if compiled.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if compiled.matches_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -9009,7 +9148,11 @@ mod tests {
             jbotci_interrupt::CancellationStage::new("search.valsi-pattern"),
             &options,
             |entry, cancellation| {
-                if compiled.matches_cancellable(entry.word_key, &mut scratch, cancellation)? {
+                if compiled.matches_cancellable(
+                    entry.word_key.searchable_text(),
+                    &mut scratch,
+                    cancellation,
+                )? {
                     Ok(dictionary.entry_for_index(entry.entry_index))
                 } else {
                     Ok(None)
@@ -9565,12 +9708,12 @@ mod tests {
                 .lookup_word(&LookupKey::from_stored("klama"))
                 .expect("klama entry"),
         ];
-        let indexes = build_owned_indexes(&entries);
+        let indexes = build_owned_indexes(&entries).unwrap();
         let word_index = indexes
             .word_index
             .iter()
             .map(|entry| WordIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -9578,7 +9721,7 @@ mod tests {
             .rafsi_index
             .iter()
             .map(|entry| RafsiIndexEntry {
-                key: &entry.key,
+                key: entry.key.as_key_ref(),
                 targets: &entry.targets,
             })
             .collect::<Vec<_>>();
@@ -12424,11 +12567,15 @@ mod tests {
             }
             for entry in dictionary.pattern_index().iter().step_by(37) {
                 let actual = compiled
-                    .is_match_cancellable(entry.word_key, &mut scratch, &CancellationToken::never())
+                    .is_match_cancellable(
+                        entry.word_key.searchable_text(),
+                        &mut scratch,
+                        &CancellationToken::never(),
+                    )
                     .expect("clear token");
                 assert_eq!(
                     actual,
-                    reference.is_match(entry.word_key),
+                    reference.is_match(entry.word_key.searchable_text()),
                     "pattern {raw} on dictionary key {:?}",
                     entry.word_key
                 );

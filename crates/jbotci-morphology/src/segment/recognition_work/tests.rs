@@ -417,7 +417,7 @@ fn each_plain_map_records_its_own_kind() {
     cache.record_lujvo_from(0, 5, false, true);
     cache.record_brivla_word(0, 5, true);
     cache.record_lujvo_slice(0, 5, true);
-    cache.record_fuhivla_shape_y(0, 5, false, true);
+    cache.record_fuhivla_shape_y(0, 5, false, Ok(()));
     cache.record_fuhivla_shape(0, 5, true);
     cache.record_fuhivla_head_policy(0, 5, crate::segment::FuhivlaHeadPolicy::Standard, true);
     cache.record_experimental_cgv(0, 5, true);

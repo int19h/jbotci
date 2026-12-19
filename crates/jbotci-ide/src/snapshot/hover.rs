@@ -1,6 +1,6 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_dictionary::{LookupKey, normalize_lookup_query};
+use jbotci_dictionary::{LookupKey, StoredKey};
 use jbotci_morphology::{LujvoPart, Word, WordKind, WordLike, WordLikeData, canonicalize_text};
 use jbotci_output::{render_vlacku_cards_markdown, render_vlacku_headword_markdown};
 use jbotci_search::compounds::{cmavo_sequence_containing, compound_cards};
@@ -543,10 +543,13 @@ fn dictionary_cards_for_word(word: &Word) -> Vec<VlackuCard> {
         .collect()
 }
 
+/// Whether two spellings name the same stored word. Two spellings with no
+/// readable letters, such as `語` and `字`, are the same only when they are
+/// equal.
 #[requires(true)]
 #[ensures(true)]
 fn same_lookup_key(left: &str, right: &str) -> bool {
-    normalize_lookup_query(left) == normalize_lookup_query(right)
+    StoredKey::of(left) == StoredKey::of(right)
 }
 
 #[requires(true)]
@@ -589,6 +592,8 @@ mod tests {
         assert!(same_lookup_key("gaurki\u{02bc}u", "gaurki'u"));
         assert!(same_lookup_key("gaurki\u{2019}u", "gaurki'u"));
         assert!(!same_lookup_key("jo\u{2018}a", "jo'a"));
+        assert!(same_lookup_key("語", "語"));
+        assert!(!same_lookup_key("語", "字"));
     }
 
     #[test]

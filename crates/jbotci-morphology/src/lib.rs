@@ -43,21 +43,25 @@ mod dialect;
 mod grammar;
 mod lujvo;
 mod segment;
+pub use lujvo::{SingleWordFailure, SingleWordFailureData};
 pub(crate) use segment::rafsi::ordinary_rafsi_form;
 #[cfg(test)]
 use segment::rafsi::parse_name_rafsi_plans;
 pub use segment::rafsi::{
-    BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointContextFailure, JointDecision,
-    JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
-    NameHyphenConstraint, NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape,
-    OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
-    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiSpellingSession,
-    RafsiStressEvidence, RafsiUse, RecognizedRafsi,
+    BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointBlockReasonData, JointContextFailure,
+    JointContextFailureData, JointDecision, JointDecisionData, JointEvidence, NameBoundaryProof,
+    NameEnding, NameFinalKind, NameHyphenConstraint, NameJoint, NameLink, NameLongShape,
+    NameNonFinalKind, NameOrdinaryShape, OwnedRafsiPlan, RafsiCandidate, RafsiContext,
+    RafsiFailure, RafsiFormKind, RafsiOnset, RafsiOrigin, RafsiProof, RafsiRecognitionSession,
+    RafsiSelection, RafsiSpellingSession, RafsiStressEvidence, RafsiUse, RecognizedRafsi,
 };
 pub use segment::rafsi::{
-    RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
-    find_name_rafsi_plan, recognize_rafsi_plan, visit_rafsi_realizations,
+    ChoiceRow, JointRefusal, ParsedPart, PlanPartKind, PlanRejection, PlanRejectionData,
+    RafsiDomain, RafsiLayout, RafsiPlan, RafsiProposalError, RafsiProposalErrorData,
+    RealizationError, RealizationOutcome, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
+    find_name_rafsi_plan, recognize_rafsi_plan, role_permitted_at, visit_rafsi_realizations,
 };
+pub use segment::{BorrowingShapeFailure, BorrowingShapeRule};
 mod surface;
 mod syntax_eq;
 mod trace;
@@ -72,11 +76,14 @@ pub use grammar::{trip_after_the_first_cmevla_boundary_visit, with_cmevla_bounda
 pub use segment::with_recognition_cache_constructions;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 #[doc(hidden)]
-pub use segment::{NameSearch, RecognitionWorkCount, with_recognition_work};
+pub use segment::{
+    LookupConverterWork, NameSearch, RecognitionWorkCount, with_lookup_converter_work,
+    with_recognition_work,
+};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[doc(hidden)]
-pub use lujvo::with_lujvo_search_budget;
+pub use lujvo::{RealizationWork, with_lujvo_search_budget, with_realization_work};
 
 #[cfg(test)]
 mod cancellation_tests;

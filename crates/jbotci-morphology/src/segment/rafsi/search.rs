@@ -10,55 +10,153 @@ pub struct RafsiSelection<'a, S> {
     pub kind: RafsiFormKind,
 }
 
-/// The visitor sees the complete suffix and the source of every chosen form.
+/// Whether a form may take `kind` at its position.
+///
+/// The builder offers each form with every role that its shape allows. This
+/// test removes the roles that the position forbids: a final gismu or
+/// borrowing must end the word, an extended form cannot end it, and a CVC
+/// or long form ends only a name.
 #[requires(true)]
-#[ensures(true)]
-pub fn visit_rafsi_realizations<S, E: From<crate::MorphologyError>>(
+#[ensures(matches!(kind, RafsiFormKind::Extended { .. }) -> (ret == !final_piece))]
+#[ensures(matches!(kind, RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla) -> (ret == final_piece))]
+pub fn role_permitted_at(
+    kind: RafsiFormKind,
+    final_piece: bool,
+    mode: crate::LujvoBuildMode,
+) -> bool {
+    match kind {
+        RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla => final_piece,
+        RafsiFormKind::NameFuhivlaStem => final_piece && mode == crate::LujvoBuildMode::Cmevla,
+        RafsiFormKind::Extended { .. } => !final_piece,
+        RafsiFormKind::Cvc | RafsiFormKind::Long => {
+            !final_piece || mode == crate::LujvoBuildMode::Cmevla
+        }
+        RafsiFormKind::Ccv | RafsiFormKind::DiphthongCvv | RafsiFormKind::ApostropheCvv => true,
+    }
+}
+
+/// One row of a choice table, with the number of rows in that table. Only a
+/// table of at least two rows has positions, so only such a table reports a
+/// row.
+#[invariant(*row < *rows && *rows >= 2)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceRow {
+    pub row: usize,
+    pub rows: usize,
+}
+
+impl ChoiceRow {
+    /// Whether the row is the last one, which ends the word.
+    #[requires(true)]
+    #[ensures(ret == (self.row + 1 == self.rows))]
+    pub fn is_final(&self) -> bool {
+        self.row + 1 == self.rows
+    }
+}
+
+/// How an enumeration of spellings ended without an error.
+#[invariant(::NoRoleAtPosition { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealizationOutcome {
+    /// Every complete spelling went to the visitor. There can be none only
+    /// when there are fewer than two rows.
+    Visited,
+    /// Row `at` has no form with a role that its position permits, so no
+    /// spelling exists. This is the first such row. The visitor saw nothing.
+    NoRoleAtPosition { at: ChoiceRow },
+}
+
+/// Why an enumeration of spellings stopped early.
+#[invariant(::Visitor(_) => true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RealizationError<E> {
+    /// The cancellation flag stopped the enumeration itself.
+    Interrupted,
+    /// The visitor returned this error.
+    Visitor(E),
+}
+
+/// The visitor sees the complete suffix and the source of every chosen form.
+///
+/// Before any spelling is built, each row is checked once for a form whose
+/// role its position permits. A row with none ends the search at once with
+/// [`RealizationOutcome::NoRoleAtPosition`], so the work is the number of
+/// offered roles and not the number of spellings.
+#[requires(true)]
+#[ensures(match &ret { Ok(RealizationOutcome::NoRoleAtPosition { at }) => at.rows == choices.len(), _ => true })]
+pub fn visit_rafsi_realizations<S, E>(
     mode: crate::LujvoBuildMode,
     choices: &[Vec<RafsiCandidate<S>>],
     cancellation: &CancellationToken,
     mut visitor: impl FnMut(&RafsiPlan<'_>, &[RafsiSelection<'_, S>]) -> Result<(), E>,
-) -> Result<(), E> {
+) -> Result<RealizationOutcome, RealizationError<E>> {
     if choices.len() < 2 {
-        return Ok(());
+        return Ok(RealizationOutcome::Visited);
     }
-    select_forms(mode, choices, &mut Vec::new(), cancellation, &mut visitor)
+    if cancellation.is_cancelled() {
+        return Err(RealizationError::Interrupted);
+    }
+    let mut eligible = Vec::with_capacity(choices.len());
+    for (row, candidates) in choices.iter().enumerate() {
+        let final_piece = row + 1 == choices.len();
+        let mut permitted = Vec::new();
+        for candidate in candidates {
+            if cancellation.is_cancelled() {
+                return Err(RealizationError::Interrupted);
+            }
+            for &kind in candidate.permitted_roles() {
+                #[cfg(any(test, feature = "lujvo_search_counter"))]
+                crate::lujvo::record_realization_work(|work| work.inspected_roles += 1);
+                if role_permitted_at(kind, final_piece, mode) {
+                    permitted.push(new!(RafsiSelection { candidate, kind }));
+                }
+            }
+        }
+        if permitted.is_empty() {
+            return Ok(RealizationOutcome::NoRoleAtPosition {
+                at: new!(ChoiceRow {
+                    row,
+                    rows: choices.len(),
+                }),
+            });
+        }
+        eligible.push(permitted);
+    }
+    select_forms(
+        mode,
+        &eligible,
+        &mut Vec::with_capacity(choices.len()),
+        cancellation,
+        &mut visitor,
+    )?;
+    Ok(RealizationOutcome::Visited)
 }
 
-#[requires(true)]
+// Each recursive call drops the head row, so checking the head on every
+// call covers every row without a scan.
+#[requires(eligible.first().is_none_or(|row| !row.is_empty()))]
+#[bityzba::expensive_requires(eligible.iter().all(|row| !row.is_empty()))]
 #[ensures(true)]
-fn select_forms<'a, S, E: From<crate::MorphologyError>>(
+fn select_forms<'a, S, E>(
     mode: crate::LujvoBuildMode,
-    choices: &'a [Vec<RafsiCandidate<S>>],
+    eligible: &[Vec<RafsiSelection<'a, S>>],
     selected: &mut Vec<RafsiSelection<'a, S>>,
     cancellation: &CancellationToken,
     visitor: &mut impl FnMut(&RafsiPlan<'_>, &[RafsiSelection<'_, S>]) -> Result<(), E>,
-) -> Result<(), E> {
+) -> Result<(), RealizationError<E>> {
+    #[cfg(any(test, feature = "lujvo_search_counter"))]
+    crate::lujvo::record_realization_work(|work| work.selection_calls += 1);
     if cancellation.is_cancelled() {
-        return Err(crate::MorphologyError::Interrupted.into());
+        return Err(RealizationError::Interrupted);
     }
-    if let Some((choices, rest)) = choices.split_first() {
-        for candidate in choices {
-            for &kind in candidate.permitted_roles() {
-                let final_piece = rest.is_empty();
-                let permitted = match kind {
-                    RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla => final_piece,
-                    RafsiFormKind::NameFuhivlaStem => {
-                        final_piece && mode == crate::LujvoBuildMode::Cmevla
-                    }
-                    RafsiFormKind::Extended { .. } => !final_piece,
-                    RafsiFormKind::Cvc | RafsiFormKind::Long => {
-                        !final_piece || mode == crate::LujvoBuildMode::Cmevla
-                    }
-                    _ => true,
-                };
-                if !permitted {
-                    continue;
-                }
-                selected.push(new!(RafsiSelection { candidate, kind }));
-                select_forms(mode, rest, selected, cancellation, visitor)?;
-                selected.pop();
-            }
+    if let Some((row, rest)) = eligible.split_first() {
+        for selection in row {
+            selected.push(new!(RafsiSelection {
+                candidate: selection.candidate,
+                kind: selection.kind
+            }));
+            select_forms(mode, rest, selected, cancellation, visitor)?;
+            selected.pop();
         }
         return Ok(());
     }
@@ -150,7 +248,7 @@ impl SuffixBuffer {
 /// with the suffix that it had.
 #[requires(!selected.is_empty() && remaining <= selected.len() && hyphens.len() == selected.len())]
 #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|buffer| buffer.suffix().len() == old(suffix.suffix().len())))]
-fn realize_suffix<S, E: From<crate::MorphologyError>>(
+fn realize_suffix<S, E>(
     selected: &[RafsiSelection<'_, S>],
     remaining: usize,
     domain: RafsiDomain,
@@ -158,9 +256,9 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
     hyphens: &mut [BondingHyphen],
     cancellation: &CancellationToken,
     visitor: &mut impl FnMut(&RafsiPlan<'_>, &[RafsiSelection<'_, S>]) -> Result<(), E>,
-) -> Result<SuffixBuffer, E> {
+) -> Result<SuffixBuffer, RealizationError<E>> {
     if cancellation.is_cancelled() {
-        return Err(crate::MorphologyError::Interrupted.into());
+        return Err(RealizationError::Interrupted);
     }
     if remaining == 0 {
         let mut start = 0;
@@ -190,7 +288,7 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
         // uncapped and unread; a normal build leaves it off.
         #[cfg(any(test, feature = "lujvo_search_counter"))]
         crate::lujvo::charge_lujvo_search();
-        visitor(&plan, selected)?;
+        visitor(&plan, selected).map_err(RealizationError::Visitor)?;
         return Ok(suffix);
     }
     let index = remaining - 1;
@@ -271,6 +369,153 @@ fn generated_hyphens<S>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_row_with_no_role_at_its_position_ends_the_walk_before_any_spelling() {
+        let row = |text: &str, kind| {
+            vec![
+                RafsiCandidate::propose(
+                    text.to_owned(),
+                    vec![kind],
+                    (),
+                    RafsiOrigin::Pinned,
+                    NameHyphenConstraint::Generated,
+                )
+                .unwrap(),
+            ]
+        };
+        let walk = |mode, choices: &[Vec<RafsiCandidate<()>>], token: &CancellationToken| {
+            let mut visits = 0;
+            let outcome = visit_rafsi_realizations::<_, ()>(mode, choices, token, |_, _| {
+                visits += 1;
+                Ok(())
+            });
+            (outcome, visits)
+        };
+        let never = CancellationToken::never();
+        let klamib = [
+            row("kla", RafsiFormKind::Ccv),
+            row("mib", RafsiFormKind::Cvc),
+        ];
+        // A CVC cannot end a lujvo, so the second row has no role.
+        assert_eq!(
+            walk(crate::LujvoBuildMode::Lujvo, &klamib, &never),
+            (
+                Ok(RealizationOutcome::NoRoleAtPosition {
+                    at: new!(ChoiceRow { row: 1, rows: 2 })
+                }),
+                0
+            )
+        );
+        // A CVC can end a name.
+        assert_eq!(
+            walk(crate::LujvoBuildMode::Cmevla, &klamib, &never),
+            (Ok(RealizationOutcome::Visited), 1)
+        );
+        // A form with only a final role cannot start a word. The first such
+        // row is the one reported.
+        let tarksako = [
+            row("tarksako", RafsiFormKind::FinalFuhivla),
+            row("mib", RafsiFormKind::Cvc),
+        ];
+        assert_eq!(
+            walk(crate::LujvoBuildMode::Lujvo, &tarksako, &never),
+            (
+                Ok(RealizationOutcome::NoRoleAtPosition {
+                    at: new!(ChoiceRow { row: 0, rows: 2 })
+                }),
+                0
+            )
+        );
+        // The interruption comes first.
+        let source = jbotci_interrupt::CancellationSource::new();
+        source.cancel();
+        let cancelled = source.token();
+        assert_eq!(
+            walk(crate::LujvoBuildMode::Lujvo, &klamib, &cancelled),
+            (Err(RealizationError::Interrupted), 0)
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_final_row_with_no_role_ends_the_walk_at_every_prefix_length() {
+        // `k` rows of `klama` (`kla`, `klam`) and a final row of `mib`. On
+        // main each prefix row doubled the selection calls (`2^(k+1)-1`)
+        // before the walk found that no spelling exists. Now the pre-scan
+        // reads each offered role once, `2k+1` roles in all, and the walk
+        // makes no selection call. The control replaces `mib` with `kla`,
+        // which can end a lujvo, so the same counters see the full walk.
+        let never = CancellationToken::never();
+        let form = |text: &str, kind: RafsiFormKind| {
+            RafsiCandidate::propose(
+                text.to_owned(),
+                vec![kind],
+                (),
+                RafsiOrigin::Pinned,
+                NameHyphenConstraint::Generated,
+            )
+            .unwrap()
+        };
+        for count in [1usize, 2, 4, 8] {
+            let prefix = (0..count)
+                .map(|_| {
+                    vec![
+                        form("kla", RafsiFormKind::Ccv),
+                        form("klam", RafsiFormKind::Long),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            for (last, ends) in [
+                (form("mib", RafsiFormKind::Cvc), false),
+                (form("kla", RafsiFormKind::Ccv), true),
+            ] {
+                let mut choices = prefix.clone();
+                choices.push(vec![last]);
+                let mut visits = 0;
+                let (outcome, work) = crate::lujvo::with_realization_work(|| {
+                    visit_rafsi_realizations::<_, ()>(
+                        crate::LujvoBuildMode::Lujvo,
+                        &choices,
+                        &never,
+                        |_, _| {
+                            visits += 1;
+                            Ok(())
+                        },
+                    )
+                });
+                assert_eq!(work.inspected_roles, 2 * count + 1, "{count} {ends}");
+                if ends {
+                    assert_eq!(outcome, Ok(RealizationOutcome::Visited), "{count}");
+                    // One call for each prefix of the selection tree: 2^d
+                    // calls at depth d for d = 0..=k, and one leaf call
+                    // for each of the 2^k selections.
+                    assert_eq!(
+                        work.selection_calls,
+                        (1 << (count + 1)) - 1 + (1 << count),
+                        "{count}"
+                    );
+                    assert!(visits >= 1 << count, "{count}: {visits}");
+                } else {
+                    assert_eq!(
+                        outcome,
+                        Ok(RealizationOutcome::NoRoleAtPosition {
+                            at: new!(ChoiceRow {
+                                row: count,
+                                rows: count + 1,
+                            })
+                        }),
+                        "{count}"
+                    );
+                    assert_eq!(work.selection_calls, 0, "{count}");
+                    assert_eq!(visits, 0, "{count}");
+                }
+            }
+        }
+    }
 
     #[test]
     #[requires(true)]

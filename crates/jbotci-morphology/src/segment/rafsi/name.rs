@@ -398,10 +398,13 @@ pub(super) fn join_name_with_convention<'a>(
     constraint: NameHyphenConstraint,
     convention: NameJointConvention,
 ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-    let Ok(right_evidence) = session.recognize(right, right_kind)? else {
-        return Ok(new!(JointDecision::ContextFailure {
-            reason: JointContextFailure::RightProduction
-        }));
+    let right_evidence = match session.recognize(right, right_kind)? {
+        Ok(evidence) => evidence,
+        Err(failure) => {
+            return Ok(new!(JointDecision::ContextFailure {
+                reason: new!(JointContextFailure::RightProduction { failure })
+            }));
+        }
     };
     let chars = left.phonemes;
     let Some(joint) = canonical_name_joint(
@@ -412,7 +415,7 @@ pub(super) fn join_name_with_convention<'a>(
         NameRight::Indexed(session.nuclei().slice(right.start, chars.len())),
     ) else {
         return Ok(new!(JointDecision::Blocked {
-            reason: JointBlockReason::ExtendedSeparation
+            reason: new!(JointBlockReason::ExtendedSeparation)
         }));
     };
     let hyphen = joint.hyphen();
@@ -420,13 +423,19 @@ pub(super) fn join_name_with_convention<'a>(
         && prescribed != hyphen
     {
         return Ok(new!(JointDecision::ContextFailure {
-            reason: JointContextFailure::Prescription
+            reason: new!(JointContextFailure::Prescription {
+                prescribed,
+                actual: hyphen
+            })
         }));
     }
-    let Ok(left_evidence) = session.recognize(left, left_kind)? else {
-        return Ok(new!(JointDecision::Blocked {
-            reason: JointBlockReason::LeftProduction
-        }));
+    let left_evidence = match session.recognize(left, left_kind)? {
+        Ok(evidence) => evidence,
+        Err(failure) => {
+            return Ok(new!(JointDecision::Blocked {
+                reason: new!(JointBlockReason::LeftProduction { failure })
+            }));
+        }
     };
     // The input convention permits only the omitted initial r/n separator.
     // Required Y/B/F endings still need their complete written joint.
@@ -437,7 +446,10 @@ pub(super) fn join_name_with_convention<'a>(
         && constraint == NameHyphenConstraint::Generated;
     if left_evidence.hyphen != hyphen && !omitted_rn {
         return Ok(new!(JointDecision::Blocked {
-            reason: JointBlockReason::LeftProduction
+            reason: new!(JointBlockReason::NameHyphen {
+                required: hyphen,
+                actual: left_evidence.hyphen
+            })
         }));
     }
     Ok(new!(JointDecision::Joined {
@@ -755,9 +767,8 @@ mod tests {
                         assert!(
                             matches!(
                                 decision.as_data(),
-                                data!(JointDecision::ContextFailure {
-                                    reason: JointContextFailure::Prescription
-                                })
+                                data!(JointDecision::ContextFailure { reason })
+                                    if matches!(reason.as_data(), data!(JointContextFailure::Prescription { .. }))
                             ),
                             "{word}: {decision:?}"
                         );
@@ -926,9 +937,8 @@ mod tests {
                         assert!(
                             matches!(
                                 decision.as_data(),
-                                data!(JointDecision::ContextFailure {
-                                    reason: JointContextFailure::Prescription
-                                })
+                                data!(JointDecision::ContextFailure { reason })
+                                    if matches!(reason.as_data(), data!(JointContextFailure::Prescription { .. }))
                             ),
                             "{word}: {prescribed:?}"
                         );

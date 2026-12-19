@@ -61,7 +61,8 @@ use jbotci_gimfihi::{
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{
     JvozbaInput as JvozbaSourceInput, JvozbaMode, JvozbaSegment, JvozbaSegmentKind,
-    build_best_jvozba_detailed, entry_can_enter_jvozba_pane, word_can_enter_jvozba_pane,
+    build_best_jvozba_detailed, entry_can_enter_jvozba_pane, fixed_rafsi_can_enter_jvozba_pane,
+    word_can_enter_jvozba_pane,
 };
 use jbotci_morphology::{
     MorphologyOptions, PhonemeRenderOptions, RecoveredMorphologySegmentation, WordLike,
@@ -8057,6 +8058,15 @@ fn dictionary_card_allows_jvozba(
     }
 }
 
+/// Whether a listed rafsi on a dictionary card can go to the jvozba pane.
+/// The pane adds it as a fixed rafsi, so a listed form that the fixed rafsi
+/// input cannot read, such as `#`, gets no add action.
+#[requires(true)]
+#[ensures(true)]
+pub fn vlacku_rafsi_allows_jvozba(form: &str) -> bool {
+    fixed_rafsi_can_enter_jvozba_pane(form)
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_word_allows_jvozba(dictionary: &Dictionary<'_>, word: &str) -> bool {
@@ -8210,13 +8220,13 @@ mod tests {
                 realname: None,
             },
         }]);
-        let indexes = build_owned_indexes(entries).into_data();
+        let indexes = build_owned_indexes(entries).unwrap().into_data();
         let word_index = leak(
             indexes
                 .word_index
                 .into_iter()
                 .map(|entry| WordIndexEntry {
-                    key: leak_text(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -8226,7 +8236,7 @@ mod tests {
                 .rafsi_index
                 .into_iter()
                 .map(|entry| RafsiIndexEntry {
-                    key: leak_text(entry.key),
+                    key: entry.key.into_leaked(),
                     targets: leak(entry.targets),
                 })
                 .collect::<Vec<_>>(),
@@ -8237,12 +8247,12 @@ mod tests {
                 .into_iter()
                 .map(|entry| DictionaryPatternEntry {
                     entry_index: entry.entry_index,
-                    word_key: leak_text(entry.word_key),
+                    word_key: entry.word_key.into_leaked(),
                     rafsi_keys: leak(
                         entry
                             .rafsi_keys
                             .into_iter()
-                            .map(leak_text)
+                            .map(jbotci_dictionary::StoredKey::into_leaked)
                             .collect::<Vec<_>>(),
                     ),
                 })
