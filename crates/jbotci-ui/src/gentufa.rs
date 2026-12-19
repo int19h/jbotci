@@ -5,7 +5,6 @@ use super::*;
 pub(super) struct GentufaPageSnapshot {
     pub(super) active_diagnostic: Option<ActiveDiagnosticTarget>,
     pub(super) input_diagnostic_tooltip: Option<DiagnosticInputTooltip>,
-    pub(super) diagnostics_open: bool,
 }
 
 #[requires(true)]
@@ -13,12 +12,10 @@ pub(super) struct GentufaPageSnapshot {
 pub(super) fn gentufa_page_snapshot(
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     input_diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
-    diagnostics_open: Signal<bool>,
 ) -> GentufaPageSnapshot {
     GentufaPageSnapshot {
         active_diagnostic: *active_diagnostic.read(),
         input_diagnostic_tooltip: input_diagnostic_tooltip.read().clone(),
-        diagnostics_open: *diagnostics_open.read(),
     }
 }
 
@@ -255,33 +252,19 @@ pub(super) fn GentufaPage(
     url_write_intent: Signal<GentufaUrlWriteIntent>,
     result: GentufaWebResult,
     source: Option<IndexedSource<'static>>,
-    diagnostics_open: Signal<bool>,
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     input_diagnostic_tooltip: Signal<Option<DiagnosticInputTooltip>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: String,
-    view_mode: Signal<GentufaWebViewMode>,
-    view_mode_value: GentufaWebViewMode,
-    output: Signal<GentufaTextOutput>,
-    output_value: GentufaTextOutput,
-    display: Signal<GentufaDisplayState>,
-    display_value: GentufaDisplayState,
     settings: UserSettings,
     reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
-    export_task: Signal<Option<LatestAsyncTask>>,
     toolbar_layout: Signal<GentufaToolbarLayout>,
-    page_find: PageFindContext,
+    find: PageFindPresentation,
 ) -> Element {
-    let snapshot = use_memo(move || {
-        gentufa_page_snapshot(
-            active_diagnostic,
-            input_diagnostic_tooltip,
-            diagnostics_open,
-        )
-    });
+    let snapshot =
+        use_memo(move || gentufa_page_snapshot(active_diagnostic, input_diagnostic_tooltip));
     let snapshot = snapshot.read().clone();
-    let empty_source = IndexedSource::borrowed("");
     #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
     let desktop_mount = use_desktop_mount_id();
     #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -352,27 +335,7 @@ pub(super) fn GentufaPage(
                     }
                 }
                 div { class: "gentufa-result-stack",
-                    { render_result(
-                        &result,
-                        source.as_ref().unwrap_or(&empty_source),
-                        diagnostics_open,
-                        snapshot.diagnostics_open,
-                        active_diagnostic,
-                        pending_cukta_scroll,
-                        &base_path,
-                        view_mode,
-                        view_mode_value,
-                        output,
-                        output_value,
-                        toolbar_layout,
-                        display,
-                        display_value,
-                        settings,
-                        reference_hover,
-                        activity,
-                        export_task,
-                        &page_find,
-                    ) }
+                    { render_page_find_presentation(&find) }
                 }
             }
         }
@@ -444,307 +407,6 @@ pub(super) fn gentufa_textarea_content_sizer_text(source: &str) -> String {
         format!("{source} ")
     } else {
         source.to_owned()
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_result(
-    result: &GentufaWebResult,
-    source: &IndexedSource<'_>,
-    diagnostics_open: Signal<bool>,
-    diagnostics_open_value: bool,
-    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    view_mode: Signal<GentufaWebViewMode>,
-    view_mode_value: GentufaWebViewMode,
-    output: Signal<GentufaTextOutput>,
-    output_value: GentufaTextOutput,
-    toolbar_layout: Signal<GentufaToolbarLayout>,
-    display: Signal<GentufaDisplayState>,
-    display_value: GentufaDisplayState,
-    settings_value: UserSettings,
-    reference_hover: Signal<ReferenceInteractionState>,
-    activity: Signal<AsyncActivityState>,
-    export_task: Signal<Option<LatestAsyncTask>>,
-    page_find: &PageFindContext,
-) -> Element {
-    match result {
-        GentufaWebResult::Blank => rsx! {},
-        GentufaWebResult::Error(error) => render_error(
-            error,
-            source,
-            diagnostics_open,
-            diagnostics_open_value,
-            active_diagnostic,
-            pending_cukta_scroll,
-            base_path,
-            settings_value.script,
-            page_find,
-        ),
-        GentufaWebResult::Success(success) => render_success(
-            success,
-            source,
-            diagnostics_open,
-            diagnostics_open_value,
-            active_diagnostic,
-            pending_cukta_scroll,
-            base_path,
-            view_mode,
-            view_mode_value,
-            output,
-            output_value,
-            toolbar_layout,
-            display,
-            display_value,
-            settings_value,
-            reference_hover,
-            activity,
-            export_task,
-            page_find,
-        ),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_error(
-    error: &GentufaError,
-    source: &IndexedSource<'_>,
-    diagnostics_open: Signal<bool>,
-    diagnostics_open_value: bool,
-    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        section { class: "result-section error-section",
-            { render_diagnostics_pane(
-                &error.diagnostics,
-                source,
-                Some(error.message.as_str()),
-                diagnostics_open,
-                diagnostics_open_value,
-                active_diagnostic,
-                pending_cukta_scroll,
-                base_path,
-                script,
-                Some(page_find),
-            ) }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_success(
-    success: &GentufaSuccess,
-    source: &IndexedSource<'_>,
-    diagnostics_open: Signal<bool>,
-    diagnostics_open_value: bool,
-    active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    base_path: &str,
-    view_mode: Signal<GentufaWebViewMode>,
-    view_mode_value: GentufaWebViewMode,
-    output: Signal<GentufaTextOutput>,
-    output_value: GentufaTextOutput,
-    toolbar_layout: Signal<GentufaToolbarLayout>,
-    display: Signal<GentufaDisplayState>,
-    display_value: GentufaDisplayState,
-    settings_value: UserSettings,
-    reference_hover: Signal<ReferenceInteractionState>,
-    activity: Signal<AsyncActivityState>,
-    export_task: Signal<Option<LatestAsyncTask>>,
-    page_find: &PageFindContext,
-) -> Element {
-    let reference_hover_value = reference_hover.read().clone();
-    let toolbar_layout_value = *toolbar_layout.read();
-    rsx! {
-        section { class: "result-section",
-            { render_reference_overlay(&reference_hover_value) }
-            div { class: "gentufa-output-frame",
-                { render_surface_output(success, output_value, settings_value.script, page_find) }
-                div {
-                    id: "gentufa-view-toolbar",
-                    class: "view-toolbar {toolbar_layout_value.class()}",
-                    match toolbar_layout_value {
-                        GentufaToolbarLayout::ThreeRows => rsx! {
-                            { render_text_output_tabs(output, output_value) }
-                            { render_view_tabs(view_mode, view_mode_value, false) }
-                            { render_output_controls(display, display_value, false) }
-                        },
-                        GentufaToolbarLayout::TwoRows => rsx! {
-                            { render_view_tabs(view_mode, view_mode_value, false) }
-                            { render_text_output_tabs(output, output_value) }
-                            { render_output_controls(display, display_value, false) }
-                        },
-                        GentufaToolbarLayout::OneRow => rsx! {
-                            { render_view_tabs(view_mode, view_mode_value, false) }
-                            { render_output_controls(display, display_value, false) }
-                            { render_text_output_tabs(output, output_value) }
-                        },
-                    }
-                }
-            }
-            { render_gentufa_toolbar_fit_probe(view_mode, view_mode_value, display, display_value, output_value) }
-            { render_diagnostics_pane(
-                &success.diagnostics,
-                source,
-                None,
-                diagnostics_open,
-                diagnostics_open_value,
-                active_diagnostic,
-                pending_cukta_scroll,
-                base_path,
-                settings_value.script,
-                Some(page_find),
-            ) }
-            match view_mode_value {
-                GentufaWebViewMode::Blocks => rsx! {
-                    { render_blocks(success, display_value.show_glosses, settings_value.script, reference_hover, activity, export_task, page_find) }
-                },
-                GentufaWebViewMode::Tree => rsx! {
-                    { render_tree(success, reference_hover, page_find) }
-                },
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_surface_output(
-    success: &GentufaSuccess,
-    output: GentufaTextOutput,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let mode = output.query_value();
-    let active_tab_id = output.tab_id();
-    rsx! {
-        div { class: "brackets-section",
-            div { class: "brackets-output-stack",
-                pre {
-                    id: "gentufa-text-output",
-                    class: "brackets-output compact-output",
-                    role: "tabpanel",
-                    tabindex: "0",
-                    aria_labelledby: "{active_tab_id}",
-                    "data-mode": "{mode}",
-                    span { class: "brackets-output-markup",
-                        match output {
-                            GentufaTextOutput::Groups => rsx! {
-                                for fragment in success.bracket_fragments.iter() {
-                                    { render_bracket_fragment(fragment, script, page_find) }
-                                }
-                            },
-                            GentufaTextOutput::Plain => rsx! {
-                                for fragment in success.plain_fragments.iter() {
-                                    { render_bracket_fragment(fragment, script, page_find) }
-                                }
-                            },
-                            GentufaTextOutput::Ipa => rsx! {
-                                { render_page_find_text(page_find, &success.ipa_text) }
-                            },
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_bracket_fragment(
-    fragment: &GentufaBracketFragment,
-    script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    match fragment {
-        GentufaBracketFragment::Text { text, role } => match role {
-            GentufaBlockRole::Normal => render_page_find_text(page_find, text),
-            GentufaBlockRole::Elided => {
-                rsx! { s { { render_page_find_text(page_find, text) } } }
-            }
-            GentufaBlockRole::Error => {
-                rsx! { span { class: "bracket-error", { render_page_find_text(page_find, text) } } }
-            }
-        },
-        GentufaBracketFragment::Span {
-            color,
-            href,
-            tooltip,
-            children,
-        } => {
-            let style = color
-                .as_ref()
-                .map(|color| format!("color: {color};"))
-                .unwrap_or_default();
-            if let Some(href) = href {
-                let base_path = router_base_path();
-                let route = jbotci_route_from_href(&base_path, href);
-                if let Some(card) = tooltip {
-                    let trigger = TooltipHeadwordTrigger::for_link(&base_path, href, &card);
-                    rsx! {
-                        span {
-                            class: "bracket-fragment bracket-word dictionary-tooltip-host",
-                            style: "{style}",
-                            if let Some(route) = route {
-                                Link { class: "bracket-word-link", to: route,
-                                    for child in children.iter() {
-                                        { render_bracket_fragment(child, script, page_find) }
-                                    }
-                                }
-                            } else {
-                                a { class: "bracket-word-link", href: "{href}",
-                                    for child in children.iter() {
-                                        { render_bracket_fragment(child, script, page_find) }
-                                    }
-                                }
-                            }
-                            { render_dictionary_tooltip(card, trigger, &base_path, script) }
-                        }
-                    }
-                } else {
-                    if let Some(route) = route {
-                        rsx! {
-                            Link {
-                                class: "bracket-fragment bracket-word",
-                                style: "{style}",
-                                to: route,
-                                for child in children.iter() {
-                                    { render_bracket_fragment(child, script, page_find) }
-                                }
-                            }
-                        }
-                    } else {
-                        rsx! {
-                            a {
-                                class: "bracket-fragment bracket-word",
-                                style: "{style}",
-                                href: "{href}",
-                                for child in children.iter() {
-                                    { render_bracket_fragment(child, script, page_find) }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                rsx! {
-                    span { class: "bracket-fragment", style: "{style}",
-                        for child in children.iter() {
-                            { render_bracket_fragment(child, script, page_find) }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -997,60 +659,6 @@ pub(super) fn render_elided_checkbox(
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn render_blocks(
-    success: &GentufaSuccess,
-    show_glosses: bool,
-    script: GentufaScript,
-    reference_hover: Signal<ReferenceInteractionState>,
-    activity: Signal<AsyncActivityState>,
-    export_task: Signal<Option<LatestAsyncTask>>,
-    page_find: &PageFindContext,
-) -> Element {
-    let column_count = success.blocks_layout.max_col.max(1);
-    let column_template = repeated_parse_tree_template(column_count);
-    let row_template = blocks_grid_row_template(success.blocks_layout.max_row, show_glosses);
-    let container_class = if show_glosses {
-        "blocks-container"
-    } else {
-        "blocks-container gloss-hidden"
-    };
-    let gloss_row = success.blocks_layout.max_row + 1;
-    rsx! {
-        section { class: "blocks-view",
-            div { class: "blocks-scroll-shell",
-                div {
-                    class: "blocks-scroll-viewport",
-                    "data-jbotci-blocks-scroll-viewport": "1",
-                    div {
-                        class: "{container_class}",
-                        "data-elided": "0",
-                        "data-col-count": "{column_count}",
-                        { render_blocks_export_links(&success.blocks_layout, show_glosses, script, activity, export_task) }
-                        div {
-                            class: "blocks-grid",
-                            style: "grid-template-columns: {column_template}; grid-template-rows: {row_template};",
-                            for row in 0..success.blocks_layout.max_row {
-                                { render_block_row_height_probe(row, column_count) }
-                            }
-                            for block in success.blocks_layout.blocks.iter() {
-                                { render_block_reference_height_sizer(block) }
-                                { render_block(block, &success.diagnostics, reference_hover, script, page_find) }
-                            }
-                            if show_glosses {
-                                for block in success.blocks_layout.blocks.iter().filter(|block| block.is_leaf) {
-                                    { render_gloss_block(block, gloss_row, page_find) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
 #[ensures(ret >= block.row)]
 pub(super) fn block_bottom_row(block: &GentufaBlock) -> usize {
     block.row + block.row_span.saturating_sub(1)
@@ -1174,109 +782,6 @@ pub(super) fn render_block_reference_height_sizer(block: &GentufaBlock) -> Eleme
             style: "{style}",
             "data-block-row": "{bottom_row}",
             aria_hidden: "true",
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_block(
-    block: &GentufaBlock,
-    diagnostics: &[Diagnostic],
-    reference_hover: Signal<ReferenceInteractionState>,
-    export_script: GentufaScript,
-    page_find: &PageFindContext,
-) -> Element {
-    let row = block.row + 1;
-    let col = block.col + 1;
-    let classes = block_class(block);
-    let hover_state = reference_hover.read().clone();
-    let incoming_count = block
-        .ref_markers
-        .iter()
-        .filter(|marker| marker.role == ReferenceMarkerRole::Referent)
-        .count();
-    let incoming_class = if incoming_count > 1 {
-        "block-ref-target has-multiple"
-    } else {
-        "block-ref-target"
-    };
-    let style = format!(
-        "grid-row: {row} / span {}; grid-column: {col} / span {}; --block-color: {}; background-color: {};",
-        block.row_span, block.col_span, block.color, block.color
-    );
-    let native_title = block_native_title(block, diagnostics, export_script);
-    let token_kind = block
-        .token_kind
-        .map(|kind| kind.to_string())
-        .unwrap_or_default();
-    rsx! {
-        div {
-            key: "{block.block_id}",
-            class: "{classes}",
-            style: "{style}",
-            "data-block-id": "{block.block_id}",
-            "data-row": "{block.row}",
-            "data-rowspan": "{block.row_span}",
-            "data-col": "{block.col}",
-            "data-colspan": "{block.col_span}",
-            "data-color": "{block.color}",
-            "data-token-kind": "{token_kind}",
-            "data-raw-text": "{block.raw_text}",
-            "data-label": "{block.label}",
-            "data-error-index": block.error_index.map(|index| index.to_string()),
-            "data-node-type": "{block.node_types.join(\" \")}",
-            if block.ref_markers.iter().any(|marker| marker.role == ReferenceMarkerRole::Referent) {
-                span { class: "{incoming_class}",
-                    for marker in block.ref_markers.iter().filter(|marker| marker.role == ReferenceMarkerRole::Referent) {
-                        span { class: "ref-math ref-line",
-                            { render_ref_marker(marker, reference_hover, &hover_state) }
-                        }
-                    }
-                }
-            }
-            if let Some(card) = &block.tooltip {
-                {
-                    let base_path = router_base_path();
-                    let trigger = TooltipHeadwordTrigger::for_link(&base_path, &card.href, card);
-                    rsx! {
-                        span { class: "block-label",
-                            span { class: "block-label-tooltip dictionary-tooltip-host",
-                                if let Some(route) = jbotci_route_from_href(&base_path, &card.href) {
-                                    Link { class: "block-label-link", to: route, title: "{native_title}",
-                                        span { class: "block-label-text",
-                                            { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
-                                        }
-                                    }
-                                } else {
-                                    a { class: "block-label-link", href: "{card.href}", title: "{native_title}",
-                                        span { class: "block-label-text",
-                                            { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
-                                        }
-                                    }
-                                }
-                                { render_dictionary_tooltip(card, trigger, &base_path, export_script) }
-                            }
-                        }
-                    }
-                }
-            } else {
-                span { class: "block-label", title: "{native_title}",
-                    span { class: "block-label-text",
-                        { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
-                    }
-                }
-            }
-            if block.ref_markers.iter().any(|marker| marker.role == ReferenceMarkerRole::Reference) {
-                span { class: "block-ref-source",
-                    span { class: "ref-math",
-                        for marker in block.ref_markers.iter().filter(|marker| marker.role == ReferenceMarkerRole::Reference) {
-                            span { class: "ref-arrow", "→" }
-                            { render_ref_marker(marker, reference_hover, &hover_state) }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1699,139 +1204,6 @@ pub(super) fn save_native_bytes(file_name: &str, bytes: &[u8]) -> Result<(), Str
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_gloss_block(
-    block: &GentufaBlock,
-    gloss_row: usize,
-    page_find: &PageFindContext,
-) -> Element {
-    let col = block.col + 1;
-    let text = block
-        .computed_gloss
-        .as_deref()
-        .or_else(|| block.glosses.first().map(String::as_str))
-        .unwrap_or("");
-    let style = format!(
-        "grid-row: {gloss_row}; grid-column: {col} / span {};",
-        block.col_span
-    );
-    rsx! {
-        div {
-            key: "gloss-{block.block_id}",
-            class: "block block-gloss",
-            style: "{style}",
-            "data-block-id": "{block.block_id}",
-            "data-col": "{block.col}",
-            "data-colspan": "{block.col_span}",
-            "data-color": "{block.color}",
-            div { class: "gloss-list",
-                { render_page_find_text(page_find, text) }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_tree(
-    success: &GentufaSuccess,
-    reference_hover: Signal<ReferenceInteractionState>,
-    page_find: &PageFindContext,
-) -> Element {
-    rsx! {
-        div { class: "table-view",
-            div { class: "table-wrap",
-                svg { class: "tree-lines", "aria-hidden": "true" }
-                table { class: "parse-table spa-gentufa-table",
-                        tbody {
-                            for row in success.tree_rows.iter() {
-                            { render_tree_row(row, reference_hover, page_find) }
-                            }
-                        }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_tree_row(
-    row: &GentufaTreeRow,
-    reference_hover: Signal<ReferenceInteractionState>,
-    page_find: &PageFindContext,
-) -> Element {
-    let row_class = class_names(
-        "tree-row",
-        &[
-            ("elided-row", tree_row_is_elided(row)),
-            ("tree-leaf", !row.has_children),
-        ],
-    );
-    let parent_id = row
-        .parent_id
-        .map(|parent_id| parent_id.to_string())
-        .unwrap_or_default();
-    let indent_count = row.guides.len() + 1;
-    let style = format!(
-        "--row-color: {}; --block-color: {}; --indent-count: {};",
-        row.color, row.color, indent_count
-    );
-    let hover_state = reference_hover.read().clone();
-    let incoming_markers = row
-        .ref_markers
-        .iter()
-        .filter(|marker| marker.role == ReferenceMarkerRole::Referent)
-        .collect::<Vec<_>>();
-    let outgoing_markers = row
-        .ref_markers
-        .iter()
-        .filter(|marker| marker.role == ReferenceMarkerRole::Reference)
-        .collect::<Vec<_>>();
-    let current_guide_class = class_names(
-        "indent-block tree-current-guide",
-        &[
-            ("has-parent", !row.guides.is_empty()),
-            ("line-bottom", row.has_children),
-        ],
-    );
-    rsx! {
-        tr {
-            class: "{row_class}",
-            style: "{style}",
-            "data-node-id": "{row.node_id}",
-            "data-parent-id": "{parent_id}",
-            "data-depth": "{row.depth}",
-            "data-color": "{row.color}",
-            td { class: "col-node",
-                span { class: "indent-stack",
-                    for guide in row.guides.iter() {
-                        { render_tree_guide(guide) }
-                    }
-                    span { class: "{current_guide_class}", style: "--block-color: {row.color};" }
-                }
-                div { class: "node-cell",
-                    span { class: "node-content",
-                        span { class: "node-label", style: "--block-color: {row.color};",
-                            { render_page_find_text(page_find, &row.label) }
-                        }
-                    }
-                }
-            }
-            { render_tree_edge_cell(incoming_markers, reference_hover, &hover_state) }
-            td { class: "col-text",
-                div { class: "cell-pad tree-text-cell",
-                    for cell in row.cells.iter() {
-                        { render_tree_cell(cell, page_find) }
-                    }
-                    { render_tree_outgoing_edges(outgoing_markers, reference_hover, &hover_state) }
-                }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn render_tree_guide(guide: &GentufaTreeGuide) -> Element {
     let class = class_names(
         "indent-block tree-guide",
@@ -1884,37 +1256,6 @@ pub(super) fn render_tree_outgoing_edges(
                 }
             }
         }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_tree_cell(cell: &GentufaCell, page_find: &PageFindContext) -> Element {
-    let class = match cell.role {
-        GentufaBlockRole::Normal => "token",
-        GentufaBlockRole::Elided => "token is-elided",
-        GentufaBlockRole::Error => "token is-error",
-    };
-    rsx! {
-        span { class: "{class}",
-            span { class: "token-raw lojban-text",
-                { render_elidable_page_find_text(page_find, &cell.text, cell.role.is_elided()) }
-            }
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_elidable_page_find_text(
-    page_find: &PageFindContext,
-    text: &str,
-    elided: bool,
-) -> Element {
-    if elided {
-        rsx! { s { { render_page_find_text(page_find, text) } } }
-    } else {
-        render_page_find_text(page_find, text)
     }
 }
 
@@ -2730,4 +2071,709 @@ pub(super) fn rect_anchor_toward(from: ReferenceRect, to: ReferenceRect) -> (f64
         let y = if dy >= 0.0 { from.bottom } else { from.top };
         (from_center_x, y)
     }
+}
+
+/// The signals that the gentufa result region reads and changes.
+#[invariant(true)]
+#[derive(Clone, Copy)]
+pub(super) struct GentufaResultSignals {
+    pub(super) diagnostics_open: Signal<bool>,
+    pub(super) active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
+    pub(super) pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
+    pub(super) view_mode: Signal<GentufaWebViewMode>,
+    pub(super) output: Signal<GentufaTextOutput>,
+    pub(super) toolbar_layout: Signal<GentufaToolbarLayout>,
+    pub(super) display: Signal<GentufaDisplayState>,
+    pub(super) reference_hover: Signal<ReferenceInteractionState>,
+    pub(super) activity: Signal<AsyncActivityState>,
+    pub(super) export_task: Signal<Option<LatestAsyncTask>>,
+}
+
+/// The values of the gentufa result region that decide what it shows.
+#[invariant(true)]
+#[derive(Clone, Copy)]
+pub(super) struct GentufaResultValues {
+    pub(super) diagnostics_open: bool,
+    pub(super) view_mode: GentufaWebViewMode,
+    pub(super) output: GentufaTextOutput,
+    pub(super) display: GentufaDisplayState,
+    pub(super) script: GentufaScript,
+}
+
+/// The result region of the gentufa page as one page view: the text
+/// output, the diagnostics pane and the blocks or the tree. The toolbar,
+/// the reference overlay and the layout probes are drawn but not searched.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_result_view(
+    result: &GentufaWebResult,
+    source: &IndexedSource<'_>,
+    signals: GentufaResultSignals,
+    values: GentufaResultValues,
+    base_path: &str,
+) -> PageFindView {
+    let content = match result {
+        GentufaWebResult::Blank => page_find_empty(),
+        GentufaWebResult::Error(error) => page_find_wrap(
+            diagnostics_pane_view(
+                &error.diagnostics,
+                source,
+                Some(error.message.as_str()),
+                signals.diagnostics_open,
+                values.diagnostics_open,
+                signals.active_diagnostic,
+                signals.pending_cukta_scroll,
+                base_path,
+                values.script,
+            ),
+            |children| rsx! { section { class: "result-section error-section", {children} } },
+        ),
+        GentufaWebResult::Success(success) => {
+            gentufa_success_view(success, source, signals, values, base_path)
+        }
+    };
+    freeze_page_find_view(content)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_success_view(
+    success: &GentufaSuccess,
+    source: &IndexedSource<'_>,
+    signals: GentufaResultSignals,
+    values: GentufaResultValues,
+    base_path: &str,
+) -> PageFindNode {
+    let reference_hover = signals.reference_hover;
+    let output = signals.output;
+    let view_mode = signals.view_mode;
+    let display = signals.display;
+    let toolbar_layout = signals.toolbar_layout;
+    let output_frame = page_find_wrap(
+        page_find_seq(vec![
+            gentufa_surface_output_view(success, values.output, values.script, base_path),
+            page_find_excluded(PageFindExclusion::Control, move || {
+                let toolbar_layout_value = *toolbar_layout.read();
+                rsx! {
+                    div {
+                        id: "gentufa-view-toolbar",
+                        class: "view-toolbar {toolbar_layout_value.class()}",
+                        match toolbar_layout_value {
+                            GentufaToolbarLayout::ThreeRows => rsx! {
+                                { render_text_output_tabs(output, values.output) }
+                                { render_view_tabs(view_mode, values.view_mode, false) }
+                                { render_output_controls(display, values.display, false) }
+                            },
+                            GentufaToolbarLayout::TwoRows => rsx! {
+                                { render_view_tabs(view_mode, values.view_mode, false) }
+                                { render_text_output_tabs(output, values.output) }
+                                { render_output_controls(display, values.display, false) }
+                            },
+                            GentufaToolbarLayout::OneRow => rsx! {
+                                { render_view_tabs(view_mode, values.view_mode, false) }
+                                { render_output_controls(display, values.display, false) }
+                                { render_text_output_tabs(output, values.output) }
+                            },
+                        }
+                    }
+                }
+            }),
+        ]),
+        |children| rsx! { div { class: "gentufa-output-frame", {children} } },
+    );
+    let structure = match values.view_mode {
+        GentufaWebViewMode::Blocks => gentufa_blocks_view(
+            success,
+            values.display.show_glosses,
+            values.script,
+            reference_hover,
+            signals.activity,
+            signals.export_task,
+        ),
+        GentufaWebViewMode::Tree => gentufa_tree_view(success, reference_hover),
+    };
+    page_find_wrap(
+        page_find_seq(vec![
+            page_find_excluded(PageFindExclusion::Chrome, move || {
+                render_reference_overlay(&reference_hover.read())
+            }),
+            output_frame,
+            page_find_excluded(PageFindExclusion::LayoutProbe, move || {
+                render_gentufa_toolbar_fit_probe(
+                    view_mode,
+                    values.view_mode,
+                    display,
+                    values.display,
+                    values.output,
+                )
+            }),
+            diagnostics_pane_view(
+                &success.diagnostics,
+                source,
+                None,
+                signals.diagnostics_open,
+                values.diagnostics_open,
+                signals.active_diagnostic,
+                signals.pending_cukta_scroll,
+                base_path,
+                values.script,
+            ),
+            structure,
+        ]),
+        |children| rsx! { section { class: "result-section", {children} } },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_surface_output_view(
+    success: &GentufaSuccess,
+    output: GentufaTextOutput,
+    script: GentufaScript,
+    base_path: &str,
+) -> PageFindNode {
+    let content = match output {
+        GentufaTextOutput::Groups => {
+            gentufa_bracket_fragments_view(&success.bracket_fragments, script, base_path)
+        }
+        GentufaTextOutput::Plain => {
+            gentufa_bracket_fragments_view(&success.plain_fragments, script, base_path)
+        }
+        GentufaTextOutput::Ipa => page_find_text(success.ipa_text.as_str()),
+    };
+    let mode = output.query_value();
+    let active_tab_id = output.tab_id();
+    page_find_wrap(content, move |children| {
+        rsx! {
+            div { class: "brackets-section",
+                div { class: "brackets-output-stack",
+                    pre {
+                        id: "gentufa-text-output",
+                        class: "brackets-output compact-output",
+                        role: "tabpanel",
+                        tabindex: "0",
+                        aria_labelledby: "{active_tab_id}",
+                        "data-mode": "{mode}",
+                        span { class: "brackets-output-markup", {children} }
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_bracket_fragments_view(
+    fragments: &[GentufaBracketFragment],
+    script: GentufaScript,
+    base_path: &str,
+) -> PageFindNode {
+    page_find_seq(
+        fragments
+            .iter()
+            .map(|fragment| gentufa_bracket_fragment_view(fragment, script, base_path))
+            .collect(),
+    )
+}
+
+/// One bracket fragment. A word links to its dictionary entry, and its
+/// tooltip card is drawn beside the link but not searched.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_bracket_fragment_view(
+    fragment: &GentufaBracketFragment,
+    script: GentufaScript,
+    base_path: &str,
+) -> PageFindNode {
+    match fragment {
+        GentufaBracketFragment::Text { text, role } => {
+            let leaf = page_find_text(text.as_str());
+            match role {
+                GentufaBlockRole::Normal => leaf,
+                GentufaBlockRole::Elided => {
+                    page_find_wrap(leaf, |children| rsx! { s { {children} } })
+                }
+                GentufaBlockRole::Error => page_find_wrap(leaf, |children| {
+                    rsx! { span { class: "bracket-error", {children} } }
+                }),
+            }
+        }
+        GentufaBracketFragment::Span {
+            color,
+            href,
+            tooltip,
+            children,
+        } => {
+            let style = color
+                .as_ref()
+                .map(|color| format!("color: {color};"))
+                .unwrap_or_default();
+            let content = gentufa_bracket_fragments_view(children, script, base_path);
+            let Some(href) = href.clone() else {
+                return page_find_wrap(content, move |children| {
+                    rsx! { span { class: "bracket-fragment", style: "{style}", {children} } }
+                });
+            };
+            let route = jbotci_route_from_href(base_path, &href);
+            let Some(card) = tooltip.clone() else {
+                return page_find_wrap(content, move |children| match route.clone() {
+                    Some(route) => rsx! {
+                        Link { class: "bracket-fragment bracket-word", style: "{style}", to: route, {children} }
+                    },
+                    None => rsx! {
+                        a { class: "bracket-fragment bracket-word", style: "{style}", href: "{href}", {children} }
+                    },
+                });
+            };
+            let base_path = base_path.to_owned();
+            let link_href = href.clone();
+            let link = page_find_wrap(content, move |children| {
+                render_route_link_with_child(
+                    "bracket-word-link",
+                    &link_href,
+                    route.clone(),
+                    children,
+                )
+            });
+            let tooltip = page_find_excluded(PageFindExclusion::Tooltip, move || {
+                let trigger = TooltipHeadwordTrigger::for_link(&base_path, &href, &card);
+                render_dictionary_tooltip(&card, trigger, &base_path, script)
+            });
+            page_find_wrap(page_find_seq(vec![link, tooltip]), move |children| {
+                rsx! {
+                    span {
+                        class: "bracket-fragment bracket-word dictionary-tooltip-host",
+                        style: "{style}",
+                        {children}
+                    }
+                }
+            })
+        }
+    }
+}
+
+/// A label that the page strikes through when the parser supplied it.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_elidable_text_view(text: &str, elided: bool) -> PageFindNode {
+    let leaf = page_find_text(text);
+    if elided {
+        page_find_wrap(leaf, |children| rsx! { s { {children} } })
+    } else {
+        leaf
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_blocks_view(
+    success: &GentufaSuccess,
+    show_glosses: bool,
+    script: GentufaScript,
+    reference_hover: Signal<ReferenceInteractionState>,
+    activity: Signal<AsyncActivityState>,
+    export_task: Signal<Option<LatestAsyncTask>>,
+) -> PageFindNode {
+    let layout = Rc::new(success.blocks_layout.clone());
+    let column_count = layout.max_col.max(1);
+    let column_template = repeated_parse_tree_template(column_count);
+    let row_template = blocks_grid_row_template(layout.max_row, show_glosses);
+    let container_class = if show_glosses {
+        "blocks-container"
+    } else {
+        "blocks-container gloss-hidden"
+    };
+    let gloss_row = layout.max_row + 1;
+    let max_row = layout.max_row;
+    let mut grid = vec![page_find_excluded(
+        PageFindExclusion::LayoutProbe,
+        move || {
+            rsx! {
+                for row in 0..max_row {
+                    { render_block_row_height_probe(row, column_count) }
+                }
+            }
+        },
+    )];
+    for block in &layout.blocks {
+        let sizer_block = block.clone();
+        grid.push(page_find_excluded(
+            PageFindExclusion::LayoutProbe,
+            move || render_block_reference_height_sizer(&sizer_block),
+        ));
+        grid.push(gentufa_block_view(
+            block,
+            &success.diagnostics,
+            reference_hover,
+            script,
+        ));
+    }
+    if show_glosses {
+        grid.extend(
+            layout
+                .blocks
+                .iter()
+                .filter(|block| block.is_leaf)
+                .map(|block| gentufa_gloss_block_view(block, gloss_row)),
+        );
+    }
+    let export_layout = layout.clone();
+    let content = page_find_seq(vec![
+        page_find_excluded(PageFindExclusion::Control, move || {
+            render_blocks_export_links(&export_layout, show_glosses, script, activity, export_task)
+        }),
+        page_find_wrap(page_find_seq(grid), move |children| {
+            rsx! {
+                div {
+                    class: "blocks-grid",
+                    style: "grid-template-columns: {column_template}; grid-template-rows: {row_template};",
+                    {children}
+                }
+            }
+        }),
+    ]);
+    page_find_wrap(content, move |children| {
+        rsx! {
+            section { class: "blocks-view",
+                div { class: "blocks-scroll-shell",
+                    div {
+                        class: "blocks-scroll-viewport",
+                        "data-jbotci-blocks-scroll-viewport": "1",
+                        div {
+                            class: "{container_class}",
+                            "data-elided": "0",
+                            "data-col-count": "{column_count}",
+                            {children}
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// One block of the blocks view. Its label is searched; its reference
+/// markers and its tooltip card are not.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_block_view(
+    block: &GentufaBlock,
+    diagnostics: &[Diagnostic],
+    reference_hover: Signal<ReferenceInteractionState>,
+    script: GentufaScript,
+) -> PageFindNode {
+    let row = block.row + 1;
+    let col = block.col + 1;
+    let classes = block_class(block);
+    let incoming = block
+        .ref_markers
+        .iter()
+        .filter(|marker| marker.role == ReferenceMarkerRole::Referent)
+        .cloned()
+        .collect::<Vec<_>>();
+    let outgoing = block
+        .ref_markers
+        .iter()
+        .filter(|marker| marker.role == ReferenceMarkerRole::Reference)
+        .cloned()
+        .collect::<Vec<_>>();
+    let incoming_class = if incoming.len() > 1 {
+        "block-ref-target has-multiple"
+    } else {
+        "block-ref-target"
+    };
+    let style = format!(
+        "grid-row: {row} / span {}; grid-column: {col} / span {}; --block-color: {}; background-color: {};",
+        block.row_span, block.col_span, block.color, block.color
+    );
+    let native_title = block_native_title(block, diagnostics, script).to_owned();
+    let token_kind = block
+        .token_kind
+        .map(|kind| kind.to_string())
+        .unwrap_or_default();
+    let label_text = page_find_wrap(
+        gentufa_elidable_text_view(&block.label, block.role.is_elided()),
+        |children| rsx! { span { class: "block-label-text", {children} } },
+    );
+    let label = match block.tooltip.clone() {
+        Some(card) => {
+            let base_path = router_base_path();
+            let route = jbotci_route_from_href(&base_path, &card.href);
+            let link_title = native_title.clone();
+            let link_href = card.href.clone();
+            let link = page_find_wrap(label_text, move |children| match route.clone() {
+                Some(route) => rsx! {
+                    Link { class: "block-label-link", to: route, title: "{link_title}", {children} }
+                },
+                None => rsx! {
+                    a { class: "block-label-link", href: "{link_href}", title: "{link_title}", {children} }
+                },
+            });
+            let tooltip = page_find_excluded(PageFindExclusion::Tooltip, move || {
+                let trigger = TooltipHeadwordTrigger::for_link(&base_path, &card.href, &card);
+                render_dictionary_tooltip(&card, trigger, &base_path, script)
+            });
+            page_find_wrap(page_find_seq(vec![link, tooltip]), |children| {
+                rsx! {
+                    span { class: "block-label",
+                        span { class: "block-label-tooltip dictionary-tooltip-host", {children} }
+                    }
+                }
+            })
+        }
+        None => {
+            let title = native_title.clone();
+            page_find_wrap(label_text, move |children| {
+                rsx! { span { class: "block-label", title: "{title}", {children} } }
+            })
+        }
+    };
+    let content = page_find_seq(vec![
+        page_find_excluded(PageFindExclusion::Chrome, move || {
+            if incoming.is_empty() {
+                return rsx! {};
+            }
+            let hover_state = reference_hover.read().clone();
+            rsx! {
+                span { class: "{incoming_class}",
+                    for marker in incoming.iter() {
+                        span { class: "ref-math ref-line",
+                            { render_ref_marker(marker, reference_hover, &hover_state) }
+                        }
+                    }
+                }
+            }
+        }),
+        label,
+        page_find_excluded(PageFindExclusion::Chrome, move || {
+            if outgoing.is_empty() {
+                return rsx! {};
+            }
+            let hover_state = reference_hover.read().clone();
+            rsx! {
+                span { class: "block-ref-source",
+                    span { class: "ref-math",
+                        for marker in outgoing.iter() {
+                            span { class: "ref-arrow", "→" }
+                            { render_ref_marker(marker, reference_hover, &hover_state) }
+                        }
+                    }
+                }
+            }
+        }),
+    ]);
+    let block = block.clone();
+    page_find_keyed(
+        block.block_id.clone(),
+        page_find_wrap(content, move |children| {
+            rsx! {
+                div {
+                    class: "{classes}",
+                    style: "{style}",
+                    "data-block-id": "{block.block_id}",
+                    "data-row": "{block.row}",
+                    "data-rowspan": "{block.row_span}",
+                    "data-col": "{block.col}",
+                    "data-colspan": "{block.col_span}",
+                    "data-color": "{block.color}",
+                    "data-token-kind": "{token_kind}",
+                    "data-raw-text": "{block.raw_text}",
+                    "data-label": "{block.label}",
+                    "data-error-index": block.error_index.map(|index| index.to_string()),
+                    "data-node-type": "{block.node_types.join(\" \")}",
+                    {children}
+                }
+            }
+        }),
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_gloss_block_view(block: &GentufaBlock, gloss_row: usize) -> PageFindNode {
+    let col = block.col + 1;
+    let text = block
+        .computed_gloss
+        .as_deref()
+        .or_else(|| block.glosses.first().map(String::as_str))
+        .unwrap_or("");
+    let style = format!(
+        "grid-row: {gloss_row}; grid-column: {col} / span {};",
+        block.col_span
+    );
+    let block_id = block.block_id.clone();
+    let block_col = block.col;
+    let col_span = block.col_span;
+    let color = block.color.clone();
+    page_find_keyed(
+        format!("gloss-{block_id}"),
+        page_find_wrap(page_find_text(text), move |children| {
+            rsx! {
+                div {
+                    class: "block block-gloss",
+                    style: "{style}",
+                    "data-block-id": "{block_id}",
+                    "data-col": "{block_col}",
+                    "data-colspan": "{col_span}",
+                    "data-color": "{color}",
+                    div { class: "gloss-list", {children} }
+                }
+            }
+        }),
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_tree_view(
+    success: &GentufaSuccess,
+    reference_hover: Signal<ReferenceInteractionState>,
+) -> PageFindNode {
+    page_find_wrap(
+        page_find_seq(
+            success
+                .tree_rows
+                .iter()
+                .map(|row| gentufa_tree_row_view(row, reference_hover))
+                .collect(),
+        ),
+        |children| {
+            rsx! {
+                div { class: "table-view",
+                    div { class: "table-wrap",
+                        svg { class: "tree-lines", "aria-hidden": "true" }
+                        table { class: "parse-table spa-gentufa-table",
+                            tbody { {children} }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn gentufa_tree_row_view(
+    row: &GentufaTreeRow,
+    reference_hover: Signal<ReferenceInteractionState>,
+) -> PageFindNode {
+    let row_class = class_names(
+        "tree-row",
+        &[
+            ("elided-row", tree_row_is_elided(row)),
+            ("tree-leaf", !row.has_children),
+        ],
+    );
+    let parent_id = row
+        .parent_id
+        .map(|parent_id| parent_id.to_string())
+        .unwrap_or_default();
+    let indent_count = row.guides.len() + 1;
+    let style = format!(
+        "--row-color: {}; --block-color: {}; --indent-count: {};",
+        row.color, row.color, indent_count
+    );
+    let incoming = row
+        .ref_markers
+        .iter()
+        .filter(|marker| marker.role == ReferenceMarkerRole::Referent)
+        .cloned()
+        .collect::<Vec<_>>();
+    let outgoing = row
+        .ref_markers
+        .iter()
+        .filter(|marker| marker.role == ReferenceMarkerRole::Reference)
+        .cloned()
+        .collect::<Vec<_>>();
+    let current_guide_class = class_names(
+        "indent-block tree-current-guide",
+        &[
+            ("has-parent", !row.guides.is_empty()),
+            ("line-bottom", row.has_children),
+        ],
+    );
+    let guides = row.guides.clone();
+    let guide_color = row.color.clone();
+    let label_color = row.color.clone();
+    let node_cell = page_find_wrap(
+        page_find_seq(vec![
+            page_find_excluded(PageFindExclusion::Chrome, move || {
+                rsx! {
+                    span { class: "indent-stack",
+                        for guide in guides.iter() {
+                            { render_tree_guide(guide) }
+                        }
+                        span { class: "{current_guide_class}", style: "--block-color: {guide_color};" }
+                    }
+                }
+            }),
+            page_find_wrap(page_find_text(row.label.as_str()), move |children| {
+                rsx! {
+                    div { class: "node-cell",
+                        span { class: "node-content",
+                            span { class: "node-label", style: "--block-color: {label_color};", {children} }
+                        }
+                    }
+                }
+            }),
+        ]),
+        |children| rsx! { td { class: "col-node", {children} } },
+    );
+    let mut text_cell = row
+        .cells
+        .iter()
+        .map(|cell| {
+            let class = match cell.role {
+                GentufaBlockRole::Normal => "token",
+                GentufaBlockRole::Elided => "token is-elided",
+                GentufaBlockRole::Error => "token is-error",
+            };
+            page_find_wrap(
+                gentufa_elidable_text_view(&cell.text, cell.role.is_elided()),
+                move |children| {
+                    rsx! {
+                        span { class: "{class}",
+                            span { class: "token-raw lojban-text", {children} }
+                        }
+                    }
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    text_cell.push(page_find_excluded(PageFindExclusion::Chrome, move || {
+        let hover_state = reference_hover.read().clone();
+        render_tree_outgoing_edges(outgoing.iter().collect(), reference_hover, &hover_state)
+    }));
+    let content = page_find_seq(vec![
+        node_cell,
+        page_find_excluded(PageFindExclusion::Chrome, move || {
+            let hover_state = reference_hover.read().clone();
+            render_tree_edge_cell(incoming.iter().collect(), reference_hover, &hover_state)
+        }),
+        page_find_wrap(page_find_seq(text_cell), |children| {
+            rsx! {
+                td { class: "col-text",
+                    div { class: "cell-pad tree-text-cell", {children} }
+                }
+            }
+        }),
+    ]);
+    let node_id = row.node_id;
+    let depth = row.depth;
+    let color = row.color.clone();
+    page_find_wrap(content, move |children| {
+        rsx! {
+            tr {
+                class: "{row_class}",
+                style: "{style}",
+                "data-node-id": "{node_id}",
+                "data-parent-id": "{parent_id}",
+                "data-depth": "{depth}",
+                "data-color": "{color}",
+                {children}
+            }
+        }
+    })
 }

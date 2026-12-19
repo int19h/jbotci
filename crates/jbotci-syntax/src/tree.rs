@@ -45,6 +45,8 @@ pub enum SyntaxRecoveryItem {
 
 #[contract_trait]
 impl jbotci_tree::RecoveryItemState for SyntaxRecoveryItem {
+    type JsonWord = WordLike;
+
     #[requires(true)]
     #[ensures(true)]
     fn recovery_item_kind(&self) -> jbotci_tree::RecoveryItemKind {
@@ -71,6 +73,43 @@ impl jbotci_tree::RecoveryItemState for SyntaxRecoveryItem {
             }
             data!(SyntaxRecoveryItem::MissingRequiredField { span, .. }) => visitor(span),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_json_payload<V>(&self, visitor: &mut V) -> Option<V::Handle>
+    where
+        V: jbotci_tree::RecoveryItemJsonVisitor<Word = Self::JsonWord>,
+    {
+        let mut fields = Vec::new();
+        match self.as_data() {
+            data!(SyntaxRecoveryItem::SkippedTokens {
+                error_index,
+                tokens
+            }) => {
+                fields.push(("kind".to_owned(), visitor.serialize(&"skipped-tokens")?));
+                fields.push(("error_index".to_owned(), visitor.serialize(error_index)?));
+                let mut encoded = Vec::with_capacity(tokens.len());
+                for token in tokens {
+                    encoded.push(token.visit_json_payload(visitor)?);
+                }
+                fields.push(("tokens".to_owned(), visitor.array(encoded)));
+            }
+            data!(SyntaxRecoveryItem::MissingRequiredField {
+                error_index,
+                span,
+                expected,
+            }) => {
+                fields.push((
+                    "kind".to_owned(),
+                    visitor.serialize(&"missing-required-field")?,
+                ));
+                fields.push(("error_index".to_owned(), visitor.serialize(error_index)?));
+                fields.push(("span".to_owned(), visitor.serialize(span)?));
+                fields.push(("expected".to_owned(), visitor.serialize(expected)?));
+            }
+        }
+        Some(visitor.object(fields))
     }
 
     #[requires(true)]
@@ -840,6 +879,86 @@ impl Token {
             nai,
         });
         new!(Token(Arc::new(indicators)))
+    }
+
+    /// Visit the derived JSON representation without recursive serializer calls.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn visit_json_payload<V>(&self, visitor: &mut V) -> Option<V::Handle>
+    where
+        V: jbotci_tree::RecoveryItemJsonVisitor<Word = WordLike>,
+    {
+        let mut layers = vec![self.as_indicators()];
+        while let WithIndicatorsData::WithIndicator { base, .. } =
+            layers.last().expect("one indicator layer").as_data()
+        {
+            layers.push(base);
+        }
+        let mut value = match layers.last().expect("one indicator layer").as_data() {
+            WithIndicatorsData::Plain(word) => {
+                let payload = visitor.word(word)?;
+                visitor.object(vec![("Plain".to_owned(), payload)])
+            }
+            WithIndicatorsData::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like,
+            } => {
+                let bahe = visitor.serialize(bahe)?;
+                let extra_bahe = Self::visit_json_words(extra_bahe, visitor)?;
+                let word_like = visitor.word(word_like)?;
+                let payload = visitor.object(vec![
+                    ("bahe".to_owned(), bahe),
+                    ("extra_bahe".to_owned(), extra_bahe),
+                    ("word_like".to_owned(), word_like),
+                ]);
+                visitor.object(vec![("Emphasized".to_owned(), payload)])
+            }
+            WithIndicatorsData::WithIndicator { .. } => {
+                unreachable!("indicator chains end in plain or emphasized words")
+            }
+        };
+        for layer in layers.into_iter().rev().skip(1) {
+            let WithIndicatorsData::WithIndicator {
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai,
+                ..
+            } = layer.as_data()
+            else {
+                unreachable!("only indicator layers were collected")
+            };
+            let indicator_bahe = Self::visit_json_words(indicator_bahe, visitor)?;
+            let indicator = visitor.serialize(indicator)?;
+            let nai_bahe = Self::visit_json_words(nai_bahe, visitor)?;
+            let nai = match nai {
+                Some(nai) => visitor.serialize(nai)?,
+                None => visitor.serialize(&())?,
+            };
+            let payload = visitor.object(vec![
+                ("base".to_owned(), value),
+                ("indicator_bahe".to_owned(), indicator_bahe),
+                ("indicator".to_owned(), indicator),
+                ("nai_bahe".to_owned(), nai_bahe),
+                ("nai".to_owned(), nai),
+            ]);
+            value = visitor.object(vec![("WithIndicator".to_owned(), payload)]);
+        }
+        Some(value)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_json_words<V: jbotci_tree::RecoveryItemJsonVisitor>(
+        words: &[Word],
+        visitor: &mut V,
+    ) -> Option<V::Handle> {
+        let mut items = Vec::with_capacity(words.len());
+        for word in words {
+            items.push(visitor.serialize(word)?);
+        }
+        Some(visitor.array(items))
     }
 
     #[requires(true)]

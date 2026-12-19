@@ -5742,6 +5742,65 @@ fn run_on_normal_stack(test: impl FnOnce()) {
     test();
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn run_on_cap_stack(test: impl FnOnce() + Send + 'static) {
+    if cfg!(feature = "expensive_contracts") {
+        std::thread::Builder::new()
+            .name("gentufa-cap-expensive".to_owned())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(test)
+            .expect("spawn expensive cap test")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    } else {
+        test();
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_cap_inputs_render_every_text_format_and_svg() {
+    run_on_cap_stack(|| {
+        let texts = [
+            format!("{}broda", "ke ".repeat(1331)),
+            format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+            format!("a{}", " ui".repeat(1333)),
+            format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
+        ];
+        for text in texts {
+            assert!((3986..=4000).contains(&text.len()));
+            for format in ["json", "tree", "brackets", "plain", "raw"] {
+                let mut args = vec!["jbotci", "gentufa", "--turtai", format];
+                if matches!(format, "json" | "tree" | "raw") {
+                    args.extend(["--indent", "0"]);
+                }
+                args.push(&text);
+                let run = run_cli_capture(&args, false);
+                assert_eq!(run.status, CliStatus::Success, "{format}");
+                assert!(!run.stdout.is_empty(), "{format}");
+                assert!(run.stderr.is_empty(), "{format}: {}", run.stderr);
+            }
+            let run = run_cli_capture(
+                &[
+                    "jbotci",
+                    "gentufa",
+                    "--turtai",
+                    "blocks",
+                    "--output-type",
+                    "svg",
+                    &text,
+                ],
+                false,
+            );
+            assert_eq!(run.status, CliStatus::Success);
+            assert!(run.stdout.starts_with("<svg"));
+            assert!(run.stderr.is_empty());
+        }
+    });
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

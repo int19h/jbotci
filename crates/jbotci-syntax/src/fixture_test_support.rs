@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{WordLike, WordLikeData};
-use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
+use jbotci_tree::{FieldRef, TreeVisitor};
 use vec1::Vec1;
 
 use crate::generated_model::{self as model, SYNTAX_GRAMMAR_RULES, SyntaxGrammarRule, recovered};
@@ -755,7 +755,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + serde::Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         let Some(decoded) = self.take_exact_recovery_item(item) else {
             return;
         };
@@ -788,10 +791,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let Some(decoded) = self.take_exact_recovery_item(item) else {
             return;
@@ -837,10 +840,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + serde::Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
     ) {
         let Some(decoded) = self.take_exact_recovery_item(item) else {
             return;

@@ -246,6 +246,154 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant identifies a refused output allocation.",
     ),
     (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Chain",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Field",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Node",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:JsonFrame::Sequence",
+        "visitor frames carry generated field references and handles created by the same builder",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:WordContinuation::LerfuWord",
+        "continuations borrow a proper BU base and its bounded suffix word",
+    ),
+    (
+        "crates/jbotci-output/src/json_builder.rs:WordContinuation::ZeiCompound",
+        "continuations borrow a proper ZEI left part and its bounded suffix words",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Word",
+        "the item borrows a valid word from the recovered segmentation",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Error",
+        "the item borrows an error with its original index and span from the recovered segmentation",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:Frame::Array",
+        "iterative frames own valid JSON values and handles created in postorder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:Frame::Object",
+        "iterative frames own valid JSON values and handles created in postorder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:Frame::Value",
+        "iterative frames own valid JSON values and handles created in postorder",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Array",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Bool",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Null",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Number",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::Object",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_document.rs:JsonNode::String",
+        "flat nodes contain valid scalar values or handles checked by document construction and access",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::Advance",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::CleanField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::MissingField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::RecoveredField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::SchemaFields",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::SingleElement",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::TupleMissingField",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_elision.rs:InsertStep::Value",
+        "elision steps carry handles and generated schemas obtained from the raw document",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::ArrayItems",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::CloseArray",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::CloseConstructor",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::CloseObject",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::ObjectFields",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:DocumentWriteStep::Value",
+        "document writer frames carry valid handles and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::ArrayItems",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseArray",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseConstructor",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseObject",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::ObjectFields",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::Value",
+        "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
         "crates/jbotci-phonetic/src/lib.rs:PhoneticError::OutputLimit",
         "The error carries an already validated byte limit.",
     ),
@@ -3238,6 +3386,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This test command carries the pass request.",
     ),
     (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Script",
+        "Every script is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::GentufaView",
+        "Every view mode, output and gloss choice is a valid request.",
+    ),
+    (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRoute::Host",
+        "The test route carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/browser_lifecycle_harness.rs:Request::Push",
         "The test command queues the fixture route and carries no data.",
     ),
@@ -3290,8 +3450,44 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the adjacent-valsi page-find test router has one payload-free page and no route parameters to constrain",
     ),
     (
-        "crates/jbotci-ui/src/tests.rs:CompositionFindRoute::CompositionFindPage",
-        "the composition page-find test router has one payload-free page and no route parameters to constrain",
+        "crates/jbotci-ui/src/page_find_view_tests.rs:ViewCaseRoute::ViewCasePage",
+        "the page view test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Leaf",
+        "the leaf is a validated type that carries its own invariant",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Seq",
+        "every list of children is a valid sequence",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Run",
+        "every list of children is a valid run; a nested run starts a new run",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Wrap",
+        "every decoration closure and child is valid",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Keyed",
+        "every key is a valid Dioxus key and the child is a valid node",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindNode::Excluded",
+        "every purpose and draw closure is valid; the region adds no leaves",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Plain",
+        "the variant carries no data",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Composite",
+        "the holding leaf checks that the fragments cover its text in order",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Math",
+        "every draw closure is valid; the holding leaf owns the search spelling",
     ),
     (
         "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",

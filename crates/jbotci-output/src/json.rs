@@ -2,12 +2,15 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
+#[cfg(test)]
+use jbotci_morphology::WordLike;
 use jbotci_morphology::{
-    Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, ValsiUnit,
-    ValsiUnitData, WordLike,
+    Cmavo, PhonemeRenderOptions, TreeNode as MorphologyTreeNode, ValsiUnit, ValsiUnitData,
 };
 use jbotci_source::SourceSpan;
 use jbotci_syntax::elidable_terminator_for_absent_field_ref;
@@ -45,8 +48,10 @@ enum JsonFrame<N> {
 }
 
 /// Borrow the parser model until the bounded serializer accepts its projection.
+#[cfg(test)]
 #[invariant(true)]
 struct MorphologyProjection<'a>(&'a [WordLike]);
+#[cfg(test)]
 impl serde::Serialize for MorphologyProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
@@ -62,6 +67,7 @@ impl serde::Serialize for MorphologyProjection<'_> {
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_projection_with_limit(
@@ -92,6 +98,7 @@ pub(crate) fn projection_visits() -> usize {
     PROJECTION_VISITS.with(|count| count.get())
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_json_value(words: &[WordLike], phonemes: PhonemeRenderOptions) -> Value {
@@ -115,7 +122,11 @@ pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
                     constructor_value("PlainWord", morphology_node_value(word, phonemes))
                 }
                 data!(ValsiUnit::YLetterWord { word, .. }) => {
-                    morphology_word_like_value(word, phonemes)
+                    let mut document = crate::json_document::JsonDocument::new();
+                    let root =
+                        crate::json_builder::append_word(&mut document, word, Some(phonemes))
+                            .expect("a valsi word serializes");
+                    document.finish(root).compact(false).into_value()
                 }
                 data!(ValsiUnit::Hesitation {
                     phonemes: run,
@@ -129,6 +140,7 @@ pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
     )
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_word_like_value(
@@ -467,60 +479,58 @@ pub(crate) fn constructor_value(constructor: &str, payload: Value) -> Value {
     Value::Object([(constructor.to_owned(), payload)].into_iter().collect())
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn generated_elided_cmavo_token_value(
-    cmavo: Cmavo,
-    char_end: usize,
-    options: crate::JsonRenderOptions,
-) -> Value {
-    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text")
-        .render(options.phonemes);
-    let mut cmavo_fields = Map::new();
-    cmavo_fields.insert("phonemes".to_owned(), Value::String(phonemes));
-    cmavo_fields.insert(
-        "span".to_owned(),
-        Value::Array(vec![char_end.into(), char_end.into()]),
-    );
-    cmavo_fields.insert("elided".to_owned(), Value::Bool(true));
-
-    constructor_value(
-        "Plain",
-        constructor_value(
-            "PlainWord",
-            constructor_value("Cmavo", Value::Object(cmavo_fields)),
-        ),
-    )
-}
-
 #[invariant(!structs.is_empty() && !variants.is_empty())]
 struct GeneratedModelSchemaIndex {
     structs: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
     variants: HashMap<&'static str, &'static GeneratedModelConstructorSchema>,
 }
 
+#[cfg(test)]
+static GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[requires(true)]
+#[ensures(
+    GENERATED_MODEL_FIELD_SCHEMAS.iter().all(|schema| {
+        let representative = if schema.enum_constructor.is_none() {
+            ret.structs[schema.constructor]
+        } else {
+            ret.variants[schema.constructor]
+        };
+        schema.fields == representative.fields
+    }),
+    "same-named schemas carry equal field signatures"
+)]
+fn build_generated_model_schema_index() -> GeneratedModelSchemaIndex {
+    let mut structs = HashMap::new();
+    let mut variants = HashMap::new();
+    for schema in GENERATED_MODEL_FIELD_SCHEMAS {
+        if schema.enum_constructor.is_none() {
+            structs.insert(schema.constructor, schema);
+        } else {
+            variants.insert(schema.constructor, schema);
+        }
+    }
+    #[cfg(test)]
+    GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT.fetch_add(1, Ordering::Relaxed);
+    new!(GeneratedModelSchemaIndex { structs, variants })
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn generated_model_schema_index() -> &'static GeneratedModelSchemaIndex {
     static INDEX: OnceLock<GeneratedModelSchemaIndex> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut structs = HashMap::new();
-        let mut variants = HashMap::new();
-        for schema in GENERATED_MODEL_FIELD_SCHEMAS {
-            if schema.enum_constructor.is_none() {
-                structs.insert(schema.constructor, schema);
-            } else {
-                variants.insert(schema.constructor, schema);
-            }
-        }
-        new!(GeneratedModelSchemaIndex { structs, variants })
-    })
+    INDEX.get_or_init(build_generated_model_schema_index)
 }
 
 #[requires(!constructor.is_empty())]
 #[ensures(true)]
-fn find_generated_struct_schema(
+pub(crate) fn generated_schema_name(constructor: &str) -> &str {
+    constructor.strip_suffix("Syntax").unwrap_or(constructor)
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+pub(crate) fn find_generated_struct_schema(
     constructor: &str,
 ) -> Option<&'static GeneratedModelConstructorSchema> {
     generated_model_schema_index()
@@ -531,13 +541,32 @@ fn find_generated_struct_schema(
 
 #[requires(!constructor.is_empty())]
 #[ensures(true)]
-fn find_generated_variant_schema(
+pub(crate) fn find_generated_schema(
+    constructor: &str,
+) -> Option<&'static GeneratedModelConstructorSchema> {
+    find_generated_struct_schema(constructor).or_else(|| find_generated_variant_schema(constructor))
+}
+
+#[requires(!constructor.is_empty())]
+#[ensures(true)]
+pub(crate) fn find_generated_variant_schema(
     constructor: &str,
 ) -> Option<&'static GeneratedModelConstructorSchema> {
     generated_model_schema_index()
         .variants
         .get(constructor)
         .copied()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn schema_field_terminator(field: &GeneratedModelFieldSchema) -> Option<Cmavo> {
+    let field_ref = if field.positional {
+        FieldRef::positional_with_name(field.name, field.model_index, field.primary)
+    } else {
+        FieldRef::new(Some(field.name), field.model_index, field.primary)
+    };
+    elidable_terminator_for_absent_field_ref(field_ref)
 }
 
 /// Preserve the variant's identity through compaction when its positional
@@ -575,409 +604,32 @@ pub(crate) fn variant_wraps_elidable_newtype(constructor: &str) -> bool {
     false
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn insert_generated_model_elided_terminators(
-    value: &mut Value,
-    options: crate::JsonRenderOptions,
-) {
-    let mut previous_end = None;
-    insert_elided_in_value(value, Some("Text"), &mut previous_end, options);
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn insert_elided_in_value(
-    value: &mut Value,
-    expected_struct: Option<&str>,
-    previous_end: &mut Option<usize>,
-    options: crate::JsonRenderOptions,
-) {
-    if let Value::Object(object) = value
-        && object.len() == 1
-        && object.contains_key("Error")
-    {
-        advance_json_char_end(previous_end, value);
-        return;
-    }
-
-    if let Some(struct_constructor) = expected_struct {
-        let Some(schema) = find_generated_struct_schema(struct_constructor) else {
-            advance_json_char_end(previous_end, value);
-            return;
-        };
-        match schema.shape {
-            GeneratedModelConstructorShape::TupleNewtype => {
-                let field_schema = &schema.fields[0];
-                let is_trailing_wrapper = matches!(
-                    value,
-                    Value::Object(object)
-                        if object.contains_key("trailing")
-                            && object
-                                .keys()
-                                .all(|key| key == field_schema.name || key == "trailing")
-                );
-                if is_trailing_wrapper {
-                    let object = value
-                        .as_object_mut()
-                        .expect("trailing wrapper is an object");
-                    if let Some(field_val) = object.get_mut(field_schema.name) {
-                        process_recovered_field_slot(
-                            field_val,
-                            field_schema,
-                            previous_end,
-                            options,
-                        );
-                    } else if let Some(elided) =
-                        elided_field_value(field_schema, *previous_end, options)
-                    {
-                        // The optional field comes before the trailing recovery items.
-                        object.shift_insert(0, field_schema.name.to_owned(), elided);
-                    }
-                    if let Some(trailing_val) = object.get("trailing") {
-                        advance_json_char_end(previous_end, trailing_val);
-                    }
-                } else {
-                    process_recovered_field_slot(value, field_schema, previous_end, options);
-                }
-            }
-            GeneratedModelConstructorShape::NamedStruct => {
-                let Value::Object(fields) = value else {
-                    advance_json_char_end(previous_end, value);
-                    return;
-                };
-                insert_elided_in_schema_fields(
-                    schema.constructor,
-                    schema.fields,
-                    fields,
-                    previous_end,
-                    options,
-                );
-            }
-            GeneratedModelConstructorShape::DispatchVariant => {
-                unreachable!("struct schema index only holds struct constructors");
-            }
-        }
-        return;
-    }
-
-    match value {
-        Value::Object(object) => {
-            if object.len() == 1 {
-                let constructor = object.keys().next().cloned().expect("len checked");
-                if let Some(variant_schema) = find_generated_variant_schema(&constructor) {
-                    if let Some(inner) = object.get_mut(&constructor) {
-                        insert_elided_in_dispatch_variant(
-                            variant_schema,
-                            inner,
-                            previous_end,
-                            options,
-                        );
-                    }
-                    return;
-                }
-            }
-            if let Some(end) = direct_span_char_end(object) {
-                if !matches!(object.get("elided"), Some(Value::Bool(true))) {
-                    *previous_end = Some(end);
-                }
-                return;
-            }
-            for child in object.values_mut() {
-                insert_elided_in_value(child, None, previous_end, options);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                insert_elided_in_value(item, None, previous_end, options);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
-}
-
-#[requires(
-    variant_schema.fields.len() == 1 && variant_schema.fields[0].positional,
-    "generated dispatch variants always wrap one positional payload"
-)]
-#[ensures(true)]
-fn insert_elided_in_dispatch_variant(
-    variant_schema: &'static GeneratedModelConstructorSchema,
-    inner: &mut Value,
-    previous_end: &mut Option<usize>,
-    options: crate::JsonRenderOptions,
-) {
-    process_recovered_field_slot(inner, &variant_schema.fields[0], previous_end, options);
-}
-
-#[requires(!constructor.is_empty())]
-#[ensures(true)]
-fn insert_elided_in_schema_fields(
-    constructor: &str,
-    schema_fields: &'static [GeneratedModelFieldSchema],
-    fields: &mut Map<String, Value>,
-    previous_end: &mut Option<usize>,
-    options: crate::JsonRenderOptions,
-) {
-    let mut entries: Vec<(String, Value)> = std::mem::take(fields).into_iter().collect();
-    let trailing = entries
-        .iter()
-        .position(|(key, _)| key == "trailing")
-        .map(|pos| entries.remove(pos).1);
-    let mut deferred_leading_indicators = None;
-    let mut rebuilt = Map::new();
-
-    for field_schema in schema_fields {
-        let field = field_schema.name;
-        if let Some(pos) = entries.iter().position(|(key, _)| key == field) {
-            let (_, mut value) = entries.remove(pos);
-            process_recovered_field_slot(&mut value, field_schema, previous_end, options);
-            if constructor == "Text" && field == "leading_indicators" {
-                deferred_leading_indicators = Some(value);
-            } else {
-                rebuilt.insert(field.to_owned(), value);
-            }
-            continue;
-        }
-        if let Some(elided) = elided_field_value(field_schema, *previous_end, options) {
-            rebuilt.insert(field.to_owned(), elided);
-        }
-    }
-    for (key, mut value) in entries {
-        insert_elided_in_value(&mut value, None, previous_end, options);
-        rebuilt.insert(key, value);
-    }
-    if let Some(leading_indicators) = deferred_leading_indicators {
-        rebuilt.insert("leading_indicators".to_owned(), leading_indicators);
-    }
-    if let Some(trailing) = trailing {
-        advance_json_char_end(previous_end, &trailing);
-        rebuilt.insert("trailing".to_owned(), trailing);
-    }
-    *fields = rebuilt;
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn schema_field_terminator(field: &GeneratedModelFieldSchema) -> Option<Cmavo> {
-    let field_ref = if field.positional {
-        FieldRef::positional_with_name(field.name, field.model_index, field.primary)
-    } else {
-        FieldRef::new(Some(field.name), field.model_index, field.primary)
-    };
-    elidable_terminator_for_absent_field_ref(field_ref)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn elided_field_value(
-    field: &GeneratedModelFieldSchema,
-    previous_end: Option<usize>,
-    options: crate::JsonRenderOptions,
-) -> Option<Value> {
-    Some(generated_elided_cmavo_token_value(
-        schema_field_terminator(field)?,
-        previous_end?,
-        options,
-    ))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn process_recovered_field_slot(
-    slot: &mut Value,
-    field_schema: &'static GeneratedModelFieldSchema,
-    previous_end: &mut Option<usize>,
-    options: crate::JsonRenderOptions,
-) {
-    if let Value::Object(prefixed) = slot
-        && crate::is_prefixed_field_object(prefixed)
-    {
-        if let Some(prefix) = prefixed.get("prefix") {
-            advance_json_char_end(previous_end, prefix);
-        }
-        if let Some(inner) = prefixed.get_mut("value") {
-            process_clean_field_payload(inner, field_schema, previous_end, options);
-        }
-        return;
-    }
-    process_clean_field_payload(slot, field_schema, previous_end, options);
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn process_clean_field_payload(
-    payload: &mut Value,
-    field_schema: &'static GeneratedModelFieldSchema,
-    previous_end: &mut Option<usize>,
-    options: crate::JsonRenderOptions,
-) {
-    if let Value::Object(object) = payload
-        && object.len() == 1
-        && object.contains_key("Error")
-    {
-        advance_json_char_end(previous_end, payload);
-        return;
-    }
-    if payload.is_null() && field_schema.is_optional {
-        if let Some(elided) = elided_field_value(field_schema, *previous_end, options) {
-            *payload = elided;
-        }
-        return;
-    }
-    if field_schema.is_chain {
-        if let Value::Object(chain_obj) = payload {
-            if let Some(first) = chain_obj.get_mut("first") {
-                insert_elided_in_value(
-                    first,
-                    field_schema.value_struct_constructor,
-                    previous_end,
-                    options,
-                );
-            }
-            if let Some(Value::Array(links)) = chain_obj.get_mut("links") {
-                for link in links {
-                    insert_elided_in_value(
-                        link,
-                        field_schema.chain_link_struct_constructor,
-                        previous_end,
-                        options,
-                    );
-                }
-            }
-        } else {
-            advance_json_char_end(previous_end, payload);
-        }
-        return;
-    }
-    if field_schema.is_sequence {
-        if let Value::Array(items) = payload {
-            for item in items {
-                process_single_element_payload(
-                    item,
-                    field_schema.has_with_free_modifiers,
-                    field_schema.value_struct_constructor,
-                    previous_end,
-                    options,
-                );
-            }
-        } else {
-            advance_json_char_end(previous_end, payload);
-        }
-        return;
-    }
-    process_single_element_payload(
-        payload,
-        field_schema.has_with_free_modifiers,
-        field_schema.value_struct_constructor,
-        previous_end,
-        options,
-    );
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn process_single_element_payload(
-    element: &mut Value,
-    has_with_free_modifiers: bool,
-    target_struct: Option<&str>,
-    previous_end: &mut Option<usize>,
-    options: crate::JsonRenderOptions,
-) {
-    if has_with_free_modifiers && let Value::Array(wfm_items) = element {
-        if let Some((base, modifiers)) = wfm_items.split_first_mut() {
-            insert_elided_in_value(base, target_struct, previous_end, options);
-            for modifier in modifiers {
-                insert_elided_in_value(modifier, None, previous_end, options);
-            }
-        }
-        return;
-    }
-    insert_elided_in_value(element, target_struct, previous_end, options);
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_json_char_end(previous_end: &mut Option<usize>, value: &Value) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                advance_json_char_end(previous_end, item);
-            }
-        }
-        Value::Object(object) => {
-            if object.len() == 1
-                && let Some(error) = object.get("Error")
-            {
-                *previous_end = (*previous_end).max(json_max_char_end_position(error));
-                return;
-            }
-            if let Some(end) = direct_span_char_end(object) {
-                if !matches!(object.get("elided"), Some(Value::Bool(true))) {
-                    *previous_end = Some(end);
-                }
-                return;
-            }
-            for child in object.values() {
-                advance_json_char_end(previous_end, child);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn direct_span_char_end(object: &Map<String, Value>) -> Option<usize> {
-    let Value::Array(span) = object.get("span")? else {
-        return None;
-    };
-    if span.len() != 2 {
-        return None;
-    }
-    usize::try_from(span.get(1)?.as_u64()?).ok()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn json_max_char_end_position(value: &Value) -> Option<usize> {
-    match value {
-        Value::Array(items) => items.iter().filter_map(json_max_char_end_position).max(),
-        Value::Object(object) => {
-            if let Some(end) = direct_span_char_end(object) {
-                return Some(end);
-            }
-            object.values().filter_map(json_max_char_end_position).max()
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
-    }
-}
-
+#[cfg(any(test, feature = "fixture-test-support"))]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn render_phoneme_fields_in_json_value(
     value: &mut Value,
     phonemes: PhonemeRenderOptions,
 ) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                render_phoneme_fields_in_json_value(item, phonemes);
-            }
-        }
-        Value::Object(object) => {
-            for (key, value) in object {
-                if key == "phonemes"
-                    && let Value::String(text) = value
-                    && let Ok(rendered) = Phonemes::render_canonical(text, phonemes)
-                {
-                    *text = rendered;
-                } else {
-                    render_phoneme_fields_in_json_value(value, phonemes);
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(object) => {
+                for (key, value) in object {
+                    if key == "phonemes"
+                        && let Value::String(text) = value
+                        && let Ok(rendered) =
+                            jbotci_morphology::Phonemes::render_canonical(text, phonemes)
+                    {
+                        *text = rendered;
+                    } else {
+                        pending.push(value);
+                    }
                 }
             }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -994,8 +646,10 @@ mod tests {
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
     use jbotci_morphology::{
-        MorphologyOptions, segment_words_with_modifiers_with_options_and_source_id,
+        MorphologyOptions, segment_words_with_modifiers,
+        segment_words_with_modifiers_with_options_and_source_id,
     };
+    use jbotci_syntax::parse_syntax_tree;
 
     #[test]
     #[requires(true)]
@@ -1031,6 +685,156 @@ mod tests {
                 .expect("bounded compact JSON"),
                 expected,
             );
+            let unlimited = crate::budget::ByteLimit::new(usize::MAX).unwrap();
+            let options = crate::JsonRenderOptions::default();
+            let expected =
+                crate::render_compact_json_value_with_limit(&expected, options, unlimited)
+                    .expect("render the established shape");
+            let actual = crate::compact_morphology_json_string_with_limits(
+                &words, options, unlimited, unlimited,
+            )
+            .expect("flat morphology JSON");
+            assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn public_morphology_variants_match_their_main_phoneme_oracles() {
+        for mark_stress in [
+            jbotci_morphology::StressMark::None,
+            jbotci_morphology::StressMark::Caps,
+            jbotci_morphology::StressMark::Acute,
+        ] {
+            for mark_glides in [
+                jbotci_morphology::GlideMark::None,
+                jbotci_morphology::GlideMark::Breve,
+            ] {
+                let options = crate::JsonRenderOptions {
+                    indent: crate::Indentation::compact(),
+                    phonemes: PhonemeRenderOptions {
+                        mark_stress,
+                        mark_glides,
+                    },
+                    ..crate::JsonRenderOptions::default()
+                };
+                for text in ["micyclaxu", "xapcke", "mi klama", "ia"] {
+                    let words = segment_words_with_modifiers(text).expect("valid morphology");
+                    let unlimited = crate::budget::ByteLimit::new(usize::MAX).unwrap();
+                    let expected = morphology_json_value(&words, options.phonemes);
+                    let expected =
+                        crate::render_compact_json_value_with_limit(&expected, options, unlimited)
+                            .expect("unbounded main morphology rendering");
+                    assert_eq!(
+                        crate::compact_morphology_json_string_with_options(&words, options)
+                            .expect("unbounded public morphology"),
+                        expected,
+                        "with_options changed for {text} with {mark_stress:?} and {mark_glides:?}"
+                    );
+
+                    let mut expected = compact_json_value(&words).expect("bounded main Serde");
+                    render_phoneme_fields_in_json_value(&mut expected, options.phonemes);
+                    let expected =
+                        crate::render_compact_json_value_with_limit(&expected, options, unlimited)
+                            .expect("bounded main morphology rendering");
+                    for actual in [
+                        crate::compact_morphology_json_string_with_limit(
+                            &words, options, unlimited,
+                        )
+                        .expect("public morphology with one limit"),
+                        crate::compact_morphology_json_string_with_limits(
+                            &words, options, unlimited, unlimited,
+                        )
+                        .expect("public morphology with two limits"),
+                    ] {
+                        assert_eq!(
+                            actual, expected,
+                            "bounded morphology changed for {text} with {mark_stress:?} and {mark_glides:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_limits_name_the_reduced_budget_and_stop_visits() {
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let options = crate::JsonRenderOptions {
+            indent: crate::Indentation::compact(),
+            ..crate::JsonRenderOptions::default()
+        };
+        let unlimited = crate::budget::ByteLimit::new(usize::MAX).unwrap();
+        let raw_size = crate::budget::bounded_json(&words, unlimited)
+            .expect("raw morphology reference")
+            .len();
+        let full = crate::compact_morphology_json_string_with_limits(
+            &words, options, unlimited, unlimited,
+        )
+        .expect("unlimited morphology");
+        let text_size = full.len();
+        let exact_text = crate::budget::ByteLimit::new(text_size).unwrap();
+        let exact_raw = crate::budget::ByteLimit::new(raw_size).unwrap();
+        let decoded = crate::compact_morphology_json_string_with_limits(
+            &words, options, exact_text, exact_raw,
+        )
+        .expect("exact limits accept the morphology");
+        assert_eq!(decoded, full);
+        let value: Value = serde_json::from_str(&decoded).expect("valid morphology JSON");
+        assert!(value.as_array().is_some_and(|items| items.len() == 2));
+
+        let short_raw = crate::budget::ByteLimit::new(raw_size - 1).unwrap();
+        assert!(matches!(
+            crate::compact_morphology_json_string_with_limits(
+                &words, options, exact_text, short_raw,
+            ),
+            Err(crate::OutputError::Limit { limit }) if limit == short_raw
+        ));
+        let short_text = crate::budget::ByteLimit::new(text_size - 1).unwrap();
+        assert!(matches!(
+            crate::compact_morphology_json_string_with_limits(
+                &words, options, short_text, exact_raw,
+            ),
+            Err(crate::OutputError::Limit { limit }) if limit == short_text
+        ));
+
+        reset_projection_visits();
+        let first_word_raw = crate::budget::bounded_json(&words[0], unlimited)
+            .expect("first raw word")
+            .len();
+        let first_word_limit = crate::budget::ByteLimit::new(first_word_raw).unwrap();
+        assert!(matches!(
+            crate::compact_morphology_json_string_with_limits(
+                &words, options, exact_text, first_word_limit,
+            ),
+            Err(crate::OutputError::Limit { limit }) if limit == first_word_limit
+        ));
+        assert_eq!(projection_visits(), 1, "no word is visited after refusal");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn schema_index_builder_runs_once_across_two_renders() {
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let parsed = parse_syntax_tree(&words)
+            .expect("valid syntax")
+            .parse_tree
+            .as_ref()
+            .clone();
+        for _ in 0..2 {
+            crate::compact_generated_model_json_string_with_options(
+                &parsed,
+                crate::JsonRenderOptions::default(),
+            )
+            .expect("compact JSON");
+        }
+        assert_eq!(
+            GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT.load(Ordering::Relaxed),
+            1
+        );
     }
 }

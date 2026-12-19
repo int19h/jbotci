@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
-use jbotci_morphology::{MorphologyError, RecoveredMorphologySegmentation};
+use jbotci_morphology::{MorphologyError, RecoveredMorphologySegmentation, WordLike};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError};
 use jbotci_tree::pretty_debug::{PrettyDebug, RawDebug};
@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::budget::ByteLimit;
+#[cfg(test)]
 use crate::json;
 use crate::tree::{self, RecoveryTreeError, TreeValue};
 use crate::{
@@ -442,15 +443,152 @@ pub fn compact_recovered_morphology_json_string_with_limits(
             projection_limit,
         );
     }
-    // Serde can only report a string. Check before projection so a cancelled
-    // segmentation stays `OutputError::Interrupted` instead of a JSON error.
+    let mut document =
+        recovered_morphology_json_document(recovered, source, projection_limit)?.compact(false);
+    crate::json_elision::render_phoneme_fields(&mut document, options.phonemes);
+    crate::json_writer::render_document(&document, 0, options, true, text_limit)
+}
+
+#[requires(recovered.errors.len() == recovered.error_regions.len())]
+#[ensures(ret.as_ref().is_ok_and(|document| document.root().0 < document.nodes.len()) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|document| {
+    let projection = new!(RecoveredMorphologyProjection { recovered, source });
+    let expected = crate::json_document::JsonDocument::from_serde(&projection)
+        .expect("the recovered morphology Serde reference serializes");
+    document.assert_json_equal(&expected);
+    true
+}) || ret.is_err())]
+fn recovered_morphology_json_document(
+    recovered: &RecoveredMorphologySegmentation,
+    source: &str,
+    projection_limit: ByteLimit,
+) -> Result<crate::json_document::JsonDocument, OutputError> {
+    // Check before projection so a cancelled segmentation stays `OutputError::Interrupted`.
     if recovered.errors.iter().any(MorphologyError::is_interrupted) {
         return Err(OutputError::Interrupted);
     }
-    let projection = new!(RecoveredMorphologyProjection { recovered, source });
-    let mut value = crate::compact_json_value_with_limit(&projection, projection_limit)?;
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    crate::render_compact_json_value_with_limit(&value, options, text_limit)
+    let mut builder =
+        crate::json_builder::MorphologyJsonSequenceBuilder::new(projection_limit, None);
+    let mut items = RecoveredMorphologyItems::new(recovered);
+    while let Some(item) = items.next() {
+        #[cfg(test)]
+        json::record_projection_visit();
+        match item {
+            RecoveredMorphologyItem::Word(word) => builder.push_word(word)?,
+            RecoveredMorphologyItem::Error { index, span, error } => {
+                let code = match error {
+                    MorphologyError::Invalid { kind, .. } => kind.code(),
+                    MorphologyError::UnterminatedZoiQuote { .. } => {
+                        "morphology.unterminated-zoi-quote"
+                    }
+                    MorphologyError::DialectExpansion(_) => "morphology.dialect-expansion-limit",
+                    MorphologyError::SourceSpan(_) => "morphology.source-span",
+                    MorphologyError::Interrupted => return Err(OutputError::Interrupted),
+                };
+                let text = source.get(span.byte_start..span.byte_end).ok_or_else(|| {
+                    OutputError::Json("recovery span is outside the source".to_owned())
+                })?;
+                let fields = new!(MorphologyRecoveryErrorProjection {
+                    span: [span.char_start, span.char_end],
+                    text,
+                    expected: ExpectedMorphologyError(error),
+                    error_index: index,
+                    diagnostic_code: code,
+                });
+                builder.push_error(&MorphologyErrorConstructor { error: fields })?;
+            }
+        }
+    }
+    builder.finish()
+}
+
+#[invariant(::Word(_) => true)]
+#[invariant(::Error { .. } => true)]
+#[derive(Debug, Clone, Copy)]
+enum RecoveredMorphologyItem<'a> {
+    Word(&'a WordLike),
+    Error {
+        index: usize,
+        span: &'a SourceSpan,
+        error: &'a MorphologyError,
+    },
+}
+
+#[invariant(true)]
+struct RecoveredMorphologyItems<'a> {
+    recovered: &'a RecoveredMorphologySegmentation,
+    words: std::iter::Peekable<std::slice::Iter<'a, WordLike>>,
+    errors: std::iter::Peekable<std::iter::Enumerate<std::slice::Iter<'a, SourceSpan>>>,
+    word_start: Option<Option<usize>>,
+}
+
+impl<'a> RecoveredMorphologyItems<'a> {
+    #[requires(recovered.errors.len() == recovered.error_regions.len())]
+    #[ensures(ret.word_start.is_none())]
+    fn new(recovered: &'a RecoveredMorphologySegmentation) -> Self {
+        Self {
+            recovered,
+            words: recovered.words.iter().peekable(),
+            errors: recovered.error_regions.iter().enumerate().peekable(),
+            word_start: None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.word_start.expect("a cached word start"))]
+    fn pending_word_start(&mut self) -> Option<usize> {
+        if self.word_start.is_none() {
+            #[cfg(test)]
+            if self.words.peek().is_some() {
+                WORD_START_QUERIES.with(|count| count.set(count.get() + 1));
+            }
+            self.word_start = Some(
+                self.words
+                    .peek()
+                    .and_then(|word| word.byte_range())
+                    .map(|range| range.start),
+            );
+        }
+        self.word_start.expect("a cached word start")
+    }
+}
+
+impl<'a> Iterator for RecoveredMorphologyItems<'a> {
+    type Item = RecoveredMorphologyItem<'a>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn next(&mut self) -> Option<Self::Item> {
+        let word_start = self.pending_word_start();
+        let error_start = self.errors.peek().map(|(_, span)| span.byte_start);
+        if error_start.is_some() && (word_start.is_none() || error_start < word_start) {
+            let (index, span) = self.errors.next().expect("peeked recovery region");
+            let error = &self.recovered.errors[index];
+            Some(RecoveredMorphologyItem::Error { index, span, error })
+        } else {
+            self.word_start = None;
+            self.words.next().map(RecoveredMorphologyItem::Word)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORD_START_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn reset_word_start_queries() {
+    WORD_START_QUERIES.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn word_start_queries() -> usize {
+    WORD_START_QUERIES.with(std::cell::Cell::get)
 }
 
 #[invariant(recovered.errors.len() == recovered.error_regions.len())]
@@ -512,6 +650,22 @@ impl Serialize for RecoveredMorphologyProjection<'_> {
     }
 }
 
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= text_limit.get()) || ret.is_err())]
+pub(crate) fn compact_recovered_morphology_json_string_with_serde_for_test(
+    recovered: &RecoveredMorphologySegmentation,
+    source: &str,
+    options: JsonRenderOptions,
+    text_limit: ByteLimit,
+    projection_limit: ByteLimit,
+) -> Result<String, OutputError> {
+    let projection = new!(RecoveredMorphologyProjection { recovered, source });
+    let mut value = crate::compact_json_value_with_limit(&projection, projection_limit)?;
+    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
+    crate::render_compact_json_value_with_limit(&value, options, text_limit)
+}
+
 #[invariant(span[0] <= span[1] && !diagnostic_code.is_empty())]
 #[derive(Serialize)]
 struct MorphologyRecoveryErrorProjection<'a> {
@@ -523,7 +677,7 @@ struct MorphologyRecoveryErrorProjection<'a> {
 }
 #[invariant(true)]
 #[derive(Serialize)]
-struct MorphologyErrorConstructor<'a> {
+pub(crate) struct MorphologyErrorConstructor<'a> {
     #[serde(rename = "Error")]
     error: MorphologyRecoveryErrorProjection<'a>,
 }
@@ -823,7 +977,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         if !self.recovery_projection.include(item) {
             return;
         }
@@ -1028,16 +1185,11 @@ pub fn compact_recovered_syntax_json_string_with_limits(
     limit: ByteLimit,
     projection_limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value = crate::compact_json_value_with_limit_and_elision(
+    let document = crate::json_builder::recovered_json_document(
         recovered.parse_tree.as_ref(),
         projection_limit,
-        options.show_elided,
     )?;
-    if options.show_elided {
-        json::insert_generated_model_elided_terminators(&mut value, options);
-    }
-    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
-    crate::render_compact_json_value_with_limit(&value, options, limit)
+    crate::render_generated_json_document(document, options, limit)
 }
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
@@ -1055,6 +1207,7 @@ pub fn pretty_recovered_syntax_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jbotci_morphology::RecoveredMorphologySegmentationData;
     use jbotci_syntax::{ParseOptions, SyntaxErrorKind};
 
     #[invariant(true)]
@@ -1246,6 +1399,218 @@ mod tests {
             err["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["span"],
             serde_json::json!([0, 3])
         );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn merge_fixture(error_starts: &[usize]) -> RecoveredMorphologySegmentation {
+        let source = " mi do";
+        let words =
+            jbotci_morphology::segment_words_with_modifiers(source).expect("merge fixture words");
+        let errors = error_starts
+            .iter()
+            .map(|start| MorphologyError::Invalid {
+                kind: jbotci_morphology::MorphologyErrorKind::ExpectedWord,
+                char_start: *start,
+                char_end: *start,
+                text: String::new(),
+                context: None,
+                detail: None,
+            })
+            .collect::<Vec<_>>();
+        let error_regions = error_starts
+            .iter()
+            .map(|start| SourceSpan::new(None, *start, *start, *start, *start).expect("empty span"))
+            .collect();
+        new!(RecoveredMorphologySegmentation {
+            words,
+            errors,
+            error_regions,
+            warnings: Vec::new(),
+        })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_morphology_merge_preserves_order_and_caches_word_starts() {
+        for (errors, expected) in [
+            (&[0][..], "eww"),
+            (&[3][..], "wew"),
+            (&[6][..], "wwe"),
+            (&[1][..], "wew"),
+            (&[0, 0][..], "eeww"),
+        ] {
+            let recovered = merge_fixture(errors);
+            reset_word_start_queries();
+            let actual = RecoveredMorphologyItems::new(&recovered)
+                .map(|item| match item {
+                    RecoveredMorphologyItem::Word(_) => 'w',
+                    RecoveredMorphologyItem::Error { .. } => 'e',
+                })
+                .collect::<String>();
+            assert_eq!(actual, expected);
+            assert_eq!(word_start_queries(), 2);
+
+            let options = JsonRenderOptions {
+                indent: Indentation::compact(),
+                ..JsonRenderOptions::default()
+            };
+            let unlimited = ByteLimit::new(usize::MAX).unwrap();
+            let actual = compact_recovered_morphology_json_string_with_limits(
+                &recovered, " mi do", options, unlimited, unlimited,
+            )
+            .expect("merged morphology JSON");
+            let expected = compact_recovered_morphology_json_string_with_serde_for_test(
+                &recovered, " mi do", options, unlimited, unlimited,
+            )
+            .expect("merged morphology Serde reference");
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_morphology_limits_name_the_reduced_budget() {
+        let source = "mi zoi gy";
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(source);
+        let options = JsonRenderOptions {
+            indent: Indentation::compact(),
+            ..JsonRenderOptions::default()
+        };
+        let unlimited = ByteLimit::new(usize::MAX).unwrap();
+        let projection = new!(RecoveredMorphologyProjection {
+            recovered: &recovered,
+            source
+        });
+        let raw_size = crate::budget::bounded_json(&projection, unlimited)
+            .expect("recovered raw reference")
+            .len();
+        let full = compact_recovered_morphology_json_string_with_limits(
+            &recovered, source, options, unlimited, unlimited,
+        )
+        .expect("unlimited recovered morphology");
+        let exact_raw = ByteLimit::new(raw_size).unwrap();
+        let exact_text = ByteLimit::new(full.len()).unwrap();
+        let decoded = compact_recovered_morphology_json_string_with_limits(
+            &recovered, source, options, exact_text, exact_raw,
+        )
+        .expect("exact recovered limits");
+        assert_eq!(decoded, full);
+        let value: Value = serde_json::from_str(&decoded).expect("decoded recovered JSON");
+        assert_eq!(value.as_array().map(Vec::len), Some(2));
+
+        let short_raw = ByteLimit::new(raw_size - 1).unwrap();
+        assert!(matches!(
+            compact_recovered_morphology_json_string_with_limits(
+                &recovered, source, options, exact_text, short_raw,
+            ),
+            Err(OutputError::Limit { limit }) if limit == short_raw
+        ));
+        let short_text = ByteLimit::new(full.len() - 1).unwrap();
+        assert!(matches!(
+            compact_recovered_morphology_json_string_with_limits(
+                &recovered, source, options, short_text, exact_raw,
+            ),
+            Err(OutputError::Limit { limit }) if limit == short_text
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_morphology_phoneme_modes_match_main() {
+        let source = "micyclaxu zoi gy";
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(source);
+        let unlimited = ByteLimit::new(usize::MAX).unwrap();
+        for mark_stress in [
+            jbotci_morphology::StressMark::None,
+            jbotci_morphology::StressMark::Caps,
+            jbotci_morphology::StressMark::Acute,
+        ] {
+            for mark_glides in [
+                jbotci_morphology::GlideMark::None,
+                jbotci_morphology::GlideMark::Breve,
+            ] {
+                let options = JsonRenderOptions {
+                    indent: Indentation::compact(),
+                    phonemes: jbotci_morphology::PhonemeRenderOptions {
+                        mark_stress,
+                        mark_glides,
+                    },
+                    ..JsonRenderOptions::default()
+                };
+                let actual = compact_recovered_morphology_json_string_with_limits(
+                    &recovered, source, options, unlimited, unlimited,
+                )
+                .expect("recovered morphology phonemes");
+                let expected = compact_recovered_morphology_json_string_with_serde_for_test(
+                    &recovered, source, options, unlimited, unlimited,
+                )
+                .expect("recovered main phoneme oracle");
+                assert_eq!(actual, expected, "{mark_stress:?} {mark_glides:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_morphology_json_handles_empty_interrupted_and_invalid_inputs() {
+        let options = JsonRenderOptions::default();
+        let unlimited = ByteLimit::new(usize::MAX).unwrap();
+        let empty = jbotci_morphology::segment_words_with_modifiers_recovered("");
+        assert!(empty.errors.is_empty());
+        assert_eq!(
+            compact_recovered_morphology_json_string_with_limits(
+                &empty, "", options, unlimited, unlimited,
+            )
+            .expect("empty morphology JSON"),
+            "[]"
+        );
+
+        let interrupted = new!(RecoveredMorphologySegmentation {
+            words: Vec::new(),
+            errors: vec![MorphologyError::Interrupted],
+            error_regions: vec![SourceSpan::new(None, 0, 0, 0, 0).expect("empty span")],
+            warnings: Vec::new(),
+        });
+        assert!(matches!(
+            compact_recovered_morphology_json_string_with_limits(
+                &interrupted,
+                "",
+                options,
+                unlimited,
+                unlimited,
+            ),
+            Err(OutputError::Interrupted)
+        ));
+
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered("zoi gy");
+        let data = recovered.into_data();
+        let recovered =
+            RecoveredMorphologySegmentation::from_data(data!(RecoveredMorphologySegmentation {
+                errors: vec![MorphologyError::UnterminatedZoiQuote {
+                    char_offset: 100,
+                    delimiter: "gy".to_owned(),
+                    context: None,
+                }],
+                error_regions: vec![
+                    SourceSpan::new(None, 100, 101, 100, 101).expect("ordered invalid span")
+                ],
+                ..data
+            }));
+        assert!(matches!(
+            compact_recovered_morphology_json_string_with_limits(
+                &recovered,
+                "zoi gy",
+                options,
+                unlimited,
+                unlimited,
+            ),
+            Err(OutputError::Json(message)) if message == "recovery span is outside the source"
+        ));
     }
 
     #[test]

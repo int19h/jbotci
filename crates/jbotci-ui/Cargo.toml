@@ -13,6 +13,7 @@ publish = false
 expensive_contracts = []
 web = ["dioxus/web"]
 web-lifecycle-tests = ["web"]
+web-page-find-tests = ["web"]
 desktop = [
     "dioxus/desktop",
     "dep:arboard",
@@ -26,6 +27,10 @@ mobile = ["dioxus/mobile"]
 [[example]]
 name = "browser_lifecycle"
 required-features = ["web-lifecycle-tests"]
+
+[[example]]
+name = "browser_page_find"
+required-features = ["web-page-find-tests"]
 
 [[example]]
 name = "desktop_lifecycle"

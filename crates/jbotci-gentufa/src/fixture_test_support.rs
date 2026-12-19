@@ -19,7 +19,6 @@ use jbotci_syntax::generated_model::{
 use jbotci_syntax::tree::Token;
 use jbotci_syntax::{WithIndicators, WithIndicatorsData, elidable_terminator_for_absent_field_ref};
 use jbotci_tree::{RecoveryItemState, RecoveryProjection, TreeVisitor};
-use serde::Serialize;
 
 use super::compounds::AppliedCompoundTrace;
 use super::{
@@ -529,7 +528,10 @@ impl<'tree> TreeVisitor<'tree> for IndependentRecoveredBlockLeafVisitor<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, item: &'tree E) {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         self.inner.push_error(item);
     }
 }

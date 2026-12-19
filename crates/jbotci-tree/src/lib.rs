@@ -236,10 +236,50 @@ pub trait RecoveredFieldState {
 }
 
 #[contract_trait]
+pub trait TreeModelNode: Copy {
+    type RecoveryItem: RecoveryItemState + Serialize;
+}
+
+/// Visitor for the JSON representation of a recovery item payload.
+#[contract_trait]
+pub trait RecoveryItemJsonVisitor {
+    type Handle;
+    type Word;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<T: Serialize>(&mut self, value: &T) -> Option<Self::Handle>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn word(&mut self, word: &Self::Word) -> Option<Self::Handle>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn array(&mut self, items: Vec<Self::Handle>) -> Self::Handle;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn object(&mut self, fields: Vec<(String, Self::Handle)>) -> Self::Handle;
+}
+
+#[contract_trait]
 pub trait RecoveryItemState {
+    type JsonWord;
+
     #[requires(true)]
     #[ensures(true)]
     fn recovery_item_kind(&self) -> RecoveryItemKind;
+
+    /// Visit the payload that needs a non-recursive JSON encoder.
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_json_payload<V>(&self, _visitor: &mut V) -> Option<V::Handle>
+    where
+        V: RecoveryItemJsonVisitor<Word = Self::JsonWord>,
+    {
+        None
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -687,6 +727,8 @@ impl_recovered_field_state_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 #[contract_trait]
 impl RecoveryItemState for () {
+    type JsonWord = ();
+
     #[requires(true)]
     #[ensures(ret == RecoveryItemKind::Invalid)]
     fn recovery_item_kind(&self) -> RecoveryItemKind {
@@ -1446,7 +1488,7 @@ impl FieldRef {
 
 #[contract_trait]
 pub trait TreeVisitor<'tree> {
-    type Node: Copy;
+    type Node: Copy + TreeModelNode;
     type Atom: Copy;
 
     /// A bounded visitor returns `Break` from its first rejected event onward.
@@ -1522,24 +1564,25 @@ pub trait TreeVisitor<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, _item: &'tree E) {}
+    fn visit_recovered_error(&mut self, _item: &'tree <Self::Node as TreeModelNode>::RecoveryItem) {
+    }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+    fn visit_field_prefix_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as TreeModelNode>::RecoveryItem,
     ) {
         self.visit_recovered_error(item);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+    fn visit_node_trailing_error(
         &mut self,
         _index: usize,
-        item: &'tree E,
+        item: &'tree <Self::Node as TreeModelNode>::RecoveryItem,
     ) {
         self.visit_recovered_error(item);
     }
@@ -1572,6 +1615,8 @@ mod tests {
 
     #[contract_trait]
     impl RecoveryItemState for ProjectionRecoveryItem {
+        type JsonWord = ();
+
         #[requires(true)]
         #[ensures(ret == self.kind)]
         fn recovery_item_kind(&self) -> RecoveryItemKind {
@@ -1630,13 +1675,15 @@ mod tests {
 
     #[invariant(true)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) enum RecoveryTreeItem {
+    pub enum RecoveryTreeItem {
         Missing,
         Invalid,
     }
 
     #[contract_trait]
     impl RecoveryItemState for RecoveryTreeItem {
+        type JsonWord = ();
+
         #[requires(true)]
         #[ensures(true)]
         fn recovery_item_kind(&self) -> RecoveryItemKind {

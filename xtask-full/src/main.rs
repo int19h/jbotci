@@ -50,6 +50,7 @@ use jbotci_syntax::{
     parse_syntax_tree_generated_model_with_source_and_options,
     parse_syntax_tree_recovered_with_source_and_options, parse_syntax_tree_with_source_and_options,
 };
+use jbotci_tree::RecoveryItemState;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15147,10 +15148,10 @@ impl<'tree> jbotci_tree::TreeVisitor<'tree> for RecoveredSyntaxTreeExpectationVi
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_recovered_error<E>(&mut self, item: &'tree E)
-    where
-        E: jbotci_tree::RecoveryItemState + serde::Serialize,
-    {
+    fn visit_recovered_error(
+        &mut self,
+        item: &'tree <Self::Node as jbotci_tree::TreeModelNode>::RecoveryItem,
+    ) {
         if !self.recovery_projection.include(item) {
             return;
         }

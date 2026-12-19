@@ -1711,8 +1711,8 @@ fn run_gimfihi(
 mod tests {
     use super::*;
     use crate::discord::request::{
-        CuktaOptions, CuktaResultKindSet, GentufaOptions, GimfihiOptions, GimfihiScorer,
-        JvozbaOptions, VlackuOptions, VlaseiOptions, VlataiOptions,
+        CuktaOptions, CuktaResultKindSet, GentufaOptions, GentufaTextView, GimfihiOptions,
+        GimfihiScorer, JvozbaOptions, VlackuOptions, VlaseiOptions, VlataiOptions,
     };
     use jbotci_cll::format_section_display_title;
     use std::time::Duration;
@@ -1726,12 +1726,25 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn run(request: DiscordRequest) -> Result<ToolOutcome, OperationError> {
-        let tools = ToolServices::new();
+        let tools = ToolServices::with_execution(crate::ServerExecution::new(
+            crate::ServerPolicy::default().with_data(data! {
+                deadline: Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                    3600
+                } else {
+                    60
+                })
+            }),
+        ));
         run_request(
             request,
             OperationContext {
                 tools: &tools,
-                deadline: Instant::now() + Duration::from_secs(60),
+                deadline: Instant::now()
+                    + Duration::from_secs(if cfg!(feature = "expensive_contracts") {
+                        3600
+                    } else {
+                        60
+                    }),
                 keepalive: None,
                 attachment_size_limit: None,
             },
@@ -2481,5 +2494,77 @@ mod tests {
         };
         assert_eq!(sources.len(), 2);
         assert!(!results.items.is_empty());
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn run_on_cap_stack(test: impl std::future::Future<Output = ()> + Send + 'static) {
+        if cfg!(feature = "expensive_contracts") {
+            std::thread::Builder::new()
+                .name("gentufa-cap-expensive".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .thread_stack_size(16 * 1024 * 1024)
+                        .enable_all()
+                        .build()
+                        .expect("expensive cap runtime")
+                        .block_on(test)
+                })
+                .expect("spawn expensive cap test")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        } else {
+            test.await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn gentufa_cap_inputs_compute_all_discord_results() {
+        run_on_cap_stack(async {
+            let texts = [
+                format!("{}broda", "ke ".repeat(1331)),
+                format!("mi klama {}ku", "lo nu mi klama ".repeat(265)),
+                format!("a{}", " ui".repeat(1333)),
+                format!("{}mi{}", "lu ".repeat(215), " bu".repeat(1117)),
+            ];
+            for source in texts {
+                assert!((3986..=4000).contains(&source.len()));
+                for view in [GentufaTextView::Brackets, GentufaTextView::Tree] {
+                    for include_diagram in [false, true] {
+                        let result = run(DiscordRequest::Gentufa(GentufaRequest {
+                            text: text(&source),
+                            dialect: None,
+                            options: GentufaOptions {
+                                view,
+                                include_diagram,
+                                ..GentufaOptions::default()
+                            },
+                        }))
+                        .await;
+                        match result {
+                            Ok(ToolOutcome::Gentufa(outcome)) => {
+                                assert!(
+                                    matches!(outcome.result, GentufaWebResult::Success(_)),
+                                    "cap parse succeeds"
+                                );
+                                assert_eq!(outcome.diagram.is_some(), include_diagram);
+                            }
+                            Err(OperationError::Work(WorkError::OutputLimit)) => {}
+                            Err(OperationError::Diagram(
+                                DiagramError::TooComplex { .. }
+                                | DiagramError::TooLarge { .. }
+                                | DiagramError::TooManyBytes { .. },
+                            )) if include_diagram => {}
+                            other => panic!("unexpected Discord outcome: {other:?}"),
+                        }
+                    }
+                }
+            }
+        })
+        .await;
     }
 }

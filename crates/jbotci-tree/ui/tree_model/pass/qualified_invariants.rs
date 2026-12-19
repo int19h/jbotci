@@ -10,6 +10,8 @@ pub struct Count(usize);
 
 #[bityzba::contract_trait]
 impl RecoveryItemState for RecoveryTreeItem {
+    type JsonWord = ();
+
     fn recovery_item_kind(&self) -> RecoveryItemKind {
         RecoveryItemKind::Missing
     }

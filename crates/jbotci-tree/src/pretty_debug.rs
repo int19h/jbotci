@@ -20,10 +20,15 @@ pub trait PrettyDebug: fmt::Debug {
 
 /// Write the same text as `{:#?}` without a formatting string.
 ///
-/// For compact output or format flags, use the value's native `Debug`.
+/// For compact output, use [`CompactDebug`]. For other format flags, use the value's native `Debug`.
 #[invariant(true)]
 #[allow(missing_debug_implementations)]
 pub struct RawDebug<'a, T: ?Sized>(pub &'a T);
+
+/// Write the same text as `{:?}` without a formatting string.
+#[invariant(true)]
+#[allow(missing_debug_implementations)]
+pub struct CompactDebug<'a, T: ?Sized>(pub &'a T);
 
 impl<T: PrettyDebug + ?Sized> RawDebug<'_, T> {
     #[requires(true)]
@@ -32,6 +37,7 @@ impl<T: PrettyDebug + ?Sized> RawDebug<'_, T> {
         self.0.fmt_pretty(&mut PrettyDebugWriter {
             output,
             indent: String::new(),
+            compact: false,
         })
     }
 
@@ -40,6 +46,35 @@ impl<T: PrettyDebug + ?Sized> RawDebug<'_, T> {
     pub fn write_io(&self, output: &mut dyn io::Write) -> io::Result<()> {
         // write_fmt keeps the original I/O error if a write fails.
         write!(output, "{}", IoDebug(self))
+    }
+}
+
+impl<T: PrettyDebug + ?Sized> CompactDebug<'_, T> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn write(&self, output: &mut dyn fmt::Write) -> fmt::Result {
+        self.0.fmt_pretty(&mut PrettyDebugWriter {
+            output,
+            indent: String::new(),
+            compact: true,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn write_io(&self, output: &mut dyn io::Write) -> io::Result<()> {
+        write!(output, "{}", IoCompactDebug(self))
+    }
+}
+
+#[invariant(true)]
+struct IoCompactDebug<'a, T: ?Sized>(&'a CompactDebug<'a, T>);
+
+impl<T: PrettyDebug + ?Sized> fmt::Display for IoCompactDebug<'_, T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write(formatter)
     }
 }
 
@@ -66,6 +101,7 @@ pub struct NamedField<'a> {
 pub struct PrettyDebugWriter<'a> {
     output: &'a mut dyn fmt::Write,
     indent: String,
+    compact: bool,
 }
 
 #[invariant(self.indent.len().is_multiple_of(4))]
@@ -98,6 +134,16 @@ impl PrettyDebugWriter<'_> {
     #[requires(true)]
     #[ensures(true)]
     pub fn leaf(&mut self, value: &impl fmt::Debug) -> fmt::Result {
+        if self.compact {
+            return write!(
+                IndentLeaf {
+                    output: &mut *self.output,
+                    indent: &self.indent,
+                    at_line_start: false,
+                },
+                "{value:?}"
+            );
+        }
         write!(
             IndentLeaf {
                 output: &mut *self.output,
@@ -119,6 +165,24 @@ impl PrettyDebugWriter<'_> {
     ) -> fmt::Result {
         self.output.write_str(open)?;
         let mut fields = fields.peekable();
+        if self.compact {
+            let record_padding = open == " {";
+            if record_padding {
+                self.output.write_char(' ')?;
+            }
+            let mut first = true;
+            for field in fields {
+                if !first {
+                    self.output.write_str(", ")?;
+                }
+                first = false;
+                write_field(self, field)?;
+            }
+            if record_padding {
+                self.output.write_char(' ')?;
+            }
+            return self.output.write_str(close);
+        }
         if fields.peek().is_some() {
             self.output.write_char('\n')?;
             let indent_len = self.indent.len();
@@ -230,5 +294,35 @@ impl<T: PrettyDebug> PrettyDebug for Vec1<T> {
     #[ensures(true)]
     fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
         self.as_slice().fmt_pretty(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::{CompactDebug, RawDebug};
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compact_debug_matches_native_compact_output() {
+        let value = Some(vec![("x".to_owned(), 1usize), ("y\n".to_owned(), 2usize)]);
+        let mut actual = String::new();
+        CompactDebug(&value)
+            .write(&mut actual)
+            .expect("compact debug");
+        assert_eq!(actual, format!("{value:?}"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn raw_debug_still_matches_native_pretty_output() {
+        let value = Some(vec![("x".to_owned(), 1usize)]);
+        let mut actual = String::new();
+        RawDebug(&value).write(&mut actual).expect("pretty debug");
+        assert_eq!(actual, format!("{value:#?}"));
     }
 }
