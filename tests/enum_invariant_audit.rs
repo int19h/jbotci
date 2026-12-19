@@ -2270,6 +2270,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "jvozba error variant carries no payload beyond the discriminant",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FixedRafsiNotOneWord",
+        "The string is the typed text, quoted as given. Any text can be quoted.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::WordEmpty",
         "jvozba error variant carries no payload beyond the discriminant",
     ),

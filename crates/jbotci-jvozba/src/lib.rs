@@ -14,8 +14,8 @@ use jbotci_morphology::{
     LujvoCandidateSegmentData, LujvoPart, MorphologyRecognitionCache, NameHyphenConstraint,
     RafsiCandidate, RafsiDomain, RafsiFormKind, RafsiOrigin, RafsiPlan, RafsiProposalErrorData,
     RafsiSpellingSession, RecognizedRafsiPlan, Word, WordData, WordKind, canonicalize_text,
-    ends_with_consonant, is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi,
-    single_bare_word,
+    ends_with_consonant, is_fuhivla_rafsi_form, is_separator_character,
+    normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
 };
 #[cfg(test)]
 use jbotci_morphology::{brivla_rafsi_plan_from_word, find_name_rafsi_plan};
@@ -109,6 +109,7 @@ pub enum JvozbaSegmentKind {
 
 #[invariant(::RequiresAtLeastTwoInputs => true)]
 #[invariant(::FixedRafsiEmpty => true)]
+#[invariant(::FixedRafsiNotOneWord { .. } => true)]
 #[invariant(::InvalidCharacter { .. } => true)]
 #[invariant(::WordEmpty => true)]
 #[invariant(::NonFinalUniversalLongRafsi { .. } => true)]
@@ -129,6 +130,10 @@ pub enum JvozbaError {
     RequiresAtLeastTwoInputs,
     #[error("Fixed rafsi cannot be empty.")]
     FixedRafsiEmpty,
+    /// A fixed rafsi has a word break, such as the period in `kla.a`. A rafsi
+    /// is part of one word.
+    #[error("Fixed rafsi `{offending}` is more than one word.")]
+    FixedRafsiNotOneWord { offending: String },
     /// A typed word or fixed rafsi has a character that gentufa rejects, such
     /// as `â` in `klâma` or `#` in `klama#`. The error names it, as vlacku
     /// does, rather than reading the text without it.
@@ -464,12 +469,13 @@ pub fn entry_can_enter_jvozba_pane(
 
 /// Whether the jvozba pane admits a rafsi that the pane adds as a fixed
 /// rafsi input. The input reads its text by the typed rule, so a form that
-/// rule gives no key, such as a stored listed rafsi `#`, can only fail and
-/// is not admitted. The position rules still apply when the pane builds.
+/// rule gives no key, such as a stored listed rafsi `#`, or a key of several
+/// words, such as `kla a`, can only fail and is not admitted. The position
+/// rules still apply when the pane builds.
 #[requires(true)]
 #[ensures(true)]
 pub fn fixed_rafsi_can_enter_jvozba_pane(text: &str) -> bool {
-    LookupKey::from_typed(text).is_ok_and(|key| !key.is_empty())
+    LookupKey::from_typed(text).is_ok_and(|key| !key.is_empty() && !key.as_str().contains(' '))
 }
 
 /// Whether the jvozba pane admits a word.
@@ -1540,6 +1546,16 @@ fn candidate_list_for_input(
             if rafsi_text.is_empty() {
                 return Err(JvozbaError::FixedRafsiEmpty.into());
             }
+            // The space is the only word separator of a lookup key. A fixed
+            // rafsi of several words, such as `kla.a`, is no form in any
+            // position. It must not reach the universal forms, which cut a
+            // key, or the search, which would read it as a borrowing.
+            if rafsi_text.contains(' ') {
+                return Err(JvozbaError::FixedRafsiNotOneWord {
+                    offending: typed.trim().to_owned(),
+                }
+                .into());
+            }
             if !is_last_input && is_fixed_universal_long_gismu_rafsi(dictionary, &rafsi_text) {
                 return Err(JvozbaError::NonFinalUniversalLongRafsi {
                     offending: rafsi_text,
@@ -1743,6 +1759,12 @@ fn candidate_list_for_entry(
     // no candidate in any position. The entry still offers each listed rafsi
     // that has a reading.
     let reading = stored_reading(entry.word);
+    // A form is part of one word. A reading with a word break, such as the
+    // headword `abu zei sance`, gives no form, and the universal forms would
+    // cut it. The refusal still names the reading.
+    let form_reading = reading
+        .as_deref()
+        .filter(|reading| has_no_word_break(reading));
     // A fu'ivla keeps the same forms in both modes: the full word, and
     // non-finally its stem when the stem still names this word.
     let stem = if !is_last_input && entry.word_type.is_fuivla_like() {
@@ -1761,9 +1783,9 @@ fn candidate_list_for_entry(
             }
             reading
         })
-        .filter(|rafsi| stem.as_deref() != Some(rafsi))
+        .filter(|rafsi| has_no_word_break(rafsi) && stem.as_deref() != Some(rafsi))
         .collect::<Vec<_>>();
-    let gismu_extras = match &reading {
+    let gismu_extras = match form_reading {
         Some(reading) if entry.word_type.is_gismu_like() => {
             jbotci_dictionary::universal_gismu_rafsi_forms(reading)
                 .into_iter()
@@ -1778,20 +1800,20 @@ fn candidate_list_for_entry(
         .chain(gismu_extras)
         .map(|candidate| raw_candidate(candidate))
         .collect::<Vec<_>>();
-    if let Some(reading) = &reading
+    if let Some(reading) = form_reading
         && is_last_input
         && word_type_allows_final_brivla_core(entry.word_type)
         && (mode == JvozbaMode::Lujvo || entry.word_type.is_fuivla_like())
     {
-        all_candidates.push(raw_candidate(reading.clone()));
+        all_candidates.push(raw_candidate(reading.to_owned()));
     }
     if !is_last_input && entry.word_type.is_fuivla_like() {
         // The full form stays in the candidate list when it names only this
         // word. A shorter valid rafsi has the better score and wins.
-        if let Some(reading) = &reading
+        if let Some(reading) = form_reading
             && fuivla_rafsi_names_entry(dictionary, reading, entry_index)
         {
-            all_candidates.push(raw_candidate(reading.clone()));
+            all_candidates.push(raw_candidate(reading.to_owned()));
         }
         if let Some(stem) = stem
             && fuivla_rafsi_names_entry(dictionary, &stem, entry_index)
@@ -2017,6 +2039,13 @@ fn stored_reading(stored: &str) -> Option<String> {
         return None;
     }
     normalize_lojban_input_text(stored.trim().trim_matches('.')).filter(|text| !text.is_empty())
+}
+
+/// Whether normalized Lojban text has no word break. A form must have none.
+#[requires(true)]
+#[ensures(true)]
+fn has_no_word_break(text: &str) -> bool {
+    !text.chars().any(is_separator_character)
 }
 
 #[requires(true)]
@@ -3194,6 +3223,147 @@ mod tests {
             assert!(fixed_rafsi_can_enter_jvozba_pane("sel"));
             assert!(!fixed_rafsi_can_enter_jvozba_pane("#"));
             assert!(!fixed_rafsi_can_enter_jvozba_pane("語"));
+        });
+    }
+
+    /// A fixed rafsi with a word break is several words. It gets one typed
+    /// refusal in every position and mode. Before, a nonfinal one reached the
+    /// universal forms, which cut `kla a` to `kla `.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_fixed_rafsi_of_several_words_is_refused_in_every_position() {
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let fixed = |text: &str| JvozbaInput::FixedRafsi(text.to_owned());
+        for typed in ["kla a", "kla.a", "kla .a", "kla\ta", " kla.a "] {
+            let refusal = JvozbaError::FixedRafsiNotOneWord {
+                offending: typed.trim().to_owned(),
+            };
+            for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+                for inputs in [
+                    vec![fixed(typed), word("klama")],
+                    vec![word("klama"), fixed(typed)],
+                    vec![word("klama"), fixed(typed), word("klama")],
+                    vec![fixed(typed), fixed("kla")],
+                ] {
+                    assert_eq!(
+                        build_best_jvozba_detailed(mode, dictionary, &inputs, &token),
+                        Err(refusal.clone()),
+                        "{mode:?} {inputs:?}"
+                    );
+                }
+            }
+            assert!(!fixed_rafsi_can_enter_jvozba_pane(typed), "{typed:?}");
+        }
+        assert_eq!(
+            JvozbaError::FixedRafsiNotOneWord {
+                offending: "kla.a".to_owned()
+            }
+            .to_string(),
+            "Fixed rafsi `kla.a` is more than one word."
+        );
+        // The control: the same letters as one form still build.
+        assert_eq!(
+            build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[fixed("kla"), word("klama")],
+                &token
+            )
+            .unwrap()
+            .word,
+            "klakla"
+        );
+    }
+
+    /// A stored headword or listed rafsi with a word break gives no form.
+    /// Before, the universal forms cut a gismu headword `kla.a`, the whole
+    /// reading was a final candidate, and a listed rafsi `se l` was a
+    /// candidate.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stored_spelling_of_several_words_is_never_a_candidate() {
+        use jbotci_dictionary::{DictionaryEntry, Rafsi, RafsiClaimKind};
+
+        let english = jbotci_dictionary_data::english();
+        let klama = english
+            .lookup_word(&LookupKey::from_stored("klama"))
+            .unwrap();
+        let rafsi = |form| Rafsi {
+            form,
+            standing: RafsiClaimKind::Official,
+        };
+        let broken_and_sel = [rafsi("se l"), rafsi("sel")];
+        let entries = [
+            // 0: a gismu headword of two words with no listed rafsi.
+            DictionaryEntry {
+                word: "kla.a",
+                word_type: WordType::Gismu,
+                rafsi: &[],
+                ..*klama
+            },
+            // 1: a fu'ivla headword of two words.
+            DictionaryEntry {
+                word: "tci la",
+                word_type: WordType::Fuivla,
+                rafsi: &[],
+                ..*klama
+            },
+            // 2: a listed rafsi of two words beside one of one word.
+            DictionaryEntry {
+                word: "klama",
+                word_type: WordType::Gismu,
+                rafsi: &broken_and_sel,
+                ..*klama
+            },
+        ];
+        let token = CancellationToken::never();
+        with_source_dictionary(&entries, |dictionary| {
+            let recognition = RafsiSpellingSession::new(&token);
+            let forms = |mode, index: usize, is_last_input| {
+                candidate_list_for_input(
+                    mode,
+                    dictionary,
+                    is_last_input,
+                    ExpandedInput::DictionaryWord(EntryIndex(index)),
+                    &recognition,
+                )
+                .map(|candidates| {
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.as_text().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| match error.into_data() {
+                    data!(CandidateListError::Refused(error)) => error,
+                    other => panic!("unexpected candidate error {other:?}"),
+                })
+            };
+            for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+                for is_last_input in [false, true] {
+                    for index in [0, 1] {
+                        let offending = stored_reading(entries[index].word).unwrap();
+                        let expected = if mode == JvozbaMode::Lujvo && is_last_input {
+                            JvozbaError::FinalConsonant {
+                                offending,
+                                is_fixed_rafsi: false,
+                            }
+                        } else {
+                            JvozbaError::NoRafsiAvailable { offending }
+                        };
+                        assert_eq!(forms(mode, index, is_last_input), Err(expected));
+                    }
+                    let gismu = forms(mode, 2, is_last_input).unwrap();
+                    assert!(
+                        gismu.iter().all(|form| has_no_word_break(form)),
+                        "{gismu:?}"
+                    );
+                    assert!(gismu.contains(&"sel".to_owned()), "{gismu:?}");
+                }
+            }
         });
     }
 
@@ -4407,33 +4577,37 @@ mod tests {
         );
         // With no valid cmevla candidate, the error names the name rule
         // that fails.
-        for (inputs, message) in [
-            (
-                vec![rafsi("kla"), word("onji")],
-                "Input 1 (`kla`) fails the CCV body rule before `onji` in `klaonji`.",
-            ),
-            (
-                vec![rafsi("kla.bai"), word("gasnu")],
-                "Input 1 (`kla.bai`) offers no nonfinal rafsi. Its form `kla bai` has only a final role.",
-            ),
-            (
-                vec![rafsi("kla bai"), word("gasnu")],
-                "Input 1 (`kla bai`) offers no nonfinal rafsi. Its form `kla bai` has only a final role.",
-            ),
-        ] {
-            let error = build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &inputs, &token)
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    JvozbaError::Rejected {
-                        mode: JvozbaMode::Cmevla,
-                        ..
-                    }
+        let error = build_best_jvozba_detailed(
+            JvozbaMode::Cmevla,
+            dictionary,
+            &[rafsi("kla"), word("onji")],
+            &token,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            JvozbaError::Rejected {
+                mode: JvozbaMode::Cmevla,
+                ..
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Input 1 (`kla`) fails the CCV body rule before `onji` in `klaonji`."
+        );
+        // A fixed rafsi with a word break is several words, and no form.
+        for typed in ["kla.bai", "kla bai"] {
+            assert_eq!(
+                build_best_jvozba_detailed(
+                    JvozbaMode::Cmevla,
+                    dictionary,
+                    &[rafsi(typed), word("gasnu")],
+                    &token
                 ),
-                "{inputs:?}"
+                Err(JvozbaError::FixedRafsiNotOneWord {
+                    offending: typed.to_owned()
+                })
             );
-            assert_eq!(error.to_string(), message, "{inputs:?}");
         }
     }
 

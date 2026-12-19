@@ -3768,6 +3768,7 @@ fn decompose_query<'borrow, 'dictionary>(
         Err(
             error @ (JvozbaError::RequiresAtLeastTwoInputs
             | JvozbaError::FixedRafsiEmpty
+            | JvozbaError::FixedRafsiNotOneWord { .. }
             | JvozbaError::InvalidCharacter { .. }
             | JvozbaError::WordEmpty
             | JvozbaError::NonFinalUniversalLongRafsi { .. }

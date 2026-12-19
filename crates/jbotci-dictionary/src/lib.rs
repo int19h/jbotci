@@ -2076,11 +2076,22 @@ pub fn normalize_lookup_pattern_cancellable<T: Clone>(
 }
 
 /// Return v0-compatible universal rafsi forms for a gismu-like word.
+///
+/// The forms come from a lookup key of one word: five key characters that end
+/// in a vowel. The space is the only word separator of a lookup key. A key with
+/// a space, such as the key `kla a` of `kla.a`, is several words. A cut of it
+/// would make a form that no word has, so such a key gives no form.
 #[requires(true)]
-#[ensures(ret.iter().all(|(form, _)| !form.is_empty() && normalize_lookup_query(form) == *form))]
+#[ensures(ret.len() <= 2)]
+#[ensures(ret.iter().all(|(form, _)| form.len() == 4 || form.len() == 5))]
+#[bityzba::expensive_ensures(
+    ret.iter().all(|(form, _)| !form.contains(' ') && normalize_lookup_query(form) == *form),
+    "every form is one word and is its own lookup key"
+)]
+#[bityzba::expensive_ensures(normalize_lookup_query(word).contains(' ') -> ret.is_empty())]
 pub fn universal_gismu_rafsi_forms(word: &str) -> Vec<(String, RafsiSource)> {
     let normalized = normalize_lookup_query(word);
-    if normalized.len() != 5 {
+    if normalized.len() != 5 || normalized.contains(' ') {
         return Vec::new();
     }
     let Some(final_char) = normalized.chars().last() else {
@@ -3198,6 +3209,29 @@ mod tests {
             universal_gismu_rafsi_forms("broda"),
             vec![("broda".to_owned(), RafsiSource::UniversalLong)]
         );
+    }
+
+    /// A key with a word break is several words. Its first four characters
+    /// are no rafsi, and the whole key is no gismu, so it gives no form.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_key_of_several_words_gives_no_universal_form() {
+        for word in [
+            "kla a",
+            "kla.a",
+            "kla .a",
+            "kl aa",
+            "k laa",
+            "kla\ta",
+            "kla\u{3000}a",
+        ] {
+            assert_eq!(normalize_lookup_query(word).len(), 5, "{word:?}");
+            assert!(normalize_lookup_query(word).contains(' '), "{word:?}");
+            assert_eq!(universal_gismu_rafsi_forms(word), Vec::new(), "{word:?}");
+        }
+        // The control: the same letters as one word give both forms.
+        assert_eq!(universal_gismu_rafsi_forms("klaia").len(), 2);
     }
 
     #[test]
