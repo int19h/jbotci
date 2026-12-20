@@ -210,6 +210,9 @@ struct ProcessResourceUsage {
 }
 
 impl ProcessResourceUsage {
+    // The Windows sampler builds `ProcessResourceUsage` directly, so this
+    // helper's only callers are the unix and fallback samplers.
+    #[cfg(not(windows))]
     #[requires(true)]
     #[ensures(ret.user_cpu.is_none())]
     #[ensures(ret.system_cpu.is_none())]

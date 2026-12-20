@@ -40,7 +40,6 @@ required-features = ["desktop-lifecycle-tests"]
 arboard = { workspace = true, optional = true }
 bityzba.workspace = true
 dioxus = { workspace = true, default-features = false, features = ["lib", "launch", "router"] }
-directories.workspace = true
 futures-channel.workspace = true
 jbotci-cll.workspace = true
 jbotci-dialect.workspace = true
@@ -56,6 +55,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+directories.workspace = true
 futures-timer = "3.0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
