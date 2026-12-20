@@ -409,6 +409,9 @@ pub struct VlackuSearchOutput {
 }
 
 #[invariant(!word.is_empty())]
+#[invariant(self.word_type.as_ref().is_none_or(|word_type| !word_type.trim().is_empty()))]
+#[invariant(self.selmaho.is_none() || self.word_type.is_some())]
+#[invariant(!self.known || self.word_type.is_some())]
 #[invariant(*invalid_lojban_word -> *known)]
 #[invariant(*invalid_lojban_word -> decomposition.is_empty())]
 #[expensive_invariant(*known -> (*invalid_lojban_word == !vlacku_headword_has_morphology(word)))]
@@ -9621,6 +9624,82 @@ prefix "x": []
         // the current result, which is no missing-entry card at all.
         let result = search(dictionary, &[VlackuRequest::valsi("mi blable")], &options);
         assert!(result.cards.is_empty(), "{result:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dictionary_absent_card_after_a_stream_modifier_has_no_word_class_in_lujvo_mode() {
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default();
+        for query in [
+            "mi klama si",
+            "klama fa'o",
+            "y klama",
+            "klama mi sa blable",
+            "mi klama su blable",
+        ] {
+            let result = search(dictionary, &[VlackuRequest::lujvo(query)], &options);
+            assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
+            let card = result
+                .cards
+                .first()
+                .unwrap_or_else(|| panic!("expected a synthetic card for {query}"));
+            assert!(!card.known, "{query}");
+            assert_eq!(card.word_type, None, "{query}");
+            assert_eq!(card.selmaho, None, "{query}");
+        }
+        // The control: one word with no modifier keeps its class in Lujvo
+        // mode as well.
+        let result = search(
+            dictionary,
+            &[VlackuRequest::lujvo("blable")],
+            &options,
+        );
+        let card = result
+            .cards
+            .first()
+            .expect("expected a synthetic card for blable");
+        assert_eq!(card.word_type.as_deref(), Some("lujvo"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_card_cannot_hold_a_classless_coupled_state() {
+        let result = search(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("blable")],
+            &VlackuSearchOptions::default(),
+        );
+        let card = result.cards.first().expect("synthetic card for blable").clone();
+        let data = card.into_data();
+        // A selma'o with no word class.
+        assert!(
+            VlackuCard::try_from_data(data!(VlackuCard {
+                word_type: None,
+                selmaho: Some("KOhA".to_owned()),
+                ..data.clone()
+            }))
+            .is_err()
+        );
+        // A known card with no word class.
+        assert!(
+            VlackuCard::try_from_data(data!(VlackuCard {
+                word_type: None,
+                known: true,
+                ..data.clone()
+            }))
+            .is_err()
+        );
+        // A blank word class.
+        assert!(
+            VlackuCard::try_from_data(data!(VlackuCard {
+                word_type: Some("  ".to_owned()),
+                ..data
+            }))
+            .is_err()
+        );
     }
 
     #[test]

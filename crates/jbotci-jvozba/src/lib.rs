@@ -1759,7 +1759,8 @@ fn candidate_list_for_entry(
     let reading = stored_reading(entry.word);
     // A form is part of one word. A reading with a word break, such as the
     // headword `abu zei sance`, gives no form, and the universal forms would
-    // cut it. The refusal still names the reading.
+    // cut it. The reading still counts as a reading, so the entry does not
+    // take the no-reading refusal. The refusal names the stored headword.
     let form_reading = reading
         .as_deref()
         .filter(|reading| has_no_word_break(reading));
