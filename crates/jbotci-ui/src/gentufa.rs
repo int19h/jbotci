@@ -23,19 +23,9 @@ pub(super) fn gentufa_page_snapshot(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GentufaToolbarLayout {
     OneRow,
-    // `TwoRows` and `ThreeRows` are only constructed by
-    // `gentufa_toolbar_layout_from_metrics`, which exists only where the
-    // toolbar is measured: tests, wasm32, and desktop. On other targets the
-    // layout always stays `OneRow`, so these variants have no constructor.
-    #[cfg_attr(
-        not(any(test, target_arch = "wasm32", feature = "desktop")),
-        allow(dead_code)
-    )]
+    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
     TwoRows,
-    #[cfg_attr(
-        not(any(test, target_arch = "wasm32", feature = "desktop")),
-        allow(dead_code)
-    )]
+    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
     ThreeRows,
 }
 
@@ -45,7 +35,9 @@ impl GentufaToolbarLayout {
     fn class(self) -> &'static str {
         match self {
             Self::OneRow => "is-one-row",
+            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
             Self::TwoRows => "is-two-rows",
+            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
             Self::ThreeRows => "is-three-rows",
         }
     }
@@ -2177,11 +2169,13 @@ fn gentufa_success_view(
                         id: "gentufa-view-toolbar",
                         class: "view-toolbar {toolbar_layout_value.class()}",
                         match toolbar_layout_value {
+                            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
                             GentufaToolbarLayout::ThreeRows => rsx! {
                                 { render_text_output_tabs(output, values.output) }
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_output_controls(display, values.display, false) }
                             },
+                            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
                             GentufaToolbarLayout::TwoRows => rsx! {
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_text_output_tabs(output, values.output) }
