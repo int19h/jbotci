@@ -193,12 +193,25 @@ fn invariant_wrapper_debug_normalizes_raw_identifiers() {
         format!("{checked:#?}"),
         format!("{:#?}", native::r#struct { r#type: 15 })
     );
-    let error = try_new!(struct checked::r#struct { r#type: 0 }).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .starts_with("type invariant violated for `struct`")
+    let rejected = try_new!(struct checked::r#struct { r#type: 0 });
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "a zero field is rejected only while cheap contracts run"
     );
+    if let Err(error) = &rejected {
+        assert!(
+            error
+                .to_string()
+                .starts_with("type invariant violated for `struct`")
+        );
+    } else {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(
+            format!("{:#?}", rejected.unwrap()),
+            format!("{:#?}", native::r#struct { r#type: 0 }),
+        );
+    }
     assert_eq!(
         format!("{:#?}", new!(checked::Variants::r#loop { r#type: 15 })),
         format!("{:#?}", native::Variants::r#loop { r#type: 15 }),
@@ -215,14 +228,24 @@ fn invariant_wrapper_debug_normalizes_raw_identifiers() {
 
 #[test]
 fn rejects_invalid_struct_data() {
-    let error = try_new!(Span {
+    let rejected = try_new!(Span {
         start: 3,
         end: 1,
         label: String::from("bad"),
-    })
-    .expect_err("invalid bounds");
-
-    assert!(error.to_string().contains("span bounds must be ordered"));
+    });
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "inverted bounds are rejected only while cheap contracts run"
+    );
+    if let Err(error) = &rejected {
+        assert!(error.to_string().contains("span bounds must be ordered"));
+    } else {
+        // With cheap contracts off the value is kept as written.
+        let span = rejected.unwrap();
+        assert_eq!(span.start, 3);
+        assert_eq!(span.end, 1);
+    }
 }
 
 #[test]
@@ -238,13 +261,22 @@ fn constructs_valid_tuple_newtype_from_inner_value() {
 
 #[test]
 fn rejects_invalid_tuple_newtype_inner_value() {
-    let error = try_new!(Label(String::from("x"))).expect_err("invalid label");
-
-    assert!(
-        error
-            .to_string()
-            .contains("labels must have at least two bytes")
+    let rejected = try_new!(Label(String::from("x")));
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "a one-byte label is rejected only while cheap contracts run"
     );
+    if let Err(error) = &rejected {
+        assert!(
+            error
+                .to_string()
+                .contains("labels must have at least two bytes")
+        );
+    } else {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(rejected.unwrap().as_str(), "x");
+    }
 }
 
 #[test]
@@ -256,12 +288,22 @@ fn tuple_newtype_serde_uses_inner_value_shape() {
     let parsed: Label = serde_json::from_str(r#""selma'o""#).expect("deserialize label");
     assert_eq!(parsed.as_str(), "selma'o");
 
-    let error = serde_json::from_str::<Label>(r#""x""#).expect_err("reject invalid label");
-    assert!(
-        error
-            .to_string()
-            .contains("labels must have at least two bytes")
+    let rejected = serde_json::from_str::<Label>(r#""x""#);
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "a one-byte label is rejected only while cheap contracts run"
     );
+    if let Err(error) = &rejected {
+        assert!(
+            error
+                .to_string()
+                .contains("labels must have at least two bytes")
+        );
+    } else {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(rejected.unwrap().as_str(), "x");
+    }
 }
 
 #[test]
@@ -277,12 +319,21 @@ fn updates_by_revalidating_whole_value() {
     });
 
     assert_eq!(updated.end, 4);
-    let panic = std::panic::catch_unwind(|| {
-        let _ = updated.with_data(data! {
+    let trial = updated.clone();
+    let panic = std::panic::catch_unwind(move || {
+        trial.with_data(data! {
             end: 0,
-        });
+        })
     });
-    assert!(panic.is_err());
+    assert_eq!(
+        panic.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "an update to inverted bounds panics only while cheap contracts run"
+    );
+    if let Ok(kept) = panic {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(kept.end, 0);
+    }
 }
 
 #[test]
@@ -300,18 +351,37 @@ fn serde_deserialization_validates_invariant() {
     );
 
     let invalid = r#"{"start":3,"end":1,"label":"bad"}"#;
-    assert!(serde_json::from_str::<Span>(invalid).is_err());
+    let rejected = serde_json::from_str::<Span>(invalid);
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "inverted bounds are rejected only while cheap contracts run"
+    );
+    if let Ok(kept) = rejected {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(kept.start, 3);
+        assert_eq!(kept.end, 1);
+    }
 }
 
 #[test]
 fn enum_data_conversion_validates_invariant() {
     assert!(try_new!(Choice::Unset).is_ok());
-    assert!(
-        try_new!(Choice::Named {
-            name: String::new()
-        })
-        .is_err()
+    let rejected = try_new!(Choice::Named {
+        name: String::new()
+    });
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "an empty name is rejected only while cheap contracts run"
     );
+    if let Ok(kept) = rejected {
+        // With cheap contracts off the value is kept as written.
+        match kept.as_data() {
+            data!(Choice::Named { name }) => assert_eq!(name, ""),
+            data!(Choice::Unset) => panic!("wrong variant"),
+        }
+    }
 
     let choice = new!(Choice::Named {
         name: String::from("cmavo"),
@@ -338,18 +408,40 @@ fn tuple_enum_variants_construct_and_match_through_macros() {
         data!(TupleChoice::Unset) => panic!("wrong variant"),
     }
 
-    assert!(try_new!(TupleChoice::Pair(String::new(), 2)).is_err());
+    let rejected = try_new!(TupleChoice::Pair(String::new(), 2));
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "an empty label is rejected only while cheap contracts run"
+    );
+    if let Ok(kept) = rejected {
+        // With cheap contracts off the value is kept as written.
+        match kept.as_data() {
+            data!(TupleChoice::Pair(label, count)) => {
+                assert_eq!(label, "");
+                assert_eq!(*count, 2);
+            }
+            data!(TupleChoice::Unset) => panic!("wrong variant"),
+        }
+    }
 }
 
 #[test]
 fn enum_variant_invariants_accept_explicit_patterns_and_unit_variants() {
-    assert!(
+    let checks_enabled = !cfg!(feature = "disable_contracts");
+    assert_eq!(
         try_new!(PatternChoice::Named {
             name: String::new()
         })
-        .is_err()
+        .is_err(),
+        checks_enabled,
+        "an empty name is rejected only while cheap contracts run"
     );
-    assert!(try_new!(PatternChoice::Pair(String::from("cmavo"), 0)).is_err());
+    assert_eq!(
+        try_new!(PatternChoice::Pair(String::from("cmavo"), 0)).is_err(),
+        checks_enabled,
+        "a zero count is rejected only while cheap contracts run"
+    );
     assert!(try_new!(PatternChoice::Empty).is_ok());
 
     let value = new!(PatternChoice::Pair(String::from("cmavo"), 1));
@@ -402,7 +494,19 @@ fn recursive_enum_invariants_validate_children() {
     }
 
     let invalid = r#"{"kind":"leaf","label":""}"#;
-    assert!(serde_json::from_str::<Tree>(invalid).is_err());
+    let rejected = serde_json::from_str::<Tree>(invalid);
+    assert_eq!(
+        rejected.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "an empty leaf label is rejected only while cheap contracts run"
+    );
+    if let Ok(kept) = rejected {
+        // With cheap contracts off the value is kept as written.
+        match kept.as_data() {
+            data!(Tree::Leaf { label }) => assert_eq!(label, ""),
+            data!(Tree::Branch { .. }) => panic!("wrong variant"),
+        }
+    }
 }
 
 #[test]
@@ -433,17 +537,30 @@ fn borrowed_generic_type_invariant_errors_are_not_generic() {
     let borrowed = new!(BorrowedItems { items: &values });
     assert_eq!(borrowed.items, &[1, 2, 3]);
 
+    let checks_enabled = !cfg!(feature = "disable_contracts");
     let empty: &[usize] = &[];
-    assert!(try_new!(BorrowedItems { items: empty }).is_err());
+    assert_eq!(
+        try_new!(BorrowedItems { items: empty }).is_err(),
+        checks_enabled,
+        "an empty slice is rejected only while cheap contracts run"
+    );
 
     let label = new!(BorrowedLabel("cmavo"));
     let data!(BorrowedLabel(label_text)) = label.as_data();
     assert_eq!(*label_text, "cmavo");
-    assert!(try_new!(BorrowedLabel("")).is_err());
+    assert_eq!(
+        try_new!(BorrowedLabel("")).is_err(),
+        checks_enabled,
+        "an empty label is rejected only while cheap contracts run"
+    );
 
     assert!(try_new!(BorrowedChoice::<usize>::Empty).is_ok());
     assert!(try_new!(BorrowedChoice::Named { items: &values }).is_ok());
-    assert!(try_new!(BorrowedChoice::Named { items: empty }).is_err());
+    assert_eq!(
+        try_new!(BorrowedChoice::Named { items: empty }).is_err(),
+        checks_enabled,
+        "an empty slice is rejected only while cheap contracts run"
+    );
 }
 
 #[test]

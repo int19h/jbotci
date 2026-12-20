@@ -68,22 +68,37 @@ fn test_invariant() {
 }
 
 #[test]
-#[should_panic(expected = "Post-condition of abs violated")]
 fn test_early_return() {
-    // make sure that post-conditions are executed even if an early return happened.
+    // Make sure that post-conditions run even after an early return.
 
     #[ensures(ret >= 0)]
     #[ensures(ret == x || ret == -x)]
     #[ensures(ret * ret == x * x)]
     fn abs(x: isize) -> isize {
         if x < 0 {
-            // this implementation does not respect the contracts!
+            // This implementation does not respect the contracts!
             return 0;
         }
         x
     }
 
-    abs(-4);
+    let outcome = std::panic::catch_unwind(|| abs(-4));
+    assert_eq!(
+        outcome.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "the post-condition panics only while cheap contracts run"
+    );
+    if let Err(error) = &outcome {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("Post-condition of abs violated"));
+    } else {
+        // With cheap contracts off the call returns the early value.
+        assert_eq!(outcome.unwrap(), 0);
+    }
 }
 
 #[test]

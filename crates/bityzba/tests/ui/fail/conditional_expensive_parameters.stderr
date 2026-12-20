@@ -2,16 +2,16 @@ error: bityzba does not support conditional parameters on this item: `N`
  --> tests/ui/fail/conditional_expensive_parameters.rs:2:26
   |
 2 | struct ConditionalStruct<#[cfg_attr(all(), cfg(any()))] const N: usize> {
-  |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: bityzba does not support conditional parameters on this item: `N`
  --> tests/ui/fail/conditional_expensive_parameters.rs:7:27
   |
 7 | struct ConditionalNewtype<#[cfg_attr(all(), cfg(any()))] const N: usize>(u8);
-  |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: bityzba does not support conditional parameters on this item: `N`
   --> tests/ui/fail/conditional_expensive_parameters.rs:10:22
    |
 10 | enum ConditionalEnum<#[cfg_attr(all(), cfg(any()))] const N: usize> {
-   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

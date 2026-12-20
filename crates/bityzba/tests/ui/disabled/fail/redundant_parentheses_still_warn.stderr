@@ -1,0 +1,16 @@
+error: unnecessary parentheses around function argument
+  --> tests/ui/disabled/fail/redundant_parentheses_still_warn.rs:15:27
+   |
+15 | #[expensive_ensures(takes(((value > 0 -> ret))))]
+   |                           ^                  ^
+   |
+note: the lint level is defined here
+  --> tests/ui/disabled/fail/redundant_parentheses_still_warn.rs:1:9
+   |
+ 1 | #![deny(unused_parens)]
+   |         ^^^^^^^^^^^^^
+help: remove these parentheses
+   |
+15 - #[expensive_ensures(takes(((value > 0 -> ret))))]
+15 + #[expensive_ensures(takes((value > 0 -> ret)))]
+   |
