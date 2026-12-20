@@ -672,7 +672,7 @@ fn visitor_raw_documents_match_serde_on_recovery_and_nested_inputs() {
         "ke broda toi",
         "mi klama ku'o ui ui",
         "ku ui ui ui",
-        "lo'u y bu le'ai",
+        "lo'ai y bu le'ai",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -683,6 +683,32 @@ fn visitor_raw_documents_match_serde_on_recovery_and_nested_inputs() {
         deep_text(DeepFamily::I, 64),
         format!("ku{}", " ui".repeat(64)),
     ]);
+    // The replacement quote holds one run. The run holds one letter word, and
+    // the base of the letter word is the hesitation word. Assert this shape
+    // before the deep comparisons below.
+    let quote_words =
+        segment_words_with_modifiers("lo'ai y bu le'ai").expect("replacement quote morphology");
+    assert_eq!(quote_words.len(), 1);
+    let jbotci_morphology::WordLikeData::ReplacementQuote { runs, .. } = quote_words[0].as_data()
+    else {
+        panic!("lo'ai y bu le'ai must parse as one replacement quote");
+    };
+    assert_eq!(runs.len(), 1, "the replacement quote has one run");
+    assert_eq!(runs[0].words.len(), 1, "the run holds one quoted word");
+    let jbotci_morphology::WordLikeData::LerfuWord { base, bu } = runs[0].words[0].word.as_data()
+    else {
+        panic!("the quoted word must be a letter word");
+    };
+    assert!(
+        bu.is_cmavo(jbotci_morphology::Cmavo::Bu),
+        "the letter word ends with bu"
+    );
+    assert_eq!(
+        base.bare_word()
+            .map(|word| word.phonemes().as_str().to_owned()),
+        Some("y".to_owned()),
+        "the base of the letter word is the hesitation word"
+    );
     let unlimited = ByteLimit::new(usize::MAX).unwrap();
     for text in sources {
         let words = segment_words_with_modifiers(&text).expect("raw differential morphology");
