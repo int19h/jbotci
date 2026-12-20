@@ -5760,7 +5760,7 @@ mod tests {
                 let _ = std::io::stdin()
                     .read(&mut [0])
                     .expect("read the parent pipe");
-                return;
+                std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
             }
             Ok("parse") => {}
             _ => {
@@ -5771,8 +5771,9 @@ mod tests {
                     std::time::Duration::from_secs(10),
                 )
                 .expect("the recovered syntax probe exits before its deadline");
-                assert!(
-                    status.success(),
+                assert_eq!(
+                    status.code(),
+                    Some(super::test_child_deadline::TEST_CHILD_PASSED),
                     "the recovered syntax probe failed: {status}"
                 );
                 return;
@@ -5786,6 +5787,7 @@ mod tests {
             ["lu", "mi", "i", "do", "li'u", "i", "mi", "kláma"]
         );
         assert_eq!(probe.recovery_spans, [(6, 8)]);
+        std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
