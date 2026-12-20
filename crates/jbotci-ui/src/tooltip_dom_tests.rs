@@ -1344,6 +1344,54 @@ fn record_label_hosts(app: &mut AppTestDom) -> Vec<(ElementId, ElementId)> {
     hosts
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn real_settings_file_value_does_not_reach_mounted_app() {
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Ok(mut stored) = native_settings_storage().lock() {
+        stored.clear();
+    }
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time after the epoch")
+        .as_nanos();
+    let config_root = std::env::temp_dir().join(format!(
+        "jbotci-ui-settings-test-{}-{unique}",
+        std::process::id()
+    ));
+    let settings_dir = config_root.join("jbotci");
+    std::fs::create_dir_all(&settings_dir).expect("create the test configuration directory");
+    std::fs::write(
+        settings_dir.join("ui-settings.json"),
+        "{\"jbotci.script\": \"zbalermorna\"}",
+    )
+    .expect("write the test settings file");
+    let old_config_home = std::env::var_os("XDG_CONFIG_HOME");
+    // SAFETY: ENV_LOCK covers the process-wide variable in this test. The
+    // test restores the old value before it checks the rendered HTML.
+    unsafe {
+        std::env::set_var("XDG_CONFIG_HOME", &config_root);
+    }
+    let app = gentufa_app_dom("/gentufa?text=mi+klama");
+    let html = app.html();
+    // SAFETY: See the note above.
+    unsafe {
+        if let Some(old) = &old_config_home {
+            std::env::set_var("XDG_CONFIG_HOME", old);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&config_root);
+    assert!(html.contains("orthography-latin"), "{html}");
+    assert!(!html.contains("orthography-zbalermorna"), "{html}");
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
