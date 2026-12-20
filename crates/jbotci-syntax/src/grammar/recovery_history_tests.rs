@@ -47,7 +47,6 @@ struct ErrorSnapshot {
     hint: Option<SyntaxConstructContext>,
     active_contexts: Vec<SyntaxContextFrame>,
     active_rules: Vec<SyntaxRuleFrame>,
-    branches: Vec<usize>,
 }
 
 impl ErrorSnapshot {
@@ -81,11 +80,6 @@ impl ErrorSnapshot {
             hint: error.preferred_context_hint.clone(),
             active_contexts: error.active_contexts.inner_to_outer().cloned().collect(),
             active_rules: error.active_rule_frames_inner_to_outer().cloned().collect(),
-            branches: error
-                .same_position_branches
-                .iter()
-                .map(|branch| record_error_snapshot(branch))
-                .collect(),
         }
     }
 }
@@ -1137,7 +1131,6 @@ fn record_error_snapshot(error: &SyntaxParseError<'_>) -> usize {
         snapshot.position.hash(&mut hasher);
         snapshot.span.hash(&mut hasher);
         snapshot.groups.len().hash(&mut hasher);
-        snapshot.branches.len().hash(&mut hasher);
         let candidates = state.error_ids.entry(hasher.finish()).or_default();
         if let Some(id) = candidates
             .iter()
@@ -2157,10 +2150,14 @@ fn every_design_rule_has_a_failing_control() {
 
     assert!(mutate_observation_kind_fails(&actual, &expected).contains("full event"));
 
-    let mut wrong_branches = actual.clone();
-    wrong_branches.errors[0].branches.push(usize::MAX);
+    let mut wrong_hint = actual.clone();
+    wrong_hint.errors[0].hint = Some(SyntaxConstructContext::new(
+        "wrong hint".to_owned(),
+        usize::MAX - 1,
+        usize::MAX,
+    ));
     assert!(
-        wrong_branches
+        wrong_hint
             .compare(&expected)
             .unwrap_err()
             .contains("error snapshot")
