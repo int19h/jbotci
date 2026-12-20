@@ -146,14 +146,18 @@ fn card_markdown(
     )));
     let mut plain_head =
         text_scope.buffer_with(&text_scope.format(format_args!("{rank}. {}", card.word)));
-    let class = match &card.selmaho {
-        Some(selmaho) if !selmaho.trim().is_empty() => {
-            text_scope.format(format_args!("{} {}", card.word_type, selmaho))
-        }
-        _ => text_scope.copy(&card.word_type),
-    };
-    head.push_str(&text_scope.format(format_args!(" · {}", escape_in_scope(&class, text_scope))));
-    plain_head.push_str(&text_scope.format(format_args!(" · {class}")));
+    if let Some(word_type) = &card.word_type {
+        let class = match &card.selmaho {
+            Some(selmaho) if !selmaho.trim().is_empty() => {
+                text_scope.format(format_args!("{} {}", word_type, selmaho))
+            }
+            _ => text_scope.copy(word_type),
+        };
+        head.push_str(
+            &text_scope.format(format_args!(" · {}", escape_in_scope(&class, text_scope))),
+        );
+        plain_head.push_str(&text_scope.format(format_args!(" · {class}")));
+    }
     if !card.rafsi.is_empty() {
         let rafsi = text_scope.join(
             card.rafsi
@@ -188,7 +192,13 @@ fn card_markdown(
         plain.push(INVALID_LOJBAN_WORD_CARD_MESSAGE.to_owned());
     }
     if !card.known {
-        let line = "not in the dictionary; the class above is the morphology parser's analysis of the word form, not a definition";
+        // A card with no class shows no class above, so its note must not
+        // refer to one.
+        let line = if card.word_type.is_some() {
+            "not in the dictionary; the class above is the morphology parser's analysis of the word form, not a definition"
+        } else {
+            "not in the dictionary"
+        };
         lines.push(subtext_in_scope(line, text_scope));
         plain.push(line.to_owned());
     }
@@ -415,6 +425,33 @@ mod tests {
             "component cards follow: {body}"
         );
         assert!(!body.contains("**Search problem"), "{body}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn classless_synthesized_cards_do_not_refer_to_a_class_above() {
+        for query in ["blable fa'o", "y blable", "blable klama si"] {
+            let cards = cards(query);
+            assert!(
+                cards
+                    .first()
+                    .is_some_and(|card| !card.known && card.word_type.is_none()),
+                "a modifier-changed missing word yields a classless card first: {cards:?}"
+            );
+            let results = PagedResults::from_all(cards, PageNumber::first()).expect("page");
+            let rendered = render(
+                &VlackuOutcome::Results {
+                    results,
+                    diagnostics: Vec::new(),
+                    outcome: SearchOutcome::ValidMissing,
+                },
+                &request(query),
+            );
+            let body = rendered.body.join("\n");
+            assert!(body.contains("not in the dictionary"), "{query}: {body}");
+            assert!(!body.contains("the class above"), "{query}: {body}");
+        }
     }
 
     #[test]

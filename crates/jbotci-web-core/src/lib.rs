@@ -363,9 +363,13 @@ pub enum GentufaBracketFragment {
 }
 
 #[invariant(!word.is_empty())]
+#[invariant(self.word_type.as_ref().is_none_or(|word_type| !word_type.trim().is_empty()))]
+#[invariant(self.word_type.is_some() == self.word_type_key.is_some())]
+#[invariant(self.selmaho.is_none() || self.word_type.is_some())]
+#[invariant(!self.known || self.word_type.is_some())]
 #[invariant(*known || definition.is_empty())]
 #[invariant(components.is_empty()
-    || (!*known && word_type_key == "lujvo")
+    || (!*known && word_type_key.as_deref() == Some("lujvo"))
     || decomposition.iter().any(|piece| piece.kind == VlackuCompositionPieceKind::FuivlaRafsi))]
 #[invariant(*invalid_lojban_word -> (*known && ipa.is_none() && decomposition.is_empty() && components.is_empty() && !*can_add_to_jvozba))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,8 +384,10 @@ pub struct DictionaryTooltipCard {
     pub invalid_lojban_word: bool,
     pub display_word: String,
     pub href: String,
-    pub word_type: String,
-    pub word_type_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type_key: Option<String>,
     pub selmaho: Option<String>,
     pub ipa: Option<String>,
     pub similarity: Option<String>,
@@ -2781,6 +2787,9 @@ impl fmt::Display for WebComputeError {
 
 impl std::error::Error for WebComputeError {}
 
+#[invariant(self.word_type.as_ref().is_none_or(|word_type| !word_type.trim().is_empty()))]
+#[invariant(self.word_type.is_some() == self.word_type_key.is_some())]
+#[invariant(self.selmaho.is_none() || self.word_type.is_some())]
 #[invariant(*invalid_lojban_word -> (ipa.is_none() && decomposition.is_empty() && !matches!(votes, VlackuVoteDisplay::Unknown) && !*can_add_to_jvozba))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2790,8 +2799,10 @@ pub struct VlackuWebCard {
     pub rank: usize,
     pub word: String,
     pub display_word: String,
-    pub word_type: String,
-    pub word_type_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type_key: Option<String>,
     #[serde(default)]
     pub invalid_lojban_word: bool,
     pub selmaho: Option<String>,
@@ -6573,7 +6584,11 @@ fn dictionary_tooltip_card_from_search_card(
     card: VlackuCard,
 ) -> DictionaryTooltipCard {
     let dictionary = jbotci_dictionary_data::english();
-    let missing_lujvo = !card.known && normalize_word_type_filter(&card.word_type) == "lujvo";
+    let missing_lujvo = !card.known
+        && card
+            .word_type
+            .as_deref()
+            .is_some_and(|word_type| normalize_word_type_filter(word_type) == "lujvo");
     let mut seen_entries = Vec::new();
     let mut components = Vec::new();
     for source in card
@@ -6662,7 +6677,7 @@ fn dictionary_tooltip_card_without_components(
         display_word: card.word.clone(),
         href: word_href,
         word_type: card.word_type.clone(),
-        word_type_key: normalize_word_type_filter(&card.word_type),
+        word_type_key: card.word_type.as_deref().map(normalize_word_type_filter),
         selmaho: card.selmaho,
         ipa: (!card.invalid_lojban_word)
             .then(|| dictionary_word_ipa(&card.word))
@@ -7416,7 +7431,7 @@ fn web_card_from_search_card(
         word: card.word.clone(),
         display_word: card.word.clone(),
         word_type: card.word_type.clone(),
-        word_type_key: normalize_word_type_filter(&card.word_type),
+        word_type_key: card.word_type.as_deref().map(normalize_word_type_filter),
         invalid_lojban_word: card.invalid_lojban_word,
         selmaho: card.selmaho,
         author,
@@ -13086,7 +13101,7 @@ mod tests {
             .first()
             .expect("expected missing-word headword card");
         assert_eq!(card.word, "brodau");
-        assert_eq!(card.word_type_key, "lujvo");
+        assert_eq!(card.word_type_key.as_deref(), Some("lujvo"));
         assert!(card.definition.is_empty());
         assert!(card.glosses.is_empty());
         assert!(!card.decomposition.is_empty());
@@ -13423,6 +13438,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_jvozba_output_names_the_no_form_cause_in_json() {
+        let item = |value: &str| VlackuJvozbaItem {
+            entry_index: None,
+            kind: VlackuJvozbaItemKind::Word,
+            value: value.to_owned(),
+            source: None,
+            indent_level: 0,
+        };
+        for (mode, second) in [
+            (VlackuJvozbaMode::Lujvo, "zei"),
+            (VlackuJvozbaMode::Cmevla, "zei"),
+            (VlackuJvozbaMode::Lujvo, "abu zei sance"),
+            (VlackuJvozbaMode::Cmevla, "abu zei sance"),
+        ] {
+            let output = build_vlacku_jvozba_output(mode, &[item("klama"), item(second)]);
+            let VlackuJvozbaOutput::Error { message } = &output else {
+                panic!("{mode:?} {second}: {output:?}");
+            };
+            assert_eq!(
+                message,
+                &format!(
+                    "The dictionary word `{second}` gives no form that can end a word, so jvozba cannot use it."
+                )
+            );
+            let json = serde_json::to_value(&output).expect("jvozba output serializes");
+            assert!(
+                json.to_string()
+                    .contains("gives no form that can end a word"),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_web_card_for_a_classless_card_has_no_word_type_in_json() {
+        let output = run_vlacku_requests(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("blable fa'o")],
+            &VlackuSearchOptions::default(),
+        )
+        .expect("the test token stays clear");
+        let card = output
+            .cards
+            .first()
+            .expect("a modifier-changed missing word yields a card");
+        assert!(!card.known && card.word_type.is_none(), "{card:?}");
+        let web_card = web_card_from_search_card(1, card.clone());
+        assert_eq!(web_card.word_type, None);
+        assert_eq!(web_card.word_type_key, None);
+        let json = serde_json::to_value(&web_card).expect("web card serializes");
+        assert!(json.get("word-type").is_none(), "{json}");
+        assert!(json.get("word-type-key").is_none(), "{json}");
+        // A coupled state with a class but no key cannot be built.
+        let output = run_vlacku_requests(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("blable")],
+            &VlackuSearchOptions::default(),
+        )
+        .expect("the test token stays clear");
+        let card = output
+            .cards
+            .first()
+            .expect("a plain missing word yields a card");
+        let web_card = web_card_from_search_card(1, card.clone());
+        assert_eq!(web_card.word_type.as_deref(), Some("lujvo"));
+        let data = web_card.into_data();
+        assert!(
+            VlackuWebCard::try_from_data(data!(VlackuWebCard {
+                word_type_key: None,
+                ..data
+            }))
+            .is_err()
+        );
     }
 
     #[test]

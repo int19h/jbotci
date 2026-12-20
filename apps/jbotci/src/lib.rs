@@ -79,9 +79,10 @@ pub mod test_harness {
         GimfihiCliNormalizer, GimfihiCliScorer, GimfihiInput, GimfihiSourceWordKind, JvozbaInput,
         SetupInput, ToolAlineNormalizer, ToolAlineSaliences, ToolCollisionScope, ToolCuktaFormat,
         ToolCuktaMode, ToolCuktaRequest, ToolExecutionContext, ToolGimfihiFormat,
-        ToolGimfihiRequest, ToolGimfihiScorer, ToolGimfihiSource, ToolStatus, ToolVlackuMode,
-        ToolVlackuRequest, VlackuInput, VlaseiFormat, VlaseiInput, VlataiFormat, VlataiInput,
-        run_tool_cukta_with_context, run_tool_gimfihi, run_tool_vlacku,
+        ToolGimfihiRequest, ToolGimfihiScorer, ToolGimfihiSource, ToolJvozbaMode, ToolJvozbaPart,
+        ToolJvozbaPartKind, ToolJvozbaRequest, ToolStatus, ToolVlackuMode, ToolVlackuRequest,
+        VlackuInput, VlaseiFormat, VlaseiInput, VlataiFormat, VlataiInput,
+        run_tool_cukta_with_context, run_tool_gimfihi, run_tool_jvozba, run_tool_vlacku,
         run_tool_vlacku_with_context,
     };
     pub use bityzba::{ensures, invariant, new, requires};

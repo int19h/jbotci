@@ -2418,10 +2418,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the error reports the stem from a decomposition with multiple source entries",
     ),
     (
-        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FinalConsonant",
-        "error payload is created only from the validated jvozba build path and rendered immediately",
-    ),
-    (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::FixedRafsiEmpty",
         "jvozba error variant carries no payload beyond the discriminant",
     ),
@@ -2462,7 +2458,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unread entry is a validated type.",
     ),
     (
-        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoRafsiAvailable",
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoFormForPosition",
         "error payload is created only from the validated jvozba build path and rendered immediately",
     ),
     (

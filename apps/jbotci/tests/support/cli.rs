@@ -494,6 +494,62 @@ fn tool_vlacku_invalid_word_with_entry_outputs_card_and_warning() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn tool_jvozba_entry_with_no_form_names_that_cause() {
+    for (mode, second) in [
+        (ToolJvozbaMode::Lujvo, "zei"),
+        (ToolJvozbaMode::Cmevla, "zei"),
+        (ToolJvozbaMode::Lujvo, "abu zei sance"),
+        (ToolJvozbaMode::Cmevla, "abu zei sance"),
+    ] {
+        let error = run_tool_jvozba(ToolJvozbaRequest {
+            mode,
+            parts: vec![
+                ToolJvozbaPart {
+                    kind: ToolJvozbaPartKind::Word,
+                    value: "klama".to_owned(),
+                },
+                ToolJvozbaPart {
+                    kind: ToolJvozbaPartKind::Word,
+                    value: second.to_owned(),
+                },
+            ],
+        })
+        .expect_err("an entry with no form cannot build");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "The dictionary word `{second}` gives no form that can end a word, so jvozba cannot use it."
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("No rafsi available"), "{message}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn tool_vlacku_missing_card_after_a_stream_modifier_shows_no_class() {
+    let output = run_tool_vlacku(ToolVlackuRequest {
+        mode: ToolVlackuMode::Word,
+        query: "blable fa'o".to_owned(),
+        count: Some(1),
+        word_types: Vec::new(),
+        min_votes: None,
+        min_similarity: None,
+        decompose_lujvo: false,
+        show_etymology: false,
+    })
+    .expect("tool output");
+    assert_eq!(output.status, ToolStatus::ValidMissing);
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert!(stdout.starts_with("1. blable\n"), "{stdout}");
+    assert!(stdout.contains("    not in dictionary"), "{stdout}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn tool_cukta_semantic_uses_supplied_embedding_context_error() {
     let mut context =
         ToolExecutionContext::embedding_search_unavailable("cached embedding load failed".into());
@@ -4503,6 +4559,38 @@ fn jvozba_colorizes_cmevla_final_consonant_rafsi_as_rafsi() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn jvozba_entry_with_no_form_names_that_cause() {
+    for (args, expected) in [
+        (
+            vec!["jbotci", "jvozba", "klama", "zei"],
+            "The dictionary word `zei` gives no form that can end a word, so jvozba cannot use it.",
+        ),
+        (
+            vec!["jbotci", "jvozba", "--cmevla", "klama", "zei"],
+            "The dictionary word `zei` gives no form that can end a word, so jvozba cannot use it.",
+        ),
+        (
+            vec!["jbotci", "jvozba", "klama", "abu zei sance"],
+            "The dictionary word `abu zei sance` gives no form that can end a word, so jvozba cannot use it.",
+        ),
+        (
+            vec!["jbotci", "jvozba", "--cmevla", "klama", "abu zei sance"],
+            "The dictionary word `abu zei sance` gives no form that can end a word, so jvozba cannot use it.",
+        ),
+    ] {
+        let cli = Cli::try_parse_from(args.clone()).expect("jvozba args");
+        let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false)
+            .expect_err("an entry with no form cannot build");
+        let message = error.to_string();
+        assert!(message.contains(expected), "{args:?}: {message}");
+        assert!(!message.contains("--cmevla to allow"), "{args:?}");
+        assert!(!message.contains("No rafsi available"), "{args:?}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn jvozba_errors_match_v0_text() {
     let cli = Cli::try_parse_from(["jbotci", "jvozba", "lojbo"]).expect("jvozba args");
     let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false).expect_err("jvozba error");
@@ -4665,6 +4753,39 @@ fn vlacku_exact_valid_missing_outputs_classification_card() {
     // definition would appear instead of rendering as a definition-less entry.
     assert!(run.stdout.contains("  definitions:"));
     assert!(run.stdout.contains("    not in dictionary"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_missing_card_after_a_stream_modifier_shows_no_class() {
+    // A modifier-changed word list gives a missing-entry card with no
+    // class, and one plain word keeps its class. The search-level test
+    // covers the brief examples (`mi klama si`, `klama fa'o`, `y klama`)
+    // with an empty dictionary, where the missing card is the result.
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "vlacku",
+            "--color=never",
+            "--valsi",
+            "blable fa'o",
+        ],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::ValidMissing);
+    assert!(run.stdout.starts_with("1. blable\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("    not in dictionary"));
+    let run = run_cli_capture(
+        &["jbotci", "vlacku", "--color=never", "--valsi", "blable"],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::ValidMissing);
+    assert!(
+        run.stdout.starts_with("1. blable | lujvo\n"),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]
@@ -5064,7 +5185,7 @@ fn vlacku_colors_card_labels_dividers_and_rich_text() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "klama".to_owned(),
-                word_type: "gismu".to_owned(),
+                word_type: Some("gismu".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,
@@ -5117,7 +5238,7 @@ fn vlacku_raw_sumti_places_keep_dollar_spans_and_color_equals() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "klama".to_owned(),
-                word_type: "gismu".to_owned(),
+                word_type: Some("gismu".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,
@@ -5160,7 +5281,7 @@ fn vlacku_raw_sumti_places_keep_gloss_and_etymology_references() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "example".to_owned(),
-                word_type: "lujvo".to_owned(),
+                word_type: Some("lujvo".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,
@@ -5211,7 +5332,7 @@ fn vlacku_terminal_width_wraps_long_detail_lines_with_indent() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "cmevla".to_owned(),
-                word_type: "lujvo".to_owned(),
+                word_type: Some("lujvo".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,
@@ -5261,7 +5382,7 @@ fn vlacku_official_author_renders_infinity() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "birka".to_owned(),
-                word_type: "gismu".to_owned(),
+                word_type: Some("gismu".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,
@@ -5300,7 +5421,7 @@ fn vlacku_ascii_renders_index_places_and_official_votes_as_ascii() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "fuhivla".to_owned(),
-                word_type: "fu'ivla".to_owned(),
+                word_type: Some("fu'ivla".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,
@@ -5346,7 +5467,7 @@ fn vlacku_unknown_gismu_shaped_word_renders_not_in_dictionary_note() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "blable".to_owned(),
-                word_type: "gismu".to_owned(),
+                word_type: Some("gismu".to_owned()),
                 selmaho: None,
                 known: false,
                 invalid_lojban_word: false,
@@ -5391,7 +5512,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "brodau".to_owned(),
-                word_type: "lujvo".to_owned(),
+                word_type: Some("lujvo".to_owned()),
                 selmaho: None,
                 known: false,
                 invalid_lojban_word: false,
@@ -5460,7 +5581,7 @@ fn vlacku_known_card_rendering_is_byte_identical_to_before_known_flag() {
             cards: vec![new!(VlackuCard {
                 entry_index: None,
                 word: "klama".to_owned(),
-                word_type: "gismu".to_owned(),
+                word_type: Some("gismu".to_owned()),
                 selmaho: None,
                 known: true,
                 invalid_lojban_word: false,

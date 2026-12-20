@@ -59,7 +59,7 @@ pub fn render_vlacku_card_markdown_with_link_base(card: &VlackuCard, link_base: 
     let place_map = DefinitionPlaceMap::from_definition(&card.definition);
     let mut output = render_vlacku_headword_markdown(
         &card.word,
-        &card.word_type,
+        card.word_type.as_deref(),
         card.selmaho
             .as_deref()
             .filter(|selmaho| !selmaho.trim().is_empty()),
@@ -94,18 +94,21 @@ pub fn render_vlacku_card_markdown_with_link_base(card: &VlackuCard, link_base: 
 
 /// Render the compact headword line shared by dictionary and classification cards.
 #[requires(!word.is_empty())]
+#[requires(word_type.is_none_or(|value| !value.trim().is_empty()))]
 #[requires(selmaho.is_none_or(|value| !value.trim().is_empty()))]
 #[ensures(!ret.is_empty())]
 pub fn render_vlacku_headword_markdown(
     word: &str,
-    word_type: &str,
+    word_type: Option<&str>,
     selmaho: Option<&str>,
 ) -> String {
     let mut output = String::from("### ");
     output.push_str(&inline_code(word));
-    output.push_str(" — *");
-    output.push_str(&escape_markdown_inline(word_type));
-    output.push('*');
+    if let Some(word_type) = word_type {
+        output.push_str(" — *");
+        output.push_str(&escape_markdown_inline(word_type));
+        output.push('*');
+    }
     if let Some(selmaho) = selmaho {
         output.push_str(" · **");
         output.push_str(&escape_markdown_inline(selmaho));
@@ -484,6 +487,33 @@ mod tests {
                 "**Rafsi:** `kla`",
             ),
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_card_markdown_for_a_classless_card_shows_no_class() {
+        let output = run_vlacku_requests(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("blable fa'o")],
+            &VlackuSearchOptions::default(),
+        )
+        .expect("the test token stays clear");
+        let card = output
+            .cards
+            .first()
+            .expect("a modifier-changed missing word yields a card");
+        assert!(!card.known && card.word_type.is_none(), "{card:?}");
+        let markdown = render_vlacku_card_markdown(card);
+        assert_eq!(markdown, "### `blable`");
+    }
+
+    #[test]
+    #[should_panic]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_headword_markdown_refuses_a_blank_word_class() {
+        let _ = render_vlacku_headword_markdown("blable", Some("  "), None);
     }
 
     #[test]

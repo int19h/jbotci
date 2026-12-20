@@ -113,8 +113,7 @@ pub enum JvozbaSegmentKind {
 #[invariant(::InvalidCharacter { .. } => true)]
 #[invariant(::WordEmpty => true)]
 #[invariant(::NonFinalUniversalLongRafsi { .. } => true)]
-#[invariant(::FinalConsonant { .. } => true)]
-#[invariant(::NoRafsiAvailable { .. } => true)]
+#[invariant(::NoFormForPosition { .. } => true)]
 #[invariant(::NoDictionaryEntry { .. } => true)]
 #[invariant(::AmbiguousFuivlaRafsi { .. } => true)]
 #[invariant(::LujvoPartWithoutSource { .. } => true)]
@@ -143,13 +142,12 @@ pub enum JvozbaError {
     WordEmpty,
     #[error("Fixed rafsi `{offending}` can only appear at the end of a lujvo.")]
     NonFinalUniversalLongRafsi { offending: String },
-    #[error("{message}", message = render_final_consonant_message(offending, *is_fixed_rafsi))]
-    FinalConsonant {
-        offending: String,
-        is_fixed_rafsi: bool,
-    },
-    #[error("No rafsi available for `{offending}`.")]
-    NoRafsiAvailable { offending: String },
+    /// A selected dictionary entry gives no form for this position: it has
+    /// no listed rafsi with a reading that fits here, and its headword gives
+    /// no form here either. The consonant-final advice does not apply,
+    /// because a name build has no form to use either.
+    #[error("{message}", message = render_no_form_message(word, *final_position))]
+    NoFormForPosition { word: String, final_position: bool },
     /// A selected dictionary entry has no Lojban reading and no listed rafsi
     /// with one, so it gives no form in any position or mode.
     #[error("{message}", message = failure::render_unread_entry(entry))]
@@ -1761,7 +1759,8 @@ fn candidate_list_for_entry(
     let reading = stored_reading(entry.word);
     // A form is part of one word. A reading with a word break, such as the
     // headword `abu zei sance`, gives no form, and the universal forms would
-    // cut it. The refusal still names the reading.
+    // cut it. The reading still counts as a reading, so the entry does not
+    // take the no-reading refusal. The refusal names the stored headword.
     let form_reading = reading
         .as_deref()
         .filter(|reading| has_no_word_break(reading));
@@ -1839,7 +1838,7 @@ fn candidate_list_for_entry(
         _ => all_candidates,
     };
     if candidates.is_empty() {
-        let Some(offending) = reading else {
+        if reading.is_none() {
             // No rule can name a spelling that has no reading, so the error
             // names the missing readings themselves.
             return Err(JvozbaError::NoLojbanReading {
@@ -1848,15 +1847,14 @@ fn candidate_list_for_entry(
                     unread_rafsi,
                 }),
             });
-        };
-        if mode == JvozbaMode::Lujvo && is_last_input {
-            Err(JvozbaError::FinalConsonant {
-                offending,
-                is_fixed_rafsi: false,
-            })
-        } else {
-            Err(JvozbaError::NoRafsiAvailable { offending })
         }
+        // The entry gives no form for this position in either mode. A final
+        // lujvo refusal must not advise a name build, because the name build
+        // has no form to use either.
+        Err(JvozbaError::NoFormForPosition {
+            word: entry.word.to_owned(),
+            final_position: is_last_input,
+        })
     } else {
         let binding = CandidateSource::Dictionary { entry_index };
         Ok(candidates
@@ -1982,14 +1980,14 @@ fn jvozba_segments_from_parts(parts: Vec<LujvoCandidateSegment>) -> Vec<JvozbaSe
 
 #[requires(true)]
 #[ensures(true)]
-fn render_final_consonant_message(offending: &str, is_fixed_rafsi: bool) -> String {
-    if is_fixed_rafsi {
+fn render_no_form_message(word: &str, final_position: bool) -> String {
+    if final_position {
         format!(
-            "Fixed rafsi `{offending}` cannot appear as the final rafsi of a lujvo. Use --cmevla to allow consonant-final output."
+            "The dictionary word `{word}` gives no form that can end a word, so jvozba cannot use it."
         )
     } else {
         format!(
-            "No final rafsi for `{offending}` can end a lujvo. Use --cmevla to allow consonant-final output."
+            "The dictionary word `{word}` gives no form that can start or continue a word, so jvozba cannot use it."
         )
     }
 }
@@ -3307,6 +3305,38 @@ mod tests {
         );
     }
 
+    /// An entry with no form for a position gets a refusal that names that
+    /// cause in both modes. Before, the final lujvo case advised `--cmevla`
+    /// and the other cases said only that no rafsi was available.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_entry_with_no_form_for_a_position_names_that_cause() {
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        for (inputs, expected) in [
+            (
+                vec![word("klama"), word("zei")],
+                "The dictionary word `zei` gives no form that can end a word, so jvozba cannot use it.",
+            ),
+            (
+                vec![word("zei"), word("klama")],
+                "The dictionary word `zei` gives no form that can start or continue a word, so jvozba cannot use it.",
+            ),
+            (
+                vec![word("klama"), word("abu zei sance")],
+                "The dictionary word `abu zei sance` gives no form that can end a word, so jvozba cannot use it.",
+            ),
+        ] {
+            for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+                let error = build_best_jvozba_detailed(mode, dictionary, &inputs, &token)
+                    .expect_err("an entry with no form cannot build");
+                assert_eq!(error.to_string(), expected, "{mode:?} {inputs:?}");
+            }
+        }
+    }
+
     /// A stored headword or listed rafsi with a word break gives no form.
     /// Before, the universal forms cut a gismu headword `kla.a`, the whole
     /// reading was a final candidate, and a listed rafsi `se l` was a
@@ -3374,14 +3404,9 @@ mod tests {
             for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
                 for is_last_input in [false, true] {
                     for index in [0, 1] {
-                        let offending = stored_reading(entries[index].word).unwrap();
-                        let expected = if mode == JvozbaMode::Lujvo && is_last_input {
-                            JvozbaError::FinalConsonant {
-                                offending,
-                                is_fixed_rafsi: false,
-                            }
-                        } else {
-                            JvozbaError::NoRafsiAvailable { offending }
+                        let expected = JvozbaError::NoFormForPosition {
+                            word: entries[index].word.to_owned(),
+                            final_position: is_last_input,
                         };
                         assert_eq!(forms(mode, index, is_last_input), Err(expected));
                     }
