@@ -160,6 +160,7 @@ struct TreeContextCollector {
     cut_byte: usize,
     document_byte_len: usize,
     last_token_byte_end: Option<usize>,
+    last_token_core_byte_end: Option<usize>,
     nodes: Vec<NodeFrame>,
     fields: Vec<FieldRef>,
     sequences: Vec<SequenceFrame>,
@@ -172,12 +173,13 @@ struct TreeContextCollector {
 impl TreeContextCollector {
     #[requires(cut_byte <= document_byte_len)]
     #[ensures(ret.cut_byte == cut_byte && ret.document_byte_len == document_byte_len)]
-    #[ensures(ret.last_token_byte_end.is_none())]
+    #[ensures(ret.last_token_byte_end.is_none() && ret.last_token_core_byte_end.is_none())]
     fn new(cut_byte: usize, document_byte_len: usize) -> Self {
         Self {
             cut_byte,
             document_byte_len,
             last_token_byte_end: None,
+            last_token_core_byte_end: None,
             nodes: Vec::new(),
             fields: Vec::new(),
             sequences: Vec::new(),
@@ -278,13 +280,21 @@ impl TreeContextCollector {
             }
         }
 
-        // A node with no token has no bounds. Its position is the end of
-        // the last real token that the walk visited before it. A cut at
-        // that point can still close the node, as with the elided sumti
-        // that follows a bare tag at the end of the text. The state is an
-        // option, so the start of the text and a point that a recovery
-        // item set give no position.
-        if frame.bounds.is_none() && self.last_token_byte_end == Some(self.cut_byte) {
+        // A node with no token has no bounds. Its position runs from
+        // the end of the core word of the last real token to the end of
+        // that whole token. An indicator and its nai belong to the
+        // token, so a cut on either side of one keeps the position, as
+        // with the elided sumti that follows a bare tag. The state is an
+        // option pair, so the start of the text and a point that a
+        // recovery item set give no position.
+        if frame.bounds.is_none()
+            && self
+                .last_token_core_byte_end
+                .is_some_and(|core_end| core_end <= self.cut_byte)
+            && self
+                .last_token_byte_end
+                .is_some_and(|token_end| self.cut_byte <= token_end)
+        {
             let construct = constructor_label(constructor);
             for cmavo in terminators {
                 self.open_constructs.insert(new!(OpenConstructCandidate {
@@ -363,6 +373,7 @@ impl TreeContextCollector {
             return;
         };
         self.last_token_byte_end = Some(token_bounds.byte_end);
+        self.last_token_core_byte_end = token.core_word().byte_range().map(|range| range.end);
         self.include_bounds(token_bounds);
 
         if token_bounds.byte_end > self.cut_byte {
@@ -394,6 +405,7 @@ impl TreeContextCollector {
         // A recovery item is not a real token. Its span must not give a
         // position to a node that holds no token.
         self.last_token_byte_end = None;
+        self.last_token_core_byte_end = None;
         let mut saw_suffix_span = false;
         item.visit_source_spans(&mut |span| {
             self.include_bounds(TreeBounds::from_span(span));
@@ -778,9 +790,14 @@ fn text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
 #[requires(true)]
 #[ensures(ret.is_none_or(|bounds| bounds.byte_start <= bounds.byte_end))]
 fn token_bounds(token: &Token) -> Option<TreeBounds> {
-    let range = token.core_word().byte_range()?;
+    // The whole token runs from its first source span to its last one.
+    // An indicator and its nai belong to the token, so the end of the
+    // core word alone can sit inside the token.
+    let spans = token.source_spans();
+    let byte_start = spans.iter().map(|span| span.byte_start).min()?;
+    let byte_end = spans.iter().map(|span| span.byte_end).max()?;
     Some(new!(TreeBounds {
-        byte_start: range.start,
-        byte_end: range.end,
+        byte_start,
+        byte_end,
     }))
 }

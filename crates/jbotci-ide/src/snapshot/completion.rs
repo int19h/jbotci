@@ -1750,8 +1750,37 @@ mod tests {
         ] {
             let items = completions_at_marker(marked);
             assert!(
+                !has_label(&items, "ku"),
+                "{marked} must not offer ku at all: {items:#?}",
+            );
+            assert!(
                 !has_elided_sumti_ku(&items),
                 "{marked} must not offer ku as an elided sumti closer: {items:#?}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_after_bare_tag_with_indicators_offers_elided_sumti_ku() {
+        // An indicator and its nai belong to the tag token. The cut can
+        // sit before the indicator, after it, after a chain of
+        // indicators, or after a final nai. Each cut keeps the specific
+        // reason for the ku closer.
+        for marked in [
+            "mi klama ba| .ui",
+            "mi klama ba .ui|",
+            "mi klama ba .ui |ku",
+            "mi klama ba .ui nai|",
+            "mi klama ba .ui nai |ku",
+            "mi klama ba .ui .a'o|",
+            "mi klama ba sai|",
+        ] {
+            let items = completions_at_marker(marked);
+            assert!(
+                has_elided_sumti_ku(&items),
+                "{marked} must offer ku as an elided sumti closer: {items:#?}",
             );
         }
     }

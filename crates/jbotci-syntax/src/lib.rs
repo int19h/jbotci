@@ -5810,8 +5810,23 @@ mod tests {
             )
             .expect_err("the child with an open input pipe reaches its deadline");
             assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-            let status = child.try_wait().expect("read the reaped status");
-            assert!(status.is_some_and(|status| !status.success()));
+            let status = child
+                .try_wait()
+                .expect("read the reaped status")
+                .expect("the timeout helper reaps the child");
+            // A normal exit on stdin EOF gives code 0 or the child code.
+            // Forced termination gives neither, and Unix gives the kill
+            // signal. The deadline helper must kill, not just wait.
+            assert_ne!(status.code(), Some(0));
+            assert_ne!(
+                status.code(),
+                Some(super::test_child_deadline::TEST_CHILD_PASSED)
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(status.signal(), Some(9));
+            }
         }));
         // The fixture can exit on stdin EOF even if the timeout helper fails.
         let cleanup = child.wait();

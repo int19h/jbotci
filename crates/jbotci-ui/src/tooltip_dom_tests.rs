@@ -3,6 +3,10 @@ use dioxus::html::PlatformEventData;
 
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
+
 #[invariant(::TooltipCardsPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum TooltipCardsRoute {
@@ -1349,13 +1353,19 @@ fn record_label_hosts(app: &mut AppTestDom) -> Vec<(ElementId, ElementId)> {
 #[requires(true)]
 #[ensures(true)]
 fn real_settings_file_value_does_not_reach_mounted_app() {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Ok(mut stored) = native_settings_storage().lock() {
-        stored.clear();
+    const CHILD_FLAG: &str = "JBOTCI_UI_SETTINGS_CHILD";
+    if std::env::var_os(CHILD_FLAG).is_some() {
+        // The child mounts the App with the test settings path in its own
+        // environment. No parent thread takes part in that mount.
+        let app = gentufa_app_dom("/gentufa?text=mi+klama");
+        let html = app.html();
+        assert!(html.contains("orthography-latin"), "{html}");
+        assert!(!html.contains("orthography-zbalermorna"), "{html}");
+        std::process::exit(test_child_deadline::TEST_CHILD_PASSED);
     }
+    // The parent owns the temporary directory and passes the
+    // configuration root to the child. Its own environment stays as it
+    // is on every path, and no other test thread can see a change.
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time after the epoch")
@@ -1371,25 +1381,25 @@ fn real_settings_file_value_does_not_reach_mounted_app() {
         "{\"jbotci.script\": \"zbalermorna\"}",
     )
     .expect("write the test settings file");
-    let old_config_home = std::env::var_os("XDG_CONFIG_HOME");
-    // SAFETY: ENV_LOCK covers the process-wide variable in this test. The
-    // test restores the old value before it checks the rendered HTML.
-    unsafe {
-        std::env::set_var("XDG_CONFIG_HOME", &config_root);
-    }
-    let app = gentufa_app_dom("/gentufa?text=mi+klama");
-    let html = app.html();
-    // SAFETY: See the note above.
-    unsafe {
-        if let Some(old) = &old_config_home {
-            std::env::set_var("XDG_CONFIG_HOME", old);
-        } else {
-            std::env::remove_var("XDG_CONFIG_HOME");
-        }
-    }
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "tooltip_dom_tests::real_settings_file_value_does_not_reach_mounted_app",
+            "--nocapture",
+        ])
+        .env(CHILD_FLAG, "1")
+        .env("XDG_CONFIG_HOME", &config_root)
+        .spawn()
+        .expect("start the settings proof child");
+    let status =
+        test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::from_secs(30))
+            .expect("the settings proof child exits before its deadline");
     let _ = std::fs::remove_dir_all(&config_root);
-    assert!(html.contains("orthography-latin"), "{html}");
-    assert!(!html.contains("orthography-zbalermorna"), "{html}");
+    assert_eq!(
+        status.code(),
+        Some(test_child_deadline::TEST_CHILD_PASSED),
+        "the settings proof child failed: {status}"
+    );
 }
 
 #[test]
