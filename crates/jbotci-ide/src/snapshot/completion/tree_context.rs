@@ -369,14 +369,15 @@ impl TreeContextCollector {
     #[requires(true)]
     #[ensures(true)]
     fn visit_token(&mut self, token: &Token) {
-        let Some(token_bounds) = token_bounds(token) else {
+        let Some(ends) = token_ends(token) else {
             return;
         };
+        let token_bounds = ends.bounds;
         self.last_token_byte_end = Some(token_bounds.byte_end);
-        self.last_token_core_byte_end = token.core_word().byte_range().map(|range| range.end);
+        self.last_token_core_byte_end = ends.core_byte_end;
         self.include_bounds(token_bounds);
 
-        if token_bounds.byte_end > self.cut_byte {
+        if ends.core_byte_end.is_some_and(|end| end > self.cut_byte) {
             for sequence in &mut self.sequences {
                 if !sequence.first_suffix_token_seen {
                     sequence.first_suffix_token_seen = true;
@@ -392,7 +393,7 @@ impl TreeContextCollector {
             return;
         };
         if token.cmavo() == Some(terminator)
-            && token_bounds.byte_end > self.cut_byte
+            && ends.core_byte_end.is_some_and(|end| end > self.cut_byte)
             && let Some(node) = self.nodes.last_mut()
         {
             node.elidable_terminators.insert(terminator);
@@ -524,14 +525,15 @@ impl RecoveredSkippedTokenVisitor {
         }];
         let mut saw_suffix_token = false;
         for token in tokens {
-            let Some(token_bounds) = token_bounds(token) else {
+            let Some(ends) = token_ends(token) else {
                 continue;
             };
+            let token_bounds = ends.bounds;
             bounds = Some(match bounds {
                 Some(existing) => existing.including_bounds(token_bounds),
                 None => token_bounds,
             });
-            if token_bounds.byte_end > self.cut_byte && !saw_suffix_token {
+            if ends.core_byte_end.is_some_and(|end| end > self.cut_byte) && !saw_suffix_token {
                 saw_suffix_token = true;
                 if let Some(cmavo) = token.cmavo() {
                     self.suffix_consistent_cmavo.insert(cmavo);
@@ -787,17 +789,27 @@ fn text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
     }
 }
 
+/// The two ends of one token. The bounds cover the whole token, with
+/// its indicators and nai. The core end marks the end of the core word.
+/// Source coverage takes the bounds. A test that asks whether a written
+/// closer still lies ahead takes the core end, because an indicator
+/// after the closer does not reopen its construct.
+#[invariant(core_byte_end.is_none_or(|end| bounds.byte_start <= end && end <= bounds.byte_end))]
+#[derive(Debug, Clone, Copy)]
+struct TokenEnds {
+    bounds: TreeBounds,
+    core_byte_end: Option<usize>,
+}
+
 #[requires(true)]
-#[ensures(ret.is_none_or(|bounds| bounds.byte_start <= bounds.byte_end))]
-fn token_bounds(token: &Token) -> Option<TreeBounds> {
-    // The whole token runs from its first source span to its last one.
-    // An indicator and its nai belong to the token, so the end of the
-    // core word alone can sit inside the token.
-    let spans = token.source_spans();
-    let byte_start = spans.iter().map(|span| span.byte_start).min()?;
-    let byte_end = spans.iter().map(|span| span.byte_end).max()?;
-    Some(new!(TreeBounds {
-        byte_start,
-        byte_end,
+#[ensures(ret.is_none_or(|ends| ends.bounds.byte_start <= ends.bounds.byte_end))]
+fn token_ends(token: &Token) -> Option<TokenEnds> {
+    let range = token.byte_range()?;
+    Some(new!(TokenEnds {
+        bounds: new!(TreeBounds {
+            byte_start: range.start,
+            byte_end: range.end,
+        }),
+        core_byte_end: token.core_word().byte_range().map(|range| range.end),
     }))
 }

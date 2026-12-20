@@ -1763,6 +1763,56 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn written_closer_with_indicator_offers_no_second_closer() {
+        // A written closer closes its construct. An indicator after the
+        // closer belongs to the closer token and does not reopen the
+        // construct. The replacement of the written word stays, and an
+        // enclosing construct keeps its own closer.
+        for (marked, closer) in [
+            ("mi klama ba ku| .ui", "ku"),
+            ("lo gerku ku| .ui cu bajra", "ku"),
+            ("mi klama vau| .ui", "vau"),
+            ("mi klama ba ku| sai", "ku"),
+        ] {
+            let items = completions_at_marker(marked);
+            assert!(
+                !items.iter().any(|item| {
+                    item.label == closer
+                        && item.interpretation == CompletionInterpretation::Continue
+                        && item.replacement_span.byte_start == item.replacement_span.byte_end
+                }),
+                "{marked} must not insert a second {closer}: {items:#?}",
+            );
+            assert!(
+                items.iter().any(|item| {
+                    item.label == closer && item.interpretation == CompletionInterpretation::Extend
+                }),
+                "{marked} must keep the replacement of the written {closer}: {items:#?}",
+            );
+        }
+        // At this cut the current word is the indicator, so the test
+        // checks the second closer alone.
+        let items = completions_at_marker("mi klama ba ku .ui| nai");
+        assert!(
+            !items.iter().any(|item| {
+                item.label == "ku"
+                    && item.interpretation == CompletionInterpretation::Continue
+                    && item.replacement_span.byte_start == item.replacement_span.byte_end
+            }),
+            "a cut after the indicator must not insert a second ku: {items:#?}",
+        );
+        let items = completions_at_marker("lo gerku ku| .ui cu bajra");
+        assert!(
+            items.iter().any(|item| {
+                item.label == "vau" && item.interpretation == CompletionInterpretation::Continue
+            }),
+            "the enclosing bridi must keep its vau closer: {items:#?}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn completion_after_bare_tag_with_indicators_offers_elided_sumti_ku() {
         // An indicator and its nai belong to the tag token. The cut can
         // sit before the indicator, after it, after a chain of
