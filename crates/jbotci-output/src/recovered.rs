@@ -537,8 +537,6 @@ fn recovered_morphology_json_document(
         crate::json_builder::MorphologyJsonSequenceBuilder::new(projection_limit, None);
     let mut items = RecoveredMorphologyItems::new(recovered);
     while let Some(item) = items.next() {
-        #[cfg(test)]
-        json::record_projection_visit();
         match item {
             RecoveredMorphologyItem::Word(word) => builder.push_word(word)?,
             RecoveredMorphologyItem::Error { index, span, error } => {
@@ -677,7 +675,7 @@ impl Serialize for RecoveredMorphologyProjection<'_> {
                 .map(|range| range.start);
             let error_start = errors.peek().map(|(_, span)| span.byte_start);
             #[cfg(test)]
-            json::record_projection_visit();
+            json::record_reference_projection_visit();
             if error_start.is_some() && (word_start.is_none() || error_start < word_start) {
                 let (index, span) = errors.next().expect("peeked recovery region");
                 let error = &self.recovered.errors[index];
@@ -1599,6 +1597,39 @@ mod tests {
             ),
             Err(OutputError::Limit { limit }) if limit == short_text
         ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_sequence_counts_each_attempt_once() {
+        let source = "mi zoi gy";
+        let recovered = jbotci_morphology::segment_words_with_modifiers_recovered(source);
+        assert_eq!(recovered.words.len(), 1);
+        assert_eq!(recovered.errors.len(), 1);
+        let unlimited = ByteLimit::new(usize::MAX).unwrap();
+        crate::json::reset_projection_visits();
+        crate::json::reset_reference_projection_visits();
+        let document = recovered_morphology_json_document(&recovered, source, unlimited)
+            .expect("recovered morphology document");
+        // One word and one error make two attempts. The builder counts each
+        // attempt once, so the word does not count a second time.
+        assert_eq!(crate::json::projection_visits(), 2);
+        let crate::json_document::JsonNode::Array(roots) = document.node(document.root()).clone()
+        else {
+            panic!("recovered morphology root is a sequence");
+        };
+        assert_eq!(roots.len(), 2);
+        // The Serde reference count stays separate from the product count.
+        crate::json::reset_reference_projection_visits();
+        let projection = new!(RecoveredMorphologyProjection {
+            recovered: &recovered,
+            source
+        });
+        let _expected = crate::json_document::JsonDocument::from_serde(&projection)
+            .expect("recovered morphology Serde reference");
+        assert_eq!(crate::json::reference_projection_visits(), 2);
+        assert_eq!(crate::json::projection_visits(), 2);
     }
 
     #[test]

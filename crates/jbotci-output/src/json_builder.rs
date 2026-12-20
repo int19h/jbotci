@@ -1135,8 +1135,10 @@ impl MorphologyJsonSequenceBuilder {
         crate::json::record_projection_visit();
         self.start_item()?;
         let root = append_word(&mut self.document, word, self.phonemes)?;
+        // Charge before the push. A refused root never enters the accepted roots.
+        self.charge(root)?;
         self.roots.push(root);
-        self.charge(root)
+        Ok(())
     }
 
     #[requires(true)]
@@ -1145,6 +1147,8 @@ impl MorphologyJsonSequenceBuilder {
         &mut self,
         error: &crate::recovered::MorphologyErrorConstructor,
     ) -> Result<(), OutputError> {
+        #[cfg(test)]
+        crate::json::record_projection_visit();
         self.start_item()?;
         let mut writer = self.budget.writer();
         serde_json::to_writer(&mut writer, error)
@@ -1152,6 +1156,7 @@ impl MorphologyJsonSequenceBuilder {
         let bytes = writer.into_bytes();
         let value = serde_json::from_slice(&bytes)
             .map_err(|error| OutputError::from_json(error, self.limit))?;
+        // The budget writer charged the error bytes above, before this push.
         let root = self.document.append_value(value);
         self.roots.push(root);
         Ok(())
@@ -1299,6 +1304,29 @@ mod tests {
         fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
             Err(serde::ser::Error::custom("expected leaf failure"))
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn refused_first_word_counts_one_visit_and_accepts_no_root() {
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid morphology");
+        crate::json::reset_projection_visits();
+        // A limit of one byte pays for the opening bracket. The first word
+        // root does not fit, so its charge refuses it.
+        let limit = crate::budget::ByteLimit::new(1).unwrap();
+        let mut builder = super::MorphologyJsonSequenceBuilder::new(limit, None);
+        let result = builder.push_word(&words[0]);
+        assert!(
+            matches!(result, Err(OutputError::Limit { limit: refused }) if refused == limit),
+            "the first word must refuse at its root charge: {result:?}"
+        );
+        assert_eq!(crate::json::projection_visits(), 1);
+        assert!(
+            builder.roots.is_empty(),
+            "no accepted root stays after a refusal"
+        );
     }
 
     #[test]
