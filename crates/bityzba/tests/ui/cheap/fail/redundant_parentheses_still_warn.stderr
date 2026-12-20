@@ -1,11 +1,11 @@
 error: unnecessary parentheses around function argument
-  --> tests/ui/fail/redundant_parentheses_still_warn.rs:11:18
+  --> tests/ui/cheap/fail/redundant_parentheses_still_warn.rs:11:18
    |
 11 | #[requires(takes((value > 0)))]
    |                  ^         ^
    |
 note: the lint level is defined here
-  --> tests/ui/fail/redundant_parentheses_still_warn.rs:1:9
+  --> tests/ui/cheap/fail/redundant_parentheses_still_warn.rs:1:9
    |
  1 | #![deny(unused_parens)]
    |         ^^^^^^^^^^^^^
@@ -16,7 +16,7 @@ help: remove these parentheses
    |
 
 error: unnecessary parentheses around function argument
-  --> tests/ui/fail/redundant_parentheses_still_warn.rs:12:17
+  --> tests/ui/cheap/fail/redundant_parentheses_still_warn.rs:12:17
    |
 12 | #[ensures(takes(((value > 0 -> ret))))]
    |                 ^                  ^
@@ -28,7 +28,7 @@ help: remove these parentheses
    |
 
 error: unnecessary parentheses around `if` condition
-  --> tests/ui/fail/redundant_parentheses_still_warn.rs:13:14
+  --> tests/ui/cheap/fail/redundant_parentheses_still_warn.rs:13:14
    |
 13 | #[ensures(if (value > 0) { ret } else { true })]
    |              ^         ^
@@ -40,7 +40,7 @@ help: remove these parentheses
    |
 
 error: unnecessary parentheses around closure body
-  --> tests/ui/fail/redundant_parentheses_still_warn.rs:14:36
+  --> tests/ui/cheap/fail/redundant_parentheses_still_warn.rs:14:36
    |
 14 | #[ensures([1u32].iter().all(|item| (*item > 0)))]
    |                                    ^         ^
@@ -52,7 +52,7 @@ help: remove these parentheses
    |
 
 error: unnecessary parentheses around function argument
-  --> tests/ui/fail/redundant_parentheses_still_warn.rs:15:27
+  --> tests/ui/cheap/fail/redundant_parentheses_still_warn.rs:15:27
    |
 15 | #[expensive_ensures(takes(((value > 0 -> ret))))]
    |                           ^                  ^
