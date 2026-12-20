@@ -8,7 +8,7 @@ use annotate_snippets::{
     renderer::{DecorStyle, indexed::IndexedCause},
 };
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_requires, invariant, new, requires};
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticDetailMode, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote,
     DiagnosticTextRole, DiagnosticTextSegment,
@@ -438,9 +438,11 @@ fn push_soft_run(
     {
         push_auto_break(rendered, line_width, line_text)?;
     }
-    let blank = !matches!((color, role), (false, DiagnosticTextRole::SpecificWord))
-        && text.chars().all(char::is_whitespace);
-    if crate::styled::escaped_byte_len_within(escaped.as_ref(), rendered.remaining()).is_none() {
+    let blank = !matches!((color, role), (false, DiagnosticTextRole::SpecificWord)) && whitespace;
+    // Both branches of `visible_segment_text` already escaped the controls, so
+    // the escaped text needs no second escape pass and its byte length is the
+    // charge. Read the balance here, after a possible line break changed it.
+    if escaped.len() > rendered.remaining() {
         return Err(note_byte_limit());
     }
     push_visible_run(
@@ -529,7 +531,8 @@ fn push_auto_break(
     Ok(())
 }
 
-#[requires(!text.is_empty() && text.chars().all(char::is_whitespace))]
+#[requires(!text.is_empty())]
+#[expensive_requires(text.chars().all(char::is_whitespace))]
 #[ensures(true)]
 fn whitespace_segment_width(role: DiagnosticTextRole, text: &str, color: bool) -> usize {
     let braces = usize::from(matches!(

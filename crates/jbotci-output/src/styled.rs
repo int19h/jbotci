@@ -991,7 +991,7 @@ pub(crate) fn escaped_note_len_within(text: &str, room: usize) -> Option<usize> 
 }
 
 #[requires(true)]
-#[ensures(ret.is_none_or(|(before, kind, after)| {
+#[expensive_ensures(ret.is_none_or(|(before, kind, after)| {
     !before.contains('\n')
         && !before.contains('\r')
         && before.len() + kind.as_str().len() + after.len() == text.len()
