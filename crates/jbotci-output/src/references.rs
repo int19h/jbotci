@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, invariant, new, requires};
+use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{Word, WordKind, WordLike, WordLikeData, canonicalize_text};
 use jbotci_semantics::references::{
     DiscourseReferences, GeneratedReferenceAnalysis, GeneratedSyntaxIndex, PlaceAnalysis,
@@ -63,8 +63,15 @@ pub struct ReferenceAnnotations {
     pub outgoing: Vec<ReferenceName>,
 }
 
-#[invariant(self.incoming.iter().enumerate().all(|(index, annotation)| !self.incoming[..index].contains(annotation)))]
-#[invariant(self.outgoing.iter().enumerate().all(|(index, annotation)| !self.outgoing[..index].contains(annotation)))]
+#[invariant(true)]
+#[expensive_invariant(
+    self.incoming.iter().enumerate().all(|(index, annotation)| !self.incoming[..index].contains(annotation)),
+    "incoming rich annotations have no duplicates"
+)]
+#[expensive_invariant(
+    self.outgoing.iter().enumerate().all(|(index, annotation)| !self.outgoing[..index].contains(annotation)),
+    "outgoing rich annotations have no duplicates"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RichReferenceAnnotations {
     pub incoming: Vec<RichReferenceAnnotation>,
