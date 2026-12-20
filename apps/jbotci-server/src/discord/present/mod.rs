@@ -250,7 +250,7 @@ pub(crate) fn render_failure(
 ) -> Result<RenderedResult, crate::work::WorkError> {
     let scope = jbotci_output::budget::TextScope::new(limit);
     let reason = scope
-        .finish(scope.format(reason))
+        .finish_intermediate(scope.format(reason))
         .map_err(|_| crate::work::WorkError::OutputLimit)?;
     let tool = request.tool();
     let mut rendered =

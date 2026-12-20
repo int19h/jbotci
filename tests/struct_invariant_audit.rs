@@ -467,7 +467,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-budget/src/text.rs:TextBuffer",
-        "An optional validated text buffer and a shared failure flag allow every state combination.",
+        "An optional text piece and its scope allow every buffer state, including a closed buffer.",
     ),
     (
         "apps/jbotci/src/tool.rs:ToolExecutionLimits",
@@ -518,12 +518,84 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The operation carries its existing context and an acquired admission lease.",
     ),
     (
+        "crates/jbotci-budget/src/bytes.rs:AccountedString",
+        "The impl invariant requires a tracked reservation to cover capacity; an untracked boundary string owns none. Clones and growth reserve before allocation.",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostics.rs:AllocationCounter",
+        "The test-only allocator has no fields; each thread's largest requested layout is measurement state.",
+    ),
+    (
         "crates/jbotci-budget/src/bytes.rs:OutputBudget",
         "The shared state carries the byte limit and counter invariant.",
     ),
     (
         "crates/jbotci-budget/src/bytes.rs:OutputLimitError",
         "The error carries an already validated byte limit.",
+    ),
+    (
+        "crates/jbotci-budget/src/bytes.rs:ChargeGuard",
+        "Each guard belongs to one account, and its operations maintain the byte count.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacityReservation",
+        "The reservation owns one capacity root and the byte count from its reservation.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacityReservationError",
+        "The unit error reports capacity accounting overflow.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacityRoot",
+        "The root tracks the current and peak atomic capacity counts.",
+    ),
+    (
+        "crates/jbotci-budget/src/capacity.rs:CapacitySnapshot",
+        "The snapshot samples the current counter and then the peak counter. Concurrent updates can occur between the loads.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:JsonOutput",
+        "The body and text guard retain their own charges with no additional field relation.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:TextDisplay",
+        "The borrowed value and budget have no further data constraint.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:ThreeWrites",
+        "The test display borrows one write counter.",
+    ),
+    (
+        "crates/jbotci-budget/src/json_text.rs:Writer",
+        "The formatter and budget borrows have no further data constraint.",
+    ),
+    (
+        "crates/jbotci-budget/src/request.rs:RequestOutput",
+        "The accounts, capacity root, and text failure state form one request.",
+    ),
+    (
+        "crates/jbotci-budget/src/text.rs:PanicDisplay",
+        "The test value has no state and always panics when formatted.",
+    ),
+    (
+        "crates/jbotci-budget/src/text.rs:ThreeChunks",
+        "The test display has no state and writes two chunks.",
+    ),
+    (
+        "crates/jbotci-output/src/measurement.rs:ProjectionCounts",
+        "The four test counters accept every independent usize count.",
+    ),
+    (
+        "crates/jbotci-output/src/styled.rs:EscapedWidth",
+        "The counter holds the escaped display width measured so far.",
+    ),
+    (
+        "crates/jbotci-output/src/styled.rs:StyledSerializer",
+        "The writer, color flag, cancellation token, and current style describe any serialization position.",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceRenderer",
+        "The source, scope, buffer, and previous word describe any renderer position.",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
