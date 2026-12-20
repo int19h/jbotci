@@ -4,6 +4,7 @@
 //! Line breaks separate lines. They never sit inside a segment.
 
 use std::io::{self, Write};
+use unicode_width::UnicodeWidthStr;
 
 #[cfg(test)]
 thread_local! {
@@ -196,7 +197,7 @@ impl LineBreak {
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyledSegment {
-    pub(crate) text: String,
+    pub(crate) text: crate::budget::AccountedString,
     pub(crate) style: TextStyle,
 }
 
@@ -236,6 +237,100 @@ pub(crate) struct StyledText {
 
 const RESET_BYTES: &[u8] = b"\x1b[0m";
 
+/// Serialize styled fragments into one bounded destination without retaining the document.
+#[invariant(true)]
+pub(crate) struct StyledSerializer<'a, W> {
+    writer: &'a mut W,
+    color: bool,
+    cancellation: &'a jbotci_interrupt::CancellationToken,
+    current: TextStyle,
+}
+
+impl<'a, W: Write> StyledSerializer<'a, W> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new(
+        writer: &'a mut W,
+        color: bool,
+        cancellation: &'a jbotci_interrupt::CancellationToken,
+    ) -> Self {
+        Self {
+            writer,
+            color,
+            cancellation,
+            current: TextStyle::default(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn write_document(&mut self, document: &StyledText) -> io::Result<()> {
+        for line in &document.lines {
+            if line.segments.is_empty() {
+                poll(Some(self.cancellation))?;
+            }
+            for segment in &line.segments {
+                poll(Some(self.cancellation))?;
+                if self.color {
+                    self.write_transition(segment.style)?;
+                }
+                write_escaped(self.writer, &segment.text, Some(self.cancellation))?;
+                if !self.color {
+                    self.current = TextStyle::default();
+                }
+            }
+            if self.color && line.ending.is_some() && self.current.is_styled() {
+                self.writer.write_all(RESET_BYTES)?;
+                self.current = TextStyle::default();
+            }
+            if let Some(ending) = line.ending {
+                self.writer.write_all(ending.as_str().as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn write_text(&mut self, text: &str, style: TextStyle) -> io::Result<()> {
+        poll(Some(self.cancellation))?;
+        if self.color {
+            self.write_transition(style)?;
+        }
+        write_escaped(self.writer, text, Some(self.cancellation))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn write_transition(&mut self, next: TextStyle) -> io::Result<()> {
+        if next != self.current {
+            write_style_transition(self.writer, self.current, next)?;
+            self.current = next;
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        if self.color && self.current.is_styled() {
+            self.writer.write_all(RESET_BYTES)?;
+            self.current = TextStyle::default();
+        }
+        self.cancellation
+            .check_exit()
+            .map_err(|error| io::Error::new(io::ErrorKind::Interrupted, error))
+    }
+}
+
+impl StyledSerializer<'_, crate::budget::BudgetedWriter> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn remaining(&self) -> usize {
+        self.writer.remaining()
+    }
+}
+
 impl StyledText {
     /// Write the document.
     ///
@@ -270,6 +365,7 @@ impl StyledText {
     }
 
     /// Write the document into a byte budget and stop when the caller cancels.
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
     pub(crate) fn write_limited(
@@ -278,7 +374,19 @@ impl StyledText {
         limit: crate::budget::ByteLimit,
         cancellation: &jbotci_interrupt::CancellationToken,
     ) -> io::Result<String> {
-        let mut writer = crate::budget::OutputBudget::new(limit).writer();
+        let request = crate::budget::RequestOutput::for_text(limit);
+        self.write_with_budget(color, request.response(), cancellation)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= old(budget.limit()).get()) || ret.is_err())]
+    pub(crate) fn write_with_budget(
+        &self,
+        color: bool,
+        budget: crate::budget::OutputBudget,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> io::Result<String> {
+        let mut writer = budget.writer();
         self.write_to(&mut writer, color, Some(cancellation))?;
         writer
             .into_string()
@@ -376,13 +484,12 @@ impl StyledBuilder {
     /// Reject text once the serialized form would pass `limit`.
     ///
     /// `color` selects the same ANSI bytes the serializer writes.
-    #[requires(limit > 0 && self.finished.is_empty() && self.current.is_empty() && self.error.is_none())]
+    #[requires(self.finished.is_empty() && self.current.is_empty() && self.error.is_none())]
     #[ensures(self.account.is_some())]
-    pub(crate) fn set_byte_budget(&mut self, limit: usize, color: bool) {
-        let limit = crate::budget::ByteLimit::new(limit).expect("positive byte budget");
+    pub(crate) fn set_byte_budget(&mut self, budget: crate::budget::OutputBudget, color: bool) {
         self.mutate(|data| {
             data.account = Some(new!(ByteAccount {
-                budget: crate::budget::OutputBudget::new(limit),
+                budget,
                 color,
                 open: TextStyle::default(),
             }));
@@ -589,14 +696,27 @@ impl StyledBuilder {
             if merging {
                 let segment = data.current.pop().expect("segment");
                 let mut segment_data = segment.into_data();
-                segment_data.text.push_str(text);
+                if segment_data.text.try_push_str(text).is_err() {
+                    data.current.clear();
+                    data.error = Some(output_too_large());
+                    return;
+                }
                 data.current.push(StyledSegment::from_data(segment_data));
                 return;
             }
-            data.current.push(new!(StyledSegment {
-                text: text.to_owned(),
-                style,
-            }));
+            let text = if let Some(account) = data.account.as_ref() {
+                match account.budget.copy_capacity(text) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        data.current.clear();
+                        data.error = Some(output_too_large());
+                        return;
+                    }
+                }
+            } else {
+                crate::budget::AccountedString::from(text.to_owned())
+            };
+            data.current.push(new!(StyledSegment { text, style }));
         });
     }
 }
@@ -813,12 +933,60 @@ fn write_control_escape(output: &mut (impl Write + ?Sized), character: char) -> 
     output.write_all(&bytes[..len])
 }
 
+#[invariant(true)]
+#[derive(Default)]
+pub(crate) struct EscapedWidth {
+    width: usize,
+}
+
+impl Write for EscapedWidth {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|written| *written == buf.len()) || ret.is_err())]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(buf).expect("escaped text chunks are UTF-8");
+        self.width += UnicodeWidthStr::width(text);
+        Ok(buf.len())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok())]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Measure the escaped terminal width without retaining the text.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn escaped_display_width(text: &str) -> usize {
+    let mut measurement = EscapedWidth::default();
+    write_escaped_with(&mut measurement, text, is_raw_terminal_control, None)
+        .expect("width measurement cannot fail");
+    measurement.width
+}
+
 /// Count escaped bytes until `room` is passed. `None` means the text is larger.
 #[requires(true)]
 #[ensures(ret.is_none_or(|len| len <= room))]
 pub(crate) fn escaped_byte_len_within(text: &str, room: usize) -> Option<usize> {
     let mut sink = CountingSink::limited(room);
     write_escaped_with(&mut sink, text, is_raw_terminal_control, None).ok()?;
+    Some(sink.count())
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|bytes| bytes <= room))]
+pub(crate) fn escaped_field_len_within(text: &str, room: usize) -> Option<usize> {
+    let mut sink = CountingSink::limited(room);
+    write_escaped_with(&mut sink, text, is_single_line_control, None).ok()?;
+    Some(sink.count())
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|bytes| bytes <= room))]
+pub(crate) fn escaped_note_len_within(text: &str, room: usize) -> Option<usize> {
+    let mut sink = CountingSink::limited(room);
+    write_escaped_note(&mut sink, text).ok()?;
     Some(sink.count())
 }
 
@@ -898,8 +1066,8 @@ fn style_transition_len(from: TextStyle, to: TextStyle) -> usize {
 
 #[requires(true)]
 #[ensures(true)]
-fn write_escaped(
-    writer: &mut impl Write,
+pub(crate) fn write_escaped(
+    writer: &mut (impl Write + ?Sized),
     text: &str,
     cancellation: Option<&jbotci_interrupt::CancellationToken>,
 ) -> io::Result<()> {
@@ -1043,6 +1211,35 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn styled_copies_keep_capacity_until_the_document_drops() {
+        let request =
+            crate::budget::RequestOutput::for_text(crate::budget::ByteLimit::new(8).unwrap());
+        let mut builder = StyledBuilder::new();
+        builder.set_byte_budget(request.text(), false);
+        builder.push_text("abc", TextStyle::default());
+        assert_eq!(request.capacity().current, 3);
+        assert_eq!(request.text().used(), 3);
+        builder.push_text("d", TextStyle::default());
+        assert_eq!(request.capacity().current, 6);
+        assert_eq!(request.capacity().peak, 9);
+        assert_eq!(request.text().used(), 4);
+        builder.push_text("e", TextStyle::default());
+        assert_eq!(request.capacity().current, 6);
+        assert_eq!(request.text().used(), 5);
+        let document = builder.try_finish().unwrap();
+        assert_eq!(request.capacity().current, 6);
+        let cloned = document.clone();
+        assert_eq!(request.capacity().current, 12);
+        drop(cloned);
+        assert_eq!(request.capacity().current, 6);
+        drop(document);
+        assert_eq!(request.capacity().current, 0);
+        assert_eq!(request.text().used(), 5);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn one_chunk_keeps_crlf_whole_at_the_cut() {
         let document = document_from("a\r\nbbbb");
         assert_eq!(document.serialize(false), "a\r\nbbbb");
@@ -1091,14 +1288,20 @@ mod tests {
     #[ensures(true)]
     fn a_small_budget_does_not_copy_a_long_run() {
         let mut builder = StyledBuilder::new();
-        builder.set_byte_budget(32, false);
+        builder.set_byte_budget(
+            crate::budget::OutputBudget::new(crate::budget::ByteLimit::new(32).unwrap()),
+            false,
+        );
         builder.push_text(&"a".repeat(1_000_000), TextStyle::default());
         let error = builder
             .try_finish()
             .expect_err("32 bytes cannot hold the run");
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         let mut colored = StyledBuilder::new();
-        colored.set_byte_budget(32, true);
+        colored.set_byte_budget(
+            crate::budget::OutputBudget::new(crate::budget::ByteLimit::new(32).unwrap()),
+            true,
+        );
         colored.push_text(&"a".repeat(1_000_000), TextStyle::for_depth(0));
         let colored_error = colored
             .try_finish()
@@ -1133,6 +1336,26 @@ mod tests {
                 &source.token(),
             )
             .expect_err("a cancelled write stops");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn streaming_finish_checks_cancellation_after_the_last_form() {
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let document = document_from("last");
+        let mut output = crate::budget::OutputBudget::new(
+            crate::budget::ByteLimit::new(100).expect("positive limit"),
+        )
+        .writer();
+        let mut serializer = StyledSerializer::new(&mut output, false, &token);
+        serializer.write_document(&document).expect("last form");
+        source.cancel();
+        let error = serializer
+            .finish()
+            .expect_err("the exit check observes cancellation");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 }

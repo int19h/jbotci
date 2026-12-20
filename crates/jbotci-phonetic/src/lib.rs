@@ -2714,63 +2714,82 @@ fn append_word_like_ipa<'word>(
     leading_pause_context: LeadingPauseContext,
     chunks: &mut Vec<IpaSurfaceChunk<'word>>,
 ) {
+    visit_word_like_ipa(word_like, leading_pause_context, &mut |chunk| {
+        chunks.push(chunk);
+        Ok(())
+    })
+    .expect("pushing an IPA chunk cannot fail");
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn visit_word_like_ipa<'word>(
+    word_like: &'word WordLike,
+    leading_pause_context: LeadingPauseContext,
+    visit: &mut impl FnMut(IpaSurfaceChunk<'word>) -> Result<(), PhoneticError>,
+) -> Result<(), PhoneticError> {
     match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => chunks.push(IpaSurfaceChunk::Word {
+        data!(WordLike::PlainWord(word)) => visit(IpaSurfaceChunk::Word {
             word,
             leading_pause_context,
-        }),
+        })?,
         data!(WordLike::QuotedWord { zo, word }) => {
-            chunks.extend([word_ipa_chunk(zo), word_ipa_chunk(word)])
+            visit(word_ipa_chunk(zo))?;
+            visit(word_ipa_chunk(word))?;
         }
         data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            chunks.extend([word_ipa_chunk(mahoi), word_ipa_chunk(word)])
+            visit(word_ipa_chunk(mahoi))?;
+            visit(word_ipa_chunk(word))?;
         }
         data!(WordLike::DelimitedNonLojbanQuote {
             zoi,
             opening_delimiter,
             quoted_text,
             closing_delimiter
-        }) => chunks.extend([
-            word_ipa_chunk(zoi),
-            word_ipa_chunk(opening_delimiter),
-            IpaSurfaceChunk::Text(&quoted_text.text),
-            word_ipa_chunk(closing_delimiter),
-        ]),
+        }) => {
+            visit(word_ipa_chunk(zoi))?;
+            visit(word_ipa_chunk(opening_delimiter))?;
+            visit(IpaSurfaceChunk::Text(&quoted_text.text))?;
+            visit(word_ipa_chunk(closing_delimiter))?;
+        }
         data!(WordLike::QuotedWords {
             lohu,
             quoted_words,
             lehu
         }) => {
-            chunks.push(word_ipa_chunk(lohu));
-            chunks.extend(quoted_words.iter().map(word_ipa_chunk));
-            chunks.push(word_ipa_chunk(lehu));
+            visit(word_ipa_chunk(lohu))?;
+            for word in quoted_words {
+                visit(word_ipa_chunk(word))?;
+            }
+            visit(word_ipa_chunk(lehu))?;
         }
         data!(WordLike::ReplacementQuote { runs, lehai }) => {
             for run in runs {
-                chunks.push(word_ipa_chunk(&run.marker));
+                visit(word_ipa_chunk(&run.marker))?;
                 for word in &run.words {
-                    append_word_like_ipa(&word.word, LeadingPauseContext::IndependentWord, chunks);
+                    visit_word_like_ipa(&word.word, LeadingPauseContext::IndependentWord, visit)?;
                 }
             }
-            chunks.push(word_ipa_chunk(lehai));
+            visit(word_ipa_chunk(lehai))?;
         }
         data!(WordLike::DelimitedWordQuote {
             marker,
             quoted_text
-        }) => chunks.extend([
-            word_ipa_chunk(marker),
-            IpaSurfaceChunk::Text(&quoted_text.text),
-        ]),
+        }) => {
+            visit(word_ipa_chunk(marker))?;
+            visit(IpaSurfaceChunk::Text(&quoted_text.text))?;
+        }
         data!(WordLike::LerfuWord { base, bu }) => {
-            append_word_like_ipa(base, LeadingPauseContext::BuLetterBase, chunks);
-            chunks.push(word_ipa_chunk(bu));
+            visit_word_like_ipa(base, LeadingPauseContext::BuLetterBase, visit)?;
+            visit(word_ipa_chunk(bu))?;
         }
         data!(WordLike::ZeiCompound { left, zei, right }) => {
-            append_word_like_ipa(left, LeadingPauseContext::IndependentWord, chunks);
-            chunks.push(word_ipa_chunk(zei));
-            chunks.push(word_ipa_chunk(right));
+            visit_word_like_ipa(left, LeadingPauseContext::IndependentWord, visit)?;
+            visit(word_ipa_chunk(zei))?;
+            visit(word_ipa_chunk(right))?;
         }
     }
+    Ok(())
 }
 
 #[requires(true)]
@@ -2912,6 +2931,80 @@ fn concrete_pronunciation_target(symbol: &str) -> PronunciationTargetId {
     PronunciationTargetId::concrete(IpaSegmentId::from_static_index(index as u16))
 }
 
+#[invariant(true)]
+struct IpaSurfaceRenderer<'source, 'scope> {
+    source: &'source str,
+    scope: &'scope jbotci_budget::TextScope,
+    rendered: jbotci_budget::TextBuffer,
+    previous_word: Option<IpaRenderedWord>,
+}
+
+impl<'source, 'scope> IpaSurfaceRenderer<'source, 'scope> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(source: &'source str, scope: &'scope jbotci_budget::TextScope) -> Self {
+        Self {
+            source,
+            scope,
+            rendered: scope.buffer(),
+            previous_word: None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn push(&mut self, chunk: IpaSurfaceChunk<'source>) -> Result<(), PhoneticError> {
+        if self.scope.is_exceeded() {
+            return Err(PhoneticError::OutputLimit {
+                limit: self.scope.limit(),
+            });
+        }
+        match chunk {
+            IpaSurfaceChunk::Word {
+                word,
+                leading_pause_context,
+            } => {
+                let word = render_word_ipa(word, self.source, leading_pause_context, self.scope)?;
+                let pause_before = self
+                    .previous_word
+                    .as_ref()
+                    .is_some_and(|previous| previous.trailing_pause_required)
+                    || (self.previous_word.is_some() && word.leading_pause_required);
+                let body = if pause_before {
+                    ipa_body_with_leading_pause(&word.body, self.scope)
+                } else {
+                    self.scope.copy(&word.body)
+                };
+                if !self.rendered.is_empty() {
+                    self.rendered.push(' ');
+                }
+                self.rendered.push_str(&body);
+                self.previous_word = Some(word);
+            }
+            IpaSurfaceChunk::Text(text) => {
+                if !text.is_empty() {
+                    if !self.rendered.is_empty() {
+                        self.rendered.push(' ');
+                    }
+                    self.rendered.push_str(text);
+                }
+                self.previous_word = None;
+            }
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
+    fn finish(self) -> Result<String, PhoneticError> {
+        self.scope
+            .finish(self.rendered.into_piece())
+            .map_err(|_| PhoneticError::OutputLimit {
+                limit: self.scope.limit(),
+            })
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 fn render_ipa_surface_chunks_in_scope(
@@ -2919,49 +3012,11 @@ fn render_ipa_surface_chunks_in_scope(
     source: &str,
     scope: &jbotci_budget::TextScope,
 ) -> Result<String, PhoneticError> {
-    let mut rendered = scope.buffer();
-    let mut previous_word: Option<IpaRenderedWord> = None;
+    let mut renderer = IpaSurfaceRenderer::new(source, scope);
     for chunk in chunks {
-        if scope.is_exceeded() {
-            break;
-        }
-        match chunk {
-            IpaSurfaceChunk::Word {
-                word,
-                leading_pause_context,
-            } => {
-                let word = render_word_ipa(word, source, *leading_pause_context, scope)?;
-                let pause_before = previous_word
-                    .as_ref()
-                    .is_some_and(|previous| previous.trailing_pause_required)
-                    || (previous_word.is_some() && word.leading_pause_required);
-                let body = if pause_before {
-                    ipa_body_with_leading_pause(&word.body, scope)
-                } else {
-                    scope.copy(&word.body)
-                };
-                if !rendered.is_empty() {
-                    rendered.push(' ');
-                }
-                rendered.push_str(&body);
-                previous_word = Some(word);
-            }
-            IpaSurfaceChunk::Text(text) => {
-                if !text.is_empty() {
-                    if !rendered.is_empty() {
-                        rendered.push(' ');
-                    }
-                    rendered.push_str(text);
-                }
-                previous_word = None;
-            }
-        }
+        renderer.push(*chunk)?;
     }
-    scope
-        .finish(rendered.into_piece())
-        .map_err(|_| PhoneticError::OutputLimit {
-            limit: scope.limit(),
-        })
+    renderer.finish()
 }
 
 #[requires(true)]
@@ -4304,20 +4359,68 @@ fn render_ipa_surface_chunks(
     render_ipa_surface_chunks_in_scope(chunks, source, &scope)
 }
 #[requires(true)]
+#[ensures(true)]
+fn no_pronounceable_words_with_limit(
+    source: &str,
+    limit: jbotci_budget::ByteLimit,
+) -> PhoneticError {
+    if source
+        .len()
+        .checked_add(28)
+        .is_none_or(|bytes| bytes > limit.get())
+    {
+        PhoneticError::OutputLimit { limit }
+    } else {
+        PhoneticError::NoPronounceableWords {
+            input: source.to_owned(),
+        }
+    }
+}
+
+#[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn ipa_morphology_text_with_limit(
     words: &[WordLike],
     source: &str,
     limit: jbotci_budget::ByteLimit,
 ) -> Result<String, PhoneticError> {
-    let chunks = words
-        .iter()
-        .flat_map(flatten_word_like_ipa)
-        .collect::<Vec<_>>();
-    if chunks.is_empty() {
-        return Err(PhoneticError::NoPronounceableWords {
-            input: source.to_owned(),
-        });
+    let scope = jbotci_budget::TextScope::new(limit);
+    let mut renderer = IpaSurfaceRenderer::new(source, &scope);
+    let mut chunks = 0usize;
+    for word in words {
+        visit_word_like_ipa(word, LeadingPauseContext::IndependentWord, &mut |chunk| {
+            chunks += 1;
+            renderer.push(chunk)
+        })?;
     }
-    render_ipa_surface_chunks_in_scope(&chunks, source, &jbotci_budget::TextScope::new(limit))
+    if chunks == 0 {
+        return Err(no_pronounceable_words_with_limit(source, limit));
+    }
+    renderer.finish()
+}
+
+#[cfg(test)]
+mod bounded_ipa_tests {
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn no_words_error_uses_its_exact_display_boundary() {
+        let source = "    ";
+        let fits =
+            ipa_morphology_text_with_limit(&[], source, jbotci_budget::ByteLimit::new(32).unwrap());
+        assert!(matches!(
+            fits,
+            Err(PhoneticError::NoPronounceableWords { .. })
+        ));
+        for limit in [8, 31] {
+            let result = ipa_morphology_text_with_limit(
+                &[],
+                source,
+                jbotci_budget::ByteLimit::new(limit).unwrap(),
+            );
+            assert!(matches!(result, Err(PhoneticError::OutputLimit { .. })));
+        }
+    }
 }

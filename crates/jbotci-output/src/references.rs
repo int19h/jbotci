@@ -1088,20 +1088,25 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> TreeWordLabel
         if options.decompose_lujvo {
             parts
                 .iter()
-                .map(|part| part.phonemes().render(options.phonemes))
+                .map(|part| crate::surface::render_phonemes(part.phonemes(), options.phonemes))
                 .collect::<Vec<_>>()
                 .join(options.glyphs.lujvo_separator())
         } else {
             let mut text = String::new();
             for part in parts {
-                text.push_str(&part.phonemes().render(options.phonemes));
+                text.push_str(&crate::surface::render_phonemes(
+                    part.phonemes(),
+                    options.phonemes,
+                ));
             }
             text
         }
     } else {
-        word.phonemes_ref()
-            .expect("non-lujvo words expose borrowed phonemes")
-            .render(options.phonemes)
+        crate::surface::render_phonemes(
+            word.phonemes_ref()
+                .expect("non-lujvo words expose borrowed phonemes"),
+            options.phonemes,
+        )
     };
     TreeWordLabel {
         constructor: word_constructor_name(kind),

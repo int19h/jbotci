@@ -1,6 +1,6 @@
 //! Renderer for the source-backed syntax tree output format.
 
-use crate::budget::{BudgetedWriter, ByteLimit, OutputBudget};
+use crate::budget::{AccountedString, BudgetedWriter, ByteLimit, OutputBudget};
 use std::io::Write;
 
 #[allow(unused_imports)]
@@ -102,7 +102,7 @@ pub(crate) struct TreeNode {
 #[invariant(span.is_some_and(|(start, end)| start <= end && (start == end) == text.is_empty()), "zero-width recovery markers have no source text")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryTreeError {
-    pub(crate) text: String,
+    pub(crate) text: AccountedString,
     pub(crate) span: Option<(usize, usize)>,
     pub(crate) error_index: usize,
     pub(crate) diagnostic_count: usize,
@@ -134,7 +134,7 @@ pub(crate) enum TreeValue {
         provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
     Verbatim {
-        text: String,
+        text: AccountedString,
         span: Option<(usize, usize)>,
         provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
@@ -142,7 +142,7 @@ pub(crate) enum TreeValue {
         error: RecoveryTreeError,
         provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
-    Text(String),
+    Text(AccountedString),
     Span {
         byte_start: usize,
         byte_end: usize,
@@ -247,6 +247,27 @@ pub fn pretty_generated_model_tree_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
+    let request = crate::budget::RequestOutput::for_text(limit);
+    if options.show_refs {
+        let base_options = TreeRenderOptions {
+            show_refs: false,
+            ..options
+        };
+        let base_value = projected_generated_syntax_tree_value_with_index(
+            tree,
+            source,
+            base_options,
+            &request.account(limit),
+            None,
+        )?;
+        render_tree_value_with_budget(
+            &base_value,
+            base_options,
+            None,
+            request.account(limit),
+            cancellation,
+        )?;
+    }
     let reference_analysis = if options.show_refs {
         Some(reference_analysis_for_tree(tree, cancellation)?)
     } else {
@@ -259,7 +280,7 @@ pub fn pretty_generated_model_tree_with_limit(
         tree,
         source,
         options,
-        &crate::budget::OutputBudget::new(limit),
+        &request.projection(),
         syntax_index,
     )?;
     cancellation
@@ -271,7 +292,13 @@ pub fn pretty_generated_model_tree_with_limit(
     let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
         "output.tree-render",
     ));
-    render_tree_value_with_limit(&value, options, references.as_ref(), limit, cancellation)
+    render_tree_value_with_budget(
+        &value,
+        options,
+        references.as_ref(),
+        request.response(),
+        cancellation,
+    )
 }
 #[doc(hidden)]
 #[requires(true)]
@@ -399,6 +426,12 @@ fn project_text_tree(value: TreeValue) -> TreeValue {
 #[requires(true)]
 #[ensures(!matches!(&ret, TreeValue::Node(node) if node.constructor == "TextBody"))]
 fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
+    jbotci_tree::with_tree_stack(|| project_text_names_and_fields_step(value))
+}
+
+#[requires(true)]
+#[ensures(!matches!(&ret, TreeValue::Node(node) if node.constructor == "TextBody"))]
+fn project_text_names_and_fields_step(value: TreeValue) -> TreeValue {
     match value {
         TreeValue::Node(mut node) => {
             // This alias is for tree output. Recovered JSON uses the model name.
@@ -407,20 +440,7 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
             }
             node.entries = std::mem::take(&mut node.entries)
                 .into_iter()
-                .map(|entry| {
-                    let label = entry.label();
-                    let value = project_text_names_and_fields(entry.value);
-                    let value = if label == Some("text") {
-                        generated_singleton_collection_projection(value)
-                    } else {
-                        value
-                    };
-                    TreeEntry {
-                        field: entry.field,
-                        provenance_item: entry.provenance_item,
-                        value,
-                    }
-                })
+                .map(project_text_entry)
                 .collect();
             TreeValue::Node(node)
         }
@@ -438,6 +458,29 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
         | TreeValue::Error { .. }
         | TreeValue::Text(..)
         | TreeValue::Span { .. } => value,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn project_text_entry(entry: TreeEntry) -> TreeEntry {
+    jbotci_tree::with_tree_stack(|| project_text_entry_step(entry))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn project_text_entry_step(entry: TreeEntry) -> TreeEntry {
+    let label = entry.label();
+    let value = project_text_names_and_fields(entry.value);
+    let value = if label == Some("text") {
+        generated_singleton_collection_projection(value)
+    } else {
+        value
+    };
+    TreeEntry {
+        field: entry.field,
+        provenance_item: entry.provenance_item,
+        value,
     }
 }
 
@@ -483,15 +526,6 @@ pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
     options: TreeRenderOptions,
     limit: crate::budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return pretty_generated_model_tree_with_limit(
-            &valid,
-            source,
-            options,
-            limit,
-            &jbotci_interrupt::CancellationToken::never(),
-        );
-    }
     render_recovered_generated_model_tree_with_limit(recovered, source, options, limit)
 }
 
@@ -503,17 +537,30 @@ fn render_recovered_generated_model_tree_with_limit(
     options: TreeRenderOptions,
     limit: crate::budget::ByteLimit,
 ) -> Result<String, OutputError> {
+    if options.show_refs
+        && recovered.errors.is_empty()
+        && let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid()
+    {
+        return pretty_generated_model_tree_with_limit(
+            &valid,
+            source,
+            options,
+            limit,
+            &jbotci_interrupt::CancellationToken::never(),
+        );
+    }
+    let request = crate::budget::RequestOutput::for_text(limit);
     let value = projected_recovered_generated_model_tree_value(
         recovered,
         source,
         options,
-        &crate::budget::OutputBudget::new(limit),
+        &request.projection(),
     )?;
-    render_tree_value_with_limit(
+    render_tree_value_with_budget(
         &value,
         options,
         None,
-        limit,
+        request.response(),
         &jbotci_interrupt::CancellationToken::never(),
     )
 }
@@ -606,7 +653,7 @@ fn recovered_generated_model_tree_value_with_provenance(
             &recovered.errors,
             provenance.as_deref_mut(),
         );
-    recovered.parse_tree.visit_in_order(&mut visitor);
+    let _ = recovered.parse_tree.try_visit_in_order(&mut visitor);
     let mut value = visitor.finish_recovered()?;
     if options.show_elided && !recovered.errors.is_empty() {
         assign_recovered_elided_spans(&mut value);
@@ -639,14 +686,15 @@ pub fn pretty_morphology_tree_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    let leaves = crate::budget::OutputBudget::new(limit);
+    let request = crate::budget::RequestOutput::for_text(limit);
+    let leaves = request.projection();
     let value = collapse_value(TreeValue::Collection(
         words
             .iter()
             .map(|word_like| morphology_tree_value(word_like, source, options, &leaves))
             .collect::<Result<Vec<_>, _>>()?,
     ));
-    render_tree_value_with_limit(&value, options, None, limit, cancellation)
+    render_tree_value_with_budget(&value, options, None, request.response(), cancellation)
 }
 
 #[requires(true)]
@@ -678,6 +726,18 @@ pub(crate) fn render_tree_value_with_limit(
     render_tree_value_with_limit_and_trace(value, options, references, limit, cancellation, None)
 }
 
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= old(output.limit()).get()) || ret.is_err())]
+pub(crate) fn render_tree_value_with_budget(
+    value: &TreeValue,
+    options: TreeRenderOptions,
+    references: Option<&ReferenceDisplayModel>,
+    output: OutputBudget,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, OutputError> {
+    render_tree_value_with_budget_and_trace(value, options, references, output, cancellation, None)
+}
+
 #[cfg(any(test, feature = "fixture-test-support"))]
 #[requires(true)]
 #[ensures(!ret.is_empty())]
@@ -687,11 +747,14 @@ pub(crate) fn render_tree_value_with_writer_trace(
     references: Option<&ReferenceDisplayModel>,
     writer_trace: &mut Vec<provenance::WriterTraceEvent>,
 ) -> String {
-    render_tree_value_with_limit_and_trace(
+    let request = crate::budget::RequestOutput::for_text(
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+    );
+    render_tree_value_with_budget_and_trace(
         value,
         options,
         references,
-        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        request.response(),
         &jbotci_interrupt::CancellationToken::never(),
         Some(writer_trace),
     )
@@ -708,6 +771,28 @@ fn render_tree_value_with_limit_and_trace(
     cancellation: &jbotci_interrupt::CancellationToken,
     writer_trace: Option<&mut Vec<provenance::WriterTraceEvent>>,
 ) -> Result<String, OutputError> {
+    let request = crate::budget::RequestOutput::for_text(limit);
+    render_tree_value_with_budget_and_trace(
+        value,
+        options,
+        references,
+        request.response(),
+        cancellation,
+        writer_trace,
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= old(output.limit()).get()) || ret.is_err())]
+fn render_tree_value_with_budget_and_trace(
+    value: &TreeValue,
+    options: TreeRenderOptions,
+    references: Option<&ReferenceDisplayModel>,
+    output: OutputBudget,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    writer_trace: Option<&mut Vec<provenance::WriterTraceEvent>>,
+) -> Result<String, OutputError> {
+    let limit = output.limit();
     let mut renderer = TreeRenderer {
         color: options.color,
         glyphs: options.glyphs,
@@ -715,7 +800,7 @@ fn render_tree_value_with_limit_and_trace(
         show_spans: options.show_spans,
         references,
         cancellation,
-        output: OutputBudget::new(limit).writer(),
+        output: output.writer(),
         writer_trace,
     };
     renderer
@@ -738,6 +823,23 @@ pub(crate) fn with_indicators_tree_value(
 #[requires(true)]
 #[ensures(true)]
 fn with_indicators_tree_value_with_provenance(
+    word: &WithIndicators<WordLike>,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    provenance: Option<(
+        &mut provenance::TreeProvenanceTable,
+        provenance::ProvenanceSlot,
+    )>,
+) -> Result<TreeValue, OutputError> {
+    jbotci_tree::with_tree_stack(|| {
+        with_indicators_tree_value_step(word, source, options, leaf_budget, provenance)
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn with_indicators_tree_value_step(
     word: &WithIndicators<WordLike>,
     source: &str,
     options: TreeRenderOptions,
@@ -1198,7 +1300,7 @@ fn morphology_tree_value_with_provenance(
 ) -> Result<TreeValue, OutputError> {
     let mut visitor =
         MorphologyTreeBuilder::new_with_provenance(source, options, leaf_budget, provenance);
-    word_like.visit_in_order(&mut visitor);
+    let _ = word_like.try_visit_in_order(&mut visitor);
     visitor.finish()
 }
 
@@ -1219,7 +1321,7 @@ fn generated_syntax_tree_value_with_provenance(
         syntax_index,
         provenance,
     );
-    tree.visit_in_order(&mut visitor);
+    let _ = tree.try_visit_in_order(&mut visitor);
     visitor.finish()
 }
 
@@ -1238,7 +1340,7 @@ fn raw_generated_syntax_tree_value(
         leaf_budget,
         syntax_index,
     );
-    tree.visit_in_order(&mut visitor);
+    let _ = tree.try_visit_in_order(&mut visitor);
     visitor.finish()
 }
 #[contract_trait]
@@ -1892,6 +1994,9 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn push_value(&mut self, value: TreeValue) {
+        if self.render_error.is_some() {
+            return;
+        }
         let slot = self.current_provenance_slot(false);
         let item = self.allocate_item_for_slot(slot);
         self.push_value_with_item(value, item);
@@ -2141,7 +2246,7 @@ where
                             new!(provenance::ProvenanceLeafKind::Error {
                                 error_index: rendered.error_index,
                                 origin,
-                                text: rendered.text.clone(),
+                                text: rendered.text.as_str().to_owned(),
                                 intrinsic_span: span,
                             }),
                         ))
@@ -2149,6 +2254,8 @@ where
                         None
                     };
                 let prov_item = self.allocate_item_for_slot(slot);
+                #[cfg(test)]
+                crate::measurement::error_copy();
                 self.push_value_with_item(
                     TreeValue::Error {
                         error: new!(RecoveryTreeError {
@@ -2176,6 +2283,16 @@ where
 {
     type Node = M::Node<'tree>;
     type Atom = M::Atom<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.render_error.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -2223,7 +2340,7 @@ where
             panic!("syntax tree walker exited a node without entering it");
         };
         if self.render_error.is_some() {
-            self.push_value(TreeValue::Text(String::new()));
+            self.push_value(TreeValue::Text(AccountedString::default()));
             return;
         }
         let value = TreeValue::Node(TreeNode {
@@ -2403,7 +2520,7 @@ where
             }
             Err(error) => {
                 self.render_error = Some(error);
-                self.push_value(TreeValue::Text(String::new()));
+                self.push_value(TreeValue::Text(AccountedString::default()));
             }
         }
     }
@@ -2441,10 +2558,14 @@ where
             None
         };
         let prov_item = self.allocate_item_for_slot(slot);
-        self.push_value_with_item(
-            elided_cmavo_tree_value_with_leaf(cmavo, span, self.options, leaf_id),
-            prov_item,
-        );
+        let value = elided_cmavo_tree_value_with_leaf(cmavo, span, self.options, leaf_id);
+        if let TreeValue::Word { phonemes, .. } = &value
+            && let Err(error) = self.leaf_budget.charge(phonemes.len())
+        {
+            self.render_error = Some(OutputError::Limit { limit: error.limit });
+            return;
+        }
+        self.push_value_with_item(value, prov_item);
     }
 
     #[requires(true)]
@@ -2647,9 +2768,9 @@ fn elided_cmavo_tree_value_with_leaf(
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOptions) -> String {
-    Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text")
-        .render(options)
+    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
+        .expect("cmavo canonical text is valid phoneme text");
+    crate::surface::render_phonemes(&phonemes, options)
 }
 
 #[requires(true)]
@@ -3739,7 +3860,7 @@ impl<'source, 'prov> MorphologyTreeBuilder<'source, 'prov> {
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() <= text.len()) || ret.is_err())]
     #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied == text.trim()) || ret.is_err())]
-    fn copy_quote(&mut self, text: &str) -> Result<String, OutputError> {
+    fn copy_quote(&mut self, text: &str) -> Result<AccountedString, OutputError> {
         let trimmed = text.trim();
         let Some(bytes) =
             crate::json_writer::json_string_body_len_within(trimmed, self.leaf_budget.remaining())
@@ -3748,6 +3869,8 @@ impl<'source, 'prov> MorphologyTreeBuilder<'source, 'prov> {
                 limit: self.leaf_budget.limit(),
             });
         };
+        #[cfg(test)]
+        crate::measurement::quote_copy();
         self.leaf_budget
             .copy_accounted(trimmed, bytes)
             .map_err(|error| OutputError::Limit { limit: error.limit })
@@ -3757,6 +3880,16 @@ impl<'source, 'prov> MorphologyTreeBuilder<'source, 'prov> {
 impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
     type Node = jbotci_morphology::NodeRef<'tree>;
     type Atom = jbotci_morphology::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.limit_error.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -3821,7 +3954,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
             panic!("morphology tree walker exited a node without entering it");
         };
         if self.limit_error.is_some() {
-            self.push_value(TreeValue::Text(String::new()));
+            self.push_value(TreeValue::Text(AccountedString::default()));
             return;
         }
         let seq_idx = match self.stack.last() {
@@ -3829,50 +3962,56 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
             _ => None,
         };
         let enclosing_slot = self.current_enclosing_slot(seq_idx);
-        let value = match morphology_node_value(constructor, &entries, self.options) {
-            Some(mut leaf_val) => {
-                if let (Some((table, _)), Some(slot)) = (&mut self.provenance, enclosing_slot) {
-                    match &mut leaf_val {
-                        TreeValue::Word {
-                            constructor,
-                            phonemes,
-                            span,
-                            provenance_leaf,
-                            ..
-                        } => {
-                            *provenance_leaf = Some(table.push_leaf(
-                                slot,
-                                new!(provenance::ProvenanceLeafKind::Word {
-                                    constructor: *constructor,
-                                    phonemes: phonemes.clone(),
-                                    intrinsic_span: *span,
-                                }),
-                            ));
+        let value =
+            match morphology_node_value(constructor, &entries, self.options, &self.leaf_budget) {
+                Ok(Some(mut leaf_val)) => {
+                    if let (Some((table, _)), Some(slot)) = (&mut self.provenance, enclosing_slot) {
+                        match &mut leaf_val {
+                            TreeValue::Word {
+                                constructor,
+                                phonemes,
+                                span,
+                                provenance_leaf,
+                                ..
+                            } => {
+                                *provenance_leaf = Some(table.push_leaf(
+                                    slot,
+                                    new!(provenance::ProvenanceLeafKind::Word {
+                                        constructor: *constructor,
+                                        phonemes: phonemes.clone(),
+                                        intrinsic_span: *span,
+                                    }),
+                                ));
+                            }
+                            TreeValue::Verbatim {
+                                text,
+                                span,
+                                provenance_leaf,
+                            } => {
+                                *provenance_leaf = Some(table.push_leaf(
+                                    slot,
+                                    new!(provenance::ProvenanceLeafKind::Verbatim {
+                                        text: text.as_str().to_owned(),
+                                        intrinsic_span: *span,
+                                    }),
+                                ));
+                            }
+                            _ => {}
                         }
-                        TreeValue::Verbatim {
-                            text,
-                            span,
-                            provenance_leaf,
-                        } => {
-                            *provenance_leaf = Some(table.push_leaf(
-                                slot,
-                                new!(provenance::ProvenanceLeafKind::Verbatim {
-                                    text: text.clone(),
-                                    intrinsic_span: *span,
-                                }),
-                            ));
-                        }
-                        _ => {}
                     }
+                    leaf_val
                 }
-                leaf_val
-            }
-            None => TreeValue::Node(TreeNode {
-                constructor,
-                provenance_node,
-                entries,
-            }),
-        };
+                Ok(None) => TreeValue::Node(TreeNode {
+                    constructor,
+                    provenance_node,
+                    entries,
+                }),
+                Err(error) => {
+                    self.limit_error = Some(error);
+                    self.push_value(TreeValue::Text(AccountedString::default()));
+                    return;
+                }
+            };
         if let Some(MorphologyFrame::Field { contents, .. }) = self.stack.last_mut() {
             use jbotci_morphology::NodeRef;
 
@@ -4018,14 +4157,14 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
             return;
         }
         let value = match atom {
-            jbotci_morphology::AtomRef::Phonemes(phonemes) => {
-                TreeValue::Text(phonemes.render(self.options.phonemes))
-            }
+            jbotci_morphology::AtomRef::Phonemes(phonemes) => TreeValue::Text(
+                crate::surface::render_phonemes(phonemes, self.options.phonemes).into(),
+            ),
             jbotci_morphology::AtomRef::String(text) => match self.copy_quote(text) {
                 Ok(copied) => TreeValue::Text(copied),
                 Err(error) => {
                     self.limit_error = Some(error);
-                    TreeValue::Text(String::new())
+                    TreeValue::Text(AccountedString::default())
                 }
             },
             jbotci_morphology::AtomRef::SourceSpan(span) => source_span_value(span),
@@ -4041,10 +4180,13 @@ fn morphology_node_value(
     constructor: &'static str,
     entries: &[TreeEntry],
     options: TreeRenderOptions,
-) -> Option<TreeValue> {
-    word_node_value(constructor, entries, options)
-        .or_else(|| jvopau_node_value(constructor, entries, options))
-        .or_else(|| verbatim_node_value(constructor, entries))
+    leaf_budget: &crate::budget::OutputBudget,
+) -> Result<Option<TreeValue>, OutputError> {
+    if let Some(value) = word_node_value(constructor, entries, options, leaf_budget)? {
+        return Ok(Some(value));
+    }
+    Ok(jvopau_node_value(constructor, entries, options)
+        .or_else(|| verbatim_node_value(constructor, entries)))
 }
 
 #[requires(true)]
@@ -4053,22 +4195,32 @@ fn word_node_value(
     constructor: &'static str,
     entries: &[TreeEntry],
     options: TreeRenderOptions,
-) -> Option<TreeValue> {
-    let kind = word_kind_from_constructor(constructor)?;
-    let phonemes = if kind == WordKind::Lujvo && options.decompose_lujvo {
-        lujvo_phoneme_text_from_entries(entries, true, options.glyphs)?
-    } else if kind == WordKind::Lujvo {
-        lujvo_phoneme_text_from_entries(entries, false, options.glyphs)?
-    } else {
-        phonemes_from_labelled_entries(entries)?.render(options.phonemes)
+    leaf_budget: &crate::budget::OutputBudget,
+) -> Result<Option<TreeValue>, OutputError> {
+    let Some(kind) = word_kind_from_constructor(constructor) else {
+        return Ok(None);
     };
-    Some(TreeValue::Word {
+    let phonemes = if kind == WordKind::Lujvo && options.decompose_lujvo {
+        lujvo_phoneme_text_from_entries(entries, true, options.glyphs)
+    } else if kind == WordKind::Lujvo {
+        lujvo_phoneme_text_from_entries(entries, false, options.glyphs)
+    } else {
+        phonemes_from_labelled_entries(entries)
+            .map(|text| crate::surface::render_phonemes(&text, options.phonemes))
+    };
+    let Some(phonemes) = phonemes else {
+        return Ok(None);
+    };
+    leaf_budget
+        .charge(phonemes.len())
+        .map_err(|error| OutputError::Limit { limit: error.limit })?;
+    Ok(Some(TreeValue::Word {
         constructor,
         phonemes,
         span: span_from_labelled_entries(entries),
         elided: false,
         provenance_leaf: None,
-    })
+    }))
 }
 
 #[requires(true)]
@@ -4082,7 +4234,11 @@ fn jvopau_node_value(
         return None;
     }
     Some(TreeValue::Text(
-        phonemes_from_labelled_entries(entries)?.render(options.phonemes),
+        crate::surface::render_phonemes(
+            &phonemes_from_labelled_entries(entries)?,
+            options.phonemes,
+        )
+        .into(),
     ))
 }
 
@@ -4094,8 +4250,10 @@ fn verbatim_node_value(constructor: &'static str, entries: &[TreeEntry]) -> Opti
     }
     for entry in entries {
         if let (Some("text"), TreeValue::Text(text)) = (entry.label(), &entry.value) {
+            #[cfg(test)]
+            crate::measurement::quote_copy();
             return Some(TreeValue::Verbatim {
-                text: text.trim().to_owned(),
+                text: text.clone(),
                 span: span_from_labelled_entries(entries),
                 provenance_leaf: None,
             });
@@ -4109,7 +4267,7 @@ fn verbatim_node_value(constructor: &'static str, entries: &[TreeEntry]) -> Opti
 fn phonemes_from_labelled_entries(entries: &[TreeEntry]) -> Option<Phonemes> {
     for entry in entries {
         if let (Some("phonemes") | None, TreeValue::Text(text)) = (entry.label(), &entry.value) {
-            return Phonemes::from_canonical(text.clone()).ok();
+            return Phonemes::from_canonical(text.as_str().to_owned()).ok();
         }
     }
     None
@@ -4122,14 +4280,14 @@ fn lujvo_phoneme_text_from_entries(
     decompose: bool,
     glyphs: GlyphStyle,
 ) -> Option<String> {
-    let mut parts = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     for entry in entries {
         match &entry.value {
-            TreeValue::Text(part) => parts.push(part.clone()),
+            TreeValue::Text(part) => parts.push(part.as_str().to_owned()),
             TreeValue::Collection(values) => {
                 for part in values {
                     if let TreeValue::Text(part) = part {
-                        parts.push(part.clone());
+                        parts.push(part.as_str().to_owned());
                     }
                 }
             }
@@ -4255,9 +4413,70 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn deep_text_projection_completes_on_a_small_stack() {
+        let mut value = TreeValue::Text("mi".into());
+        for _ in 0..4_096 {
+            value = TreeValue::Node(TreeNode {
+                constructor: "TextBody",
+                provenance_node: None,
+                entries: vec![TreeEntry {
+                    field: None,
+                    provenance_item: None,
+                    value,
+                }],
+            });
+        }
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || project_text_tree(value))
+            .expect("spawn deep text projection")
+            .join()
+            .expect("deep text projection completes");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_indicator_projection_completes_on_a_small_stack() {
+        let mi = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("mi".to_owned()).unwrap(),
+            SourceSpan::new(None, 0, 2, 0, 2).unwrap(),
+        );
+        let ui = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("ui".to_owned()).unwrap(),
+            SourceSpan::new(None, 3, 5, 3, 5).unwrap(),
+        );
+        let mut value = WithIndicators::bare(WordLike::bare(mi));
+        for _ in 0..4_096 {
+            value = WithIndicators::with_indicator(value, ui.clone(), None);
+        }
+        let request = crate::budget::RequestOutput::for_text(
+            crate::budget::ByteLimit::new(usize::MAX).unwrap(),
+        );
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                with_indicators_tree_value(
+                    &value,
+                    "mi ui",
+                    TreeRenderOptions::default(),
+                    &request.projection(),
+                )
+            })
+            .expect("spawn deep indicator projection")
+            .join()
+            .expect("deep indicator projection completes")
+            .expect("deep indicator projection succeeds");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn a_quoted_tree_literal_keeps_the_original_control() {
         let value = TreeValue::Verbatim {
-            text: "a\u{1b}b\u{7f}\u{85}c".to_owned(),
+            text: "a\u{1b}b\u{7f}\u{85}c".to_owned().into(),
             span: None,
             provenance_leaf: None,
         };
@@ -4289,6 +4508,117 @@ mod tests {
             output,
             "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"mi\",\n  ],\n  bridi_tail: Gismu \"kláma\",\n}"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn option_b_tree_projection_bounds_match_the_round_two_probes() {
+        for body_size in [73, 74] {
+            let source = format!(
+                "{}zoi gy. {} .gy.",
+                "zo mi .i ".repeat(24),
+                "x".repeat(body_size)
+            );
+            let words = segment_words_with_modifiers(&source).unwrap();
+            let valid = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+                &words,
+                &source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .unwrap();
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                &source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .unwrap();
+            for path in 0..4 {
+                let render = |limit| match path {
+                    0 => crate::pretty_morphology_brackets_with_limit(
+                        &words,
+                        &source,
+                        crate::BracketRenderOptions::default(),
+                        limit,
+                        &jbotci_interrupt::CancellationToken::never(),
+                    ),
+                    1 => pretty_generated_model_tree_with_limit(
+                        &valid,
+                        &source,
+                        TreeRenderOptions::default(),
+                        limit,
+                        &jbotci_interrupt::CancellationToken::never(),
+                    ),
+                    2 => crate::pretty_recovered_syntax_tree_with_limit(
+                        &recovered,
+                        &source,
+                        TreeRenderOptions::default(),
+                        limit,
+                    ),
+                    _ => pretty_morphology_tree_with_limit(
+                        &words,
+                        &source,
+                        TreeRenderOptions::default(),
+                        limit,
+                        &jbotci_interrupt::CancellationToken::never(),
+                    ),
+                };
+                let full = render(ByteLimit::new(100_000).unwrap()).unwrap();
+                if body_size == 73 {
+                    assert_eq!(full.len(), [352, 3_263, 3_263, 1_888][path]);
+                }
+                let (result, counts) =
+                    crate::measurement::measure(|| render(ByteLimit::new(200).unwrap()));
+                assert!(matches!(result, Err(OutputError::Limit { .. })));
+                assert_eq!(counts.quote_copies, [0, 2, 2, 2][path], "path={path}");
+                assert_eq!(counts.error_copies, 0, "path={path}");
+                assert_eq!(
+                    counts.phoneme_conversions,
+                    [55, 150, 150, 150][path],
+                    "path={path} body={body_size}"
+                );
+                if path == 0 {
+                    assert_eq!(counts.sink_events, 144);
+                } else {
+                    assert_eq!(counts.sink_events, 0, "path={path}");
+                }
+                println!(
+                    "option-b-probe path={path} body={body_size} phonemes={} quotes={} errors={} sinks={}",
+                    counts.phoneme_conversions,
+                    counts.quote_copies,
+                    counts.error_copies,
+                    counts.sink_events
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tree_clones_and_the_response_writer_share_live_capacity() {
+        let body = "x".repeat(73);
+        let source = format!("zoi gy. {body} .gy.");
+        let words = segment_words_with_modifiers(&source).expect("morphology");
+        let request = crate::budget::RequestOutput::for_text(ByteLimit::new(1_000).unwrap());
+        let value = collapse_value(
+            morphology_tree_value(
+                &words[0],
+                &source,
+                TreeRenderOptions::default(),
+                &request.projection(),
+            )
+            .expect("tree projection"),
+        );
+        assert_eq!(request.capacity().current, 73);
+        assert_eq!(request.capacity().peak, 146);
+        let mut output = request.response().writer();
+        output.write_all(b"ok").unwrap();
+        assert_eq!(request.capacity().current, 75);
+        drop(output);
+        assert_eq!(request.capacity().current, 73);
+        drop(value);
+        assert_eq!(request.capacity().current, 0);
     }
 
     #[test]
@@ -4458,17 +4788,17 @@ mod tests {
                     TreeEntry {
                         field: Some(TreeField::ordinary("prefix")),
                         provenance_item: None,
-                        value: TreeValue::Text("before".to_owned()),
+                        value: TreeValue::Text("before".to_owned().into()),
                     },
                     TreeEntry {
                         field: Some(TreeField::ordinary("element")),
                         provenance_item: None,
-                        value: TreeValue::Text("middle".to_owned()),
+                        value: TreeValue::Text("middle".to_owned().into()),
                     },
                     TreeEntry {
                         field: Some(TreeField::ordinary("suffix")),
                         provenance_item: None,
-                        value: TreeValue::Text("after".to_owned()),
+                        value: TreeValue::Text("after".to_owned().into()),
                     },
                 ],
             },
@@ -4484,17 +4814,17 @@ mod tests {
                     entries: vec![TreeEntry {
                         field: Some(TreeField::ordinary("prefix")),
                         provenance_item: None,
-                        value: TreeValue::Text("before".to_owned()),
+                        value: TreeValue::Text("before".to_owned().into()),
                     }],
                 }),
-                TreeValue::Text("middle".to_owned()),
+                TreeValue::Text("middle".to_owned().into()),
                 TreeValue::Node(TreeNode {
                     constructor: "Link",
                     provenance_node: None,
                     entries: vec![TreeEntry {
                         field: Some(TreeField::ordinary("suffix")),
                         provenance_item: None,
-                        value: TreeValue::Text("after".to_owned()),
+                        value: TreeValue::Text("after".to_owned().into()),
                     }],
                 }),
             ]
@@ -4875,6 +5205,52 @@ mod tests {
                 );
                 assert_eq!(refused, Err(OutputError::Limit { limit: short }));
             });
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn clean_recovered_trees_keep_reference_labels_at_both_public_boundaries() {
+        for source in ["mi klama", "mi klama do i do klama mi"] {
+            let words = segment_words_with_modifiers(source).expect("morphology");
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &jbotci_syntax::ParseOptions::default(),
+            )
+            .expect("recovered syntax");
+            assert!(recovered.errors.is_empty());
+            let strict = recovered
+                .parse_tree
+                .as_ref()
+                .clone()
+                .try_into_valid()
+                .expect("clean recovered tree");
+            let options = TreeRenderOptions {
+                show_refs: true,
+                ..TreeRenderOptions::default()
+            };
+            let expected =
+                crate::pretty_generated_model_tree_with_options(&strict, source, options)
+                    .expect("strict tree");
+            assert!(expected.contains('→'));
+            assert_eq!(
+                crate::pretty_recovered_syntax_tree_with_options(&recovered, source, options)
+                    .expect("recovered tree"),
+                expected
+            );
+            let exact = ByteLimit::new(expected.len()).expect("positive exact limit");
+            assert_eq!(
+                crate::pretty_recovered_syntax_tree_with_limit(&recovered, source, options, exact,)
+                    .expect("exact fit"),
+                expected
+            );
+            let short = ByteLimit::new(expected.len() - 1).expect("positive short limit");
+            assert_eq!(
+                crate::pretty_recovered_syntax_tree_with_limit(&recovered, source, options, short,),
+                Err(OutputError::Limit { limit: short })
+            );
         }
     }
 
