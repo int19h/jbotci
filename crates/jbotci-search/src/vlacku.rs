@@ -420,7 +420,10 @@ pub struct VlackuSearchOutput {
 pub struct VlackuCard {
     pub entry_index: Option<EntryIndex>,
     pub word: String,
-    pub word_type: String,
+    /// The word class of this card, when the card names one word and that
+    /// word supplies the class. A missing-entry card whose word list a
+    /// stream modifier changed has no class.
+    pub word_type: Option<String>,
     /// False marks a synthesized card for a word with no dictionary entry
     /// carrying a definition; renderers must flag such cards explicitly so
     /// they do not read as definition-less known entries.
@@ -500,11 +503,14 @@ struct ParsedWordLookupTarget {
 pub use jbotci_dictionary::DictionaryLujvoSegmentKind as VlackuCompositionKind;
 
 #[invariant(!word.is_empty())]
-#[invariant(selmaho.is_some() -> *word_type == WordKindTypeKey::Cmavo)]
+#[invariant(self.selmaho.is_none() || self.word_type == Some(WordKindTypeKey::Cmavo))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WordClassification {
     word: String,
-    word_type: WordKindTypeKey,
+    /// The class of the one classified word, when the classified words are
+    /// exactly the words of the query text. A stream modifier or hesitation
+    /// that changed the word list leaves no class.
+    word_type: Option<WordKindTypeKey>,
     selmaho: Option<Selmaho>,
 }
 
@@ -1495,9 +1501,12 @@ fn cards_for_valsi<'runtime>(
     let parsed_cache = parsed_cache.or(case_b_cache);
     let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), raw_words.is_none());
     let classification = match raw_words.as_ref() {
-        Some(words) => {
-            classify_exact_words_cancellable(&words.words, query, &options.cancellation)?
-        }
+        Some(words) => classify_exact_words_cancellable(
+            &words.words,
+            query,
+            segmentation_kept_query_words(words),
+            &options.cancellation,
+        )?,
         None => None,
     };
     let entries = if rejection.is_some() {
@@ -1726,9 +1735,12 @@ fn cards_for_lujvo<'runtime>(
     let query = key.as_str();
     let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), raw_words.is_none());
     let classification = match raw_words.as_ref() {
-        Some(words) => {
-            classify_exact_words_cancellable(&words.words, query, &options.cancellation)?
-        }
+        Some(words) => classify_exact_words_cancellable(
+            &words.words,
+            query,
+            segmentation_kept_query_words(words),
+            &options.cancellation,
+        )?,
         None => None,
     };
     let exact_entries = if rejection.is_some() {
@@ -3361,7 +3373,7 @@ fn candidates_for_lujvo_final_segment<'dictionary>(
     let Some(classification) = classify_exact_word(surface, key.as_str(), cancellation)? else {
         return Ok(Vec::new());
     };
-    if !classification.word_type.is_brivla() {
+    if !classification.word_type.is_some_and(|word_type| word_type.is_brivla()) {
         return Ok(Vec::new());
     }
 
@@ -3772,8 +3784,7 @@ fn decompose_query<'borrow, 'dictionary>(
             | JvozbaError::InvalidCharacter { .. }
             | JvozbaError::WordEmpty
             | JvozbaError::NonFinalUniversalLongRafsi { .. }
-            | JvozbaError::FinalConsonant { .. }
-            | JvozbaError::NoRafsiAvailable { .. }
+            | JvozbaError::NoFormForPosition { .. }
             | JvozbaError::NoLojbanReading { .. }
             | JvozbaError::MissingGismuStem { .. }
             | JvozbaError::NoDictionaryEntry { .. }
@@ -3801,7 +3812,7 @@ fn classify_exact_word(
     let Some(words) = segment_query(raw_query, cancellation)? else {
         return Ok(None);
     };
-    classify_exact_words_cancellable(&words, normalized_query, cancellation)
+    classify_exact_words_cancellable(&words, normalized_query, true, cancellation)
 }
 
 #[requires(true)]
@@ -3809,6 +3820,7 @@ fn classify_exact_word(
 fn classify_exact_words_cancellable(
     words: &[WordLike],
     normalized_query: &str,
+    words_are_query_words: bool,
     cancellation: &CancellationToken,
 ) -> Result<Option<WordClassification>, jbotci_interrupt::Interrupted> {
     if normalized_query.is_empty() {
@@ -3825,11 +3837,42 @@ fn classify_exact_words_cancellable(
         Some(text) => text,
         None => work.clone_str(normalized_query, cancellation)?,
     };
+    // The class names the query only when the classified words are the
+    // words of the query text. A stream modifier or hesitation that
+    // changed the word list leaves the card with no class.
+    let (word_type, selmaho) = if words_are_query_words {
+        (
+            Some(word_kind_type_key(word.kind())),
+            word.selmaho_kind(),
+        )
+    } else {
+        (None, None)
+    };
     Ok(Some(new!(WordClassification {
         word: word_text,
-        word_type: word_kind_type_key(word.kind()),
-        selmaho: word.selmaho_kind(),
+        word_type,
+        selmaho,
     })))
+}
+
+/// Whether a modifier segmentation kept the words of its text: no stream
+/// modifier or hesitation changed the word list, and no `fa'o` ended it.
+/// The word spans must cover every source span, in order.
+#[requires(true)]
+#[ensures(true)]
+fn segmentation_kept_query_words(segmentation: &ModifierSegmentation) -> bool {
+    if segmentation.faho_terminator.is_some() {
+        return false;
+    }
+    let mut word_spans = Vec::new();
+    for word in &segmentation.words {
+        word.source_spans_into(&mut word_spans);
+    }
+    word_spans.len() == segmentation.source_spans.len()
+        && word_spans
+            .iter()
+            .zip(segmentation.source_spans.iter())
+            .all(|(word_span, source_span)| word_span == &source_span)
 }
 
 #[requires(true)]
@@ -3947,7 +3990,7 @@ fn entry_card_with_dictionary_decomposition_cancellable(
     let decomposition = decomposition.filter(|_| !invalid_lojban_word);
     let mut work = WorkCounter::new();
     let word = work.clone_str(entry.word, cancellation)?;
-    let word_type = work.clone_str(entry.word_type.as_str(), cancellation)?;
+    let word_type = Some(work.clone_str(entry.word_type.as_str(), cancellation)?);
     let selmaho = match entry.selmaho {
         Some(selmaho) => Some(work.clone_str(selmaho.0, cancellation)?),
         None => None,
@@ -4026,7 +4069,10 @@ fn unknown_card_cancellable(
 ) -> Result<VlackuCard, jbotci_interrupt::Interrupted> {
     let classification = classification.into_data();
     let mut work = WorkCounter::new();
-    let word_type = work.clone_str(classification.word_type.as_str(), cancellation)?;
+    let word_type = match classification.word_type {
+        Some(word_type) => Some(work.clone_str(word_type.as_str(), cancellation)?),
+        None => None,
+    };
     let selmaho = match classification.selmaho {
         Some(selmaho) => Some(work.clone_str(selmaho.name(), cancellation)?),
         None => None,
@@ -4152,7 +4198,7 @@ fn format_keyword_cancellable(
 #[ensures(true)]
 fn passes_filters(card: &VlackuCard, options: &VlackuSearchOptions, similarity_mode: bool) -> bool {
     let entry_ok = vlacku_entry_eligible(
-        WordTypeFilter::parse(&card.word_type),
+        card.word_type.as_deref().and_then(WordTypeFilter::parse),
         card.votes,
         options,
         options.min_votes,
@@ -6238,7 +6284,10 @@ mod tests {
                     .map(|card| {
                         format!(
                             "{} {} known={} invalid={}",
-                            card.word, card.word_type, card.known, card.invalid_lojban_word
+                            card.word,
+                            card.word_type.as_deref().unwrap_or(""),
+                            card.known,
+                            card.invalid_lojban_word
                         )
                     })
                     .collect::<Vec<_>>();
@@ -9176,7 +9225,7 @@ prefix "x": []
         assert_eq!(built, cards.len());
         assert!(visited < dictionary.entries().len());
         assert!(cards.iter().all(|card| {
-            WordTypeFilter::parse(&card.word_type)
+            card.word_type.as_deref().and_then(WordTypeFilter::parse)
                 .is_some_and(|actual| WordTypeFilter::Cmavo.matches_filter(actual))
         }));
     }
@@ -9207,7 +9256,7 @@ prefix "x": []
 
         assert!(!cards.is_empty());
         assert!(cards.iter().all(|card| {
-            WordTypeFilter::parse(&card.word_type)
+            card.word_type.as_deref().and_then(WordTypeFilter::parse)
                 .is_some_and(|actual| WordTypeFilter::Cmavo.matches_filter(actual))
         }));
         assert!(cards.iter().all(|card| card.decomposition.is_empty()));
@@ -9537,9 +9586,37 @@ prefix "x": []
                 panic!("expected one synthetic card for {query}");
             };
             assert!(!card.known, "{query}");
-            assert_eq!(card.word_type, "cmavo", "{query}");
+            assert_eq!(card.word_type.as_deref(), Some("cmavo"), "{query}");
             assert_eq!(card.selmaho.as_deref(), expected, "{query}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dictionary_absent_card_after_a_stream_modifier_has_no_word_class() {
+        let dictionary = synthetic_dictionary(&[]);
+        let options = VlackuSearchOptions::default();
+        for query in ["blable fa'o", "y blable", "blable klama si", "mi klama si"] {
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
+            assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
+            let [card] = result.cards.as_slice() else {
+                panic!("expected one synthetic card for {query}");
+            };
+            assert!(!card.known, "{query}");
+            assert_eq!(card.word_type, None, "{query}");
+            assert_eq!(card.selmaho, None, "{query}");
+        }
+        // The control: one word with no modifier keeps its class.
+        let result = search(dictionary, &[VlackuRequest::valsi("blable")], &options);
+        let [card] = result.cards.as_slice() else {
+            panic!("expected one synthetic card for blable");
+        };
+        assert_eq!(card.word_type.as_deref(), Some("lujvo"));
+        // The control: an ordinary phrase that no modifier changed keeps
+        // the current result, which is no missing-entry card at all.
+        let result = search(dictionary, &[VlackuRequest::valsi("mi blable")], &options);
+        assert!(result.cards.is_empty(), "{result:?}");
     }
 
     #[test]
