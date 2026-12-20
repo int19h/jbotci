@@ -2558,10 +2558,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the optional next node is a valid traversal state",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedVec",
-        "empty and shared copy-on-write vectors are both valid; Some(empty) has the same semantics as the allocation-free None representation",
-    ),
-    (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SyntaxParseError",
         "lifetime-bearing parser error preserves invariants through constructors and merge helpers",
     ),
