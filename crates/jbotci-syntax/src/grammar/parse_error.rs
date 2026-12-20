@@ -27,83 +27,6 @@ use crate::{
 
 type SyntaxRichReason<'tokens> = RichReason<'tokens, Token, Cow<'static, str>>;
 
-/// A copy-on-write vector for non-deduplicable same-position branch bundles.
-/// The empty bundle does not allocate. Expectation groups and context paths
-/// use the interned persistent representations in `diagnostic_payload`.
-#[invariant(true)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct SharedVec<T> {
-    values: Option<Rc<Vec<T>>>,
-}
-
-impl<T> SharedVec<T> {
-    #[requires(true)]
-    #[ensures(ret.is_empty())]
-    fn empty() -> Self {
-        Self { values: None }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn make_mut(&mut self) -> &mut Vec<T>
-    where
-        T: Clone,
-    {
-        Rc::make_mut(self.values.get_or_insert_with(|| Rc::new(Vec::new())))
-    }
-
-    #[requires(true)]
-    #[ensures(ret.len() == old(self.len()))]
-    fn into_vec(self) -> Vec<T>
-    where
-        T: Clone,
-    {
-        self.values
-            .map(|values| Rc::try_unwrap(values).unwrap_or_else(|values| (*values).clone()))
-            .unwrap_or_default()
-    }
-}
-
-impl<T> Default for SharedVec<T> {
-    #[requires(true)]
-    #[ensures(ret.is_empty())]
-    fn default() -> Self {
-        Self::empty()
-    }
-}
-
-impl<T> Deref for SharedVec<T> {
-    type Target = [T];
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn deref(&self) -> &Self::Target {
-        self.values.as_deref().map_or(&[], Vec::as_slice)
-    }
-}
-
-impl<'a, T> IntoIterator for &'a SharedVec<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl<'a, T: Clone> IntoIterator for &'a mut SharedVec<T> {
-    type Item = &'a mut T;
-    type IntoIter = std::slice::IterMut<'a, T>;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn into_iter(self) -> Self::IntoIter {
-        self.make_mut().iter_mut()
-    }
-}
-
 /// A persistent stack used to snapshot the parser's active grammar path.
 ///
 /// Parser failures are memoized at many nested rules. Sharing the stack tail
@@ -584,7 +507,6 @@ pub(super) struct SyntaxParseErrorData<'tokens> {
     pub(super) active_contexts: SharedStack<SyntaxContextFrame>,
     pub(super) active_rule_contexts: RulePath,
     pub(super) preferred_context_hint: Option<SyntaxConstructContext>,
-    pub(super) same_position_branches: SharedVec<Arc<SyntaxParseError<'tokens>>>,
 }
 
 impl fmt::Debug for SyntaxParseError<'_> {
@@ -668,7 +590,6 @@ impl<'tokens> SyntaxParseError<'tokens> {
             active_contexts: SharedStack::empty(),
             active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
-            same_position_branches: SharedVec::empty(),
         })
     }
 
@@ -695,7 +616,6 @@ impl<'tokens> SyntaxParseError<'tokens> {
             active_contexts: SharedStack::empty(),
             active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
-            same_position_branches: SharedVec::empty(),
         })
     }
 
@@ -717,7 +637,6 @@ impl<'tokens> SyntaxParseError<'tokens> {
             active_contexts: SharedStack::empty(),
             active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
-            same_position_branches: SharedVec::empty(),
         })
     }
 
@@ -750,7 +669,6 @@ impl<'tokens> SyntaxParseError<'tokens> {
             active_contexts: SharedStack::empty(),
             active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
-            same_position_branches: SharedVec::empty(),
         })
     }
 
@@ -884,12 +802,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
     pub(super) fn preferred_context(&self) -> Option<SyntaxConstructContext> {
-        if self.same_position_branches.is_empty() {
-            return self
-                .current_context()
-                .or_else(|| self.preferred_context_hint.clone());
-        }
-        self.preferred_context_hint.clone()
+        self.current_context()
+            .or_else(|| self.preferred_context_hint.clone())
     }
 
     #[requires(true)]
@@ -948,10 +862,6 @@ impl<'tokens> SyntaxParseError<'tokens> {
             return self;
         }
         self.active_contexts = contexts;
-        if self.preferred_context_hint.is_none() {
-            self.preferred_context_hint =
-                preferred_context_from_branches(&self.same_position_branches);
-        }
         #[cfg(test)]
         super::recovery_history_tests::record_error("with_active_contexts", &self);
         self
@@ -1042,9 +952,6 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn same_report_content(&self, other: &Self) -> bool {
-        if !self.same_position_branches.is_empty() || !other.same_position_branches.is_empty() {
-            return false;
-        }
         if Rc::ptr_eq(&self.data, &other.data) {
             return true;
         }
@@ -1057,12 +964,9 @@ impl<'tokens> SyntaxParseError<'tokens> {
     }
 
     #[requires(self.site.is_some())]
-    #[ensures(ret.is_some() == self.same_position_branches.is_empty())]
+    #[ensures(ret.is_some())]
     pub(super) fn parser_candidate_hash_for_dedup(&self) -> Option<u64> {
         *self.candidate_hash.get_or_init(|| {
-            if !self.same_position_branches.is_empty() {
-                return None;
-            }
             let mut hasher = FxHasher::default();
             self.failure_location().hash(&mut hasher);
             self.span.hash(&mut hasher);
@@ -1081,22 +985,9 @@ impl<'tokens> SyntaxParseError<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(ret.same_position_branches.is_empty())]
+    #[ensures(true)]
     pub(super) fn into_report_error(self) -> Self {
-        if self.same_position_branches.is_empty() {
-            return self;
-        }
-        let mut error = self;
-        let branches = std::mem::take(&mut error.same_position_branches);
-        let mut merged = None;
-        for branch in branches.into_vec() {
-            let branch = arc_into_inner_or_clone(branch).into_report_error();
-            merged = Some(match merged {
-                None => branch,
-                Some(previous) => merge_report_errors(previous, branch),
-            });
-        }
-        merged.unwrap_or(error)
+        self
     }
 }
 
@@ -1179,22 +1070,12 @@ where
             active_contexts: SharedStack::empty(),
             active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
-            same_position_branches: SharedVec::empty(),
         })
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn label_with(&mut self, label: L) {
-        if !self.same_position_branches.is_empty() {
-            for branch in &mut self.same_position_branches {
-                <SyntaxParseError<'tokens> as LabelError<'tokens, L>>::label_with(
-                    Arc::make_mut(branch),
-                    label.clone(),
-                );
-            }
-            return;
-        }
         let Some(pattern) = label.clone().try_into().ok() else {
             return;
         };
@@ -1232,18 +1113,6 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn in_context(&mut self, label: L, span: Span) {
-        if !self.same_position_branches.is_empty() {
-            for branch in &mut self.same_position_branches {
-                <SyntaxParseError<'tokens> as LabelError<'tokens, L>>::in_context(
-                    Arc::make_mut(branch),
-                    label.clone(),
-                    span,
-                );
-            }
-            self.preferred_context_hint =
-                preferred_context_from_branches(&self.same_position_branches);
-            return;
-        }
         let context = label
             .clone()
             .try_into()
@@ -1491,18 +1360,6 @@ fn deeper_preferred_context(
     }
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn preferred_context_from_branches(
-    branches: &[Arc<SyntaxParseError<'_>>],
-) -> Option<SyntaxConstructContext> {
-    let mut selected = None;
-    for branch in branches {
-        selected = deeper_preferred_context(selected, branch.preferred_context());
-    }
-    selected
-}
-
 #[requires(!frame.construct().is_empty())]
 #[ensures(!ret.construct.is_empty())]
 #[ensures(ret.byte_start <= ret.byte_end)]
@@ -1563,54 +1420,6 @@ fn stretch_report_contexts_to_error(
             )
         })
         .collect()
-}
-
-#[requires(true)]
-#[ensures(ret.same_position_branches.is_empty())]
-fn merge_report_errors<'tokens>(
-    left: SyntaxParseError<'tokens>,
-    right: SyntaxParseError<'tokens>,
-) -> SyntaxParseError<'tokens> {
-    let preferred_context_hint =
-        deeper_preferred_context(left.preferred_context(), right.preferred_context());
-    let mut left = left.into_report_error().into_data();
-    let right = right.into_report_error().into_data();
-    if let (Some(site), Some(other)) = (left.site, right.site)
-        && site.at == other.at
-        && site.extent_end < other.extent_end
-    {
-        left.site = Some(other);
-    }
-    left.active_contexts = deeper_active_context_stack(left.active_contexts, right.active_contexts);
-    left.expected_groups.append_unique(right.expected_groups);
-    left.context_paths.append_unique(right.context_paths);
-    left.found = merge_optional_equal(left.found, right.found);
-    left.custom_kind = merge_optional_equal(left.custom_kind, right.custom_kind);
-    left.preferred_context_hint = preferred_context_hint;
-    left.same_position_branches = SharedVec::empty();
-    let merged = SyntaxParseError::from_data(left);
-    #[cfg(test)]
-    super::recovery_history_tests::record_error("merge_report_errors", &merged);
-    merged
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn deeper_active_context_stack(
-    left: SharedStack<SyntaxContextFrame>,
-    right: SharedStack<SyntaxContextFrame>,
-) -> SharedStack<SyntaxContextFrame> {
-    if right.len() > left.len() {
-        right
-    } else {
-        left
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn arc_into_inner_or_clone<T: Clone>(value: Arc<T>) -> T {
-    Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone())
 }
 
 #[requires(true)]
@@ -1712,7 +1521,6 @@ mod tests {
 
         let merged = shallow.merge_for_parser(deep);
 
-        assert!(merged.same_position_branches.is_empty());
         assert_eq!(
             merged
                 .preferred_context()

@@ -122,24 +122,69 @@ fn ranged_int_add_reassign() {
 }
 
 #[test]
-#[should_panic(expected = "Pre-condition of add violated")]
 fn ranged_overflow() {
     let days = RangedInt::new(Range::new(0, 6), 0);
 
-    // cause overflow
-    let _ = days + 7;
+    // Cause overflow.
+    let outcome = std::panic::catch_unwind(|| days + 7);
+    assert_eq!(
+        outcome.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "the pre-condition panics only while cheap contracts run"
+    );
+    if let Err(error) = &outcome {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("Pre-condition of add violated"));
+    } else {
+        // With cheap contracts off the sum is kept as written.
+        assert_eq!(*outcome.unwrap(), 7);
+    }
 }
 
 #[test]
-#[should_panic(expected = "Pre-condition of new violated")]
 fn construction_underflow() {
-    // value below of permitted range
-    RangedInt::new(Range::new(4, 6), 0);
+    // The value is below the permitted range.
+    let outcome = std::panic::catch_unwind(|| RangedInt::new(Range::new(4, 6), 0));
+    assert_eq!(
+        outcome.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "the pre-condition panics only while cheap contracts run"
+    );
+    if let Err(error) = &outcome {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("Pre-condition of new violated"));
+    } else {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(outcome.unwrap().to_usize(), 0);
+    }
 }
 
 #[test]
-#[should_panic(expected = "Pre-condition of new violated")]
 fn construction_overflow() {
-    // value above of permitted range
-    RangedInt::new(Range::new(0, 6), 8);
+    // The value is above the permitted range.
+    let outcome = std::panic::catch_unwind(|| RangedInt::new(Range::new(0, 6), 8));
+    assert_eq!(
+        outcome.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "the pre-condition panics only while cheap contracts run"
+    );
+    if let Err(error) = &outcome {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("Pre-condition of new violated"));
+    } else {
+        // With cheap contracts off the value is kept as written.
+        assert_eq!(outcome.unwrap().to_usize(), 8);
+    }
 }

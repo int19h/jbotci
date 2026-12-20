@@ -2,16 +2,16 @@ error: bityzba does not support conditional parameters on this item: `'a`
  --> tests/ui/fail/conditional_enum_parameters.rs:2:26
   |
 2 | enum ConditionalLifetime<#[cfg(any())] 'a> {
-  |                          ^^^^^^^^^^^^^^^^
+  |                          ^^^^^^^^^^^^^
 
 error: bityzba does not support conditional parameters on this item: `T`
  --> tests/ui/fail/conditional_enum_parameters.rs:7:22
   |
 7 | enum ConditionalType<#[cfg(any())] T> {
-  |                      ^^^^^^^^^^^^^^^
+  |                      ^^^^^^^^^^^^^
 
 error: bityzba does not support conditional parameters on this item: `N`
   --> tests/ui/fail/conditional_enum_parameters.rs:12:23
    |
 12 | enum ConditionalConst<#[cfg(any())] const N: usize> {
-   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                       ^^^^^^^^^^^^^

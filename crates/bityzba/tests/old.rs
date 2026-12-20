@@ -27,7 +27,6 @@ fn test_old_nested() {
 }
 
 #[test]
-#[should_panic(expected = "Post-condition of incr violated")]
 fn test_violation() {
     #[ensures(*x == old(*x) + 1, "x increments")]
     fn incr(x: &mut usize) {
@@ -35,5 +34,20 @@ fn test_violation() {
     }
 
     let mut val = 0;
-    incr(&mut val);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| incr(&mut val)));
+    assert_eq!(
+        outcome.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "the post-condition panics only while cheap contracts run"
+    );
+    if let Err(error) = &outcome {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("Post-condition of incr violated"));
+    }
+    // The body ran in both modes and left the value unchanged.
+    assert_eq!(val, 0);
 }

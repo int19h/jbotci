@@ -1,5 +1,5 @@
 error[E0530]: let bindings cannot shadow constants
- --> tests/ui/fail/struct_legacy_implicit_constant.rs:8:5
+ --> tests/ui/cheap/fail/struct_legacy_implicit_constant.rs:8:5
   |
 4 | const gate: u8 = 3;
   | ------------------- the constant `gate` is defined here
@@ -8,7 +8,7 @@ error[E0530]: let bindings cannot shadow constants
   |     ^^^^ cannot be named the same as a constant
 
 error[E0308]: mismatched types
- --> tests/ui/fail/struct_legacy_implicit_constant.rs:6:20
+ --> tests/ui/cheap/fail/struct_legacy_implicit_constant.rs:6:20
   |
 6 | #[invariant(gate > 0)]
   |                    ^ expected `&u8`, found integer

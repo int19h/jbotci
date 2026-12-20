@@ -23,7 +23,9 @@ pub(super) fn gentufa_page_snapshot(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GentufaToolbarLayout {
     OneRow,
+    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
     TwoRows,
+    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
     ThreeRows,
 }
 
@@ -33,7 +35,9 @@ impl GentufaToolbarLayout {
     fn class(self) -> &'static str {
         match self {
             Self::OneRow => "is-one-row",
+            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
             Self::TwoRows => "is-two-rows",
+            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
             Self::ThreeRows => "is-three-rows",
         }
     }
@@ -49,6 +53,9 @@ impl GentufaToolbarLayout {
     derive(Deserialize)
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
+// The metrics are only produced by the platform measurement functions,
+// which exist only on wasm32 and desktop; tests construct them directly.
+#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 pub(super) struct GentufaToolbarMetrics {
     available_width: f64,
     one_row_required_width: f64,
@@ -76,6 +83,9 @@ pub(super) fn gentufa_toolbar_layout_from_metrics(
     }
 }
 
+// Only the wasm32 and desktop measurement paths call this; on other
+// targets the layout never changes after construction.
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(*layout.peek() == next)]
 fn update_gentufa_toolbar_layout(
@@ -2159,11 +2169,13 @@ fn gentufa_success_view(
                         id: "gentufa-view-toolbar",
                         class: "view-toolbar {toolbar_layout_value.class()}",
                         match toolbar_layout_value {
+                            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
                             GentufaToolbarLayout::ThreeRows => rsx! {
                                 { render_text_output_tabs(output, values.output) }
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_output_controls(display, values.display, false) }
                             },
+                            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
                             GentufaToolbarLayout::TwoRows => rsx! {
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_text_output_tabs(output, values.output) }

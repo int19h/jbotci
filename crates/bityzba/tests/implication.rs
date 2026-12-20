@@ -43,7 +43,6 @@ fn test_requires_implication() {
 }
 
 #[test]
-#[should_panic(expected = "Post")]
 fn test_failing_implication() {
     #[ensures(t -> ret)]
     #[allow(unused_variables)]
@@ -51,7 +50,23 @@ fn test_failing_implication() {
         false // oops
     }
 
-    only_true(true);
+    let outcome = std::panic::catch_unwind(|| only_true(true));
+    assert_eq!(
+        outcome.is_err(),
+        !cfg!(feature = "disable_contracts"),
+        "the post-condition panics only while cheap contracts run"
+    );
+    if let Err(error) = &outcome {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("Post"));
+    } else {
+        // With cheap contracts off the call returns the body value.
+        assert!(!outcome.unwrap());
+    }
 }
 
 #[test]

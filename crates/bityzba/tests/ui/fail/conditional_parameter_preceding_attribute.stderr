@@ -1,0 +1,11 @@
+error: bityzba does not support conditional parameters on this item: `N`
+ --> tests/ui/fail/conditional_parameter_preceding_attribute.rs:2:59
+  |
+2 | trait GenericConditional<#[allow(non_upper_case_globals)] #[cfg(any())] const N: usize> {
+  |                                                           ^^^^^^^^^^^^^
+
+error: bityzba does not support conditional parameters on this item: `middle`
+  --> tests/ui/fail/conditional_parameter_preceding_attribute.rs:12:9
+   |
+12 |         #[cfg_attr(all(), cfg(any()))]
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

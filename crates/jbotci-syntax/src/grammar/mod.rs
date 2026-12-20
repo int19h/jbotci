@@ -2020,7 +2020,7 @@ impl<'tokens> SyntaxMemoFailure<'tokens> {
     /// `caller_rules`.
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn into_error_for(
+    pub(in crate::grammar) fn into_error_for(
         self,
         caller_rules: &SharedStack<SyntaxRuleFrame>,
     ) -> SyntaxParseError<'tokens> {
@@ -2638,6 +2638,84 @@ struct SyntaxDiagnosticReplay<'tokens> {
     observations: Rc<SyntaxDiagnosticObservations<'tokens>>,
     invoked_at: RulePath,
 }
+
+/// Test-only provenance for one item of the replay queue in
+/// [`ParserState::replay_syntax_diagnostic_observations`]: the observations it came
+/// from and its index in them. Only the restricted-skip test hook reads it, so in
+/// normal builds the type is zero-sized and the queue item is one reference wide.
+/// Two whole-type definitions are used because `bityzba` does not carry field-level
+/// `cfg` attributes to its generated data types.
+#[cfg(test)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy)]
+struct ReplayPendingMeta {
+    source: SyntaxDiagnosticObservationId,
+    index: usize,
+}
+
+#[cfg(not(test))]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy)]
+struct ReplayPendingMeta;
+
+impl ReplayPendingMeta {
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret.source == source && ret.index == index)]
+    fn new(source: SyntaxDiagnosticObservationId, index: usize) -> Self {
+        Self { source, index }
+    }
+
+    #[cfg(not(test))]
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(_source: SyntaxDiagnosticObservationId, _index: usize) -> Self {
+        Self
+    }
+
+    /// Records a skipped restricted region with the test hook. Normal builds
+    /// carry no provenance, so this does nothing there.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_restricted_skip(self, start: TokenLocation) {
+        recovery_history_tests::record_restricted_skip(self.source, self.index, start);
+    }
+
+    #[cfg(not(test))]
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_restricted_skip(self, _start: TokenLocation) {}
+}
+
+/// One item of the replay queue: an observation to visit, plus its test-only
+/// provenance. Both queue fills go through [`replay_pending_item`], so the item
+/// shape stays in one place.
+#[invariant(true)]
+#[derive(Debug)]
+struct ReplayPendingItem<'a, 'tokens> {
+    observation: &'a SyntaxDiagnosticObservation<'tokens>,
+    meta: ReplayPendingMeta,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn replay_pending_item<'a, 'tokens>(
+    observation: &'a SyntaxDiagnosticObservation<'tokens>,
+    source: SyntaxDiagnosticObservationId,
+    index: usize,
+) -> ReplayPendingItem<'a, 'tokens> {
+    ReplayPendingItem {
+        observation,
+        meta: ReplayPendingMeta::new(source, index),
+    }
+}
+
+#[cfg(not(test))]
+const _: () = assert!(
+    std::mem::size_of::<ReplayPendingItem<'_, 'static>>()
+        == std::mem::size_of::<&SyntaxDiagnosticObservation<'static>>()
+);
 
 #[invariant(::Candidate(_) => true)]
 #[invariant(::Nested(replay) => !replay.observations.observations.is_empty())]
@@ -4250,12 +4328,12 @@ impl<'tokens> ParserState<'tokens> {
             .iter()
             .enumerate()
             .rev()
-            .map(|(index, observation)| (observation, observations.id, index))
+            .map(|(index, observation)| replay_pending_item(observation, observations.id, index))
             .collect::<Vec<_>>();
-        while let Some((observation, _source, _index)) = pending.pop() {
+        while let Some(item) = pending.pop() {
             #[cfg(any(test, feature = "parser_work_counters"))]
             note_recovery_observation_replay_visit();
-            match observation.as_data() {
+            match item.observation.as_data() {
                 data!(SyntaxDiagnosticObservation::Candidate(error))
                 | data!(SyntaxDiagnosticObservation::Preserved(error)) => {
                     if self.recovery_trial.is_some() {
@@ -4278,7 +4356,7 @@ impl<'tokens> ParserState<'tokens> {
                                 .enumerate()
                                 .rev()
                                 .map(|(index, observation)| {
-                                    (observation, nested.observations.id, index)
+                                    replay_pending_item(observation, nested.observations.id, index)
                                 }),
                         );
                     }
@@ -4286,8 +4364,7 @@ impl<'tokens> ParserState<'tokens> {
                 // The kept candidates of a restricted region were recorded again as
                 // preserved candidates, so the report has them already.
                 data!(SyntaxDiagnosticObservation::Restricted { start: _start, .. }) => {
-                    #[cfg(test)]
-                    recovery_history_tests::record_restricted_skip(_source, _index, *_start);
+                    item.meta.record_restricted_skip(*_start);
                 }
             }
         }
@@ -9729,6 +9806,38 @@ mod tests {
     use crate::tree::{SyntaxRecoveryItem, SyntaxRecoveryItemData, WithFreeModifiers};
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn replay_pending_meta_records_source_and_index() {
+        let source = SyntaxDiagnosticObservationId::Strict {
+            frame_id: NonZeroUsize::new(3).expect("nonzero frame id"),
+        };
+        // The queue item before #1355: a reference plus the two provenance values.
+        assert_eq!(
+            std::mem::size_of::<(
+                &SyntaxDiagnosticObservation<'static>,
+                SyntaxDiagnosticObservationId,
+                usize,
+            )>(),
+            32
+        );
+        let meta = ReplayPendingMeta::new(source, 7);
+        assert_eq!(meta.source, source);
+        assert_eq!(meta.index, 7);
+        // In test builds the item carries the provenance; the `cfg(not(test))`
+        // const assertion beside `ReplayPendingItem` pins the normal-build item
+        // to one reference (8 bytes on 64-bit).
+        assert_eq!(
+            std::mem::size_of::<ReplayPendingItem<'_, 'static>>(),
+            std::mem::size_of::<(
+                &SyntaxDiagnosticObservation<'static>,
+                SyntaxDiagnosticObservationId,
+                usize,
+            )>()
+        );
+    }
 
     /// Return an ordinal for synthetic state that has no token slice.
     #[requires(true)]

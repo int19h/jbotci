@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #![deny(warnings)]
-#![cfg_attr(feature = "disable_contracts", allow(dead_code))]
+#![cfg_attr(feature = "disable_contracts", allow(dead_code, unused_macros))]
 
 use std::cell::Cell;
 
