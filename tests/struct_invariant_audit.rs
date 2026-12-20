@@ -2546,6 +2546,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "one active measurement scope owns independent counters and exact grammar-key sets indexed by rule instance and directive phase",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:ReplayPendingItem",
+        "a borrowed observation and its test-only provenance are independent; any pair is a valid queue item",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:ReplayPendingMeta",
+        "test-only replay provenance: any source identity with any index is a valid record",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticCheckpoint",
         "candidate undo mark, observation cursors, and optional frame mark describe transaction snapshots; restoration checks compatibility with live state",
     ),
@@ -2620,10 +2628,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedStackIter",
         "the optional next node is a valid traversal state",
-    ),
-    (
-        "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedVec",
-        "empty and shared copy-on-write vectors are both valid; Some(empty) has the same semantics as the allocation-free None representation",
     ),
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SyntaxParseError",
