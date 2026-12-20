@@ -3373,7 +3373,10 @@ fn candidates_for_lujvo_final_segment<'dictionary>(
     let Some(classification) = classify_exact_word(surface, key.as_str(), cancellation)? else {
         return Ok(Vec::new());
     };
-    if !classification.word_type.is_some_and(|word_type| word_type.is_brivla()) {
+    if !classification
+        .word_type
+        .is_some_and(|word_type| word_type.is_brivla())
+    {
         return Ok(Vec::new());
     }
 
@@ -3841,10 +3844,7 @@ fn classify_exact_words_cancellable(
     // words of the query text. A stream modifier or hesitation that
     // changed the word list leaves the card with no class.
     let (word_type, selmaho) = if words_are_query_words {
-        (
-            Some(word_kind_type_key(word.kind())),
-            word.selmaho_kind(),
-        )
+        (Some(word_kind_type_key(word.kind())), word.selmaho_kind())
     } else {
         (None, None)
     };
@@ -9225,7 +9225,9 @@ prefix "x": []
         assert_eq!(built, cards.len());
         assert!(visited < dictionary.entries().len());
         assert!(cards.iter().all(|card| {
-            card.word_type.as_deref().and_then(WordTypeFilter::parse)
+            card.word_type
+                .as_deref()
+                .and_then(WordTypeFilter::parse)
                 .is_some_and(|actual| WordTypeFilter::Cmavo.matches_filter(actual))
         }));
     }
@@ -9256,7 +9258,9 @@ prefix "x": []
 
         assert!(!cards.is_empty());
         assert!(cards.iter().all(|card| {
-            card.word_type.as_deref().and_then(WordTypeFilter::parse)
+            card.word_type
+                .as_deref()
+                .and_then(WordTypeFilter::parse)
                 .is_some_and(|actual| WordTypeFilter::Cmavo.matches_filter(actual))
         }));
         assert!(cards.iter().all(|card| card.decomposition.is_empty()));

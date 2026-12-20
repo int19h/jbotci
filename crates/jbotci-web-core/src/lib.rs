@@ -6670,10 +6670,7 @@ fn dictionary_tooltip_card_without_components(
         display_word: card.word.clone(),
         href: word_href,
         word_type: card.word_type.clone(),
-        word_type_key: card
-            .word_type
-            .as_deref()
-            .map(normalize_word_type_filter),
+        word_type_key: card.word_type.as_deref().map(normalize_word_type_filter),
         selmaho: card.selmaho,
         ipa: (!card.invalid_lojban_word)
             .then(|| dictionary_word_ipa(&card.word))
@@ -7427,10 +7424,7 @@ fn web_card_from_search_card(
         word: card.word.clone(),
         display_word: card.word.clone(),
         word_type: card.word_type.clone(),
-        word_type_key: card
-            .word_type
-            .as_deref()
-            .map(normalize_word_type_filter),
+        word_type_key: card.word_type.as_deref().map(normalize_word_type_filter),
         invalid_lojban_word: card.invalid_lojban_word,
         selmaho: card.selmaho,
         author,

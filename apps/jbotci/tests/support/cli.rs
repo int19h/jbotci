@@ -4764,7 +4764,13 @@ fn vlacku_missing_card_after_a_stream_modifier_shows_no_class() {
     // covers the brief examples (`mi klama si`, `klama fa'o`, `y klama`)
     // with an empty dictionary, where the missing card is the result.
     let run = run_cli_capture(
-        &["jbotci", "vlacku", "--color=never", "--valsi", "blable fa'o"],
+        &[
+            "jbotci",
+            "vlacku",
+            "--color=never",
+            "--valsi",
+            "blable fa'o",
+        ],
         false,
     );
     assert_eq!(run.status, CliStatus::ValidMissing);
@@ -4775,7 +4781,11 @@ fn vlacku_missing_card_after_a_stream_modifier_shows_no_class() {
         false,
     );
     assert_eq!(run.status, CliStatus::ValidMissing);
-    assert!(run.stdout.starts_with("1. blable | lujvo\n"), "{}", run.stdout);
+    assert!(
+        run.stdout.starts_with("1. blable | lujvo\n"),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]

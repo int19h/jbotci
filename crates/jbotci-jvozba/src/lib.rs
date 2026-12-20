@@ -147,10 +147,7 @@ pub enum JvozbaError {
     /// no form here either. The consonant-final advice does not apply,
     /// because a name build has no form to use either.
     #[error("{message}", message = render_no_form_message(word, *final_position))]
-    NoFormForPosition {
-        word: String,
-        final_position: bool,
-    },
+    NoFormForPosition { word: String, final_position: bool },
     /// A selected dictionary entry has no Lojban reading and no listed rafsi
     /// with one, so it gives no form in any position or mode.
     #[error("{message}", message = failure::render_unread_entry(entry))]

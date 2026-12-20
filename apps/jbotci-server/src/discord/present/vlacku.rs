@@ -153,10 +153,9 @@ fn card_markdown(
             }
             _ => text_scope.copy(word_type),
         };
-        head.push_str(&text_scope.format(format_args!(
-            " · {}",
-            escape_in_scope(&class, text_scope)
-        )));
+        head.push_str(
+            &text_scope.format(format_args!(" · {}", escape_in_scope(&class, text_scope))),
+        );
         plain_head.push_str(&text_scope.format(format_args!(" · {class}")));
     }
     if !card.rafsi.is_empty() {
