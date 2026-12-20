@@ -5,8 +5,7 @@
 pub mod tree;
 use jbotci_tree::RecoveryItemState;
 pub use tree::{
-    SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData,
-    elidable_terminator_for_absent_field_ref,
+    SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData, elidable_terminator_for_field,
 };
 
 mod grammar;
@@ -5443,7 +5442,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn generated_elidable_terminators_drive_absent_field_lookup() {
+    fn generated_elidable_terminators_drive_field_lookup() {
         let mut seen = BTreeSet::new();
         for terminator in generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS {
             assert!(
@@ -5452,7 +5451,7 @@ mod tests {
                 terminator.field
             );
             assert_eq!(
-                elidable_terminator_for_absent_field_ref(jbotci_tree::FieldRef::new(
+                elidable_terminator_for_field(jbotci_tree::FieldRef::new(
                     Some(terminator.field),
                     0,
                     false,
@@ -5462,19 +5461,11 @@ mod tests {
         }
 
         assert_eq!(
-            elidable_terminator_for_absent_field_ref(jbotci_tree::FieldRef::new(
-                Some("kuhoi"),
-                0,
-                false,
-            )),
+            elidable_terminator_for_field(jbotci_tree::FieldRef::new(Some("kuhoi"), 0, false,)),
             Some(Cmavo::Kuhoi)
         );
         assert_eq!(
-            elidable_terminator_for_absent_field_ref(jbotci_tree::FieldRef::new(
-                Some("liau"),
-                0,
-                false,
-            )),
+            elidable_terminator_for_field(jbotci_tree::FieldRef::new(Some("liau"), 0, false,)),
             None
         );
     }

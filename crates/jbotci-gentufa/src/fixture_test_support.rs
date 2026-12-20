@@ -17,7 +17,7 @@ use jbotci_syntax::generated_model::{
     TextSyntax as GeneratedTextSyntax, TreeNode as GeneratedSyntaxTreeNode,
 };
 use jbotci_syntax::tree::Token;
-use jbotci_syntax::{WithIndicators, WithIndicatorsData, elidable_terminator_for_absent_field_ref};
+use jbotci_syntax::{WithIndicators, WithIndicatorsData, elidable_terminator_for_field};
 use jbotci_tree::{RecoveryItemState, RecoveryProjection, TreeVisitor};
 
 use super::compounds::AppliedCompoundTrace;
@@ -443,7 +443,7 @@ impl<'a> IndependentBlockLeafVisitor<'a> {
         if !self.options.show_elided {
             return;
         }
-        let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) else {
+        let Some(cmavo) = elidable_terminator_for_field(field) else {
             return;
         };
         self.recovery_projection.borrow_mut().separate();

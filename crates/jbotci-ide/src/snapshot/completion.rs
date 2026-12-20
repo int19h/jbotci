@@ -1705,6 +1705,44 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn completion_after_explicit_ku_of_tag_offers_elided_sumti_ku() {
+        // Byte 12 is the start of the present `ku`. The tree lookup for a
+        // present token and for an absent field must give the same closer.
+        let items = completions_at_marker("mi klama ba |ku");
+        assert!(
+            items.iter().any(|item| {
+                item.label == "ku"
+                    && matches!(
+                        item.reason.as_data(),
+                        data!(SyntaxExpectationReason::ContinueCurrent { construct })
+                            if construct == "elided sumti"
+                    )
+            }),
+            "a present ku after a bare tag must stay an elided sumti closer: {items:#?}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_at_end_after_bare_tag_offers_elided_sumti_ku() {
+        let items = completions_at_marker("mi klama ba|");
+        assert!(
+            items.iter().any(|item| {
+                item.label == "ku"
+                    && matches!(
+                        item.reason.as_data(),
+                        data!(SyntaxExpectationReason::ContinueCurrent { construct })
+                            if construct == "elided sumti"
+                    )
+            }),
+            "an absent ku after a bare tag must be an elided sumti closer: {items:#?}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn incomplete_description_is_grammar_filtered_to_sumti_tail() {
         let items = completions_at_marker("mi klama le |");
 

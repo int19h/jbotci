@@ -1290,8 +1290,9 @@ impl<T: fmt::Display> fmt::Display for WithIndicators<T> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub fn elidable_terminator_for_absent_field_ref(field: FieldRef) -> Option<Cmavo> {
+#[ensures(ret.is_none_or(|cmavo| crate::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS.iter().any(|terminator| Some(terminator.field) == field.declared_name() && terminator.cmavo == cmavo)))]
+#[ensures(ret.is_some() == crate::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS.iter().any(|terminator| Some(terminator.field) == field.declared_name()))]
+pub fn elidable_terminator_for_field(field: FieldRef) -> Option<Cmavo> {
     let name = field.declared_name()?;
     crate::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS
         .iter()

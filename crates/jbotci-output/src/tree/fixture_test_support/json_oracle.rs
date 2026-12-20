@@ -13,7 +13,7 @@ use jbotci_syntax::generated_model::{
 use jbotci_syntax::tree::SyntaxRecoveryItemData;
 use jbotci_syntax::{
     RecoveredSyntaxParse, SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData,
-    elidable_terminator_for_absent_field_ref,
+    elidable_terminator_for_field,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -1113,7 +1113,7 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
     #[ensures(true)]
     fn visit_absent_optional_field(&mut self, field: FieldRef) {
         if self.options.show_elided
-            && let Some(cmavo) = elidable_terminator_for_absent_field_ref(field)
+            && let Some(cmavo) = elidable_terminator_for_field(field)
             && let Some(char_end) = self.last_end.get()
         {
             self.push_value(ordered_elided_cmavo_token(cmavo, char_end, self.options));

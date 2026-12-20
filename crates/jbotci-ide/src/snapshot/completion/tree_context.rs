@@ -6,7 +6,7 @@ use jbotci_morphology::Cmavo;
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
     SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData, Token,
-    elidable_terminator_for_absent_field_ref, generated_model,
+    elidable_terminator_for_field, generated_model,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 
@@ -159,6 +159,7 @@ struct SequenceFrame {
 struct TreeContextCollector {
     cut_byte: usize,
     document_byte_len: usize,
+    visited_byte_end: usize,
     nodes: Vec<NodeFrame>,
     fields: Vec<FieldRef>,
     sequences: Vec<SequenceFrame>,
@@ -175,6 +176,7 @@ impl TreeContextCollector {
         Self {
             cut_byte,
             document_byte_len,
+            visited_byte_end: 0,
             nodes: Vec::new(),
             fields: Vec::new(),
             sequences: Vec::new(),
@@ -209,11 +211,12 @@ impl TreeContextCollector {
     #[requires(!self.nodes.is_empty())]
     #[ensures(self.nodes.len() == old(self.nodes.len()) - 1)]
     fn exit_node(&mut self, constructor: &'static str) {
-        let frame = self
+        let mut frame = self
             .nodes
             .pop()
             .expect("tree traversal exits every entered node");
         debug_assert_eq!(frame.constructor, constructor);
+        let terminators = std::mem::take(&mut frame.elidable_terminators);
 
         if let Some(bounds) = frame.bounds {
             if constructor == "LeadingIStatementSyntax" {
@@ -249,7 +252,7 @@ impl TreeContextCollector {
 
             if bounds.covers(self.cut_byte) {
                 let construct = constructor_label(constructor);
-                for cmavo in frame.elidable_terminators {
+                for cmavo in terminators.iter().copied() {
                     self.open_constructs.insert(new!(OpenConstructCandidate {
                         cmavo,
                         construct: construct.to_owned(),
@@ -273,6 +276,20 @@ impl TreeContextCollector {
                 });
             }
         }
+
+        // A node with no token has no bounds. Its position is the end of
+        // the last token that the walk visited before it. A cut at that
+        // point can still close the node, as with the elided sumti that
+        // follows a bare tag at the end of the text.
+        if frame.bounds.is_none() && self.visited_byte_end == self.cut_byte {
+            let construct = constructor_label(constructor);
+            for cmavo in terminators {
+                self.open_constructs.insert(new!(OpenConstructCandidate {
+                    cmavo,
+                    construct: construct.to_owned(),
+                }));
+            }
+        }
     }
 
     #[requires(true)]
@@ -294,7 +311,7 @@ impl TreeContextCollector {
     #[requires(!self.nodes.is_empty())]
     #[ensures(true)]
     fn visit_absent_optional_field(&mut self, field: FieldRef) {
-        if let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) {
+        if let Some(cmavo) = elidable_terminator_for_field(field) {
             self.nodes
                 .last_mut()
                 .expect("absent fields belong to an entered node")
@@ -356,7 +373,7 @@ impl TreeContextCollector {
         let Some(field) = self.fields.last().copied() else {
             return;
         };
-        let Some(terminator) = elidable_terminator_for_absent_field_ref(field) else {
+        let Some(terminator) = elidable_terminator_for_field(field) else {
             return;
         };
         if token.cmavo() == Some(terminator)
@@ -387,6 +404,7 @@ impl TreeContextCollector {
     #[requires(bounds.byte_start <= bounds.byte_end)]
     #[ensures(true)]
     fn include_bounds(&mut self, bounds: TreeBounds) {
+        self.visited_byte_end = self.visited_byte_end.max(bounds.byte_end);
         for node in &mut self.nodes {
             if let Some(existing) = &mut node.bounds {
                 *existing = existing.including_bounds(bounds);
