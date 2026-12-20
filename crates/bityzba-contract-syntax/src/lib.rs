@@ -104,17 +104,13 @@ pub fn generic_arguments(generics: &Generics, style: GenericArgumentStyle) -> Ve
         .collect()
 }
 
-fn reject_conditional_parameter(
-    attrs: &[Attribute],
-    parameter: &impl ToTokens,
-    name: &str,
-) -> syn::Result<()> {
-    if attrs
+fn reject_conditional_parameter(attrs: &[Attribute], name: &str) -> syn::Result<()> {
+    if let Some(attr) = attrs
         .iter()
-        .any(|attr| path_is_ident(attr.path(), "cfg") || path_is_ident(attr.path(), "cfg_attr"))
+        .find(|attr| path_is_ident(attr.path(), "cfg") || path_is_ident(attr.path(), "cfg_attr"))
     {
         return Err(syn::Error::new_spanned(
-            parameter,
+            attr,
             format!("bityzba does not support conditional parameters on this item: `{name}`"),
         ));
     }
@@ -134,7 +130,7 @@ pub fn reject_conditional_generics(generics: &Generics) -> syn::Result<()> {
             GenericParam::Type(param) => &param.attrs,
             GenericParam::Const(param) => &param.attrs,
         };
-        reject_conditional_parameter(attrs, param, &name)?;
+        reject_conditional_parameter(attrs, &name)?;
     }
     Ok(())
 }
@@ -145,11 +141,11 @@ pub fn reject_conditional_signature(signature: &Signature) -> syn::Result<()> {
     for input in &signature.inputs {
         match input {
             FnArg::Receiver(receiver) => {
-                reject_conditional_parameter(&receiver.attrs, receiver, "self")?;
+                reject_conditional_parameter(&receiver.attrs, "self")?;
             }
             FnArg::Typed(parameter) => {
                 let name = parameter.pat.to_token_stream().to_string();
-                reject_conditional_parameter(&parameter.attrs, parameter, &name)?;
+                reject_conditional_parameter(&parameter.attrs, &name)?;
             }
         }
     }
@@ -550,6 +546,18 @@ mod tests {
             syn::parse_quote!(fn read<#[cfg_attr(all(), cfg(any()))] T>(&self));
         let error = reject_conditional_signature(&signature).expect_err("conditional type");
         assert!(error.to_string().contains("`T`"));
+
+        let generics: Generics = syn::parse_quote!(
+            <#[allow(non_upper_case_globals)] #[cfg(any())] const N: usize>
+        );
+        let error = reject_conditional_generics(&generics).expect_err("conditional const");
+        assert!(error.to_string().contains("`N`"));
+
+        let signature: Signature = syn::parse_quote!(
+            fn show(#[allow(unused_variables)] #[cfg_attr(all(), cfg(any()))] middle: u8)
+        );
+        let error = reject_conditional_signature(&signature).expect_err("conditional value");
+        assert!(error.to_string().contains("`middle`"));
     }
 
     #[test]
