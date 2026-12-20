@@ -168,6 +168,175 @@ pub struct ParserWorkRun<R> {
 #[doc(hidden)]
 pub use grammar::with_parser_work_budget;
 
+/// Detailed recovery work recorded during one measurement scope.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryWork {
+    pub source_calls: u64,
+    pub prepared_token_calls: u64,
+    pub token_reads: u64,
+    pub trials: u64,
+    pub detail_passes: u64,
+    pub catch_up_passes: u64,
+    pub catch_up_recovery_memo_stores: u64,
+    pub catch_up_observation_replay_visits: u64,
+    pub full_failure_reports: u64,
+    pub certified_rejections: u64,
+    pub distinct_grammar_keys: u64,
+    pub maximum_grammar_keys_per_position: u64,
+    pub candidate_insertions: u64,
+    pub maximum_live_candidates: u64,
+    pub maximum_trial_memo_entries: u64,
+    pub maximum_base_memo_entries: u64,
+    pub maximum_shared_full_memo_entries: u64,
+    pub maximum_shared_recognition_memo_entries: u64,
+    pub observation_nodes: u64,
+    pub observation_edges: u64,
+    pub observation_replay_visits: u64,
+    pub rank_labels: u64,
+    pub rank_path_steps: u64,
+    pub rank_nodes_painted: u64,
+    pub rank_jump_steps: u64,
+    pub rank_short_labels: u64,
+    pub trial_context_frames_compared: u64,
+    pub trial_payload_group_elements_cloned: u64,
+    pub checkpoint_elements_copied: u64,
+    pub checkpoint_deferred_roots: u64,
+    pub checkpoint_nodes_visited: u64,
+    pub checkpoint_records_selected: u64,
+    pub group_elements_materialized: u64,
+    pub context_frames_materialized: u64,
+    pub warnings_copied: u64,
+}
+
+/// A result and its detailed recovery work.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug)]
+pub struct RecoveryWorkRun<R> {
+    pub result: R,
+    pub work: RecoveryWork,
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+pub use grammar::with_recovery_work;
+
+#[cfg(feature = "parser_work_counters")]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryMemoProbe {
+    Normal,
+    ForceSensitiveSuccesses,
+    SharedLookupsOff,
+}
+
+#[cfg(feature = "parser_work_counters")]
+#[doc(hidden)]
+#[requires(matches!(family, "L" | "U" | "K" | "E" | "S") && size > 0)]
+#[ensures(true)]
+pub fn measure_recovery_work(family: &str, size: usize) -> RecoveryWork {
+    measure_recovery_work_with_probe(family, size, RecoveryMemoProbe::Normal)
+}
+
+#[cfg(feature = "parser_work_counters")]
+#[doc(hidden)]
+#[requires(matches!(family, "L" | "U" | "K" | "E" | "S") && size > 0)]
+#[ensures(true)]
+pub fn measure_recovery_work_with_probe(
+    family: &str,
+    size: usize,
+    probe: RecoveryMemoProbe,
+) -> RecoveryWork {
+    let _scope = match probe {
+        RecoveryMemoProbe::Normal => None,
+        _ => Some(grammar::RecoveryMemoProbeScope::new(probe)),
+    };
+    let source = match family {
+        "L" => "lo ".repeat(size),
+        "U" => "lo nu ".repeat(size),
+        "K" => format!("mi klama {}mi ku", "lo nu ".repeat(size)),
+        "E" => "mi ku .i ".repeat(size) + "mukti lo nu",
+        "S" => "mi klama lo zarci .i mi ku .i ".repeat(size) + "mi klama",
+        _ => unreachable!(),
+    };
+    let words = jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
+    let tokens = syntax_tokens(&words).expect("prepared syntax tokens");
+    with_recovery_work(|| {
+        let attempt = parse_syntax_tokens_with_recovery_indexed(
+            &tokens,
+            &IndexedSource::borrowed(&source),
+            &ParseOptions::default(),
+        );
+        let SyntaxRecoveryParseData::Recovered { parse } = attempt.result.into_data() else {
+            panic!("{family}({size}) did not return a recovered parse");
+        };
+        let expected_errors = match family {
+            "E" => size + 1,
+            "S" => size,
+            _ => 1,
+        };
+        assert_eq!(parse.errors.len(), expected_errors, "{family}({size})");
+        if matches!(family, "E" | "S") {
+            return;
+        }
+        let (expected_kind, expected_start, expected_end) = match family {
+            "L" => (SyntaxErrorKind::IncompleteSumti, size * 3 - 1, size * 3 - 1),
+            "U" => (
+                SyntaxErrorKind::IncompleteSelbri,
+                size * 6 - 1,
+                size * 6 - 1,
+            ),
+            "K" => (
+                SyntaxErrorKind::UnexpectedCmavo,
+                12 + size * 6,
+                14 + size * 6,
+            ),
+            _ => unreachable!(),
+        };
+        match &parse.errors[0] {
+            SyntaxError::Parse {
+                kind,
+                byte_start,
+                byte_end,
+                ..
+            } => assert_eq!(
+                (*kind, *byte_start, *byte_end),
+                (expected_kind, expected_start, expected_end),
+                "{family}({size})"
+            ),
+            other => panic!("{family}({size}) returned {other:?}"),
+        }
+    })
+    .work
+}
+
+#[cfg(feature = "parser_work_counters")]
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(true)]
+pub fn measure_recovery_work_source_entry() -> RecoveryWork {
+    let source = "lo ".repeat(32);
+    let words = jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
+    with_recovery_work(|| {
+        let attempt = parse_syntax_entry_with_recovery_indexed(
+            SyntaxParseEntry::Text,
+            &words,
+            &IndexedSource::borrowed(&source),
+            &ParseOptions::default(),
+        );
+        let SyntaxRecoveryParseData::Recovered { parse } = attempt.result.into_data() else {
+            panic!("source L(32) did not return a recovered parse");
+        };
+        assert_eq!(parse.errors.len(), 1);
+    })
+    .work
+}
+
 /// Labels emitted by the syntax attempt APIs, derived from grammar metadata.
 pub static SYNTAX_TRACE_FILTERS: std::sync::LazyLock<
     Vec<jbotci_diagnostics::TraceFilterRegistration>,

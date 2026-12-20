@@ -1966,3 +1966,213 @@ fn strict_and_recovered_decisions_match_across_entries_and_dialect_trials() {
         }
     }
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1086_output_oracles_preserve_tokens_spans_and_error_links() {
+    let events = |label: &'static str, source: &str| {
+        let (prepared, tree) =
+            prepare_and_parse_recovered(SyntaxParseEntry::Text, source, None, None);
+        verify_all_traversals_and_stream_partition(label, &prepared, &tree);
+        let mut flat = FlatRawVisitor::new("TextSyntax");
+        recovered::TreeNode::visit_in_order(&tree, &mut flat);
+        (prepared, flat.events.borrow().clone())
+    };
+    let diagnostics = |source: &str| {
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let attempt = crate::parse_syntax_entry_with_recovery_indexed(
+            crate::SyntaxParseEntry::Text,
+            &words,
+            &jbotci_source::IndexedSource::borrowed(source),
+            &ParseOptions::default(),
+        );
+        let data!(SyntaxRecoveryParse::Recovered { parse }) = attempt.result.into_data() else {
+            panic!("{source:?} should recover with errors");
+        };
+        parse
+            .errors
+            .iter()
+            .map(|error| match error {
+                SyntaxError::Parse {
+                    kind,
+                    byte_start,
+                    byte_end,
+                    ..
+                } => (*kind, *byte_start, *byte_end),
+                other => panic!("unexpected public error: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let consumed = |tokens: &[Token]| {
+        tokens
+            .iter()
+            .cloned()
+            .map(|token| new!(RawWalkEvent::ConsumedToken { token }))
+            .collect::<Vec<_>>()
+    };
+
+    let (prepared, lo_events) = events("issue-1086-lo", "lo");
+    assert_eq!(lo_events.len(), 2, "lo events: {lo_events:?}");
+    assert_eq!(lo_events[0], consumed(&prepared)[0]);
+    assert!(matches!(
+        lo_events[1].as_data(),
+        data!(RawWalkEvent::Missing { error_index: 0, expected })
+            if expected == "descriptor_with_gadri_sumti"
+    ));
+    assert_eq!(
+        diagnostics("lo"),
+        [(crate::SyntaxErrorKind::IncompleteSumti, 2, 2)]
+    );
+
+    for (label, source, kind, end) in [
+        (
+            "issue-1086-lo-lo",
+            "lo lo",
+            crate::SyntaxErrorKind::IncompleteSumti,
+            5,
+        ),
+        (
+            "issue-1086-k2",
+            "mi klama lo nu lo nu mi ku",
+            crate::SyntaxErrorKind::UnexpectedCmavo,
+            26,
+        ),
+        (
+            "issue-1086-u2",
+            "lo nu lo nu",
+            crate::SyntaxErrorKind::IncompleteSelbri,
+            11,
+        ),
+    ] {
+        let (prepared, events) = events(label, source);
+        assert_eq!(events.len(), 1, "{label}: one root trailing item");
+        match events[0].as_data() {
+            data!(RawWalkEvent::Skipped {
+                error_index: 0,
+                tokens
+            }) => {
+                assert_eq!(tokens.as_slice(), prepared.as_slice(), "{label}")
+            }
+            other => panic!("{label}: expected all tokens skipped, got {other:?}"),
+        }
+        let expected_end = if kind == crate::SyntaxErrorKind::UnexpectedCmavo {
+            end - 2
+        } else {
+            end
+        };
+        assert_eq!(diagnostics(source), [(kind, expected_end, end)], "{label}");
+    }
+
+    let (k1_prepared, k1_events) = events("issue-1086-k1", "mi klama lo nu mi ku");
+    assert_eq!(k1_events.len(), k1_prepared.len());
+    assert_eq!(
+        k1_events[..k1_prepared.len() - 1],
+        consumed(&k1_prepared[..k1_prepared.len() - 1])
+    );
+    match k1_events.last().map(RawWalkEvent::as_data) {
+        Some(
+            data!(RawWalkEvent::Skipped {
+                error_index: 0,
+                tokens
+            }),
+        ) => {
+            assert_eq!(tokens.as_slice(), &k1_prepared[k1_prepared.len() - 1..])
+        }
+        other => panic!("K(1) skips only ku: {other:?}"),
+    }
+    assert_eq!(
+        diagnostics("mi klama lo nu mi ku"),
+        [(crate::SyntaxErrorKind::UnexpectedCmavo, 18, 20)]
+    );
+
+    let source = "mi ku i do ku i mi klama";
+    let (repeated_prepared, repeated_events) = events("issue-1086-repeated-ku", source);
+    let kept = [0, 2, 3, 5, 6, 7]
+        .into_iter()
+        .map(|index| repeated_prepared[index].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        repeated_events
+            .iter()
+            .filter_map(|event| match event.as_data() {
+                data!(RawWalkEvent::ConsumedToken { token }) => Some(token.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        kept
+    );
+    let skipped = repeated_events
+        .iter()
+        .filter_map(|event| match event.as_data() {
+            data!(RawWalkEvent::Skipped {
+                error_index,
+                tokens
+            }) => Some((error_index, tokens.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(skipped.len(), 2);
+    assert_eq!(skipped[0].0, &0);
+    assert_eq!(skipped[0].1.as_slice(), &repeated_prepared[1..2]);
+    assert_eq!(skipped[1].0, &1);
+    assert_eq!(skipped[1].1.as_slice(), &repeated_prepared[4..5]);
+    assert_eq!(
+        diagnostics(source),
+        [
+            (crate::SyntaxErrorKind::UnexpectedCmavo, 3, 5),
+            (crate::SyntaxErrorKind::UnexpectedCmavo, 11, 13),
+        ]
+    );
+
+    let (le_prepared, le_events) = events("issue-1086-le-ku-do", "le ku do");
+    assert_eq!(
+        le_events
+            .iter()
+            .filter_map(|event| match event.as_data() {
+                data!(RawWalkEvent::ConsumedToken { token }) => Some(token.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        consumed(&le_prepared)
+            .into_iter()
+            .filter_map(|event| match event.into_data() {
+                data!(RawWalkEvent::ConsumedToken { token }) => Some(token),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(le_events.iter().any(|event| matches!(
+        event.as_data(),
+        data!(RawWalkEvent::Missing { error_index: 0, .. })
+    )));
+    assert_eq!(
+        diagnostics("le ku do"),
+        [(crate::SyntaxErrorKind::UnexpectedCmavo, 3, 5)]
+    );
+
+    let valid_source = "lo broda ".repeat(64);
+    let work = with_parser_work_budget(
+        crate::ParserWorkBudget {
+            trials: Some(0),
+            recovery_memo_stores: None,
+            syntax_memo_stores: None,
+        },
+        || {
+            let (prepared, recovered) =
+                prepare_and_parse_recovered(SyntaxParseEntry::Text, &valid_source, None, None);
+            let words = segment_words_with_modifiers(&valid_source).expect("valid morphology");
+            let strict = crate::parse_syntax_tree(&words).expect("strict control parses");
+            assert_eq!(
+                recovered,
+                recovered::TextSyntax::from_valid(strict.parse_tree.as_ref().clone())
+            );
+            verify_all_traversals_and_stream_partition(
+                "issue-1086-valid-control",
+                &prepared,
+                &recovered,
+            );
+        },
+    );
+    assert_eq!(work.work.trials, 0);
+}

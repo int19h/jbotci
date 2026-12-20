@@ -2,6 +2,8 @@
 use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use std::{
     borrow::Cow,
+    cell::OnceCell,
+    fmt,
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     rc::Rc,
@@ -10,6 +12,9 @@ use std::{
 
 use rustc_hash::FxHasher;
 
+use super::diagnostic_payload::{
+    ContextPaths, ExpectationGroups, ExpectedTokenGroup, normalize_report_contexts,
+};
 use super::location::{FailureSite, TokenLocation};
 use super::parser_core::{Error, LabelError, MaybeRef, RichPattern, RichReason};
 use super::{Span, SyntaxContextFrame, SyntaxRuleFrame, Token};
@@ -17,19 +22,17 @@ use crate::{
     SyntaxConstructContext, SyntaxExpectation, SyntaxExpectationReason,
     SyntaxExpectationReasonData, SyntaxExpectedToken, SyntaxExpectedTokenData,
     syntax_construct_depth, syntax_construct_is_descendant_of,
-    syntax_construct_is_diagnostic_context, syntax_construct_is_known, syntax_construct_is_root,
-    syntax_construct_parent, syntax_immediate_child_under,
+    syntax_construct_is_diagnostic_context, syntax_construct_is_known,
 };
 
 type SyntaxRichReason<'tokens> = RichReason<'tokens, Token, Cow<'static, str>>;
 
-/// A copy-on-write vector that does not allocate for the overwhelmingly common
-/// empty case. Parser errors are persistent memo payloads, and enriching one
-/// clone with a context must not deep-clone every unrelated vector in the
-/// error snapshot.
+/// A copy-on-write vector for non-deduplicable same-position branch bundles.
+/// The empty bundle does not allocate. Expectation groups and context paths
+/// use the interned persistent representations in `diagnostic_payload`.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct SharedVec<T> {
+pub(super) struct SharedVec<T> {
     values: Option<Rc<Vec<T>>>,
 }
 
@@ -38,18 +41,6 @@ impl<T> SharedVec<T> {
     #[ensures(ret.is_empty())]
     fn empty() -> Self {
         Self { values: None }
-    }
-
-    #[requires(true)]
-    #[ensures(ret.len() == old(values.len()))]
-    fn from_vec(values: Vec<T>) -> Self {
-        if values.is_empty() {
-            Self::empty()
-        } else {
-            Self {
-                values: Some(Rc::new(values)),
-            }
-        }
     }
 
     #[requires(true)]
@@ -118,18 +109,40 @@ impl<'a, T: Clone> IntoIterator for &'a mut SharedVec<T> {
 /// Parser failures are memoized at many nested rules. Sharing the stack tail
 /// keeps each snapshot constant-size instead of copying the complete active
 /// path into every failure memo.
-#[invariant(head.is_some() == (*len > 0))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[invariant(true)]
 pub(super) struct SharedStack<T> {
     head: Option<Rc<SharedStackNode<T>>>,
     len: usize,
+    content_hash: Rc<OnceCell<u64>>,
 }
 
-#[invariant(true)]
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct SharedStackNode<T> {
+#[invariant(*height > 0)]
+#[invariant(parent.as_ref().is_none_or(|parent| parent.height + 1 == *height))]
+pub(super) struct SharedStackNode<T> {
     value: T,
     parent: Option<Rc<SharedStackNode<T>>>,
+    parent_hash: u64,
+    height: usize,
+}
+
+impl<T> SharedStackNode<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn value(&self) -> &T {
+        &self.value
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn parent(&self) -> Option<&Rc<SharedStackNode<T>>> {
+        self.parent.as_ref()
+    }
+
+    #[requires(true)]
+    #[ensures(ret > 0)]
+    pub(super) fn height(&self) -> usize {
+        self.height
+    }
 }
 
 #[invariant(true)]
@@ -137,33 +150,68 @@ struct SharedStackIter<'a, T> {
     next: Option<&'a SharedStackNode<T>>,
 }
 
+impl<'a, T> SharedStackIter<'a, T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(stack: &'a SharedStack<T>) -> Self {
+        Self {
+            next: stack.head.as_deref(),
+        }
+    }
+}
+
+#[invariant(self.head.is_some() == (self.len > 0))]
 impl<T> SharedStack<T> {
     #[requires(true)]
     #[ensures(ret.is_empty())]
     pub(super) fn empty() -> Self {
-        new!(SharedStack { head: None, len: 0 })
+        Self {
+            head: None,
+            len: 0,
+            content_hash: Rc::new(OnceCell::new()),
+        }
     }
 
     #[requires(true)]
     #[ensures(ret.len() == self.len() + 1)]
-    pub(super) fn pushed(&self, value: T) -> Self {
-        new!(SharedStack {
-            head: Some(Rc::new(SharedStackNode {
+    pub(super) fn pushed(&self, value: T) -> Self
+    where
+        T: Hash,
+    {
+        let parent_hash = self.content_hash();
+        let mut hasher = FxHasher::default();
+        parent_hash.hash(&mut hasher);
+        value.hash(&mut hasher);
+        let content_hash = Rc::new(OnceCell::new());
+        content_hash.set(hasher.finish()).expect("new stack hash");
+        Self {
+            head: Some(Rc::new(new!(SharedStackNode {
                 value,
                 parent: self.head.clone(),
-            })),
+                parent_hash,
+                height: self.len + 1,
+            }))),
             len: self.len + 1,
-        })
+            content_hash,
+        }
     }
 
     #[requires(!self.is_empty())]
     #[ensures(ret.len() + 1 == self.len())]
     pub(super) fn popped(&self) -> Self {
+        if self.len == 1 {
+            return Self::empty();
+        }
         let head = self.head.as_ref().expect("shared stack is non-empty");
-        new!(SharedStack {
+        let content_hash = Rc::new(OnceCell::new());
+        content_hash
+            .set(head.parent_hash)
+            .expect("parent stack hash");
+        Self {
             head: head.parent.clone(),
             len: self.len - 1,
-        })
+            content_hash,
+        }
     }
 
     #[requires(len <= self.len())]
@@ -177,9 +225,13 @@ impl<T> SharedStack<T> {
     #[requires(true)]
     #[ensures(true)]
     fn iter_inner_to_outer(&self) -> SharedStackIter<'_, T> {
-        SharedStackIter {
-            next: self.head.as_deref(),
-        }
+        SharedStackIter::new(self)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn head(&self) -> Option<&Rc<SharedStackNode<T>>> {
+        self.head.as_ref()
     }
 
     #[requires(true)]
@@ -189,43 +241,38 @@ impl<T> SharedStack<T> {
     }
 
     /// The values from the innermost to the outermost.
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn inner_to_outer(&self) -> impl Iterator<Item = &T> {
         self.iter_inner_to_outer()
     }
 
-    /// The stack with its `base_len` outermost values replaced by `new_base`.
-    ///
-    /// A memoized rule records stacks that extend the stack of the caller that first
-    /// evaluated it. Moving such a stack onto the stack of another caller gives the stack
-    /// that evaluating the rule under that caller would give. A stack shorter than
-    /// `base_len` does not extend that caller, and it stays as it is.
-    #[requires(true)]
-    #[ensures(self.len() >= base_len -> ret.len() == new_base.len() + (self.len() - base_len))]
-    #[ensures(self.len() < base_len -> ret.len() == self.len())]
-    pub(super) fn rebased(&self, base_len: usize, new_base: &Self) -> Self
-    where
-        T: Clone,
-    {
-        if self.len < base_len {
-            return self.clone();
-        }
-        let suffix = self
-            .iter_inner_to_outer()
-            .take(self.len - base_len)
-            .collect::<Vec<_>>();
-        let mut stack = new_base.clone();
-        for value in suffix.into_iter().rev() {
-            stack = stack.pushed(value.clone());
-        }
-        stack
-    }
-
     #[requires(true)]
     #[ensures(ret == (self.len() == 0))]
     pub(super) fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn content_hash(&self) -> u64
+    where
+        T: Hash,
+    {
+        *self.content_hash.get_or_init(|| {
+            let values = self.iter_inner_to_outer().collect::<Vec<_>>();
+            let mut hasher = FxHasher::default();
+            0usize.hash(&mut hasher);
+            let mut content_hash = hasher.finish();
+            for value in values.into_iter().rev() {
+                let mut hasher = FxHasher::default();
+                content_hash.hash(&mut hasher);
+                value.hash(&mut hasher);
+                content_hash = hasher.finish();
+            }
+            content_hash
+        })
     }
 }
 
@@ -234,6 +281,44 @@ impl<T> Default for SharedStack<T> {
     #[ensures(ret.is_empty())]
     fn default() -> Self {
         Self::empty()
+    }
+}
+
+impl<T> Clone for SharedStack<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        Self {
+            head: self.head.clone(),
+            len: self.len,
+            content_hash: Rc::clone(&self.content_hash),
+        }
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for SharedStack<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_list()
+            .entries(self.iter_inner_to_outer())
+            .finish()
+    }
+}
+
+impl<T> Drop for SharedStack<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        self.len = 0;
+        let mut pending = self.head.take().into_iter().collect::<Vec<_>>();
+        while let Some(node) = pending.pop() {
+            let Ok(node) = Rc::try_unwrap(node) else {
+                continue;
+            };
+            pending.extend(node.into_data().parent);
+        }
     }
 }
 
@@ -249,33 +334,268 @@ impl<'a, T> Iterator for SharedStackIter<'a, T> {
     }
 }
 
+impl<T: PartialEq + Hash> PartialEq for SharedStack<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        if self.len != other.len {
+            return false;
+        }
+        if self.head.as_ref().is_some_and(|head| {
+            other
+                .head
+                .as_ref()
+                .is_some_and(|other| Rc::ptr_eq(head, other))
+        }) {
+            return true;
+        }
+        self.iter_inner_to_outer().eq(other.iter_inner_to_outer())
+    }
+}
+
+impl<T: Eq + Hash> Eq for SharedStack<T> {}
+
+impl<T: Hash> Hash for SharedStack<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content_hash().hash(state);
+    }
+}
+
+/// A rule stack whose inner frames can move onto a different pure caller chain.
+#[invariant(::Chain(_) => true)]
+#[invariant(::Moved(path) => path.inner_frames > 0 && path.inner_frames <= path.inner.len() && path.len == path.inner_frames + path.caller.len())]
+#[derive(Clone)]
+pub(super) enum RulePath {
+    Chain(SharedStack<SyntaxRuleFrame>),
+    Moved(Rc<MovedRulePath>),
+}
+
 #[invariant(true)]
-#[derive(Debug, Clone)]
+pub(super) struct MovedRulePath {
+    pub(super) inner: RulePath,
+    pub(super) inner_frames: usize,
+    pub(super) caller: SharedStack<SyntaxRuleFrame>,
+    pub(super) len: usize,
+}
+
+#[invariant(::Path(path, reach) => *reach <= path.len())]
+#[invariant(::Chain(chain, reach) => *reach <= chain.len())]
+enum RulePathIterItem<'a> {
+    Path(&'a RulePath, usize),
+    Chain(&'a SharedStack<SyntaxRuleFrame>, usize),
+}
+
+#[invariant(true)]
+pub(super) struct RulePathIter<'a> {
+    pending: Vec<RulePathIterItem<'a>>,
+    current: Option<(SharedStackIter<'a, SyntaxRuleFrame>, usize)>,
+}
+
+impl RulePath {
+    #[requires(true)]
+    #[ensures(ret.len() == 0)]
+    pub(super) fn empty() -> Self {
+        new!(RulePath::Chain(SharedStack::empty()))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn len(&self) -> usize {
+        match self.as_data() {
+            data!(RulePath::Chain(chain)) => chain.len(),
+            data!(RulePath::Moved(path)) => path.len,
+        }
+    }
+
+    /// Moves the outer `caller_len` frames onto `caller` without copying the inner frames.
+    #[requires(true)]
+    #[ensures(self.len() >= caller_len -> ret.len() == caller.len() + self.len() - caller_len)]
+    #[ensures(self.len() < caller_len -> ret.len() == self.len())]
+    pub(super) fn moved(&self, caller_len: usize, caller: &SharedStack<SyntaxRuleFrame>) -> Self {
+        if self.len() < caller_len {
+            return self.clone();
+        }
+        if self.len() == caller_len {
+            return new!(RulePath::Chain(caller.clone()));
+        }
+        let inner_frames = self.len() - caller_len;
+        new!(RulePath::Moved(Rc::new(MovedRulePath {
+            inner: self.clone(),
+            inner_frames,
+            caller: caller.clone(),
+            len: inner_frames + caller.len(),
+        })))
+    }
+
+    /// Returns frames from innermost to outermost. Each nested move retains its outer limit.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn inner_to_outer(&self) -> RulePathIter<'_> {
+        RulePathIter {
+            pending: vec![new!(RulePathIterItem::Path(self, self.len()))],
+            current: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl RulePath {
+    #[requires(true)]
+    #[ensures(ret.len() == self.len() + 1)]
+    fn pushed(&self, frame: SyntaxRuleFrame) -> Self {
+        match self.as_data() {
+            data!(RulePath::Chain(chain)) => new!(RulePath::Chain(chain.pushed(frame))),
+            data!(RulePath::Moved(path)) => new!(RulePath::Moved(Rc::new(MovedRulePath {
+                inner: path.inner.pushed(frame),
+                inner_frames: path.inner_frames + 1,
+                caller: path.caller.clone(),
+                len: path.len + 1,
+            }))),
+        }
+    }
+
+    #[requires(!self.is_empty())]
+    #[ensures(ret.len() + 1 == self.len())]
+    fn popped(&self) -> Self {
+        match self.as_data() {
+            data!(RulePath::Chain(chain)) => new!(RulePath::Chain(chain.popped())),
+            data!(RulePath::Moved(path)) if path.inner_frames == 1 => {
+                new!(RulePath::Chain(path.caller.clone()))
+            }
+            data!(RulePath::Moved(path)) => new!(RulePath::Moved(Rc::new(MovedRulePath {
+                inner: path.inner.popped(),
+                inner_frames: path.inner_frames - 1,
+                caller: path.caller.clone(),
+                len: path.len - 1,
+            }))),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (self.len() == 0))]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl fmt::Debug for RulePath {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("RulePath");
+        match self.as_data() {
+            data!(RulePath::Chain(_)) => {
+                debug.field("kind", &"Chain");
+            }
+            data!(RulePath::Moved(path)) => {
+                debug
+                    .field("kind", &"Moved")
+                    .field("inner_frames", &path.inner_frames);
+            }
+        }
+        debug.field("len", &self.len()).finish()
+    }
+}
+
+impl Drop for MovedRulePath {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let mut pending = vec![std::mem::replace(&mut self.inner, RulePath::empty())];
+        while let Some(path) = pending.pop() {
+            let data!(RulePath::Moved(moved)) = path.into_data() else {
+                continue;
+            };
+            if let Ok(mut moved) = Rc::try_unwrap(moved) {
+                pending.push(std::mem::replace(&mut moved.inner, RulePath::empty()));
+            }
+        }
+    }
+}
+
+impl<'a> Iterator for RulePathIter<'a> {
+    type Item = &'a SyntaxRuleFrame;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some((current, remaining)) = &mut self.current {
+                if *remaining > 0 {
+                    if let Some(frame) = current.next() {
+                        *remaining -= 1;
+                        return Some(frame);
+                    }
+                }
+                self.current = None;
+            }
+            match self.pending.pop()?.into_data() {
+                data!(RulePathIterItem::Chain(chain, reach)) => {
+                    self.current = Some((chain.iter_inner_to_outer(), reach));
+                }
+                data!(RulePathIterItem::Path(path, reach)) => match path.as_data() {
+                    data!(RulePath::Chain(chain)) => {
+                        self.current = Some((chain.iter_inner_to_outer(), reach));
+                    }
+                    data!(RulePath::Moved(path)) => {
+                        let inner_reach = reach.min(path.inner_frames);
+                        let caller_reach = reach.saturating_sub(path.inner_frames);
+                        if caller_reach > 0 {
+                            self.pending
+                                .push(new!(RulePathIterItem::Chain(&path.caller, caller_reach)));
+                        }
+                        if inner_reach > 0 {
+                            self.pending
+                                .push(new!(RulePathIterItem::Path(&path.inner, inner_reach)));
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[invariant(true)]
+#[derive(Clone)]
 pub(super) struct SyntaxParseError<'tokens> {
-    data: Rc<SyntaxParseErrorData<'tokens>>,
+    pub(super) data: Rc<SyntaxParseErrorData<'tokens>>,
+    pub(super) candidate_hash: Rc<OnceCell<Option<u64>>>,
 }
 
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub(super) struct SyntaxParseErrorData<'tokens> {
-    span: Span,
+    pub(super) span: Span,
     /// The failure location and the end of the range attributed to it.
-    site: Option<FailureSite>,
+    pub(super) site: Option<FailureSite>,
     /// Whether the primary failure is a refusal: a negative probe (`not`) matched, so what
     /// was found is not allowed here. The refusal itself expects nothing, and the refused
     /// construct is not something to write. Its expectation groups are only those that
     /// other alternatives at the same position contributed through the union, and a label
     /// applies to them as to any group.
-    refusal: bool,
-    reason: SyntaxRichReason<'tokens>,
-    expected_groups: SharedVec<ExpectedTokenGroup>,
-    context_paths: SharedVec<Vec<SyntaxConstructContext>>,
-    found: Option<SyntaxFound>,
-    custom_kind: Option<SyntaxParseCustomKind>,
-    active_contexts: SharedStack<SyntaxContextFrame>,
-    active_rule_contexts: SharedStack<SyntaxRuleFrame>,
-    preferred_context_hint: Option<SyntaxConstructContext>,
-    same_position_branches: SharedVec<Arc<SyntaxParseError<'tokens>>>,
+    pub(super) refusal: bool,
+    pub(super) reason: SyntaxRichReason<'tokens>,
+    pub(super) expected_groups: ExpectationGroups,
+    pub(super) context_paths: ContextPaths,
+    pub(super) found: Option<SyntaxFound>,
+    pub(super) custom_kind: Option<SyntaxParseCustomKind>,
+    pub(super) active_contexts: SharedStack<SyntaxContextFrame>,
+    pub(super) active_rule_contexts: RulePath,
+    pub(super) preferred_context_hint: Option<SyntaxConstructContext>,
+    pub(super) same_position_branches: SharedVec<Arc<SyntaxParseError<'tokens>>>,
+}
+
+impl fmt::Debug for SyntaxParseError<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SyntaxParseError")
+            .field("data", &self.data)
+            .finish()
+    }
 }
 
 impl<'tokens> Deref for SyntaxParseError<'tokens> {
@@ -292,6 +612,7 @@ impl<'tokens> DerefMut for SyntaxParseError<'tokens> {
     #[requires(true)]
     #[ensures(true)]
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.candidate_hash = Rc::new(OnceCell::new());
         Rc::make_mut(&mut self.data)
     }
 }
@@ -309,39 +630,6 @@ pub(super) enum SyntaxParseCustomKind {
     BridiTailKeContinuationConflict,
 }
 
-#[invariant(!tokens.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ExpectedTokenGroup {
-    tokens: Arc<[SyntaxExpectedToken]>,
-    reason: Option<SyntaxExpectationReason>,
-}
-
-impl ExpectedTokenGroup {
-    #[requires(!tokens.is_empty())]
-    #[ensures(!ret.tokens.is_empty())]
-    fn new(tokens: Arc<[SyntaxExpectedToken]>) -> Self {
-        new!(ExpectedTokenGroup {
-            tokens,
-            reason: None,
-        })
-    }
-
-    #[requires(!tokens.is_empty())]
-    #[ensures(!ret.tokens.is_empty())]
-    fn from_vec(tokens: Vec<SyntaxExpectedToken>) -> Self {
-        Self::new(Arc::from(tokens))
-    }
-
-    #[requires(!tokens.is_empty())]
-    #[ensures(!ret.tokens.is_empty())]
-    fn with_optional_reason(
-        tokens: Arc<[SyntaxExpectedToken]>,
-        reason: Option<SyntaxExpectationReason>,
-    ) -> Self {
-        new!(ExpectedTokenGroup { tokens, reason })
-    }
-}
-
 #[requires(true)]
 #[ensures(matches!(ret, RichReason::Custom(ref message) if message == "unexpected input"))]
 fn unexpected_input_error<'tokens>() -> SyntaxRichReason<'tokens> {
@@ -354,6 +642,7 @@ impl<'tokens> SyntaxParseError<'tokens> {
     fn from_data(data: SyntaxParseErrorData<'tokens>) -> Self {
         Self {
             data: Rc::new(data),
+            candidate_hash: Rc::new(OnceCell::new()),
         }
     }
 
@@ -372,12 +661,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
             site: None,
             refusal: false,
             reason: RichReason::Custom(Cow::Owned(message)),
-            expected_groups: SharedVec::empty(),
+            expected_groups: ExpectationGroups::empty(),
             context_paths: empty_context_paths(),
             found: None,
             custom_kind: None,
             active_contexts: SharedStack::empty(),
-            active_rule_contexts: SharedStack::empty(),
+            active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
             same_position_branches: SharedVec::empty(),
         })
@@ -399,12 +688,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
             site: None,
             refusal: false,
             reason: unexpected_input_error(),
-            expected_groups: SharedVec::from_vec(vec![ExpectedTokenGroup::new(tokens)]),
+            expected_groups: ExpectationGroups::from_vec(vec![ExpectedTokenGroup::new(tokens)]),
             context_paths: empty_context_paths(),
             found: None,
             custom_kind: None,
             active_contexts: SharedStack::empty(),
-            active_rule_contexts: SharedStack::empty(),
+            active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
             same_position_branches: SharedVec::empty(),
         })
@@ -421,12 +710,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
             site: None,
             refusal: true,
             reason: unexpected_input_error(),
-            expected_groups: SharedVec::empty(),
+            expected_groups: ExpectationGroups::empty(),
             context_paths: empty_context_paths(),
             found: Some(found),
             custom_kind: None,
             active_contexts: SharedStack::empty(),
-            active_rule_contexts: SharedStack::empty(),
+            active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
             same_position_branches: SharedVec::empty(),
         })
@@ -454,12 +743,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
             site: None,
             refusal: false,
             reason: unexpected_input_error(),
-            expected_groups: SharedVec::from_vec(vec![ExpectedTokenGroup::new(tokens)]),
+            expected_groups: ExpectationGroups::from_vec(vec![ExpectedTokenGroup::new(tokens)]),
             context_paths: empty_context_paths(),
             found: Some(found),
             custom_kind: None,
             active_contexts: SharedStack::empty(),
-            active_rule_contexts: SharedStack::empty(),
+            active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
             same_position_branches: SharedVec::empty(),
         })
@@ -535,8 +824,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[ensures(ret.iter().all(|expectation| !expectation.tokens.is_empty()))]
     pub(super) fn expectations(&self) -> Vec<SyntaxExpectation> {
         let mut expectations = Vec::new();
-        let contexts = merged_context_names(&self.context_paths);
-        for group in &self.expected_groups {
+        let contexts = self.context_paths.merged_context_names();
+        for group in self.expected_groups.to_vec() {
             if !group.tokens.is_empty() {
                 let reason = group
                     .reason
@@ -571,7 +860,7 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
     pub(super) fn current_context(&self) -> Option<SyntaxConstructContext> {
-        select_current_context(&self.context_paths)
+        self.context_paths.select_current_context()
     }
 
     #[requires(true)]
@@ -580,7 +869,7 @@ impl<'tokens> SyntaxParseError<'tokens> {
         if limit == 0 {
             return Vec::new();
         }
-        let mut contexts = select_report_contexts(&self.context_paths, usize::MAX);
+        let mut contexts = self.context_paths.select_report_contexts(usize::MAX);
         if contexts.is_empty() {
             self.current_context()
                 .or_else(|| self.preferred_context_hint.clone())
@@ -606,8 +895,10 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
     pub(super) fn summary_context(&self) -> Option<SyntaxConstructContext> {
-        select_current_context(&self.context_paths)
-            .or_else(|| select_outer_common_context_including_roots(&self.context_paths))
+        self.context_paths.select_current_context().or_else(|| {
+            self.context_paths
+                .select_outer_common_context_including_roots()
+        })
     }
 
     #[requires(true)]
@@ -630,12 +921,14 @@ impl<'tokens> SyntaxParseError<'tokens> {
         let mut merged = self.into_report_error();
         let other = other.into_report_error().into_data();
         merged.keep_larger_extent(other.site);
-        append_unique_groups(&mut merged.expected_groups, other.expected_groups);
-        append_unique_context_paths(&mut merged.context_paths, other.context_paths);
+        merged.expected_groups.append_unique(other.expected_groups);
+        merged.context_paths.append_unique(other.context_paths);
         let merged_found = std::mem::take(&mut merged.found);
         merged.found = merge_optional_equal(merged_found, other.found);
         merged.custom_kind = merge_optional_equal(merged.custom_kind, other.custom_kind);
         merged.preferred_context_hint = preferred_context_hint;
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("merge_for_report", &merged);
         merged
     }
 
@@ -659,6 +952,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
             self.preferred_context_hint =
                 preferred_context_from_branches(&self.same_position_branches);
         }
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("with_active_contexts", &self);
         self
     }
 
@@ -669,9 +964,15 @@ impl<'tokens> SyntaxParseError<'tokens> {
         contexts: SharedStack<SyntaxRuleFrame>,
     ) -> Self {
         if self.active_rule_contexts.len() <= contexts.len() {
-            self.active_rule_contexts = contexts;
+            self.active_rule_contexts = new!(RulePath::Chain(contexts));
         }
         self
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn active_rule_stack(&self) -> &RulePath {
+        &self.active_rule_contexts
     }
 
     /// The active rule stack, from the innermost frame to the outermost.
@@ -699,7 +1000,9 @@ impl<'tokens> SyntaxParseError<'tokens> {
         caller_len: usize,
         caller: &SharedStack<SyntaxRuleFrame>,
     ) -> Self {
-        self.active_rule_contexts = self.active_rule_contexts.rebased(caller_len, caller);
+        self.active_rule_contexts = self.active_rule_contexts.moved(caller_len, caller);
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("with_rule_stack_moved", &self);
         self
     }
 
@@ -750,33 +1053,25 @@ impl<'tokens> SyntaxParseError<'tokens> {
             && self.context_paths == other.context_paths
             && self.found == other.found
             && self.custom_kind == other.custom_kind
-            && self
-                .active_contexts
-                .iter_inner_to_outer()
-                .map(|frame| (frame.construct(), frame.byte_start()))
-                .eq(other
-                    .active_contexts
-                    .iter_inner_to_outer()
-                    .map(|frame| (frame.construct(), frame.byte_start())))
+            && same_active_context_projection(&self.active_contexts, &other.active_contexts)
     }
 
     #[requires(self.site.is_some())]
     #[ensures(ret.is_some() == self.same_position_branches.is_empty())]
     pub(super) fn parser_candidate_hash_for_dedup(&self) -> Option<u64> {
-        if !self.same_position_branches.is_empty() {
-            return None;
-        }
-        let mut hasher = FxHasher::default();
-        self.failure_location().hash(&mut hasher);
-        self.span.hash(&mut hasher);
-        self.expected_groups.hash(&mut hasher);
-        self.context_paths.hash(&mut hasher);
-        self.custom_kind.hash(&mut hasher);
-        for context in self.active_contexts.iter_inner_to_outer() {
-            context.construct().hash(&mut hasher);
-            context.byte_start().hash(&mut hasher);
-        }
-        Some(hasher.finish())
+        *self.candidate_hash.get_or_init(|| {
+            if !self.same_position_branches.is_empty() {
+                return None;
+            }
+            let mut hasher = FxHasher::default();
+            self.failure_location().hash(&mut hasher);
+            self.span.hash(&mut hasher);
+            self.expected_groups.hash(&mut hasher);
+            self.context_paths.hash(&mut hasher);
+            self.custom_kind.hash(&mut hasher);
+            self.active_contexts.content_hash().hash(&mut hasher);
+            Some(hasher.finish())
+        })
     }
 
     #[requires(self.site.is_some() && other.site.is_some())]
@@ -802,6 +1097,41 @@ impl<'tokens> SyntaxParseError<'tokens> {
             });
         }
         merged.unwrap_or(error)
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn same_active_context_projection(
+    left: &SharedStack<SyntaxContextFrame>,
+    right: &SharedStack<SyntaxContextFrame>,
+) -> bool {
+    if left.head.as_ref().is_some_and(|head| {
+        right
+            .head
+            .as_ref()
+            .is_some_and(|other| Rc::ptr_eq(head, other))
+    }) {
+        return true;
+    }
+    let mut left = left
+        .iter_inner_to_outer()
+        .map(|frame| (frame.construct(), frame.byte_start()));
+    let mut right = right
+        .iter_inner_to_outer()
+        .map(|frame| (frame.construct(), frame.byte_start()));
+    loop {
+        match (left.next(), right.next()) {
+            (Some(left), Some(right)) => {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                super::note_trial_context_frame_comparison();
+                if left != right {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
     }
 }
 
@@ -847,7 +1177,7 @@ where
             found: Some(syntax_found),
             custom_kind: None,
             active_contexts: SharedStack::empty(),
-            active_rule_contexts: SharedStack::empty(),
+            active_rule_contexts: RulePath::empty(),
             preferred_context_hint: None,
             same_position_branches: SharedVec::empty(),
         })
@@ -884,24 +1214,19 @@ where
         };
         if !self.expected_groups.is_empty() {
             if let Some(construct) = context_from_rich_pattern(&pattern) {
-                for group in &mut self.expected_groups {
-                    if group.reason.is_none() {
-                        *group = group.clone().with_data(data! {
-                            reason: Some(start_nested_reason(&construct)),
-                        });
-                    }
-                }
+                self.expected_groups.label_with(&construct);
             }
         } else if let Some(token) = syntax_expected_token_from_rich_pattern(&pattern) {
             let reason = context_from_rich_pattern(&pattern)
                 .map(|construct| start_nested_reason(&construct));
             self.expected_groups
-                .make_mut()
                 .push(ExpectedTokenGroup::with_optional_reason(
                     Arc::from(vec![token]),
                     reason,
                 ));
         }
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("label_with", self);
     }
 
     #[requires(true)]
@@ -932,21 +1257,21 @@ where
                 )
             });
         if let Some(context) = context {
-            for group in &mut self.expected_groups {
-                apply_context_to_group(group, &context.construct);
-            }
-            push_context_to_paths(&mut self.context_paths, context);
+            self.expected_groups.apply_context(&context.construct);
+            self.context_paths.push_context(context);
         }
+        #[cfg(test)]
+        super::recovery_history_tests::record_error("in_context", self);
     }
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|group| !group.tokens.is_empty()))]
-fn expected_token_groups_from_labels<'tokens, L>(labels: Vec<L>) -> SharedVec<ExpectedTokenGroup>
+#[expensive_ensures(ret.to_vec().iter().all(|group| !group.tokens.is_empty()))]
+fn expected_token_groups_from_labels<'tokens, L>(labels: Vec<L>) -> ExpectationGroups
 where
     L: TryInto<RichPattern<'tokens>>,
 {
-    SharedVec::from_vec(
+    ExpectationGroups::from_vec(
         labels
             .into_iter()
             .filter_map(|label| {
@@ -989,46 +1314,6 @@ fn start_nested_reason(construct: &str) -> SyntaxExpectationReason {
     })
 }
 
-#[requires(!context.is_empty())]
-#[ensures(true)]
-fn apply_context_to_group(group: &mut ExpectedTokenGroup, context: &str) {
-    let reason = match &group.reason {
-        Some(reason) => match reason.as_data() {
-            data!(SyntaxExpectationReason::EndThenStart { starts, ends })
-                if !ends.iter().any(|end| end == context) =>
-            {
-                let mut ends = ends.clone();
-                ends.push(context.to_owned());
-                Some(new!(SyntaxExpectationReason::EndThenStart {
-                    starts: starts.clone(),
-                    ends,
-                }))
-            }
-            _ => None,
-        },
-        None if group.tokens.iter().any(is_end_of_input_token) => {
-            Some(new!(SyntaxExpectationReason::EndThenStart {
-                starts: "end of input".to_owned(),
-                ends: vec![context.to_owned()],
-            }))
-        }
-        None => Some(new!(SyntaxExpectationReason::ContinueCurrent {
-            construct: context.to_owned(),
-        })),
-    };
-    if let Some(reason) = reason {
-        *group = group.clone().with_data(data! {
-            reason: Some(reason),
-        });
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn is_end_of_input_token(token: &SyntaxExpectedToken) -> bool {
-    matches!(token.as_data(), data!(SyntaxExpectedToken::EndOfInput))
-}
-
 #[requires(!tokens.is_empty())]
 #[ensures(!ret.construct().is_empty())]
 fn expectation_reason(
@@ -1059,9 +1344,9 @@ fn expectation_reason(
 #[ensures(!ret.construct().is_empty())]
 fn normalize_expectation_reason(
     reason: SyntaxExpectationReason,
-    paths: &[Vec<SyntaxConstructContext>],
+    paths: &ContextPaths,
 ) -> SyntaxExpectationReason {
-    let Some(current_context) = select_current_context(paths) else {
+    let Some(current_context) = paths.select_current_context() else {
         return reason;
     };
     match reason.into_data() {
@@ -1116,57 +1401,15 @@ fn external_start_construct(current: &str, construct: &str) -> Option<String> {
 fn immediate_child_under_current(
     current: &str,
     descendant: &str,
-    paths: &[Vec<SyntaxConstructContext>],
+    paths: &ContextPaths,
 ) -> Option<String> {
-    if current == descendant {
-        return None;
-    }
-    immediate_child_from_context_paths(current, descendant, paths)
-        .or_else(|| syntax_immediate_child_under(current, descendant))
-        .or_else(|| immediate_child_under_forethought_parent(current, descendant))
-}
-
-#[requires(!current.is_empty())]
-#[requires(!descendant.is_empty())]
-#[ensures(ret.as_ref().is_none_or(|child| !child.is_empty()))]
-fn immediate_child_under_forethought_parent(current: &str, descendant: &str) -> Option<String> {
-    if !current.starts_with("forethought ") {
-        return None;
-    }
-    let parent = syntax_construct_parent(current)?;
-    syntax_immediate_child_under(parent, descendant)
-}
-
-#[requires(!current.is_empty())]
-#[requires(!descendant.is_empty())]
-#[ensures(ret.as_ref().is_none_or(|child| !child.is_empty()))]
-fn immediate_child_from_context_paths(
-    current: &str,
-    descendant: &str,
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<String> {
-    for path in paths {
-        let Some(current_index) = path.iter().position(|context| context.construct == current)
-        else {
-            continue;
-        };
-        let Some(descendant_index) = path
-            .iter()
-            .position(|context| context.construct == descendant)
-        else {
-            continue;
-        };
-        if descendant_index < current_index && current_index > 0 {
-            return Some(path[current_index - 1].construct.clone());
-        }
-    }
-    None
+    paths.immediate_child_under_current(current, descendant)
 }
 
 #[requires(true)]
 #[ensures(ret.is_empty())]
-fn empty_context_paths() -> SharedVec<Vec<SyntaxConstructContext>> {
-    SharedVec::empty()
+fn empty_context_paths() -> ContextPaths {
+    ContextPaths::empty()
 }
 
 #[requires(true)]
@@ -1175,7 +1418,7 @@ fn select_parser_error<'tokens>(
     left: SyntaxParseError<'tokens>,
     right: SyntaxParseError<'tokens>,
 ) -> SyntaxParseError<'tokens> {
-    match compare_failure_positions(&left, &right) {
+    let selected = match compare_failure_positions(&left, &right) {
         std::cmp::Ordering::Greater => right,
         std::cmp::Ordering::Less => left,
         std::cmp::Ordering::Equal if left.same_report_content(&right) => {
@@ -1200,10 +1443,13 @@ fn select_parser_error<'tokens>(
             // does not copy it.
             selected.keep_larger_extent(other.site());
             let groups = std::mem::take(&mut other.expected_groups);
-            append_unique_groups(&mut selected.expected_groups, groups);
+            selected.expected_groups.append_unique(groups);
             selected
         }
-    }
+    };
+    #[cfg(test)]
+    super::recovery_history_tests::record_error("select_parser_error", &selected);
+    selected
 }
 
 /// How the failure position of `later` compares with that of `earlier`: `Greater` when
@@ -1336,13 +1582,16 @@ fn merge_report_errors<'tokens>(
         left.site = Some(other);
     }
     left.active_contexts = deeper_active_context_stack(left.active_contexts, right.active_contexts);
-    append_unique_groups(&mut left.expected_groups, right.expected_groups);
-    append_unique_context_paths(&mut left.context_paths, right.context_paths);
+    left.expected_groups.append_unique(right.expected_groups);
+    left.context_paths.append_unique(right.context_paths);
     left.found = merge_optional_equal(left.found, right.found);
     left.custom_kind = merge_optional_equal(left.custom_kind, right.custom_kind);
     left.preferred_context_hint = preferred_context_hint;
     left.same_position_branches = SharedVec::empty();
-    SyntaxParseError::from_data(left)
+    let merged = SyntaxParseError::from_data(left);
+    #[cfg(test)]
+    super::recovery_history_tests::record_error("merge_report_errors", &merged);
+    merged
 }
 
 #[requires(true)]
@@ -1362,234 +1611,6 @@ fn deeper_active_context_stack(
 #[ensures(true)]
 fn arc_into_inner_or_clone<T: Clone>(value: Arc<T>) -> T {
     Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn push_context_to_paths(
-    paths: &mut SharedVec<Vec<SyntaxConstructContext>>,
-    context: SyntaxConstructContext,
-) {
-    let paths = paths.make_mut();
-    if paths.is_empty() {
-        paths.push(Vec::new());
-    }
-    for path in paths {
-        path.push(context.clone());
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn append_unique_context_paths(
-    target: &mut SharedVec<Vec<SyntaxConstructContext>>,
-    source: SharedVec<Vec<SyntaxConstructContext>>,
-) {
-    let source = source.into_vec();
-    let target = target.make_mut();
-    if source.is_empty() {
-        if !target.is_empty() && !target.iter().any(Vec::is_empty) {
-            target.push(Vec::new());
-        }
-        return;
-    }
-    if target.is_empty() {
-        target.push(Vec::new());
-    }
-    for path in source {
-        if !target.contains(&path) {
-            target.push(path);
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn merged_context_names(paths: &[Vec<SyntaxConstructContext>]) -> Vec<String> {
-    let mut names = Vec::new();
-    for path in paths {
-        for context in path {
-            if !names.contains(&context.construct) {
-                names.push(context.construct.clone());
-            }
-        }
-    }
-    names
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_current_context(paths: &[Vec<SyntaxConstructContext>]) -> Option<SyntaxConstructContext> {
-    select_shared_innermost_context(paths).or_else(|| select_outer_common_context(paths))
-}
-
-#[requires(true)]
-#[ensures(ret.len() <= limit)]
-fn select_report_contexts(
-    paths: &[Vec<SyntaxConstructContext>],
-    limit: usize,
-) -> Vec<SyntaxConstructContext> {
-    if limit == 0 || paths.is_empty() {
-        return Vec::new();
-    }
-    if let Some(current_context) = select_current_context(paths)
-        && let Some(path) = report_path_from_current_context(paths, &current_context)
-    {
-        return normalize_report_contexts(path, limit);
-    }
-    let prefix_len = common_innermost_prefix_len(paths);
-    let selected = if prefix_len > 0 {
-        paths[0][..prefix_len].to_vec()
-    } else {
-        common_outer_suffix(paths)
-    };
-    normalize_report_contexts(selected, limit)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn report_path_from_current_context(
-    paths: &[Vec<SyntaxConstructContext>],
-    current_context: &SyntaxConstructContext,
-) -> Option<Vec<SyntaxConstructContext>> {
-    let mut selected = None::<Vec<SyntaxConstructContext>>;
-    for path in paths {
-        let Some(index) = path
-            .iter()
-            .position(|context| context == current_context)
-            .or_else(|| {
-                path.iter()
-                    .position(|context| context.construct == current_context.construct)
-            })
-        else {
-            continue;
-        };
-        let suffix = path[index..].to_vec();
-        if selected
-            .as_ref()
-            .is_none_or(|previous| suffix.len() > previous.len())
-        {
-            selected = Some(suffix);
-        }
-    }
-    selected
-}
-
-#[requires(true)]
-#[ensures(ret.len() <= limit)]
-fn normalize_report_contexts(
-    contexts: Vec<SyntaxConstructContext>,
-    limit: usize,
-) -> Vec<SyntaxConstructContext> {
-    contexts
-        .into_iter()
-        .filter(|context| !syntax_construct_is_root(&context.construct))
-        .fold(Vec::new(), |mut contexts, context| {
-            if !contexts.contains(&context) && contexts.len() < limit {
-                contexts.push(context);
-            }
-            contexts
-        })
-}
-
-#[requires(!paths.is_empty())]
-#[ensures(ret <= paths.iter().map(Vec::len).min().unwrap_or(0))]
-fn common_innermost_prefix_len(paths: &[Vec<SyntaxConstructContext>]) -> usize {
-    let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
-    let mut len = 0;
-    for index in 0..shortest_path_len {
-        let candidate = &paths[0][index];
-        if paths.iter().all(|path| path.get(index) == Some(candidate)) {
-            len += 1;
-        } else {
-            break;
-        }
-    }
-    len
-}
-
-#[requires(!paths.is_empty())]
-#[ensures(true)]
-fn common_outer_suffix(paths: &[Vec<SyntaxConstructContext>]) -> Vec<SyntaxConstructContext> {
-    let shortest_path_len = paths.iter().map(Vec::len).min().unwrap_or(0);
-    let mut contexts = Vec::new();
-    for outer_index in 0..shortest_path_len {
-        let candidate = &paths[0][paths[0].len() - 1 - outer_index];
-        if paths
-            .iter()
-            .all(|path| path.get(path.len() - 1 - outer_index) == Some(candidate))
-        {
-            contexts.push(candidate.clone());
-        } else {
-            break;
-        }
-    }
-    contexts.reverse();
-    contexts
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_shared_innermost_context(
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<SyntaxConstructContext> {
-    let selected = paths.first()?.first()?;
-    if syntax_construct_is_root(&selected.construct) {
-        return None;
-    }
-    if paths.iter().all(|path| path.first() == Some(selected)) {
-        Some(selected.clone())
-    } else {
-        None
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_outer_common_context(
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<SyntaxConstructContext> {
-    let selected = select_outer_common_context_including_roots(paths)?;
-    if syntax_construct_is_root(&selected.construct) {
-        None
-    } else {
-        Some(selected)
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|context| !context.construct.is_empty()))]
-fn select_outer_common_context_including_roots(
-    paths: &[Vec<SyntaxConstructContext>],
-) -> Option<SyntaxConstructContext> {
-    let shortest_path_len = paths.iter().map(Vec::len).min()?;
-    let mut selected = None;
-    for outer_index in 0..shortest_path_len {
-        let candidate = &paths[0][paths[0].len() - 1 - outer_index];
-        if paths
-            .iter()
-            .all(|path| path.get(path.len() - 1 - outer_index) == Some(candidate))
-        {
-            selected = Some(candidate);
-        } else {
-            break;
-        }
-    }
-    selected.cloned()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn append_unique_groups(
-    target: &mut SharedVec<ExpectedTokenGroup>,
-    source: SharedVec<ExpectedTokenGroup>,
-) {
-    let target = target.make_mut();
-    for group in source.into_vec() {
-        if !group.tokens.is_empty() && !target.contains(&group) {
-            target.push(group);
-        }
-    }
 }
 
 #[requires(true)]
@@ -2023,5 +2044,490 @@ mod tests {
             label,
             Span::from(span),
         );
+    }
+}
+
+#[cfg(test)]
+mod context_vector_oracle_tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::*;
+    use crate::{ParseOptions, SyntaxError, SyntaxRecoveryParseData};
+
+    #[requires(!construct.is_empty())]
+    #[ensures(true)]
+    fn context(construct: &str, byte_start: usize) -> SyntaxConstructContext {
+        SyntaxConstructContext::new(construct.to_owned(), byte_start, byte_start + 1)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn linked_paths(paths: &[Vec<SyntaxConstructContext>]) -> ContextPaths {
+        ContextPaths::from_paths(paths.to_vec())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_outer_common_context(
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> Option<SyntaxConstructContext> {
+        let shortest = paths.iter().map(Vec::len).min()?;
+        let mut selected = None;
+        for index in 0..shortest {
+            let candidate = &paths[0][paths[0].len() - 1 - index];
+            if paths
+                .iter()
+                .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
+            {
+                selected = Some(candidate);
+            } else {
+                break;
+            }
+        }
+        selected.cloned()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_current_context(
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> Option<SyntaxConstructContext> {
+        let selected = paths.first()?.first()?;
+        if !crate::syntax_construct_is_root(&selected.construct)
+            && paths.iter().all(|path| path.first() == Some(selected))
+        {
+            return Some(selected.clone());
+        }
+        vector_outer_common_context(paths)
+            .filter(|context| !crate::syntax_construct_is_root(&context.construct))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_report_contexts(
+        paths: &[Vec<SyntaxConstructContext>],
+        limit: usize,
+    ) -> Vec<SyntaxConstructContext> {
+        if limit == 0 || paths.is_empty() {
+            return Vec::new();
+        }
+        if let Some(current) = vector_current_context(paths) {
+            let mut selected = None::<Vec<SyntaxConstructContext>>;
+            for path in paths {
+                let Some(index) =
+                    path.iter()
+                        .position(|context| context == &current)
+                        .or_else(|| {
+                            path.iter()
+                                .position(|context| context.construct == current.construct)
+                        })
+                else {
+                    continue;
+                };
+                let suffix = path[index..].to_vec();
+                if selected
+                    .as_ref()
+                    .is_none_or(|previous| suffix.len() > previous.len())
+                {
+                    selected = Some(suffix);
+                }
+            }
+            if let Some(selected) = selected {
+                return normalize_report_contexts(selected, limit);
+            }
+        }
+        let shortest = paths.iter().map(Vec::len).min().unwrap_or(0);
+        let mut prefix_len = 0;
+        for index in 0..shortest {
+            if paths
+                .iter()
+                .all(|path| path.get(index) == paths[0].get(index))
+            {
+                prefix_len += 1;
+            } else {
+                break;
+            }
+        }
+        let selected = if prefix_len > 0 {
+            paths[0][..prefix_len].to_vec()
+        } else {
+            let mut suffix = Vec::new();
+            for index in 0..shortest {
+                let candidate = &paths[0][paths[0].len() - 1 - index];
+                if paths
+                    .iter()
+                    .all(|path| path.get(path.len() - 1 - index) == Some(candidate))
+                {
+                    suffix.push(candidate.clone());
+                } else {
+                    break;
+                }
+            }
+            suffix.reverse();
+            suffix
+        };
+        normalize_report_contexts(selected, limit)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_immediate_child(
+        current: &str,
+        descendant: &str,
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> Option<String> {
+        if current == descendant {
+            return None;
+        }
+        for path in paths {
+            let Some(current_index) = path.iter().position(|context| context.construct == current)
+            else {
+                continue;
+            };
+            let Some(descendant_index) = path
+                .iter()
+                .position(|context| context.construct == descendant)
+            else {
+                continue;
+            };
+            if descendant_index < current_index && current_index > 0 {
+                return Some(path[current_index - 1].construct.clone());
+            }
+        }
+        crate::syntax_immediate_child_under(current, descendant).or_else(|| {
+            current
+                .starts_with("forethought ")
+                .then(|| crate::syntax_construct_parent(current))
+                .flatten()
+                .and_then(|parent| crate::syntax_immediate_child_under(parent, descendant))
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vector_merged_names(paths: &[Vec<SyntaxConstructContext>]) -> Vec<String> {
+        let mut names = Vec::new();
+        for path in paths {
+            for context in path {
+                if !names.contains(&context.construct) {
+                    names.push(context.construct.clone());
+                }
+            }
+        }
+        names
+    }
+
+    #[requires(!construct.is_empty())]
+    #[ensures(true)]
+    fn vector_normalize_reason(
+        construct: &str,
+        paths: &[Vec<SyntaxConstructContext>],
+    ) -> SyntaxExpectationReason {
+        let Some(current) = vector_current_context(paths) else {
+            return new!(SyntaxExpectationReason::ContinueCurrent {
+                construct: construct.to_owned(),
+            });
+        };
+        if construct == current.construct {
+            new!(SyntaxExpectationReason::ContinueCurrent {
+                construct: construct.to_owned(),
+            })
+        } else if let Some(child) = vector_immediate_child(&current.construct, construct, paths) {
+            new!(SyntaxExpectationReason::StartNested { construct: child })
+        } else if let Some(child) = external_start_construct(&current.construct, construct) {
+            new!(SyntaxExpectationReason::StartNested { construct: child })
+        } else {
+            new!(SyntaxExpectationReason::ContinueCurrent {
+                construct: construct.to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linked_contexts_match_all_vector_selectors() {
+        let cases: Vec<(&str, Vec<Vec<SyntaxConstructContext>>)> = vec![
+            (
+                "inner prefix survives a root and an empty outer suffix",
+                vec![
+                    vec![context("text", 0), context("ek", 1), context("term", 2)],
+                    vec![context("text", 0), context("ek", 1), context("sumti", 2)],
+                ],
+            ),
+            (
+                "divergent suffix stops at first mismatch",
+                vec![
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 1),
+                        context("term", 2),
+                        context("term connection", 3),
+                    ],
+                    vec![
+                        context("sumti connection", 4),
+                        context("ek", 5),
+                        context("bridi-tail", 6),
+                        context("term connection", 3),
+                    ],
+                ],
+            ),
+            (
+                "longest report suffix is not a prefix",
+                vec![
+                    vec![context("selbri", 0), context("ek", 1)],
+                    vec![
+                        context("sumti", 2),
+                        context("ek", 1),
+                        context("sumti connection", 3),
+                    ],
+                ],
+            ),
+            (
+                "inner prefix uses vector order",
+                vec![
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 1),
+                        context("sumti connection", 2),
+                    ],
+                    vec![context("sumti", 0), context("ek", 1), context("selbri", 3)],
+                ],
+            ),
+            (
+                "missing descendant is not present",
+                vec![
+                    vec![context("sumti", 0), context("sumti connection", 1)],
+                    vec![context("ek", 2), context("sumti connection", 1)],
+                ],
+            ),
+            (
+                "repeated names keep their spans",
+                vec![
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 1),
+                        context("term connection", 3),
+                    ],
+                    vec![
+                        context("sumti", 0),
+                        context("ek", 2),
+                        context("term connection", 3),
+                    ],
+                ],
+            ),
+        ];
+        for (name, paths) in cases {
+            let linked = linked_paths(&paths);
+            assert_eq!(
+                linked.select_current_context(),
+                vector_current_context(&paths),
+                "{name}: current context"
+            );
+            assert_eq!(
+                linked.select_outer_common_context_including_roots(),
+                vector_outer_common_context(&paths),
+                "{name}: outer context"
+            );
+            assert_eq!(
+                linked.merged_context_names(),
+                vector_merged_names(&paths),
+                "{name}: merged names"
+            );
+            for limit in [1, 2, 3, usize::MAX] {
+                assert_eq!(
+                    linked.select_report_contexts(limit),
+                    vector_report_contexts(&paths, limit),
+                    "{name}: report contexts at {limit}"
+                );
+            }
+            for descendant in ["ek", "sumti connection", "description"] {
+                assert_eq!(
+                    linked.immediate_child_under_current("term connection", descendant),
+                    vector_immediate_child("term connection", descendant, &paths),
+                    "{name}: immediate child of term connection above {descendant}"
+                );
+                let expected = vector_normalize_reason(descendant, &paths);
+                assert_eq!(
+                    normalize_expectation_reason(
+                        new!(SyntaxExpectationReason::ContinueCurrent {
+                            construct: descendant.to_owned(),
+                        }),
+                        &linked,
+                    ),
+                    expected,
+                    "{name}: expectation reason for {descendant}"
+                );
+            }
+        }
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn real_context_failure_preserves_main_spans() {
+        let source = "mi se mi .e";
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let attempt = crate::parse_syntax_entry_with_recovery_indexed(
+            crate::SyntaxParseEntry::Text,
+            &words,
+            &jbotci_source::IndexedSource::borrowed(source),
+            &ParseOptions::default().with_error_context_depth(8),
+        );
+        let data!(SyntaxRecoveryParse::Recovered { parse }) = attempt.result.into_data() else {
+            panic!("the input should recover");
+        };
+        let spans = parse
+            .errors
+            .iter()
+            .map(|error| {
+                let SyntaxError::Parse { contexts, .. } = error else {
+                    panic!("expected syntax parse errors");
+                };
+                contexts
+                    .iter()
+                    .take(3)
+                    .map(|context| {
+                        (
+                            context.construct.as_str(),
+                            context.byte_start,
+                            context.byte_end,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                vec![
+                    ("ek", 3, 8),
+                    ("sumti connective", 3, 8),
+                    ("sumti connection", 3, 8)
+                ],
+                vec![
+                    ("sumti connective", 10, 11),
+                    ("ek", 3, 11),
+                    ("sumti connection", 3, 11),
+                ],
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod rule_path_tests {
+    use super::*;
+    use crate::grammar::location::RuleInstance;
+
+    #[requires(start < 20_000)]
+    #[ensures(true)]
+    fn frame(rule: &'static str, start: usize) -> SyntaxRuleFrame {
+        SyntaxRuleFrame::new(
+            RuleInstance::new(rule, TokenLocation::at_index(start, 20_000)),
+            false,
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn chain(frames: &[SyntaxRuleFrame]) -> SharedStack<SyntaxRuleFrame> {
+        let mut chain = SharedStack::empty();
+        for frame in frames.iter().rev() {
+            chain = chain.pushed(frame.clone());
+        }
+        chain
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_moves_match_the_materialized_path() {
+        let source = chain(&[
+            frame("x1", 0),
+            frame("x0", 1),
+            frame("c2", 2),
+            frame("c1", 3),
+            frame("c0", 4),
+        ]);
+        let first_caller = chain(&[
+            frame("b3", 5),
+            frame("b2", 6),
+            frame("b1", 7),
+            frame("b0", 8),
+        ]);
+        let second_caller = chain(&[frame("d2", 9), frame("d1", 10), frame("d0", 11)]);
+        let first = new!(RulePath::Chain(source)).moved(3, &first_caller);
+        let second = first.moved(2, &second_caller);
+
+        assert_eq!(second.len(), 7);
+        assert_eq!(
+            second.inner_to_outer().collect::<Vec<_>>(),
+            [
+                &frame("x1", 0),
+                &frame("x0", 1),
+                &frame("b3", 5),
+                &frame("b2", 6),
+                &frame("d2", 9),
+                &frame("d1", 10),
+                &frame("d0", 11),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn pushes_pops_and_nested_moves_match_a_vector_model() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..40 {
+            let mut path = RulePath::empty();
+            let mut model = Vec::new();
+            for step in 0..80 {
+                let operation = if step < 8 {
+                    0
+                } else if (8..11).contains(&step) {
+                    2
+                } else {
+                    random() % 3
+                };
+                match operation {
+                    0 => {
+                        let value = frame("frame", case * 80 + step);
+                        path = path.pushed(value.clone());
+                        model.insert(0, value);
+                    }
+                    1 if !model.is_empty() => {
+                        path = path.popped();
+                        model.remove(0);
+                    }
+                    1 => {}
+                    _ => {
+                        let caller_len = random() as usize % (model.len() + 3);
+                        let caller_model = (0..random() as usize % 4)
+                            .map(|index| frame("caller", case * 400 + step * 4 + index))
+                            .collect::<Vec<_>>();
+                        let caller = chain(&caller_model);
+                        path = path.moved(caller_len, &caller);
+                        if caller_len <= model.len() {
+                            model.truncate(model.len() - caller_len);
+                            model.extend(caller_model);
+                        }
+                    }
+                }
+                assert_eq!(path.len(), model.len(), "case {case}, step {step}");
+                assert_eq!(
+                    path.inner_to_outer().collect::<Vec<_>>(),
+                    model.iter().collect::<Vec<_>>(),
+                    "case {case}, step {step}"
+                );
+            }
+        }
     }
 }

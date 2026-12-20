@@ -150,6 +150,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The closure result has its own type, and ParserWork already checks the three counts. Any pair is a valid run record.",
     ),
     (
+        "crates/jbotci-syntax/src/lib.rs:RecoveryWork",
+        "Every field is an independent nonnegative measurement collected during one parser-work scope.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:RecoveryWorkRun",
+        "The closure result has its own type, and RecoveryWork already checks every measurement field. Any pair is a valid run record.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedConstructionTraceCheckpoint",
         "The four vector lengths independently snapshot the parser trace stacks for checkpoint rewind.",
     ),
@@ -2366,8 +2374,52 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test collector admits every sequence of independently valid field-view pairs, with append ordering supplied by generated descent",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ContextPathId",
+        "a fixed-width interned path ID is valid only through its live payload arena, which the owning path values keep alive",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ContextPathNode",
+        "an optional preceding path ID, a constant-time innermost path ID, and a validated context form one interned path segment; interning checks both IDs",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ContextPathSetId",
+        "a fixed-width interned ordered path-set ID is valid only through its live payload arena",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ContextPaths",
+        "the exact path-set ID determines equality and hashing while the private owner keeps its arena alive",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:ExpectationGroups",
+        "the exact ordered group-sequence ID determines equality and hashing while the private owner keeps its arena alive",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:GroupId",
+        "a fixed-width interned terminal-group ID is valid only through its live payload arena",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:GroupSequenceId",
+        "a fixed-width interned ordered group-sequence ID is valid only through its live payload arena",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:PayloadInterner",
+        "private interning methods maintain exact-content maps, persistent vectors, and empty singleton IDs; live values own the arena",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:PayloadOwner",
+        "the stateless shared owner has exactly one value and resets its thread-local arena when the last payload releases it",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:ChildRecoveryCheckpointObservations",
         "a valid observation range and shared validated observation node are independently valid child-frame data",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:DiagnosticCandidateCollection",
+        "candidate merging appends local undo operations and swaps generations; private restore methods enforce marks, first order, and maximum extent",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:DiagnosticCandidateGeneration",
+        "candidate merge methods maintain one furthest location, first-insertion order, and exact-content hash buckets",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:GeneratedModelNoopVisitor",
@@ -2375,7 +2427,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:ParserCheckpoint",
-        "checkpoint mirrors parser-core save state with warning count plus whether trace would record the save",
+        "checkpoint mirrors parser-core save state with warning count, persistent warning history, and whether trace would record the save",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:ParserState",
@@ -2390,8 +2442,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test report holding two rendered strings; any pair of strings is a valid report",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryAnchorIndex",
+        "one failure start owns lazily built anchor tables whose pointer-and-length keys come from immutable grammar metadata",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointCollection",
-        "mutable checkpoint arena state uses impl invariants for arena, identity, observation, and replay-node relationships",
+        "mutable checkpoint arena state uses impl invariants for arena, identity, observation, replay-node, and deferred-root relationships",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointId",
@@ -2414,8 +2470,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "local and boundary-resync telemetry are independent invariant-bearing counter snapshots",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryWorkState",
+        "one active measurement scope owns independent counters and exact grammar-key sets indexed by rule instance and directive phase",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticCheckpoint",
-        "saved report candidates, journal length and optional frame mark describe transaction snapshots; restoration checks compatibility with live state",
+        "candidate undo mark, observation cursors, and optional frame mark describe transaction snapshots; restoration checks compatibility with live state",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxFrameRank",
@@ -2434,6 +2494,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "rule frames intentionally represent every partial accumulation and finalization stage during parser descent",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:WarningHistory",
+        "a persistent warning-list head and length are kept consistent by push and snapshot restore; drop preserves that relation",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:WarningHistoryNode",
+        "one validated warning and an optional persistent parent are valid history-node data",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxMemoSideEffects",
         "warning and diagnostic observation snapshots are independent replay payloads",
     ),
@@ -2447,31 +2515,39 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryMemoSession",
-        "private trial allocation methods maintain the monotonic identity counter over the shared store",
+        "private trial allocation methods maintain monotonic identities and one active trial, promote full and recognition entries at finish, and drop local sensitive stores",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryMemoStore",
-        "private memo APIs maintain key, observation-node, and sensitivity-cache relationships",
+        "private memo APIs maintain exact memo keys and shared observation-node identities without target-by-node caches",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryMemoTrial",
-        "a nonzero trial identity and shared memo store are independently valid components",
+        "a nonzero trial identity, shared view, local memo store, and session-unique observation-node allocator are independently valid components",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryTrialState",
         "the bundle is mutated in place on hot paths and bityzba wrappers have no DerefMut, so its relationships (consumption-stack length, consumed <= directives, abandoned-range order, construction-only target maps) are stated as impl invariants on ParserState",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationNode",
-        "observation child indices are finalized and checked by the enclosing memo store APIs",
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryTrialMeasurementScope",
+        "the scope restores the enclosing trial-measurement depth when it drops",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCatchUpMeasurementScope",
+        "the scope restores the enclosing catch-up measurement depth when it drops",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryMemoProbeScope",
+        "the guard saves both previous probe flags and restores them when it drops",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedStack",
+        "the optional persistent head, semantic length, and cached content hash form one stack; impl invariants and operations maintain their relationship",
     ),
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedStackIter",
-        "an optional borrowed persistent-stack node is the iterator's complete valid state",
-    ),
-    (
-        "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedStackNode",
-        "every typed value and optional persistent parent combination is a valid stack node",
+        "the optional next node is a valid traversal state",
     ),
     (
         "crates/jbotci-syntax/src/grammar/parse_error.rs:SharedVec",
@@ -2584,6 +2660,58 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:SelectedRecovery",
         "The recorder requires one effective failure location for each directive.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryRestrictedRegion",
+        "The test identifies a restricted observation by its index and start within its source.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:DiagnosticStateSnapshot",
+        "The test compares typed diagnostic state and canonical error IDs.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:ErrorSnapshot",
+        "The test compares typed error content without cache warmth.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:FinalResultSnapshot",
+        "The test compares the final tree, errors, and warnings.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:FrameSnapshot",
+        "The test compares typed frame and observation data.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryDrain",
+        "The test records the triggering and drained original ordinals in order.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryEnd",
+        "The test records the result and final state of one full parser attempt.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryProposal",
+        "The test records a proposed directive chain, its grade, and its classification.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryRunScope",
+        "The guard clears the thread-local recorder on finish or unwind.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistorySchedule",
+        "The test compares proposals, drains, the selected success, and the typed result.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryState",
+        "The recorder owns scoped ordinal, writer, and snapshot state.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryStream",
+        "The test compares exact events, ends, memo finishes, schedule, and error arena.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/recovery_history_tests.rs:HistoryWriter",
+        "The test identifies an insertion by original attempt, rule, start, outcome, and occurrence.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/location.rs:ProbeSuccess",
@@ -3714,8 +3842,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The recovered result pairs a typed tree with the warnings it collected.",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedParsedTextRecognitionAttempt",
+        "recognition returns either the parsed output or unit failure, plus the optional trace; every combination is valid",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedRecoveryParseSession",
         "The session stores a typed parser and memo state with optional time and sentinel settings.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:RecognitionOnlyTrial",
+        "The accepted prefix length is any sequence index. The directive reconstruction checks it against the current chain.",
     ),
     (
         "crates/jbotci-gentufa/src/lib.rs:MetadataChunk",
@@ -3748,6 +3884,42 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/replacement.rs:QuoteNode",
         "The visitor can hold no quote or a borrow of one typed quote.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/parse_error.rs:MovedRulePath",
+        "the containing RulePath variant checks the inner-frame and length invariants; private construction keeps the fields consistent",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/parse_error.rs:RulePathIter",
+        "pending path segments and an optional current chain segment form any valid point of the test iterator",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticObservationRun",
+        "an owned observation run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRecoveryCheckpointObservationChildren",
+        "an owned checkpoint-child run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationChildren",
+        "an owned rule-observation child run is valid in full form and while its iterative drop empties it",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxSharedMemoTable",
+        "insensitive success and failure maps keyed by rule instance share entries without trial or target coordinates",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleObservationNodeId",
+        "a nonzero session-unique rule-observation node identity",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankLabelCollector",
+        "a position, emitted labels, next order, and live observation cache form a valid collection state",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/rank.rs:RankChainPainter",
+        "jump links between live chain nodes and a partial rank map form a valid painting state",
     ),
 ];
 

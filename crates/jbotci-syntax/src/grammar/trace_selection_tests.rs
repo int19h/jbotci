@@ -92,6 +92,7 @@ impl<'a> RecoveryTraceFixture<'a> {
             directives.len(),
             options.recovery_error_policy.global_hard_cap().get(),
             failure.reported_location,
+            true,
         )
     }
 
