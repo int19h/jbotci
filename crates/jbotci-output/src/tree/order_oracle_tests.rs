@@ -826,11 +826,22 @@ fn assert_synthetic_payload_kinds(raw_val: &Value) {
         "skipped-tokens",
         "the second interior term item is the deep skip"
     );
+    // Count the letter word depth without recursion. The deep source is mi
+    // followed by 5328 bu words, and each bu adds one letter word level. A
+    // shallow token must fail this count.
+    let mut depth = 0usize;
+    let mut current = &terms[2]["Error"]["tokens"][0]["Plain"];
+    while let Some(lerfu) = current.get("LerfuWord") {
+        depth += 1;
+        current = &lerfu["base"];
+    }
+    assert_eq!(
+        depth, 5328,
+        "the deep skipped token nests 5328 letter words"
+    );
     assert!(
-        terms[2]["Error"]["tokens"][0]
-            .to_string()
-            .contains("LerfuWord"),
-        "the deep skipped token nests a letter word"
+        current.get("PlainWord").is_some(),
+        "the deepest base of the deep skipped token is the plain word mi"
     );
 }
 

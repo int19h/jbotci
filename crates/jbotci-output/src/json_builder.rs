@@ -1129,7 +1129,7 @@ impl MorphologyJsonSequenceBuilder {
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok() == (self.roots.len() == old(self.roots.len()) + 1) || ret.is_err())]
+    #[ensures(self.roots.len() == old(self.roots.len()) + usize::from(ret.is_ok()))]
     pub(crate) fn push_word(&mut self, word: &WordLike) -> Result<(), OutputError> {
         #[cfg(test)]
         crate::json::record_projection_visit();
@@ -1142,7 +1142,7 @@ impl MorphologyJsonSequenceBuilder {
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok() == (self.roots.len() == old(self.roots.len()) + 1) || ret.is_err())]
+    #[ensures(self.roots.len() == old(self.roots.len()) + usize::from(ret.is_ok()))]
     pub(crate) fn push_error(
         &mut self,
         error: &crate::recovered::MorphologyErrorConstructor,
