@@ -23,7 +23,19 @@ pub(super) fn gentufa_page_snapshot(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GentufaToolbarLayout {
     OneRow,
+    // `TwoRows` and `ThreeRows` are only constructed by
+    // `gentufa_toolbar_layout_from_metrics`, which exists only where the
+    // toolbar is measured: tests, wasm32, and desktop. On other targets the
+    // layout always stays `OneRow`, so these variants have no constructor.
+    #[cfg_attr(
+        not(any(test, target_arch = "wasm32", feature = "desktop")),
+        allow(dead_code)
+    )]
     TwoRows,
+    #[cfg_attr(
+        not(any(test, target_arch = "wasm32", feature = "desktop")),
+        allow(dead_code)
+    )]
     ThreeRows,
 }
 
@@ -49,6 +61,9 @@ impl GentufaToolbarLayout {
     derive(Deserialize)
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
+// The metrics are only produced by the platform measurement functions,
+// which exist only on wasm32 and desktop; tests construct them directly.
+#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 pub(super) struct GentufaToolbarMetrics {
     available_width: f64,
     one_row_required_width: f64,
@@ -76,6 +91,9 @@ pub(super) fn gentufa_toolbar_layout_from_metrics(
     }
 }
 
+// Only the wasm32 and desktop measurement paths call this; on other
+// targets the layout never changes after construction.
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(*layout.peek() == next)]
 fn update_gentufa_toolbar_layout(
