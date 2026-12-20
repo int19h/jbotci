@@ -159,7 +159,7 @@ struct SequenceFrame {
 struct TreeContextCollector {
     cut_byte: usize,
     document_byte_len: usize,
-    visited_byte_end: usize,
+    last_token_byte_end: Option<usize>,
     nodes: Vec<NodeFrame>,
     fields: Vec<FieldRef>,
     sequences: Vec<SequenceFrame>,
@@ -172,11 +172,12 @@ struct TreeContextCollector {
 impl TreeContextCollector {
     #[requires(cut_byte <= document_byte_len)]
     #[ensures(ret.cut_byte == cut_byte && ret.document_byte_len == document_byte_len)]
+    #[ensures(ret.last_token_byte_end.is_none())]
     fn new(cut_byte: usize, document_byte_len: usize) -> Self {
         Self {
             cut_byte,
             document_byte_len,
-            visited_byte_end: 0,
+            last_token_byte_end: None,
             nodes: Vec::new(),
             fields: Vec::new(),
             sequences: Vec::new(),
@@ -278,10 +279,12 @@ impl TreeContextCollector {
         }
 
         // A node with no token has no bounds. Its position is the end of
-        // the last token that the walk visited before it. A cut at that
-        // point can still close the node, as with the elided sumti that
-        // follows a bare tag at the end of the text.
-        if frame.bounds.is_none() && self.visited_byte_end == self.cut_byte {
+        // the last real token that the walk visited before it. A cut at
+        // that point can still close the node, as with the elided sumti
+        // that follows a bare tag at the end of the text. The state is an
+        // option, so the start of the text and a point that a recovery
+        // item set give no position.
+        if frame.bounds.is_none() && self.last_token_byte_end == Some(self.cut_byte) {
             let construct = constructor_label(constructor);
             for cmavo in terminators {
                 self.open_constructs.insert(new!(OpenConstructCandidate {
@@ -359,6 +362,7 @@ impl TreeContextCollector {
         let Some(token_bounds) = token_bounds(token) else {
             return;
         };
+        self.last_token_byte_end = Some(token_bounds.byte_end);
         self.include_bounds(token_bounds);
 
         if token_bounds.byte_end > self.cut_byte {
@@ -387,6 +391,9 @@ impl TreeContextCollector {
     #[requires(true)]
     #[ensures(true)]
     fn visit_recovered_error(&mut self, item: &SyntaxRecoveryItem) {
+        // A recovery item is not a real token. Its span must not give a
+        // position to a node that holds no token.
+        self.last_token_byte_end = None;
         let mut saw_suffix_span = false;
         item.visit_source_spans(&mut |span| {
             self.include_bounds(TreeBounds::from_span(span));
@@ -404,7 +411,6 @@ impl TreeContextCollector {
     #[requires(bounds.byte_start <= bounds.byte_end)]
     #[ensures(true)]
     fn include_bounds(&mut self, bounds: TreeBounds) {
-        self.visited_byte_end = self.visited_byte_end.max(bounds.byte_end);
         for node in &mut self.nodes {
             if let Some(existing) = &mut node.bounds {
                 *existing = existing.including_bounds(bounds);

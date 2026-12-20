@@ -1722,6 +1722,51 @@ mod tests {
         );
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_elided_sumti_ku(items: &[CompletionItem]) -> bool {
+        items.iter().any(|item| {
+            item.label == "ku"
+                && matches!(
+                    item.reason.as_data(),
+                    data!(SyntaxExpectationReason::ContinueCurrent { construct })
+                        if construct == "elided sumti"
+                )
+        })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_after_incomplete_tag_offers_no_elided_sumti_ku() {
+        // Each tag still waits for a required part. The elided sumti node
+        // in the recovered tree holds no token, and its position comes
+        // from a recovery item, so no ku closer is open at the cut.
+        for marked in [
+            "mi klama fe'e|",
+            "mi klama fi'o|",
+            "mi klama na'e|",
+            "mi klama fa je|",
+        ] {
+            let items = completions_at_marker(marked);
+            assert!(
+                !has_elided_sumti_ku(&items),
+                "{marked} must not offer ku as an elided sumti closer: {items:#?}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_at_bare_tag_end_after_first_sentence_offers_elided_sumti_ku() {
+        let items = completions_at_marker("mi ku .i do klama ba|");
+        assert!(
+            has_elided_sumti_ku(&items),
+            "a bare tag at the end must offer ku as an elided sumti closer: {items:#?}",
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
