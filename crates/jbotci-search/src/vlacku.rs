@@ -9651,11 +9651,7 @@ prefix "x": []
         }
         // The control: one word with no modifier keeps its class in Lujvo
         // mode as well.
-        let result = search(
-            dictionary,
-            &[VlackuRequest::lujvo("blable")],
-            &options,
-        );
+        let result = search(dictionary, &[VlackuRequest::lujvo("blable")], &options);
         let card = result
             .cards
             .first()
@@ -9672,7 +9668,11 @@ prefix "x": []
             &[VlackuRequest::valsi("blable")],
             &VlackuSearchOptions::default(),
         );
-        let card = result.cards.first().expect("synthetic card for blable").clone();
+        let card = result
+            .cards
+            .first()
+            .expect("synthetic card for blable")
+            .clone();
         let data = card.into_data();
         // A selma'o with no word class.
         assert!(

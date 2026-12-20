@@ -13469,7 +13469,8 @@ mod tests {
             );
             let json = serde_json::to_value(&output).expect("jvozba output serializes");
             assert!(
-                json.to_string().contains("gives no form that can end a word"),
+                json.to_string()
+                    .contains("gives no form that can end a word"),
                 "{json}"
             );
         }
