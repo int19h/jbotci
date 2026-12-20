@@ -365,7 +365,7 @@ pub enum GentufaBracketFragment {
 #[invariant(!word.is_empty())]
 #[invariant(*known || definition.is_empty())]
 #[invariant(components.is_empty()
-    || (!*known && word_type_key == "lujvo")
+    || (!*known && word_type_key.as_deref() == Some("lujvo"))
     || decomposition.iter().any(|piece| piece.kind == VlackuCompositionPieceKind::FuivlaRafsi))]
 #[invariant(*invalid_lojban_word -> (*known && ipa.is_none() && decomposition.is_empty() && components.is_empty() && !*can_add_to_jvozba))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,8 +380,10 @@ pub struct DictionaryTooltipCard {
     pub invalid_lojban_word: bool,
     pub display_word: String,
     pub href: String,
-    pub word_type: String,
-    pub word_type_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type_key: Option<String>,
     pub selmaho: Option<String>,
     pub ipa: Option<String>,
     pub similarity: Option<String>,
@@ -2790,8 +2792,10 @@ pub struct VlackuWebCard {
     pub rank: usize,
     pub word: String,
     pub display_word: String,
-    pub word_type: String,
-    pub word_type_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_type_key: Option<String>,
     #[serde(default)]
     pub invalid_lojban_word: bool,
     pub selmaho: Option<String>,
@@ -6573,7 +6577,11 @@ fn dictionary_tooltip_card_from_search_card(
     card: VlackuCard,
 ) -> DictionaryTooltipCard {
     let dictionary = jbotci_dictionary_data::english();
-    let missing_lujvo = !card.known && normalize_word_type_filter(&card.word_type) == "lujvo";
+    let missing_lujvo = !card.known
+        && card
+            .word_type
+            .as_deref()
+            .is_some_and(|word_type| normalize_word_type_filter(word_type) == "lujvo");
     let mut seen_entries = Vec::new();
     let mut components = Vec::new();
     for source in card
@@ -6662,7 +6670,10 @@ fn dictionary_tooltip_card_without_components(
         display_word: card.word.clone(),
         href: word_href,
         word_type: card.word_type.clone(),
-        word_type_key: normalize_word_type_filter(&card.word_type),
+        word_type_key: card
+            .word_type
+            .as_deref()
+            .map(normalize_word_type_filter),
         selmaho: card.selmaho,
         ipa: (!card.invalid_lojban_word)
             .then(|| dictionary_word_ipa(&card.word))
@@ -7416,7 +7427,10 @@ fn web_card_from_search_card(
         word: card.word.clone(),
         display_word: card.word.clone(),
         word_type: card.word_type.clone(),
-        word_type_key: normalize_word_type_filter(&card.word_type),
+        word_type_key: card
+            .word_type
+            .as_deref()
+            .map(normalize_word_type_filter),
         invalid_lojban_word: card.invalid_lojban_word,
         selmaho: card.selmaho,
         author,
@@ -13086,7 +13100,7 @@ mod tests {
             .first()
             .expect("expected missing-word headword card");
         assert_eq!(card.word, "brodau");
-        assert_eq!(card.word_type_key, "lujvo");
+        assert_eq!(card.word_type_key.as_deref(), Some("lujvo"));
         assert!(card.definition.is_empty());
         assert!(card.glosses.is_empty());
         assert!(!card.decomposition.is_empty());

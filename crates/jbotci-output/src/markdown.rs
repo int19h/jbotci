@@ -59,7 +59,7 @@ pub fn render_vlacku_card_markdown_with_link_base(card: &VlackuCard, link_base: 
     let place_map = DefinitionPlaceMap::from_definition(&card.definition);
     let mut output = render_vlacku_headword_markdown(
         &card.word,
-        &card.word_type,
+        card.word_type.as_deref(),
         card.selmaho
             .as_deref()
             .filter(|selmaho| !selmaho.trim().is_empty()),
@@ -98,14 +98,16 @@ pub fn render_vlacku_card_markdown_with_link_base(card: &VlackuCard, link_base: 
 #[ensures(!ret.is_empty())]
 pub fn render_vlacku_headword_markdown(
     word: &str,
-    word_type: &str,
+    word_type: Option<&str>,
     selmaho: Option<&str>,
 ) -> String {
     let mut output = String::from("### ");
     output.push_str(&inline_code(word));
-    output.push_str(" — *");
-    output.push_str(&escape_markdown_inline(word_type));
-    output.push('*');
+    if let Some(word_type) = word_type {
+        output.push_str(" — *");
+        output.push_str(&escape_markdown_inline(word_type));
+        output.push('*');
+    }
     if let Some(selmaho) = selmaho {
         output.push_str(" · **");
         output.push_str(&escape_markdown_inline(selmaho));

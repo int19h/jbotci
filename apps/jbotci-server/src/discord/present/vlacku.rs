@@ -146,14 +146,19 @@ fn card_markdown(
     )));
     let mut plain_head =
         text_scope.buffer_with(&text_scope.format(format_args!("{rank}. {}", card.word)));
-    let class = match &card.selmaho {
-        Some(selmaho) if !selmaho.trim().is_empty() => {
-            text_scope.format(format_args!("{} {}", card.word_type, selmaho))
-        }
-        _ => text_scope.copy(&card.word_type),
-    };
-    head.push_str(&text_scope.format(format_args!(" · {}", escape_in_scope(&class, text_scope))));
-    plain_head.push_str(&text_scope.format(format_args!(" · {class}")));
+    if let Some(word_type) = &card.word_type {
+        let class = match &card.selmaho {
+            Some(selmaho) if !selmaho.trim().is_empty() => {
+                text_scope.format(format_args!("{} {}", word_type, selmaho))
+            }
+            _ => text_scope.copy(word_type),
+        };
+        head.push_str(&text_scope.format(format_args!(
+            " · {}",
+            escape_in_scope(&class, text_scope)
+        )));
+        plain_head.push_str(&text_scope.format(format_args!(" · {class}")));
+    }
     if !card.rafsi.is_empty() {
         let rafsi = text_scope.join(
             card.rafsi

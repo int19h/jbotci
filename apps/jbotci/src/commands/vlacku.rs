@@ -407,12 +407,10 @@ fn render_vlacku_card(
         header.push_str(&dark_in_scope("by: ", options.color, &scope));
         header.push_str(&author.username);
     }
-    header.push_str(&dark_in_scope(" | ", options.color, &scope));
-    header.push_str(&blue_in_scope(
-        &vlacku_header_type(card, &scope),
-        options.color,
-        &scope,
-    ));
+    if let Some(header_type) = vlacku_header_type(card, &scope) {
+        header.push_str(&dark_in_scope(" | ", options.color, &scope));
+        header.push_str(&blue_in_scope(&header_type, options.color, &scope));
+    }
     if let Some(similarity) = card.similarity {
         header.push_str(&dark_in_scope(" | ", options.color, &scope));
         header.push_str(&dark_in_scope("similarity: ", options.color, &scope));
@@ -698,17 +696,21 @@ fn vlacku_wrap_atoms(input: &str, scope: &jbotci_output::budget::TextScope) -> V
 }
 
 #[requires(true)]
-#[ensures(scope.is_exceeded() || !ret.is_empty())]
-fn vlacku_header_type(card: &VlackuCard, scope: &jbotci_output::budget::TextScope) -> String {
-    let normalized = normalize_word_type_filter(&card.word_type);
+#[ensures(scope.is_exceeded() || ret.as_ref().is_none_or(|header_type| !header_type.is_empty()))]
+fn vlacku_header_type(
+    card: &VlackuCard,
+    scope: &jbotci_output::budget::TextScope,
+) -> Option<String> {
+    let word_type = card.word_type.as_deref()?;
+    let normalized = normalize_word_type_filter(word_type);
     if normalized.starts_with("cmavo") {
         if let Some(selmaho) = &card.selmaho {
             if !selmaho.trim().is_empty() {
-                return scope.format(format_args!("cmavo: {selmaho}"));
+                return Some(scope.format(format_args!("cmavo: {selmaho}")));
             }
         }
     }
-    scope.copy(&card.word_type)
+    Some(scope.copy(word_type))
 }
 
 #[requires(true)]

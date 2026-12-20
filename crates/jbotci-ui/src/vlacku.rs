@@ -958,7 +958,9 @@ pub(super) fn render_dictionary_tooltip_card(
                     }
                 }
                 span { class: "tooltip-head-tags",
-                    span { class: word_type_tag_class(&card.word_type_key), "{card.word_type}" }
+                    if let Some(word_type) = &card.word_type {
+                        span { class: word_type_tag_class(card.word_type_key.as_deref().unwrap_or_default()), "{word_type}" }
+                    }
                     if let Some(selmaho) = &card.selmaho {
                         span { class: "dictionary-meta-segment dictionary-selmaho-tag",
                             em { "{selmaho}" }
@@ -1062,7 +1064,9 @@ pub(super) fn render_reference_dictionary_card(
                     }
                 }
                 span { class: "tooltip-head-tags",
-                    span { class: word_type_tag_class(&card.word_type_key), "{card.word_type}" }
+                    if let Some(word_type) = &card.word_type {
+                        span { class: word_type_tag_class(card.word_type_key.as_deref().unwrap_or_default()), "{word_type}" }
+                    }
                     if let Some(selmaho) = &card.selmaho {
                         span { class: "dictionary-meta-segment dictionary-selmaho-tag",
                             em { "{selmaho}" }
@@ -2451,11 +2455,15 @@ pub(super) fn vlacku_metadata_pill_view(
     signals: VlackuCardSignals,
     base_path: &str,
 ) -> PageFindNode {
-    let word_type_class = word_type_tag_class(&card.word_type_key);
-    let mut children = vec![page_find_wrap(
-        page_find_text(card.word_type.as_str()),
-        move |children| rsx! { span { class: "{word_type_class}", {children} } },
-    )];
+    let mut children = Vec::new();
+    if let Some(word_type) = &card.word_type {
+        let word_type_class =
+            word_type_tag_class(card.word_type_key.as_deref().unwrap_or_default());
+        children.push(page_find_wrap(
+            page_find_text(word_type.as_str()),
+            move |children| rsx! { span { class: "{word_type_class}", {children} } },
+        ));
+    }
     if let Some(selmaho) = &card.selmaho {
         children.push(vlacku_selmaho_segment_view(
             card, selmaho, signals, base_path,
@@ -2489,7 +2497,7 @@ pub(super) fn vlacku_selmaho_segment_view(
         page_find_text(selmaho),
         |children| rsx! { em { {children} } },
     );
-    if card.word_type_key != "gismu" {
+    if card.word_type_key.as_deref() != Some("gismu") {
         return page_find_wrap(label, |children| {
             rsx! {
                 span { class: "dictionary-meta-segment dictionary-selmaho-tag", title: "selma'o classification", {children} }

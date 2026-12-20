@@ -115,10 +115,10 @@ impl DocumentSnapshot {
 }
 
 #[requires(card.author.is_some())]
-#[ensures(ret.word_type == "cmavo sequence")]
+#[ensures(ret.word_type.as_deref() == Some("cmavo sequence"))]
 fn cmavo_sequence_card_for_hover(card: VlackuCard) -> VlackuCard {
     card.with_data(data! {
-        word_type: "cmavo sequence".to_owned(),
+        word_type: Some("cmavo sequence".to_owned()),
     })
 }
 
@@ -264,7 +264,7 @@ fn zei_compound_hover_markdown(word_like: &WordLike) -> String {
         return render_vlacku_cards_markdown(&own_cards);
     }
 
-    let mut markdown = render_vlacku_headword_markdown(&lookup_text, "ZEI compound", None);
+    let mut markdown = render_vlacku_headword_markdown(&lookup_text, Some("ZEI compound"), None);
     let mut component_cards = Vec::new();
     append_zei_component_cards(word_like, &mut component_cards);
     if !component_cards.is_empty() {
@@ -342,10 +342,10 @@ fn word_like_headword(word_like: &WordLike) -> String {
 }
 
 #[requires(card.author.is_some())]
-#[ensures(ret.word_type == "ZEI compound")]
+#[ensures(ret.word_type.as_deref() == Some("ZEI compound"))]
 fn zei_compound_card_for_hover(card: VlackuCard) -> VlackuCard {
     card.with_data(data! {
-        word_type: "ZEI compound".to_owned(),
+        word_type: Some("ZEI compound".to_owned()),
     })
 }
 
@@ -524,7 +524,7 @@ fn word_classification_markdown(word: &Word) -> String {
         WordKind::Fuhivla => "fu'ivla",
         WordKind::Cmevla => "name word (cmevla)",
     };
-    render_vlacku_headword_markdown(&word.canonical_phonemes(), word_type, word.selmaho())
+    render_vlacku_headword_markdown(&word.canonical_phonemes(), Some(word_type), word.selmaho())
 }
 
 #[requires(true)]

@@ -1076,7 +1076,7 @@ mod tests {
         let card = new!(struct jbotci_search::vlacku::VlackuCard {
             entry_index: None,
             word: "brodavla".to_owned(),
-            word_type: "gismu".to_owned(),
+            word_type: Some("gismu".to_owned()),
             known: true,
             invalid_lojban_word: false,
             selmaho: None,
