@@ -208,11 +208,20 @@ impl MathHeight {
 /// A line-height fragment may be empty. An `indexterm` and a missing child
 /// are empty. A script or a tall fragment always has TeX. Those heights come
 /// from a command, or from a child that already has text.
+///
+/// `atoms` is the number of TeX atoms in this fragment, capped at 2. A
+/// following script attaches to the last atom. `scripted` means a script is
+/// already attached at this level. An outer script then wraps the fragment,
+/// so the new script covers the earlier one. A fraction, a radical, and a
+/// stretched fence are one atom, and a script inside them stays inside.
 #[invariant(self.height == MathHeight::Line || !self.tex.is_empty())]
+#[invariant(self.atoms <= 2)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TexPiece {
     tex: String,
     height: MathHeight,
+    atoms: u8,
+    scripted: bool,
 }
 
 /// Which way a fence character faces.
@@ -263,6 +272,8 @@ enum HorizontalItem {
 /// `\left` or `\right`. An empty delimiter uses `.` as the null token after
 /// those commands. Any other authored string is plain TeX and has no sizing
 /// token. A sizing token that is not one of those eight values cannot render.
+/// `atoms` counts the plain form, capped at 2.
+#[invariant(self.atoms <= 2)]
 #[invariant(
     matches!(
         (self.plain.as_str(), self.sized.as_deref()),
@@ -280,6 +291,7 @@ enum HorizontalItem {
 struct Delimiter {
     plain: String,
     sized: Option<String>,
+    atoms: u8,
 }
 
 #[requires(node.is_element())]
@@ -307,17 +319,26 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
         "mfenced" => render_mfenced(node),
         "mtable" => render_table(node),
         "mtr" | "mlabeledtr" => render_table_row(node),
-        "mi" | "mn" | "mo" | "mtext" => new!(TexPiece {
-            tex: math_latex_text(&raw_text(node)),
-            height: MathHeight::Line,
-        }),
+        "mi" | "mn" | "mo" | "mtext" => {
+            let data!(LatexRun { tex, atoms }) = math_latex_text(&raw_text(node)).into_data();
+            new!(TexPiece {
+                tex,
+                height: MathHeight::Line,
+                atoms,
+                scripted: false,
+            })
+        }
         "mspace" => new!(TexPiece {
             tex: " ".to_owned(),
             height: MathHeight::Line,
+            atoms: 0,
+            scripted: false,
         }),
         "indexterm" => new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Line,
+            atoms: 0,
+            scripted: false,
         }),
         _ => assemble(&horizontal_items(node)),
     }
@@ -359,21 +380,43 @@ fn render_docbook_script(node: Node<'_, '_>, script: DocbookScript) -> TexPiece 
     );
     append_tex(&mut tex, &inner.tex);
     tex.push('}');
+    // The base is the preceding sibling. This piece is only the script.
     new!(TexPiece {
         tex,
         height: inner.height.add_layer(),
+        atoms: 0,
+        scripted: true,
     })
+}
+
+/// A script attaches to the last atom of its base.
+///
+/// Wrap a base that already carries a script, or that has more than one
+/// atom. The group is one atom, so the new script covers the whole base.
+/// A single atom with no script stays bare, as in `x^{2}`.
+#[requires(true)]
+#[ensures(tex.len() >= old(tex.len()))]
+#[ensures(!(base.scripted || base.atoms > 1) || tex.ends_with('}'))]
+fn append_script_base(tex: &mut String, base: &TexPiece) {
+    if base.scripted || base.atoms > 1 {
+        append_tex(tex, "{");
+        append_tex(tex, &base.tex);
+        tex.push('}');
+    } else {
+        append_tex(tex, &base.tex);
+    }
 }
 
 #[requires(node.is_element())]
 #[ensures(ret.height != MathHeight::Line)]
+#[ensures(ret.scripted && ret.atoms <= 1)]
 fn render_scripted(node: Node<'_, '_>, form: ScriptForm) -> TexPiece {
     let children = math_latex_child_elements(node);
     let base = child_piece(&children, 0);
     let first = child_piece(&children, 1);
     let second = child_piece(&children, 2);
     let mut tex = String::new();
-    append_tex(&mut tex, &base.tex);
+    append_script_base(&mut tex, &base);
     let height = match form {
         ScriptForm::Sub => {
             append_script(&mut tex, "_{", &first.tex);
@@ -389,12 +432,17 @@ fn render_scripted(node: Node<'_, '_>, form: ScriptForm) -> TexPiece {
             base.height.join(first.height).join(second.height)
         }
     };
+    // Grouping a compound base makes one atom. The script does not add one.
+    let atoms = u8::from(base.scripted || base.atoms >= 1);
     new!(TexPiece {
         tex,
         height: height.add_layer(),
+        atoms,
+        scripted: true,
     })
 }
 
+/// `^` and `_` here are script markers. They are not authored characters.
 #[requires(marker == "_{" || marker == "^{")]
 #[ensures(tex.ends_with('}'))]
 fn append_script(tex: &mut String, marker: &str, script: &str) {
@@ -416,9 +464,12 @@ fn render_frac(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, "}{");
     append_tex(&mut tex, &denominator.tex);
     tex.push('}');
+    // A fraction is one atom. A script inside a slot stays in that slot.
     new!(TexPiece {
         tex,
         height: MathHeight::Tall,
+        atoms: 1,
+        scripted: false,
     })
 }
 
@@ -433,28 +484,35 @@ fn render_sqrt(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, "\\sqrt{");
     append_tex(&mut tex, &body.tex);
     tex.push('}');
+    // A radical is one atom. A script inside the radicand stays inside it.
     new!(TexPiece {
         tex,
         height: MathHeight::Tall,
+        atoms: 1,
+        scripted: false,
     })
 }
 
 #[requires(node.is_element())]
 #[ensures(ret.height == MathHeight::Tall)]
-#[ensures(ret.tex.starts_with("\\sqrt[") && ret.tex.ends_with('}'))]
+#[ensures(ret.tex.starts_with("\\sqrt[{") && ret.tex.ends_with('}'))]
 fn render_root(node: Node<'_, '_>) -> TexPiece {
     let children = math_latex_child_elements(node);
     let body = child_piece(&children, 0);
     let index = child_piece(&children, 1);
     let mut tex = String::new();
-    append_tex(&mut tex, "\\sqrt[");
+    // The index is always a group. A `]` or `\right]` inside it then cannot
+    // end the optional argument.
+    append_tex(&mut tex, "\\sqrt[{");
     append_tex(&mut tex, &index.tex);
-    append_tex(&mut tex, "]{");
+    append_tex(&mut tex, "}]{");
     append_tex(&mut tex, &body.tex);
     tex.push('}');
     new!(TexPiece {
         tex,
         height: MathHeight::Tall,
+        atoms: 1,
+        scripted: false,
     })
 }
 
@@ -470,6 +528,7 @@ fn render_table(node: Node<'_, '_>) -> TexPiece {
             continue;
         }
         if started {
+            // A row break is generated syntax. It is not authored text.
             append_tex(&mut body, " \\\\ ");
         }
         append_tex(&mut body, &row.tex);
@@ -479,10 +538,13 @@ fn render_table(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, "\\begin{matrix}");
     append_tex(&mut tex, &body);
     append_tex(&mut tex, "\\end{matrix}");
-    // A matrix is tall even when every cell is a single digit.
+    // A matrix is tall even when every cell is a single digit. It is never
+    // one atom, so a script on the matrix wraps the whole environment.
     new!(TexPiece {
         tex,
         height: MathHeight::Tall,
+        atoms: 2,
+        scripted: false,
     })
 }
 
@@ -492,15 +554,25 @@ fn render_table_row(node: Node<'_, '_>) -> TexPiece {
     let cells = math_latex_child_elements(node);
     let mut tex = String::new();
     let mut height = MathHeight::Line;
+    let mut atoms = 0u8;
+    let mut scripted = false;
     for (index, child) in cells.iter().enumerate() {
         if index > 0 {
+            // Matrix alignment is generated syntax. It is not an authored `&`.
             append_tex(&mut tex, " & ");
         }
         let cell = render_piece(*child);
         append_tex(&mut tex, &cell.tex);
         height = height.join(cell.height);
+        atoms = cap_atoms(atoms, cell.atoms);
+        scripted = scripted || cell.scripted;
     }
-    new!(TexPiece { tex, height })
+    new!(TexPiece {
+        tex,
+        height,
+        atoms,
+        scripted,
+    })
 }
 
 #[requires(node.is_element())]
@@ -514,9 +586,13 @@ fn render_mfenced(node: Node<'_, '_>) -> TexPiece {
     for (index, child) in children.iter().enumerate() {
         if index > 0 && !separators.is_empty() {
             let separator = separators[(index - 1).min(separators.len() - 1)];
+            let data!(LatexRun { tex, atoms }) =
+                math_latex_text(&separator.to_string()).into_data();
             items.push(new!(HorizontalItem::Piece(new!(TexPiece {
-                tex: math_latex_text(&separator.to_string()),
+                tex,
                 height: MathHeight::Line,
+                atoms,
+                scripted: false,
             }))));
         }
         push_element_item(&mut items, *child);
@@ -526,10 +602,12 @@ fn render_mfenced(node: Node<'_, '_>) -> TexPiece {
         &open.plain,
         open.sized.as_deref(),
         true,
+        open.atoms,
         &inner,
         &close.plain,
         close.sized.as_deref(),
         true,
+        close.atoms,
     )
 }
 
@@ -537,7 +615,9 @@ fn render_mfenced(node: Node<'_, '_>) -> TexPiece {
 /// a separator. MathML repeats the last character when it runs out, and it
 /// inserts nothing when the list is empty.
 #[requires(node.is_element())]
-#[ensures(ret.iter().all(|ch| !ch.is_whitespace()))]
+#[ensures(ret.first().is_none_or(|ch| !ch.is_whitespace()))]
+#[ensures(ret.last().is_none_or(|ch| !ch.is_whitespace()))]
+#[expensive_ensures(ret.iter().all(|ch| !ch.is_whitespace()))]
 fn mfenced_separators(node: Node<'_, '_>) -> Vec<char> {
     match node.attribute("separators") {
         Some(value) => value.chars().filter(|ch| !ch.is_whitespace()).collect(),
@@ -565,6 +645,7 @@ fn delimiter_from_text(text: &str) -> Delimiter {
         return new!(Delimiter {
             plain: tex.to_owned(),
             sized: Some(tex.to_owned()),
+            atoms: 1,
         });
     }
     if text.is_empty() {
@@ -573,11 +654,14 @@ fn delimiter_from_text(text: &str) -> Delimiter {
         return new!(Delimiter {
             plain: String::new(),
             sized: Some(".".to_owned()),
+            atoms: 0,
         });
     }
+    let data!(LatexRun { tex, atoms }) = math_latex_text(text).into_data();
     new!(Delimiter {
-        plain: math_latex_text(text),
+        plain: tex,
         sized: None,
+        atoms,
     })
 }
 
@@ -587,11 +671,14 @@ fn horizontal_items(node: Node<'_, '_>) -> Vec<HorizontalItem> {
     let mut items = Vec::new();
     for child in node.children() {
         if child.is_text() {
-            let tex = math_latex_text(child.text().unwrap_or_default());
+            let data!(LatexRun { tex, atoms }) =
+                math_latex_text(child.text().unwrap_or_default()).into_data();
             if !tex.is_empty() {
                 items.push(new!(HorizontalItem::Piece(new!(TexPiece {
                     tex,
                     height: MathHeight::Line,
+                    atoms,
+                    scripted: false,
                 }))));
             }
         } else if child.is_element() && !child.has_tag_name("indexterm") {
@@ -659,16 +746,32 @@ fn attr_is(node: Node<'_, '_>, name: &str, expected: &str) -> bool {
     ),
 })]
 fn fence_tex(ch: char) -> Option<(&'static str, FenceSide)> {
-    match ch {
-        '(' => Some(("(", FenceSide::Open)),
-        '[' => Some(("[", FenceSide::Open)),
-        '{' => Some(("\\{", FenceSide::Open)),
-        ')' => Some((")", FenceSide::Close)),
-        ']' => Some(("]", FenceSide::Close)),
-        '}' => Some(("\\}", FenceSide::Close)),
-        '|' => Some(("|", FenceSide::Bar)),
-        _ => None,
-    }
+    let side = match ch {
+        '(' | '[' | '{' => FenceSide::Open,
+        ')' | ']' | '}' => FenceSide::Close,
+        '|' => FenceSide::Bar,
+        _ => return None,
+    };
+    // `{` and `}` use the same escape as every other authored character.
+    let tex = if let Some(tex) = authored_char_tex(ch) {
+        tex
+    } else {
+        match ch {
+            '(' => "(",
+            '[' => "[",
+            ')' => ")",
+            ']' => "]",
+            '|' => "|",
+            _ => return None,
+        }
+    };
+    Some((tex, side))
+}
+
+#[requires(true)]
+#[ensures(ret == left.saturating_add(right).min(2))]
+fn cap_atoms(left: u8, right: u8) -> u8 {
+    left.saturating_add(right).min(2)
 }
 
 #[requires(true)]
@@ -686,7 +789,8 @@ fn assemble(items: &[HorizontalItem]) -> TexPiece {
 /// An open that never meets a close stays an ordinary character. Mixed ends
 /// such as `(a,b]` stay a pair, and each end keeps its own character.
 #[requires(true)]
-#[ensures(ret.iter().enumerate().all(|(open, close)| match close {
+#[ensures(ret.len() == items.len())]
+#[expensive_ensures(ret.iter().enumerate().all(|(open, close)| match close {
     Some(close) => *close > open,
     None => true,
 }))]
@@ -752,6 +856,8 @@ fn assemble_range(
 ) -> TexPiece {
     let mut tex = String::new();
     let mut height = MathHeight::Line;
+    let mut atoms = 0u8;
+    let mut scripted = false;
     let mut index = start;
     while index < end {
         if let Some(close) = close_of[index].filter(|close| *close < end) {
@@ -759,14 +865,23 @@ fn assemble_range(
             let wrapped = wrap_item_pair(&items[index], &inner, &items[close]);
             append_tex(&mut tex, &wrapped.tex);
             height = height.join(wrapped.height);
+            atoms = cap_atoms(atoms, wrapped.atoms);
+            scripted = scripted || wrapped.scripted;
             index = close + 1;
         } else {
             match items[index].as_data() {
                 data!(HorizontalItem::Piece(piece)) => {
                     append_tex(&mut tex, &piece.tex);
                     height = height.join(piece.height);
+                    atoms = cap_atoms(atoms, piece.atoms);
+                    scripted = scripted || piece.scripted;
                 }
-                data!(HorizontalItem::Fence { plain, .. }) => append_tex(&mut tex, plain),
+                data!(HorizontalItem::Fence { plain, .. }) => {
+                    append_tex(&mut tex, plain);
+                    if !plain.is_empty() {
+                        atoms = cap_atoms(atoms, 1);
+                    }
+                }
             }
             index += 1;
         }
@@ -774,6 +889,8 @@ fn assemble_range(
     new!(TexPiece {
         tex: normalized_plain_text(&tex),
         height,
+        atoms,
+        scripted,
     })
 }
 
@@ -796,10 +913,12 @@ fn wrap_item_pair(open: &HorizontalItem, inner: &TexPiece, close: &HorizontalIte
             open_plain,
             Some(open_plain.as_str()),
             *open_stretchy,
+            1,
             inner,
             close_plain,
             Some(close_plain.as_str()),
             *close_stretchy,
+            1,
         ),
         // `match_pairs` records only fence pairs. This arm keeps the inner
         // text if that record is ever wrong, and it does not invent a fence.
@@ -838,15 +957,18 @@ fn wrap_item_pair(open: &HorizontalItem, inner: &TexPiece, close: &HorizontalIte
             | ("", Some("."))
     ) || close_sized.is_none()
 )]
+#[requires(open_atoms <= 2 && close_atoms <= 2)]
 #[ensures(ret.height == inner.height)]
 fn wrap_delimiters(
     open_plain: &str,
     open_sized: Option<&str>,
     open_stretchy: bool,
+    open_atoms: u8,
     inner: &TexPiece,
     close_plain: &str,
     close_sized: Option<&str>,
     close_stretchy: bool,
+    close_atoms: u8,
 ) -> TexPiece {
     let mut tex = String::new();
     let sized = if inner.height == MathHeight::Tall && open_stretchy && close_stretchy {
@@ -858,6 +980,15 @@ fn wrap_delimiters(
         }
     } else {
         None
+    };
+    // `\left` and `\right` make one atom. An ordinary pair keeps each side.
+    let (atoms, scripted) = if sized.is_some() {
+        (1, false)
+    } else {
+        (
+            cap_atoms(cap_atoms(open_atoms, inner.atoms), close_atoms),
+            inner.scripted,
+        )
     };
     if let Some((open_token, close_token)) = sized {
         append_tex(&mut tex, "\\left");
@@ -873,6 +1004,8 @@ fn wrap_delimiters(
     new!(TexPiece {
         tex,
         height: inner.height,
+        atoms,
+        scripted,
     })
 }
 
@@ -885,15 +1018,55 @@ fn child_piece(children: &[Node<'_, '_>], index: usize) -> TexPiece {
         .unwrap_or(new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Line,
+            atoms: 0,
+            scripted: false,
         }))
 }
 
 #[requires(node.is_element())]
-#[ensures(ret.iter().all(|child| child.is_element() && !child.has_tag_name("indexterm")))]
+#[ensures(ret.first().is_none_or(|child| child.is_element() && !child.has_tag_name("indexterm")))]
+#[ensures(ret.last().is_none_or(|child| child.is_element() && !child.has_tag_name("indexterm")))]
+#[expensive_ensures(ret.iter().all(|child| child.is_element() && !child.has_tag_name("indexterm")))]
 fn math_latex_child_elements<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
     node.children()
         .filter(|child| child.is_element() && !child.has_tag_name("indexterm"))
         .collect()
+}
+
+/// TeX for one authored character that must not be copied unchanged.
+///
+/// Token text, `mfenced` open, close, and separators, and a paired `mo`
+/// fence all use this table. Generated syntax does not. Matrix `&` and
+/// `\\`, and the script markers `^` and `_`, stay as written.
+#[requires(true)]
+#[ensures(ret.is_none_or(|tex| !tex.is_empty() && tex.starts_with('\\')))]
+fn authored_char_tex(ch: char) -> Option<&'static str> {
+    match ch {
+        '×' => Some("\\times"),
+        '÷' => Some("\\div"),
+        // U+2236 RATIO. ASCII ':' is not in this table and stays a colon.
+        '∶' => Some("\\mathbin{:}"),
+        '√' => Some("\\surd"),
+        '%' => Some("\\%"),
+        '{' => Some("\\{"),
+        '}' => Some("\\}"),
+        '$' => Some("\\$"),
+        '&' => Some("\\&"),
+        '#' => Some("\\#"),
+        '_' => Some("\\_"),
+        _ => None,
+    }
+}
+
+/// One authored text run after the character table.
+///
+/// `atoms` counts TeX atoms, capped at 2. A space is not an atom. One
+/// escape, such as `\&` or `\mathbin{:}`, is one atom.
+#[invariant(self.atoms <= 2 && (self.atoms == 0 || !self.tex.is_empty()))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LatexRun {
+    tex: String,
+    atoms: u8,
 }
 
 /// Map one text run to TeX.
@@ -902,43 +1075,54 @@ fn math_latex_child_elements<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a,
 /// glyph and the same spacing class as the command. `\times` and `\div` stay
 /// commands because MathJax gives `×` and `÷` ordinary spacing. The ratio
 /// sign U+2236 stays `\mathbin{:}` because strict KaTeX rejects it and
-/// MathJax 3 draws it as text. ASCII `:` stays a colon. `\%`, `\{`, and
-/// `\}` stay commands because the raw character is a comment or a group.
+/// MathJax 3 draws it as text. ASCII `:` stays a colon. The literal specials
+/// `{ } $ % & # _` stay commands because the raw character is TeX syntax.
 /// A bare `√` is `\surd`. A root with a radicand is `msqrt` or `mroot`, not
 /// this function. U+2062 is invisible times and contributes nothing.
 #[requires(true)]
-#[ensures(
-    !ret.contains('\u{2062}')
-        && !ret.contains('√')
-        && !ret.contains('×')
-        && !ret.contains('÷')
-        && !ret.contains('∶')
+#[ensures(ret.atoms <= 2)]
+#[ensures(ret.tex.chars().next().is_none_or(|ch| {
+    ch != '\u{2062}' && ch != '√' && ch != '×' && ch != '÷' && ch != '∶'
+}))]
+#[ensures(ret.tex.chars().next_back().is_none_or(|ch| {
+    ch != '\u{2062}' && ch != '√' && ch != '×' && ch != '÷' && ch != '∶'
+}))]
+#[expensive_ensures(
+    !ret.tex.contains('\u{2062}')
+        && !ret.tex.contains('√')
+        && !ret.tex.contains('×')
+        && !ret.tex.contains('÷')
+        && !ret.tex.contains('∶')
 )]
-fn math_latex_text(text: &str) -> String {
+fn math_latex_text(text: &str) -> LatexRun {
     let normalized = normalized_plain_text(text);
-    let mut output = String::new();
+    let mut tex = String::new();
+    let mut atoms = 0u8;
     for character in normalized.chars() {
-        match character {
-            '\u{2062}' => {}
-            '×' => append_tex(&mut output, "\\times"),
-            '÷' => append_tex(&mut output, "\\div"),
-            // U+2236 RATIO. ASCII ':' is the next arm and stays a colon.
-            '∶' => append_tex(&mut output, "\\mathbin{:}"),
-            '√' => append_tex(&mut output, "\\surd"),
-            '%' => append_tex(&mut output, "\\%"),
-            '{' => append_tex(&mut output, "\\{"),
-            '}' => append_tex(&mut output, "\\}"),
-            _ => append_char(&mut output, character),
+        if character == '\u{2062}' {
+            continue;
         }
+        if character.is_whitespace() {
+            append_char(&mut tex, character);
+            continue;
+        }
+        if let Some(command) = authored_char_tex(character) {
+            append_tex(&mut tex, command);
+            atoms = cap_atoms(atoms, 1);
+            continue;
+        }
+        append_char(&mut tex, character);
+        atoms = cap_atoms(atoms, 1);
     }
-    output
+    new!(LatexRun { tex, atoms })
 }
 
 /// TeX treats `\timesx` as one control word. A following ASCII letter needs
 /// `{}` so the letter stays a separate token. A digit or a sign already ends
 /// the control word, and so does a control symbol such as `\%`.
 #[requires(true)]
-#[ensures(output.ends_with(next))]
+#[ensures(output.len() >= old(output.len()) + next.len())]
+#[expensive_ensures(output.ends_with(next))]
 fn append_tex(output: &mut String, next: &str) {
     if !next.is_empty() && ends_with_control_word(output) && starts_with_ascii_letter(next) {
         output.push_str("{}");
@@ -1042,7 +1226,7 @@ mod tests {
         assert_eq!(latex_of("<msqrt><mn>5</mn></msqrt>"), "\\sqrt{5}");
         assert_eq!(
             latex_of("<mroot><mn>9</mn><mn>3</mn></mroot>"),
-            "\\sqrt[3]{9}"
+            "\\sqrt[{3}]{9}"
         );
         // A bare radical does not take the next element as its radicand.
         assert_eq!(
@@ -1464,7 +1648,7 @@ mod tests {
         assert_eq!(latex_of("<msqrt><mn>5</mn></msqrt>"), "\\sqrt{5}");
         assert_eq!(
             latex_of("<mroot><mn>9</mn><mn>3</mn></mroot>"),
-            "\\sqrt[3]{9}"
+            "\\sqrt[{3}]{9}"
         );
         // A bare radical has no radicand, so it is `\surd` and not `\sqrt`.
         assert_eq!(latex_of("√5"), "\\surd5");
@@ -1472,6 +1656,139 @@ mod tests {
         // `\overline`, and a bare macron does not take the next character.
         assert_eq!(latex_of("<mover><mi>x</mi><mo>¯</mo></mover>"), "x^{¯}");
         assert_eq!(latex_of("¯x"), "¯x");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn root_index_is_always_a_group() {
+        // A `]` inside the index must not end the optional argument.
+        assert_eq!(
+            latex_of(
+                "<mroot><mi>x</mi><mfenced open=\"[\" close=\"]\"><mi>n</mi></mfenced></mroot>"
+            ),
+            "\\sqrt[{[n]}]{x}"
+        );
+        assert_eq!(
+            latex_of("<mroot><mi>x</mi><mrow><mo>[</mo><mi>n</mi><mo>]</mo></mrow></mroot>"),
+            "\\sqrt[{[n]}]{x}"
+        );
+        assert_eq!(
+            latex_of(
+                "<mroot><mi>x</mi><mfenced open=\"[\" close=\"]\"><mfrac><mn>1</mn><mn>2</mn></mfrac></mfenced></mroot>"
+            ),
+            "\\sqrt[{\\left[\\frac{1}{2}\\right]}]{x}"
+        );
+        assert_eq!(
+            latex_of(
+                "<mroot><mi>x</mi><mrow><mo>[</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mo>]</mo></mrow></mroot>"
+            ),
+            "\\sqrt[{\\left[\\frac{1}{2}\\right]}]{x}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn script_bases_group_when_scripted_or_compound() {
+        // Two script layers are tall, so the fence stretches. The base is a group.
+        assert_eq!(
+            latex_of(
+                "<mrow><mo>(</mo><msup><msup><mi>x</mi><mn>2</mn></msup><mn>3</mn></msup><mo>)</mo></mrow>"
+            ),
+            "\\left({x^{2}}^{3}\\right)"
+        );
+        assert_eq!(
+            latex_of("<msub><msub><mi>x</mi><mi>i</mi></msub><mi>j</mi></msub>"),
+            "{x_{i}}_{j}"
+        );
+        // The same base rule covers the other four script forms.
+        assert_eq!(
+            latex_of("<msubsup><msup><mi>x</mi><mn>2</mn></msup><mi>i</mi><mi>j</mi></msubsup>"),
+            "{x^{2}}_{i}^{j}"
+        );
+        assert_eq!(
+            latex_of("<mover><msup><mi>x</mi><mn>2</mn></msup><mo>¯</mo></mover>"),
+            "{x^{2}}^{¯}"
+        );
+        assert_eq!(
+            latex_of("<munder><msub><mi>x</mi><mi>i</mi></msub><mi>j</mi></munder>"),
+            "{x_{i}}_{j}"
+        );
+        assert_eq!(
+            latex_of(
+                "<munderover><msup><mi>x</mi><mn>2</mn></msup><mi>i</mi><mi>j</mi></munderover>"
+            ),
+            "{x^{2}}_{i}^{j}"
+        );
+        // A row or another container does not hide a scripted or compound base.
+        assert_eq!(
+            latex_of("<msup><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow><mn>3</mn></msup>"),
+            "{x^{2}}^{3}"
+        );
+        assert_eq!(
+            latex_of("<msup><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><mn>2</mn></msup>"),
+            "{x+y}^{2}"
+        );
+        assert_eq!(
+            latex_of("<msup><mtd><msub><mi>x</mi><mi>i</mi></msub></mtd><mi>j</mi></msup>"),
+            "{x_{i}}^{j}"
+        );
+        assert_eq!(
+            latex_of("<msup><mtable><mtr><mtd><mn>1</mn></mtd></mtr></mtable><mn>2</mn></msup>"),
+            "{\\begin{matrix}1\\end{matrix}}^{2}"
+        );
+        assert_eq!(latex_of("<msup><mi>tan</mi><mn>2</mn></msup>"), "{tan}^{2}");
+        assert_eq!(latex_of("<msup><mn>12</mn><mn>3</mn></msup>"), "{12}^{3}");
+        // One atom stays bare. A fraction and a radical are each one atom.
+        assert_eq!(
+            latex_of("<msup><mrow><mi>x</mi></mrow><mn>2</mn></msup>"),
+            "x^{2}"
+        );
+        assert_eq!(
+            latex_of("<msup><mfrac><mn>1</mn><mn>2</mn></mfrac><mn>3</mn></msup>"),
+            "\\frac{1}{2}^{3}"
+        );
+        assert_eq!(
+            latex_of("<msup><msqrt><mi>x</mi></msqrt><mn>2</mn></msup>"),
+            "\\sqrt{x}^{2}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn authored_specials_use_one_escape() {
+        assert_eq!(latex_of("$"), "\\$");
+        assert_eq!(latex_of("&amp;"), "\\&");
+        assert_eq!(latex_of("#"), "\\#");
+        assert_eq!(latex_of("_"), "\\_");
+        assert_eq!(latex_of("{"), "\\{");
+        assert_eq!(latex_of("}"), "\\}");
+        assert_eq!(latex_of("%"), "\\%");
+        assert_eq!(
+            latex_of("<mfenced separators=\"&amp;\"><mi>a</mi><mi>b</mi></mfenced>"),
+            "(a\\&b)"
+        );
+        assert_eq!(
+            latex_of(
+                "<mfenced separators=\"$_#\"><mi>a</mi><mi>b</mi><mi>c</mi><mi>d</mi></mfenced>"
+            ),
+            "(a\\$b\\_c\\#d)"
+        );
+        assert_eq!(
+            latex_of("<mfenced open=\"$\" close=\"#\" separators=\"\"><mi>a</mi></mfenced>"),
+            "\\$a\\#"
+        );
+        // A paired brace is the same escape as token text. Matrix `&` stays.
+        assert_eq!(
+            latex_of("<mrow><mo>{</mo><mi>a</mi><mo>}</mo></mrow>"),
+            "\\{a\\}"
+        );
+        assert_eq!(
+            latex_of("<mtable><mtr><mtd><mn>1</mn></mtd><mtd><mi>&amp;</mi></mtd></mtr></mtable>"),
+            "\\begin{matrix}1 & \\&\\end{matrix}"
+        );
     }
 
     #[test]
@@ -1502,54 +1819,81 @@ mod tests {
         let bad_token = try_new!(Delimiter {
             plain: "(".to_owned(),
             sized: Some("abc".to_owned()),
+            atoms: 1,
         });
         assert!(bad_token.is_err());
         let mismatch = try_new!(Delimiter {
             plain: "(".to_owned(),
             sized: Some(".".to_owned()),
+            atoms: 1,
         });
         assert!(mismatch.is_err());
         let empty_token = try_new!(Delimiter {
             plain: String::new(),
             sized: Some("".to_owned()),
+            atoms: 0,
         });
         assert!(empty_token.is_err());
         let null_delimiter = try_new!(Delimiter {
             plain: String::new(),
             sized: Some(".".to_owned()),
+            atoms: 0,
         });
         assert!(null_delimiter.is_ok());
         let plain_only = try_new!(Delimiter {
             plain: "3:22".to_owned(),
             sized: None,
+            atoms: 2,
         });
         assert!(plain_only.is_ok());
         let fence = try_new!(Delimiter {
             plain: "\\{".to_owned(),
             sized: Some("\\{".to_owned()),
+            atoms: 1,
         });
         assert!(fence.is_ok());
+        let too_many_delimiter_atoms = try_new!(Delimiter {
+            plain: "ab".to_owned(),
+            sized: None,
+            atoms: 3,
+        });
+        assert!(too_many_delimiter_atoms.is_err());
 
         let empty_tall = try_new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Tall,
+            atoms: 0,
+            scripted: false,
         });
         assert!(empty_tall.is_err());
         let empty_script = try_new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Script,
+            atoms: 0,
+            scripted: false,
         });
         assert!(empty_script.is_err());
         let empty_line = try_new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Line,
+            atoms: 0,
+            scripted: false,
         });
         assert!(empty_line.is_ok());
         let tall = try_new!(TexPiece {
             tex: "\\frac{1}{2}".to_owned(),
             height: MathHeight::Tall,
+            atoms: 1,
+            scripted: false,
         });
         assert!(tall.is_ok());
+        let too_many_atoms = try_new!(TexPiece {
+            tex: "ab".to_owned(),
+            height: MathHeight::Line,
+            atoms: 3,
+            scripted: false,
+        });
+        assert!(too_many_atoms.is_err());
 
         let bad_fence = try_new!(HorizontalItem::Fence {
             plain: "abc".to_owned(),
