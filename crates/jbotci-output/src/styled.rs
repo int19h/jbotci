@@ -992,10 +992,11 @@ pub(crate) fn escaped_note_len_within(text: &str, room: usize) -> Option<usize> 
 
 #[requires(true)]
 #[ensures(ret.is_none_or(|(before, kind, after)| {
-    !before.contains('\n')
-        && !before.contains('\r')
-        && before.len() + kind.as_str().len() + after.len() == text.len()
+    before.len() + kind.as_str().len() + after.len() == text.len()
         && text.as_bytes()[before.len()..].starts_with(kind.as_str().as_bytes())
+}))]
+#[expensive_ensures(ret.is_none_or(|(before, _, _)| {
+    !before.contains('\n') && !before.contains('\r')
 }))]
 #[expensive_ensures(ret.is_some() || (!text.contains('\n') && !text.contains('\r')))]
 fn split_first_line_break(text: &str) -> Option<(&str, LineBreak, &str)> {

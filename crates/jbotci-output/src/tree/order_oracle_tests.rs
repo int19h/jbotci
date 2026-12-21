@@ -475,7 +475,9 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
         };
 
         let make_skip_err = |error_index: usize, word_idx: usize| -> (Value, SyntaxError) {
-            let token = deep_token.clone();
+            // Each skip carries its own word. The comments below name the word
+            // at each position, and the token must match that word.
+            let token = Token::bare(words[word_idx].clone());
             let sp = span_of(word_idx);
             let err_json = serde_json::json!({
                 "Error": {
@@ -525,6 +527,24 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
             expectations: Vec::new(),
             contexts: Vec::new(),
         };
+        // A deep skipped token in the same ordinary slot. The token nests a
+        // letter word more than five thousand levels deep.
+        let err5 = serde_json::json!({
+            "Error": {
+                "kind": "skipped-tokens",
+                "error_index": 5,
+                "tokens": [deep_token.clone()],
+            }
+        });
+        let diag5 = SyntaxError::Parse {
+            kind: SyntaxErrorKind::UnexpectedCmavo,
+            byte_start: end_pos,
+            byte_end: end_pos,
+            reason: "synthetic deep skipped token".to_owned(),
+            expected: vec!["construct".to_owned()],
+            expectations: Vec::new(),
+            contexts: Vec::new(),
+        };
 
         let mut raw_val =
             serde_json::to_value(base_rec.parse_tree.as_ref()).expect("serialize base tree");
@@ -537,6 +557,7 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
             &err2,
             &err3,
             &err4,
+            &err5,
             &mut mutated_quote,
             &mut mutated_terms,
         );
@@ -545,6 +566,7 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
             mutated_terms,
             "must locate and enrich SelbriSimpleBridiTail.terms"
         );
+        assert_synthetic_payload_kinds(&raw_val);
 
         let mut tree: recovered::TextSyntax =
             serde_json::from_value(raw_val).expect("deserialize synthetic recovered::TextSyntax");
@@ -562,7 +584,7 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
 
         let synthetic_parse = new!(RecoveredSyntaxParse {
             parse_tree: Box::new(tree),
-            errors: vec![diag0, diag1, diag2, diag3, diag4],
+            errors: vec![diag0, diag1, diag2, diag3, diag4, diag5],
             warnings: Vec::new(),
         });
 
@@ -707,6 +729,122 @@ fn constructed_recovered_shapes_preserve_order_across_both_descents_tree_and_jso
     });
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn find_named_object<'a>(val: &'a Value, name: &str) -> Option<&'a serde_json::Map<String, Value>> {
+    match val {
+        Value::Object(map) => {
+            if let Some(Value::Object(found)) = map.get(name) {
+                return Some(found);
+            }
+            map.values()
+                .find_map(|child| find_named_object(child, name))
+        }
+        Value::Array(items) => items.iter().find_map(|item| find_named_object(item, name)),
+        _ => None,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn find_mutated_terms<'a>(val: &'a Value) -> Option<&'a Vec<Value>> {
+    match val {
+        Value::Object(map) => {
+            if let Some(Value::Object(tail)) = map.get("SelbriSimpleBridiTail")
+                && let Some(Value::Array(terms)) = tail.get("terms")
+                && terms
+                    .iter()
+                    .any(|item| item["Error"]["kind"].as_str() == Some("missing-required-field"))
+            {
+                return Some(terms);
+            }
+            map.values().find_map(|child| find_mutated_terms(child))
+        }
+        Value::Array(items) => items.iter().find_map(|item| find_mutated_terms(item)),
+        _ => None,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn error_kind(error: &Value) -> &str {
+    error["Error"]["kind"]
+        .as_str()
+        .expect("synthetic error has a kind")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn skipped_token_phonemes(error: &Value) -> &str {
+    error["Error"]["tokens"][0]["Plain"]["PlainWord"]["Cmavo"]["phonemes"]
+        .as_str()
+        .expect("synthetic skipped token has phonemes")
+}
+
+/// Assert the payload kind at each synthetic position before the deep
+/// comparisons. Each skip must carry the word that its position names.
+#[requires(true)]
+#[ensures(true)]
+fn assert_synthetic_payload_kinds(raw_val: &Value) {
+    let quote = find_named_object(raw_val, "TextQuote").expect("synthetic TextQuote");
+    let lu = &quote["lu"]["prefix"][0];
+    assert_eq!(error_kind(lu), "skipped-tokens");
+    assert_eq!(
+        skipped_token_phonemes(lu),
+        "toĭ",
+        "the lu prefix skip is toi"
+    );
+    let body = &quote["text"]["prefix"][0];
+    assert_eq!(error_kind(body), "skipped-tokens");
+    assert_eq!(
+        skipped_token_phonemes(body),
+        "ku",
+        "the text prefix skip is ku"
+    );
+    let lihu = &quote["lihu"]["prefix"][0];
+    assert_eq!(error_kind(lihu), "skipped-tokens");
+    assert_eq!(
+        skipped_token_phonemes(lihu),
+        "ku'o",
+        "the lihu prefix skip is ku'o"
+    );
+    let trailing = &quote["trailing"][0];
+    assert_eq!(error_kind(trailing), "skipped-tokens");
+    assert_eq!(
+        skipped_token_phonemes(trailing),
+        "keĭ",
+        "the quote trailing skip is kei"
+    );
+    let terms = find_mutated_terms(raw_val).expect("synthetic mutated terms");
+    assert_eq!(
+        error_kind(&terms[1]),
+        "missing-required-field",
+        "the first interior term item is the missing field"
+    );
+    assert_eq!(
+        error_kind(&terms[2]),
+        "skipped-tokens",
+        "the second interior term item is the deep skip"
+    );
+    // Count the letter word depth without recursion. The deep source is mi
+    // followed by 5328 bu words, and each bu adds one letter word level. A
+    // shallow token must fail this count.
+    let mut depth = 0usize;
+    let mut current = &terms[2]["Error"]["tokens"][0]["Plain"];
+    while let Some(lerfu) = current.get("LerfuWord") {
+        depth += 1;
+        current = &lerfu["base"];
+    }
+    assert_eq!(
+        depth, 5328,
+        "the deep skipped token nests 5328 letter words"
+    );
+    assert!(
+        current.get("PlainWord").is_some(),
+        "the deepest base of the deep skipped token is the plain word mi"
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 #[requires(true)]
 #[ensures(true)]
@@ -717,6 +855,7 @@ fn mutate_raw_recovered_json_for_synthetic_quote(
     lihu_prefix_err: &Value,
     quote_trailing_err: &Value,
     interior_term_err: &Value,
+    deep_term_err: &Value,
     mutated_quote: &mut bool,
     mutated_terms: &mut bool,
 ) {
@@ -730,6 +869,7 @@ fn mutate_raw_recovered_json_for_synthetic_quote(
                     lihu_prefix_err,
                     quote_trailing_err,
                     interior_term_err,
+                    deep_term_err,
                     mutated_quote,
                     mutated_terms,
                 );
@@ -772,6 +912,7 @@ fn mutate_raw_recovered_json_for_synthetic_quote(
                     && terms_arr.len() >= 2
                 {
                     terms_arr.insert(1, interior_term_err.clone());
+                    terms_arr.insert(2, deep_term_err.clone());
                     *mutated_terms = true;
                 }
             }
@@ -783,6 +924,7 @@ fn mutate_raw_recovered_json_for_synthetic_quote(
                     lihu_prefix_err,
                     quote_trailing_err,
                     interior_term_err,
+                    deep_term_err,
                     mutated_quote,
                     mutated_terms,
                 );

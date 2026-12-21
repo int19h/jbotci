@@ -60,7 +60,7 @@ impl serde::Serialize for MorphologyProjection<'_> {
         let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
         for word in self.0 {
             #[cfg(test)]
-            record_projection_visit();
+            record_reference_projection_visit();
             sequence.serialize_element(word)?;
         }
         sequence.end()
@@ -78,7 +78,10 @@ pub(crate) fn morphology_projection_with_limit(
 }
 
 #[cfg(test)]
-thread_local! { static PROJECTION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static PROJECTION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REFERENCE_PROJECTION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 #[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
@@ -96,6 +99,26 @@ pub(crate) fn reset_projection_visits() {
 #[ensures(true)]
 pub(crate) fn projection_visits() -> usize {
     PROJECTION_VISITS.with(|count| count.get())
+}
+/// The Serde reference count stays separate from the product count. A test
+/// can read each attempt count without the other path adding to it.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn record_reference_projection_visit() {
+    REFERENCE_PROJECTION_VISITS.with(|count| count.set(count.get() + 1));
+}
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn reset_reference_projection_visits() {
+    REFERENCE_PROJECTION_VISITS.with(|count| count.set(0));
+}
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn reference_projection_visits() -> usize {
+    REFERENCE_PROJECTION_VISITS.with(|count| count.get())
 }
 
 #[cfg(test)]

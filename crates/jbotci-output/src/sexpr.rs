@@ -68,13 +68,15 @@ pub(crate) fn empty_node() -> SExpr {
 }
 
 #[requires(true)]
-#[ensures(matches!(&ret, SExpr::Node { children, .. } if children.iter().all(|child| !is_empty(child))))]
+#[ensures(matches!(&ret, SExpr::Node { .. }))]
+#[expensive_ensures(matches!(&ret, SExpr::Node { children, .. } if children.iter().all(|child| !is_empty(child))))]
 pub(crate) fn node(children: Vec<SExpr>) -> SExpr {
     node_with_constructs(children, Vec::new())
 }
 
 #[requires(true)]
-#[ensures(matches!(&ret, SExpr::Node { children, .. } if children.iter().all(|child| !is_empty(child))))]
+#[ensures(matches!(&ret, SExpr::Node { .. }))]
+#[expensive_ensures(matches!(&ret, SExpr::Node { children, .. } if children.iter().all(|child| !is_empty(child))))]
 pub(crate) fn node_with_constructs(
     children: Vec<SExpr>,
     constructs: Vec<BracketSourceConstruct>,
