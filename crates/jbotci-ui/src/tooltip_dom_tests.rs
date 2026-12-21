@@ -395,9 +395,7 @@ fn CardLinkPage() -> Element {
             { render_page_find_node(&dictionary_word_link_view("dictionary-tooltip-host", "klama", "/vlacku", GentufaScript::Latin), &PageFindPaint::default()) }
         }
         div { id: "bracket-klama",
-            for fragment in success.bracket_fragments.iter() {
-                { render_page_find_node(&gentufa::gentufa_bracket_fragment_view(fragment, GentufaScript::Latin, ""), &PageFindPaint::default()) }
-            }
+            { render_page_find_node(&gentufa::gentufa_surface_output_view(&success, GentufaTextOutput::Groups, GentufaScript::Latin, ""), &PageFindPaint::default()) }
         }
         div { id: "card-link-end" }
     }
@@ -759,6 +757,18 @@ fn gentufa_bracket_keeps_a_plain_headword_for_its_word_page() {
             klama.display_word.replace('\'', "&#39;")
         )),
         "the bracket headword is not plain: {slice}"
+    );
+    assert!(
+        slice.contains("data-dictionary-tooltip-target=\"gentufa-bracket-tooltip-1\""),
+        "the word does not name its external card: {slice}"
+    );
+    assert!(
+        slice.contains("data-dictionary-tooltip-preference=\"below\""),
+        "the word does not prefer a card below it: {slice}"
+    );
+    assert!(
+        slice.contains("id=\"gentufa-bracket-tooltip-1\""),
+        "the external card is missing: {slice}"
     );
     assert_no_nested_activators(slice);
 }

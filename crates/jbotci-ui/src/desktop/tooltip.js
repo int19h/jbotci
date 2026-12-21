@@ -5,6 +5,11 @@ const stylesReady = () => {
     return String(shellStyle.getPropertyValue("--topbar-bg") || "").trim().length > 0;
 };
 const tooltipForHost = (host) => {
+    const target = host.dataset.dictionaryTooltipTarget;
+    if (target) {
+        const external = root.getElementById(target);
+        return external ? external.querySelector(".rich-dictionary-tooltip") : null;
+    }
     if (host.classList.contains("reference-tooltip-host")) {
         return host.hasAttribute("data-reference-tooltip-anchor")
             ? root.querySelector("#reference-tooltip-overlay") : null;
@@ -19,6 +24,17 @@ const tooltipForHost = (host) => {
         }
     }
     return host.querySelector(".rich-reference-tooltip-stack, .rich-dictionary-tooltip");
+};
+const hostForTarget = (target) => {
+    const element = target instanceof Element ? target : target && target.parentElement;
+    if (!element) return null;
+    const host = element.closest(hostSelector);
+    if (host && root.contains(host)) return host;
+    const external = element.closest(".bracket-dictionary-tooltip-external");
+    if (!external) return null;
+    return Array.from(root.querySelectorAll("[data-dictionary-tooltip-target]")).find(
+        (host) => host.dataset.dictionaryTooltipTarget === external.id,
+    ) || null;
 };
 const rectFor = (element) => {
     const rect = element.getBoundingClientRect();
@@ -50,6 +66,7 @@ const hideInactiveTooltip = (host) => {
     if (tooltip.closest("[data-reference-tooltip-mode='label-click']")) {
         return;
     }
+    tooltip.removeAttribute("data-dictionary-tooltip-active");
     tooltip.removeAttribute("data-jbotci-position-ready");
     tooltip.style.setProperty("visibility", "hidden");
     tooltip.style.setProperty("pointer-events", "none");
@@ -63,6 +80,7 @@ const activateHost = (activeHost) => {
             continue;
         }
         if (host === activeHost) {
+            tooltip.setAttribute("data-dictionary-tooltip-active", "true");
             tooltip.removeAttribute("data-jbotci-position-ready");
             tooltip.style.removeProperty("visibility");
             tooltip.style.removeProperty("pointer-events");
@@ -80,9 +98,8 @@ const measureHost = (target) => {
     if (!stylesReady()) {
         return;
     }
-    const element = target instanceof Element ? target : target && target.parentElement;
-    const host = element && element.closest ? element.closest(hostSelector) : null;
-    if (!host || !root.contains(host)) {
+    const host = hostForTarget(target);
+    if (!host) {
         return;
     }
     if (!host.dataset.jbotciTooltipId) {
@@ -119,7 +136,17 @@ const measureHost = (target) => {
             width: Number(window.innerWidth || 1),
             height: Number(window.innerHeight || 1),
         },
+        vertical_preference: host.dataset.dictionaryTooltipPreference === "below" ? "below" : "above",
     });
+};
+const scheduleDeactivate = (event) => {
+    const host = hostForTarget(event.target);
+    if (!host || !host.dataset.dictionaryTooltipTarget) return;
+    const tooltip = tooltipForHost(host);
+    if (!tooltip) return;
+    const related = event.relatedTarget;
+    if (related instanceof Node && (host.contains(related) || tooltip.contains(related))) return;
+    tooltip.removeAttribute("data-dictionary-tooltip-active");
 };
 const scheduleMeasure = (event) => {
     const target = event.target;
@@ -133,11 +160,15 @@ const scheduleMeasure = (event) => {
     frame(() => frame(() => measureHost(target)));
 };
 listen(document, "mouseover", scheduleMeasure, { capture: true });
+listen(document, "mouseout", scheduleDeactivate, { capture: true });
 listen(document, "focusin", scheduleMeasure, { capture: true });
+listen(document, "focusout", scheduleDeactivate, { capture: true });
 listen(document, "click", scheduleMeasure, { capture: true });
 const measureActiveHosts = () => {
-    for (const host of root.querySelectorAll(hostSelector)) {
-        const tooltip = tooltipForHost(host);
+    const targets = root.querySelectorAll(`${hostSelector}, .bracket-dictionary-tooltip-external > .rich-dictionary-tooltip[data-dictionary-tooltip-active='true']`);
+    for (const target of targets) {
+        const host = hostForTarget(target);
+        const tooltip = host && tooltipForHost(host);
         if (tooltip && tooltip.hasAttribute("data-jbotci-position-ready")) {
             measureHost(host);
         }

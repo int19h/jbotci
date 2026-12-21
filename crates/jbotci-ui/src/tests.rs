@@ -2750,10 +2750,56 @@ fn dictionary_tooltip_position_keeps_normal_above_host_placement() {
         },
         DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
         DICTIONARY_TOOLTIP_HOST_GAP_PX,
+        platform::TooltipVerticalPreference::Above,
     );
 
     assert_eq!(position.top, 172.0);
     assert_eq!(position.left, 170.0);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dictionary_tooltip_position_prefers_below_and_falls_back_above() {
+    let host = platform::Rect {
+        left: 240.0,
+        top: 300.0,
+        width: 20.0,
+        height: 20.0,
+    };
+    let tooltip = platform::Size {
+        width: 160.0,
+        height: 120.0,
+    };
+    let viewport = platform::Viewport {
+        top: 40.0,
+        width: 640.0,
+        height: 480.0,
+    };
+    let below = platform::place_tooltip(
+        host,
+        tooltip,
+        viewport,
+        DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
+        DICTIONARY_TOOLTIP_HOST_GAP_PX,
+        platform::TooltipVerticalPreference::Below,
+    );
+    assert_eq!(below.top, 328.0);
+    assert_eq!(below.left, 170.0);
+
+    let above = platform::place_tooltip(
+        host,
+        tooltip,
+        platform::Viewport {
+            height: 360.0,
+            ..viewport
+        },
+        DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
+        DICTIONARY_TOOLTIP_HOST_GAP_PX,
+        platform::TooltipVerticalPreference::Below,
+    );
+    assert_eq!(above.top, 172.0);
+    assert_eq!(above.left, 170.0);
 }
 
 #[test]
@@ -2778,6 +2824,7 @@ fn dictionary_tooltip_position_clamps_oversized_stack_below_visible_top() {
         },
         DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
         DICTIONARY_TOOLTIP_HOST_GAP_PX,
+        platform::TooltipVerticalPreference::Above,
     );
 
     assert_eq!(position.top, 64.0);

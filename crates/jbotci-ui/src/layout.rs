@@ -4115,7 +4115,7 @@ pub(super) fn script_class(script: GentufaScript) -> &'static str {
 #[cfg(target_arch = "wasm32")]
 #[invariant(true)]
 struct ShellDomHandlers {
-    _listeners: [super::browser_dom::DomListener; 9],
+    _listeners: [super::browser_dom::DomListener; 11],
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4140,6 +4140,7 @@ pub(super) fn use_shell_dom_handlers(
 
     let tooltip_pointer = use_callback(|event| position_dictionary_tooltip_from_event(&event));
     let tooltip_focus = use_callback(|event| position_dictionary_tooltip_from_event(&event));
+    let tooltip_deactivate = use_callback(|event| deactivate_dictionary_tooltip_from_event(&event));
     let keydown = use_callback(|event: web_sys::Event| {
         if event_is_page_find_shortcut(&event) {
             event.prevent_default();
@@ -4206,6 +4207,12 @@ pub(super) fn use_shell_dom_handlers(
                     )?,
                     DomListener::attach(
                         document.as_ref(),
+                        "mouseout",
+                        false,
+                        tooltip_deactivate.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
                         "click",
                         false,
                         tooltip_pointer.into_closure(),
@@ -4215,6 +4222,12 @@ pub(super) fn use_shell_dom_handlers(
                         "focusin",
                         false,
                         tooltip_focus.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "focusout",
+                        false,
+                        tooltip_deactivate.into_closure(),
                     )?,
                     DomListener::attach(
                         document.as_ref(),
@@ -5583,17 +5596,23 @@ pub(super) fn reposition_active_dictionary_tooltip() {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
-    let Ok(hosts) = document.query_selector_all(
-        ".dictionary-tooltip-host:hover, .dictionary-tooltip-host:focus-within, .reference-tooltip-host.is-open",
+    let Ok(targets) = document.query_selector_all(
+        ".dictionary-tooltip-host:hover, .dictionary-tooltip-host:focus-within, .reference-tooltip-host.is-open, .bracket-dictionary-tooltip-external > .rich-dictionary-tooltip[data-dictionary-tooltip-active='true']",
     ) else {
         return;
     };
-    for index in 0..hosts.length() {
-        if let Some(host) = hosts
+    for index in 0..targets.length() {
+        let Some(target) = targets
             .item(index)
             .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
-            && dictionary_tooltip_element_for_host(&host)
-                .is_some_and(|tooltip| tooltip.has_attribute("data-jbotci-position-ready"))
+        else {
+            continue;
+        };
+        let Some(host) = dictionary_tooltip_host_for_target(&target) else {
+            continue;
+        };
+        if dictionary_tooltip_element_for_host(&host)
+            .is_some_and(|tooltip| tooltip.has_attribute("data-jbotci-position-ready"))
         {
             position_dictionary_tooltip(&host);
         }
@@ -5616,11 +5635,50 @@ pub(super) fn position_dictionary_tooltip_from_event(event: &web_sys::Event) {
     else {
         return;
     };
-    let Ok(Some(host)) = target.closest(".dictionary-tooltip-host, .reference-tooltip-host") else {
+    let Some(host) = dictionary_tooltip_host_for_target(&target) else {
         return;
     };
     activate_dictionary_tooltip_host(&host);
     position_dictionary_tooltip(&host);
+}
+
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn deactivate_dictionary_tooltip_from_event(event: &web_sys::Event) {
+    let Some(target) = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+    else {
+        return;
+    };
+    let Some(host) = dictionary_tooltip_host_for_target(&target) else {
+        return;
+    };
+    if host
+        .get_attribute("data-dictionary-tooltip-target")
+        .is_none()
+    {
+        return;
+    }
+    let Some(tooltip) = dictionary_tooltip_element_for_host(&host) else {
+        return;
+    };
+    let related_target = if event.type_() == "focusout" {
+        event
+            .dyn_ref::<web_sys::FocusEvent>()
+            .and_then(|event| event.related_target())
+    } else {
+        event
+            .dyn_ref::<web_sys::MouseEvent>()
+            .and_then(|event| event.related_target())
+    };
+    let stays_active = related_target
+        .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
+        .is_some_and(|target| host.contains(Some(&target)) || tooltip.contains(Some(&target)));
+    if !stays_active {
+        let _ = tooltip.remove_attribute("data-dictionary-tooltip-active");
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -5666,6 +5724,7 @@ pub(super) fn hide_dictionary_tooltip_immediately(host: &web_sys::Element) {
         return;
     }
     let style = tooltip.style();
+    let _ = tooltip.remove_attribute("data-dictionary-tooltip-active");
     let _ = tooltip.remove_attribute("data-jbotci-position-ready");
     let _ = style.set_property("visibility", "hidden");
     let _ = style.set_property("pointer-events", "none");
@@ -5681,6 +5740,7 @@ pub(super) fn clear_dictionary_tooltip_immediate_hide(host: &web_sys::Element) {
         return;
     };
     let style = tooltip.style();
+    let _ = tooltip.set_attribute("data-dictionary-tooltip-active", "true");
     let _ = tooltip.remove_attribute("data-jbotci-position-ready");
     let _ = style.remove_property("visibility");
     let _ = style.remove_property("pointer-events");
@@ -5704,10 +5764,50 @@ pub(super) fn dictionary_tooltip_element_for_host(
             .flatten()
             .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
     }
+    if let Some(target) = host.get_attribute("data-dictionary-tooltip-target") {
+        return host
+            .owner_document()?
+            .get_element_by_id(&target)?
+            .query_selector(".rich-dictionary-tooltip")
+            .ok()
+            .flatten()
+            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+    }
     host.query_selector(".rich-dictionary-tooltip")
         .ok()
         .flatten()
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+}
+
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+fn dictionary_tooltip_host_for_target(target: &web_sys::Element) -> Option<web_sys::Element> {
+    if let Ok(Some(host)) = target.closest(".dictionary-tooltip-host, .reference-tooltip-host") {
+        return Some(host);
+    }
+    let external = target
+        .closest(".bracket-dictionary-tooltip-external")
+        .ok()
+        .flatten()?;
+    let id = external.id();
+    let document = external.owner_document()?;
+    let hosts = document
+        .query_selector_all("[data-dictionary-tooltip-target]")
+        .ok()?;
+    for index in 0..hosts.length() {
+        if let Some(host) = hosts
+            .item(index)
+            .and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+            && host
+                .get_attribute("data-dictionary-tooltip-target")
+                .as_deref()
+                == Some(id.as_str())
+        {
+            return Some(host);
+        }
+    }
+    None
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -5778,6 +5878,15 @@ pub(super) fn position_dictionary_tooltip(host: &web_sys::Element) {
         let _ = style.set_property("overflow", overflow);
     }
     let tooltip_rect = tooltip_html.get_bounding_client_rect();
+    let vertical_preference = if host
+        .get_attribute("data-dictionary-tooltip-preference")
+        .as_deref()
+        == Some("below")
+    {
+        platform::TooltipVerticalPreference::Below
+    } else {
+        platform::TooltipVerticalPreference::Above
+    };
     let position = platform::place_tooltip(
         platform::Rect {
             left: host_rect.left(),
@@ -5792,6 +5901,7 @@ pub(super) fn position_dictionary_tooltip(host: &web_sys::Element) {
         viewport,
         DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
         DICTIONARY_TOOLTIP_HOST_GAP_PX,
+        vertical_preference,
     );
     let _ = style.set_property(
         "--dictionary-tooltip-left",
@@ -5833,6 +5943,7 @@ pub(super) struct DesktopTooltipMeasure {
     pub(super) host_rect: ReferenceRect,
     pub(super) tooltip_size: platform::Size,
     pub(super) viewport: platform::Viewport,
+    pub(super) vertical_preference: platform::TooltipVerticalPreference,
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -5866,6 +5977,7 @@ fn mount_desktop_tooltip_bridge(slot: DesktopBridgeSlot, mount: DesktopMountId) 
                 measure.viewport,
                 DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
                 DICTIONARY_TOOLTIP_HOST_GAP_PX,
+                measure.vertical_preference,
             );
             if let Err(error) =
                 eval.send(DesktopBridgeCommand::Placement(DesktopTooltipPlacement {

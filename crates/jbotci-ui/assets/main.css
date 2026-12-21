@@ -1418,6 +1418,10 @@ body::-webkit-scrollbar-thumb:hover,
   width: 100%;
 }
 
+.parse-page .bracket-tooltip-layer {
+  position: absolute;
+}
+
 .parse-page .brackets-output {
   display: block;
   width: 100%;
@@ -4773,7 +4777,8 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .dictionary-tooltip-host:hover > .rich-dictionary-tooltip[data-jbotci-position-ready="true"],
-.dictionary-tooltip-host:focus-within > .rich-dictionary-tooltip[data-jbotci-position-ready="true"] {
+.dictionary-tooltip-host:focus-within > .rich-dictionary-tooltip[data-jbotci-position-ready="true"],
+.bracket-dictionary-tooltip-external > .rich-dictionary-tooltip[data-dictionary-tooltip-active="true"][data-jbotci-position-ready="true"] {
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0s;

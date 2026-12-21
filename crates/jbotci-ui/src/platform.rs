@@ -124,6 +124,14 @@ pub struct Viewport {
     pub height: f64,
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TooltipVerticalPreference {
+    Above,
+    Below,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct TooltipPlacement {
@@ -359,6 +367,7 @@ pub fn place_tooltip(
     viewport: Viewport,
     margin: f64,
     gap: f64,
+    vertical_preference: TooltipVerticalPreference,
 ) -> TooltipPlacement {
     let margin = margin.max(0.0);
     let gap = gap.max(0.0);
@@ -368,12 +377,16 @@ pub fn place_tooltip(
     let centered_left = host.left + host.width / 2.0 - tooltip_width / 2.0;
     let left = centered_left.clamp(margin, max_left);
     let min_top = viewport.top + margin;
-    let preferred_top = host.top - tooltip_height - gap;
     let max_top = (viewport.height - tooltip_height - margin).max(min_top);
-    let top = if preferred_top >= min_top {
-        preferred_top.min(max_top)
-    } else {
-        (host.bottom() + gap).clamp(min_top, max_top)
+    let above_top = host.top - tooltip_height - gap;
+    let below_top = host.bottom() + gap;
+    let top = match vertical_preference {
+        TooltipVerticalPreference::Above if above_top >= min_top => above_top.min(max_top),
+        TooltipVerticalPreference::Above => below_top.clamp(min_top, max_top),
+        TooltipVerticalPreference::Below if below_top <= max_top => {
+            below_top.clamp(min_top, max_top)
+        }
+        TooltipVerticalPreference::Below => above_top.clamp(min_top, max_top),
     };
     TooltipPlacement { left, top }
 }
@@ -561,7 +574,14 @@ mod tests {
                     width: 352.0,
                     height: tooltip_height_limit_for_host(host, viewport, 8.0, 8.0),
                 };
-                let placement = place_tooltip(host, size, viewport, 8.0, 8.0);
+                let placement = place_tooltip(
+                    host,
+                    size,
+                    viewport,
+                    8.0,
+                    8.0,
+                    TooltipVerticalPreference::Above,
+                );
                 assert!(placement.top >= viewport.top);
                 assert!(placement.top + size.height <= height);
                 assert!(placement.top + size.height <= host.top || placement.top >= host.bottom());
@@ -598,6 +618,7 @@ mod tests {
                                 viewport,
                                 8.0,
                                 8.0,
+                                TooltipVerticalPreference::Above,
                             );
                             assert!(position.left >= 0.0);
                             assert!(position.top >= viewport.top);
@@ -632,6 +653,7 @@ mod tests {
             },
             8.0,
             8.0,
+            TooltipVerticalPreference::Above,
         );
         assert_eq!(placement.left, 8.0);
         assert_eq!(placement.top, 20.0);
