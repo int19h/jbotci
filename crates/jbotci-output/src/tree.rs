@@ -22,7 +22,7 @@ use jbotci_syntax::generated_model::{
 };
 use jbotci_syntax::{
     RecoveredSyntaxParse, SyntaxError, Token, WithIndicators, WithIndicatorsData,
-    elidable_terminator_for_absent_field_ref,
+    elidable_terminator_for_field,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
@@ -2531,7 +2531,7 @@ where
         if self.render_error.is_some() || !self.options.show_elided {
             return;
         }
-        let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) else {
+        let Some(cmavo) = elidable_terminator_for_field(field) else {
             return;
         };
         let span = if self.has_recovery_errors() {

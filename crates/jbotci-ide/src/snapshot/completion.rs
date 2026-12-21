@@ -1705,6 +1705,168 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn completion_after_explicit_ku_of_tag_offers_elided_sumti_ku() {
+        // Byte 12 is the start of the present `ku`. The tree lookup for a
+        // present token and for an absent field must give the same closer.
+        let items = completions_at_marker("mi klama ba |ku");
+        assert!(
+            items.iter().any(|item| {
+                item.label == "ku"
+                    && matches!(
+                        item.reason.as_data(),
+                        data!(SyntaxExpectationReason::ContinueCurrent { construct })
+                            if construct == "elided sumti"
+                    )
+            }),
+            "a present ku after a bare tag must stay an elided sumti closer: {items:#?}",
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_elided_sumti_ku(items: &[CompletionItem]) -> bool {
+        items.iter().any(|item| {
+            item.label == "ku"
+                && matches!(
+                    item.reason.as_data(),
+                    data!(SyntaxExpectationReason::ContinueCurrent { construct })
+                        if construct == "elided sumti"
+                )
+        })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_after_incomplete_tag_offers_no_elided_sumti_ku() {
+        // Each tag still waits for a required part. The elided sumti node
+        // in the recovered tree holds no token, and its position comes
+        // from a recovery item, so no ku closer is open at the cut.
+        for marked in [
+            "mi klama fe'e|",
+            "mi klama fi'o|",
+            "mi klama na'e|",
+            "mi klama fa je|",
+        ] {
+            let items = completions_at_marker(marked);
+            assert!(
+                !has_label(&items, "ku"),
+                "{marked} must not offer ku at all: {items:#?}",
+            );
+            assert!(
+                !has_elided_sumti_ku(&items),
+                "{marked} must not offer ku as an elided sumti closer: {items:#?}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn written_closer_with_indicator_offers_no_second_closer() {
+        // A written closer closes its construct. An indicator after the
+        // closer belongs to the closer token and does not reopen the
+        // construct. The replacement of the written word stays, and an
+        // enclosing construct keeps its own closer.
+        for (marked, closer) in [
+            ("mi klama ba ku| .ui", "ku"),
+            ("lo gerku ku| .ui cu bajra", "ku"),
+            ("mi klama vau| .ui", "vau"),
+            ("mi klama ba ku| sai", "ku"),
+        ] {
+            let items = completions_at_marker(marked);
+            assert!(
+                !items.iter().any(|item| {
+                    item.label == closer
+                        && item.interpretation == CompletionInterpretation::Continue
+                        && item.replacement_span.byte_start == item.replacement_span.byte_end
+                }),
+                "{marked} must not insert a second {closer}: {items:#?}",
+            );
+            assert!(
+                items.iter().any(|item| {
+                    item.label == closer && item.interpretation == CompletionInterpretation::Extend
+                }),
+                "{marked} must keep the replacement of the written {closer}: {items:#?}",
+            );
+        }
+        // At this cut the current word is the indicator, so the test
+        // checks the second closer alone.
+        let items = completions_at_marker("mi klama ba ku .ui| nai");
+        assert!(
+            !items.iter().any(|item| {
+                item.label == "ku"
+                    && item.interpretation == CompletionInterpretation::Continue
+                    && item.replacement_span.byte_start == item.replacement_span.byte_end
+            }),
+            "a cut after the indicator must not insert a second ku: {items:#?}",
+        );
+        let items = completions_at_marker("lo gerku ku| .ui cu bajra");
+        assert!(
+            items.iter().any(|item| {
+                item.label == "vau" && item.interpretation == CompletionInterpretation::Continue
+            }),
+            "the enclosing bridi must keep its vau closer: {items:#?}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_after_bare_tag_with_indicators_offers_elided_sumti_ku() {
+        // An indicator and its nai belong to the tag token. The cut can
+        // sit before the indicator, after it, after a chain of
+        // indicators, or after a final nai. Each cut keeps the specific
+        // reason for the ku closer.
+        for marked in [
+            "mi klama ba| .ui",
+            "mi klama ba .ui|",
+            "mi klama ba .ui |ku",
+            "mi klama ba .ui nai|",
+            "mi klama ba .ui nai |ku",
+            "mi klama ba .ui .a'o|",
+            "mi klama ba sai|",
+        ] {
+            let items = completions_at_marker(marked);
+            assert!(
+                has_elided_sumti_ku(&items),
+                "{marked} must offer ku as an elided sumti closer: {items:#?}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_at_bare_tag_end_after_first_sentence_offers_elided_sumti_ku() {
+        let items = completions_at_marker("mi ku .i do klama ba|");
+        assert!(
+            has_elided_sumti_ku(&items),
+            "a bare tag at the end must offer ku as an elided sumti closer: {items:#?}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_at_end_after_bare_tag_offers_elided_sumti_ku() {
+        let items = completions_at_marker("mi klama ba|");
+        assert!(
+            items.iter().any(|item| {
+                item.label == "ku"
+                    && matches!(
+                        item.reason.as_data(),
+                        data!(SyntaxExpectationReason::ContinueCurrent { construct })
+                            if construct == "elided sumti"
+                    )
+            }),
+            "an absent ku after a bare tag must be an elided sumti closer: {items:#?}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn incomplete_description_is_grammar_filtered_to_sumti_tail() {
         let items = completions_at_marker("mi klama le |");
 

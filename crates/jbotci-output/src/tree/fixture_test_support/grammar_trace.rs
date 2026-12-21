@@ -12,7 +12,7 @@ use jbotci_syntax::generated_model::{
 };
 use jbotci_syntax::{
     RecoveredSyntaxParse, SyntaxError, SyntaxRecoveryItem, Token, WithIndicators,
-    WithIndicatorsData, elidable_terminator_for_absent_field_ref,
+    WithIndicatorsData, elidable_terminator_for_field,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 
@@ -1330,7 +1330,7 @@ impl<'a> IndependentTraceVisitor<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn handle_absent_optional_field(&self, field: FieldRef) {
-        let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) else {
+        let Some(cmavo) = elidable_terminator_for_field(field) else {
             return;
         };
         self.recovery_projection.borrow_mut().separate();

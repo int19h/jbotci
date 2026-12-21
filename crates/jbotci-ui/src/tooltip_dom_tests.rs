@@ -3,6 +3,10 @@ use dioxus::html::PlatformEventData;
 
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../tests/support/test_child_deadline.rs"]
+mod test_child_deadline;
+
 #[invariant(::TooltipCardsPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum TooltipCardsRoute {
@@ -1342,6 +1346,60 @@ fn record_label_hosts(app: &mut AppTestDom) -> Vec<(ElementId, ElementId)> {
         }
     }
     hosts
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn real_settings_file_value_does_not_reach_mounted_app() {
+    const CHILD_FLAG: &str = "JBOTCI_UI_SETTINGS_CHILD";
+    if std::env::var_os(CHILD_FLAG).is_some() {
+        // The child mounts the App with the test settings path in its own
+        // environment. No parent thread takes part in that mount.
+        let app = gentufa_app_dom("/gentufa?text=mi+klama");
+        let html = app.html();
+        assert!(html.contains("orthography-latin"), "{html}");
+        assert!(!html.contains("orthography-zbalermorna"), "{html}");
+        std::process::exit(test_child_deadline::TEST_CHILD_PASSED);
+    }
+    // The parent owns the temporary directory and passes the
+    // configuration root to the child. Its own environment stays as it
+    // is on every path, and no other test thread can see a change.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time after the epoch")
+        .as_nanos();
+    let config_root = std::env::temp_dir().join(format!(
+        "jbotci-ui-settings-test-{}-{unique}",
+        std::process::id()
+    ));
+    let settings_dir = config_root.join("jbotci");
+    std::fs::create_dir_all(&settings_dir).expect("create the test configuration directory");
+    std::fs::write(
+        settings_dir.join("ui-settings.json"),
+        "{\"jbotci.script\": \"zbalermorna\"}",
+    )
+    .expect("write the test settings file");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "tooltip_dom_tests::real_settings_file_value_does_not_reach_mounted_app",
+            "--nocapture",
+        ])
+        .env(CHILD_FLAG, "1")
+        .env("XDG_CONFIG_HOME", &config_root)
+        .spawn()
+        .expect("start the settings proof child");
+    let status =
+        test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::from_secs(30))
+            .expect("the settings proof child exits before its deadline");
+    let _ = std::fs::remove_dir_all(&config_root);
+    assert_eq!(
+        status.code(),
+        Some(test_child_deadline::TEST_CHILD_PASSED),
+        "the settings proof child failed: {status}"
+    );
 }
 
 #[test]

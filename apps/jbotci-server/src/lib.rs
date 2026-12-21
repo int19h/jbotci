@@ -4329,7 +4329,11 @@ mod tests {
                 std::time::Duration::from_secs(30),
             )
             .expect("the constrained probe exits before its deadline");
-            assert!(status.success(), "status={status}");
+            assert_eq!(
+                status.code(),
+                Some(super::test_child_deadline::TEST_CHILD_PASSED),
+                "status={status}"
+            );
             return;
         }
         super::test_child_limits::limit_test_child(2 * 1024 * 1024 * 1024, 20)
@@ -4353,6 +4357,7 @@ mod tests {
                 }
             }
         });
+        std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
     }
 
     #[tokio::test]

@@ -1148,6 +1148,22 @@ impl WithIndicators<WordLike> {
         self.visit_source_attributions(&mut |span, _| out.push(span));
     }
 
+    /// The byte range of the whole token. Indicators and a final nai
+    /// belong to the token, so the range runs past the core word.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
+    pub fn byte_range(&self) -> Option<std::ops::Range<usize>> {
+        let mut byte_start = usize::MAX;
+        let mut byte_end = 0;
+        let mut saw_span = false;
+        self.visit_source_attributions(&mut |span, _| {
+            saw_span = true;
+            byte_start = byte_start.min(span.byte_start);
+            byte_end = byte_end.max(span.byte_end);
+        });
+        saw_span.then_some(byte_start..byte_end)
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn has_ordered_source_attribution(&self) -> bool {
@@ -1290,8 +1306,9 @@ impl<T: fmt::Display> fmt::Display for WithIndicators<T> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub fn elidable_terminator_for_absent_field_ref(field: FieldRef) -> Option<Cmavo> {
+#[ensures(ret.is_none_or(|cmavo| crate::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS.iter().any(|terminator| Some(terminator.field) == field.declared_name() && terminator.cmavo == cmavo)))]
+#[ensures(ret.is_some() == crate::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS.iter().any(|terminator| Some(terminator.field) == field.declared_name()))]
+pub fn elidable_terminator_for_field(field: FieldRef) -> Option<Cmavo> {
     let name = field.declared_name()?;
     crate::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS
         .iter()

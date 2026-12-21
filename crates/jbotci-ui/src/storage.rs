@@ -403,6 +403,21 @@ pub(super) fn native_session_storage() -> &'static Mutex<std::collections::HashM
     NATIVE_SESSION_STORAGE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+// Test builds keep native settings in memory. No test can read or write
+// the real user settings file, and no test must ask for this isolation.
+#[cfg(all(not(target_arch = "wasm32"), test))]
+pub(super) static NATIVE_SETTINGS_STORAGE: OnceLock<
+    Mutex<std::collections::BTreeMap<String, String>>,
+> = OnceLock::new();
+
+#[cfg(all(not(target_arch = "wasm32"), test))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn native_settings_storage() -> &'static Mutex<std::collections::BTreeMap<String, String>>
+{
+    NATIVE_SETTINGS_STORAGE.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(!key.is_empty())]
 #[ensures(true)]
@@ -419,7 +434,18 @@ pub(super) fn native_storage_set(key: &str, value: &str) -> Result<(), String> {
     write_native_storage_values(&values)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), test))]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|values| values.keys().all(|key| !key.is_empty())) || ret.is_err())]
+pub(super) fn native_storage_values() -> Result<std::collections::BTreeMap<String, String>, String>
+{
+    native_settings_storage()
+        .lock()
+        .map(|values| values.clone())
+        .map_err(|_| "failed to lock native test settings".to_owned())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|values| values.keys().all(|key| !key.is_empty())) || ret.is_err())]
 pub(super) fn native_storage_values() -> Result<std::collections::BTreeMap<String, String>, String>
@@ -442,7 +468,22 @@ pub(super) fn native_storage_values() -> Result<std::collections::BTreeMap<Strin
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), test))]
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+pub(super) fn write_native_storage_values(
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    match native_settings_storage().lock() {
+        Ok(mut stored) => {
+            *stored = values.clone();
+            Ok(())
+        }
+        Err(_) => Err("failed to lock native test settings".to_owned()),
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) fn write_native_storage_values(
@@ -467,7 +508,7 @@ pub(super) fn write_native_storage_values(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|path| path.ends_with("ui-settings.json")) || ret.is_err())]
 pub(super) fn native_storage_path() -> Result<std::path::PathBuf, String> {

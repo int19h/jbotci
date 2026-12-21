@@ -5,8 +5,7 @@
 pub mod tree;
 use jbotci_tree::RecoveryItemState;
 pub use tree::{
-    SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData,
-    elidable_terminator_for_absent_field_ref,
+    SyntaxRecoveryItem, Token, WithIndicators, WithIndicatorsData, elidable_terminator_for_field,
 };
 
 mod grammar;
@@ -5443,7 +5442,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn generated_elidable_terminators_drive_absent_field_lookup() {
+    fn generated_elidable_terminators_drive_field_lookup() {
         let mut seen = BTreeSet::new();
         for terminator in generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS {
             assert!(
@@ -5452,7 +5451,7 @@ mod tests {
                 terminator.field
             );
             assert_eq!(
-                elidable_terminator_for_absent_field_ref(jbotci_tree::FieldRef::new(
+                elidable_terminator_for_field(jbotci_tree::FieldRef::new(
                     Some(terminator.field),
                     0,
                     false,
@@ -5462,19 +5461,11 @@ mod tests {
         }
 
         assert_eq!(
-            elidable_terminator_for_absent_field_ref(jbotci_tree::FieldRef::new(
-                Some("kuhoi"),
-                0,
-                false,
-            )),
+            elidable_terminator_for_field(jbotci_tree::FieldRef::new(Some("kuhoi"), 0, false,)),
             Some(Cmavo::Kuhoi)
         );
         assert_eq!(
-            elidable_terminator_for_absent_field_ref(jbotci_tree::FieldRef::new(
-                Some("liau"),
-                0,
-                false,
-            )),
+            elidable_terminator_for_field(jbotci_tree::FieldRef::new(Some("liau"), 0, false,)),
             None
         );
     }
@@ -5760,7 +5751,7 @@ mod tests {
                 let _ = std::io::stdin()
                     .read(&mut [0])
                     .expect("read the parent pipe");
-                return;
+                std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
             }
             Ok("parse") => {}
             _ => {
@@ -5771,8 +5762,9 @@ mod tests {
                     std::time::Duration::from_secs(10),
                 )
                 .expect("the recovered syntax probe exits before its deadline");
-                assert!(
-                    status.success(),
+                assert_eq!(
+                    status.code(),
+                    Some(super::test_child_deadline::TEST_CHILD_PASSED),
                     "the recovered syntax probe failed: {status}"
                 );
                 return;
@@ -5786,6 +5778,7 @@ mod tests {
             ["lu", "mi", "i", "do", "li'u", "i", "mi", "kláma"]
         );
         assert_eq!(probe.recovery_spans, [(6, 8)]);
+        std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -5817,8 +5810,23 @@ mod tests {
             )
             .expect_err("the child with an open input pipe reaches its deadline");
             assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-            let status = child.try_wait().expect("read the reaped status");
-            assert!(status.is_some_and(|status| !status.success()));
+            let status = child
+                .try_wait()
+                .expect("read the reaped status")
+                .expect("the timeout helper reaps the child");
+            // A normal exit on stdin EOF gives code 0 or the child code.
+            // Forced termination gives neither, and Unix gives the kill
+            // signal. The deadline helper must kill, not just wait.
+            assert_ne!(status.code(), Some(0));
+            assert_ne!(
+                status.code(),
+                Some(super::test_child_deadline::TEST_CHILD_PASSED)
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(status.signal(), Some(9));
+            }
         }));
         // The fixture can exit on stdin EOF even if the timeout helper fails.
         let cleanup = child.wait();

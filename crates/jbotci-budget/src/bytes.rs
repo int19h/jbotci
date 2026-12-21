@@ -1031,7 +1031,7 @@ mod tests {
             let empty = crate::TextScope::new(ByteLimit::new(8).unwrap());
             assert!(empty.repeat("", usize::MAX).is_empty());
             assert!(empty.finish(String::new()).is_ok());
-            return;
+            std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
         }
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -1047,9 +1047,10 @@ mod tests {
             std::time::Duration::from_secs(10),
         )
         .expect("the constrained child exits before its deadline");
-        assert!(
-            status.success(),
-            "bounded repetition failed under the child memory limit"
+        assert_eq!(
+            status.code(),
+            Some(super::test_child_deadline::TEST_CHILD_PASSED),
+            "bounded repetition failed under the child memory limit: {status}"
         );
     }
 }

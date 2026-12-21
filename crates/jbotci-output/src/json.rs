@@ -13,7 +13,7 @@ use jbotci_morphology::{
     Cmavo, PhonemeRenderOptions, TreeNode as MorphologyTreeNode, ValsiUnit, ValsiUnitData,
 };
 use jbotci_source::SourceSpan;
-use jbotci_syntax::elidable_terminator_for_absent_field_ref;
+use jbotci_syntax::elidable_terminator_for_field;
 use jbotci_syntax::generated_model::{
     GENERATED_MODEL_FIELD_SCHEMAS, GeneratedModelConstructorSchema, GeneratedModelConstructorShape,
     GeneratedModelFieldSchema,
@@ -566,7 +566,7 @@ fn schema_field_terminator(field: &GeneratedModelFieldSchema) -> Option<Cmavo> {
     } else {
         FieldRef::new(Some(field.name), field.model_index, field.primary)
     };
-    elidable_terminator_for_absent_field_ref(field_ref)
+    elidable_terminator_for_field(field_ref)
 }
 
 /// Preserve the variant's identity through compaction when its positional

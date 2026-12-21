@@ -9,6 +9,11 @@ use jbotci_interrupt::{SystemClock, WaitStepData, wait_until};
 #[path = "wait_after_interrupt.rs"]
 mod wait_after_interrupt;
 
+/// Exit code that a test child uses to prove that the child branch ran.
+/// The parent test must require this exact code. A filter that matches no
+/// test exits with code 0, so a plain success check cannot prove a run.
+pub(crate) const TEST_CHILD_PASSED: i32 = 42;
+
 /// Collect one test child and retain the first error.
 #[requires(true)]
 #[ensures(true)]

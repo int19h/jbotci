@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use bityzba::{invariant, requires};
 use jbotci_morphology::{Cmavo, PhonemeRenderOptions, Phonemes};
-use jbotci_syntax::elidable_terminator_for_absent_field_ref;
+use jbotci_syntax::elidable_terminator_for_field;
 use jbotci_syntax::generated_model::{
     GeneratedModelConstructorSchema, GeneratedModelConstructorShape, GeneratedModelFieldSchema,
 };
@@ -507,7 +507,7 @@ fn elided_field_value(
     } else {
         FieldRef::new(Some(field.name), field.model_index, field.primary)
     };
-    let cmavo = elidable_terminator_for_absent_field_ref(field_ref)?;
+    let cmavo = elidable_terminator_for_field(field_ref)?;
     Some(ElidedSpec {
         cmavo,
         char_end: previous_end?,

@@ -1052,7 +1052,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
         if self.render_error.is_some() || !self.context.options.show_elided {
             return;
         }
-        let Some(cmavo) = jbotci_syntax::elidable_terminator_for_absent_field_ref(field) else {
+        let Some(cmavo) = jbotci_syntax::elidable_terminator_for_field(field) else {
             return;
         };
         self.recovery_projection.separate();

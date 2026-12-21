@@ -6,7 +6,7 @@ use jbotci_morphology::Cmavo;
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
     SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData, Token,
-    elidable_terminator_for_absent_field_ref, generated_model,
+    elidable_terminator_for_field, generated_model,
 };
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 
@@ -159,6 +159,8 @@ struct SequenceFrame {
 struct TreeContextCollector {
     cut_byte: usize,
     document_byte_len: usize,
+    last_token_byte_end: Option<usize>,
+    last_token_core_byte_end: Option<usize>,
     nodes: Vec<NodeFrame>,
     fields: Vec<FieldRef>,
     sequences: Vec<SequenceFrame>,
@@ -171,10 +173,13 @@ struct TreeContextCollector {
 impl TreeContextCollector {
     #[requires(cut_byte <= document_byte_len)]
     #[ensures(ret.cut_byte == cut_byte && ret.document_byte_len == document_byte_len)]
+    #[ensures(ret.last_token_byte_end.is_none() && ret.last_token_core_byte_end.is_none())]
     fn new(cut_byte: usize, document_byte_len: usize) -> Self {
         Self {
             cut_byte,
             document_byte_len,
+            last_token_byte_end: None,
+            last_token_core_byte_end: None,
             nodes: Vec::new(),
             fields: Vec::new(),
             sequences: Vec::new(),
@@ -209,11 +214,12 @@ impl TreeContextCollector {
     #[requires(!self.nodes.is_empty())]
     #[ensures(self.nodes.len() == old(self.nodes.len()) - 1)]
     fn exit_node(&mut self, constructor: &'static str) {
-        let frame = self
+        let mut frame = self
             .nodes
             .pop()
             .expect("tree traversal exits every entered node");
         debug_assert_eq!(frame.constructor, constructor);
+        let terminators = std::mem::take(&mut frame.elidable_terminators);
 
         if let Some(bounds) = frame.bounds {
             if constructor == "LeadingIStatementSyntax" {
@@ -249,7 +255,7 @@ impl TreeContextCollector {
 
             if bounds.covers(self.cut_byte) {
                 let construct = constructor_label(constructor);
-                for cmavo in frame.elidable_terminators {
+                for cmavo in terminators.iter().copied() {
                     self.open_constructs.insert(new!(OpenConstructCandidate {
                         cmavo,
                         construct: construct.to_owned(),
@@ -273,6 +279,30 @@ impl TreeContextCollector {
                 });
             }
         }
+
+        // A node with no token has no bounds. Its position runs from
+        // the end of the core word of the last real token to the end of
+        // that whole token. An indicator and its nai belong to the
+        // token, so a cut on either side of one keeps the position, as
+        // with the elided sumti that follows a bare tag. The state is an
+        // option pair, so the start of the text and a point that a
+        // recovery item set give no position.
+        if frame.bounds.is_none()
+            && self
+                .last_token_core_byte_end
+                .is_some_and(|core_end| core_end <= self.cut_byte)
+            && self
+                .last_token_byte_end
+                .is_some_and(|token_end| self.cut_byte <= token_end)
+        {
+            let construct = constructor_label(constructor);
+            for cmavo in terminators {
+                self.open_constructs.insert(new!(OpenConstructCandidate {
+                    cmavo,
+                    construct: construct.to_owned(),
+                }));
+            }
+        }
     }
 
     #[requires(true)]
@@ -294,7 +324,7 @@ impl TreeContextCollector {
     #[requires(!self.nodes.is_empty())]
     #[ensures(true)]
     fn visit_absent_optional_field(&mut self, field: FieldRef) {
-        if let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) {
+        if let Some(cmavo) = elidable_terminator_for_field(field) {
             self.nodes
                 .last_mut()
                 .expect("absent fields belong to an entered node")
@@ -339,12 +369,15 @@ impl TreeContextCollector {
     #[requires(true)]
     #[ensures(true)]
     fn visit_token(&mut self, token: &Token) {
-        let Some(token_bounds) = token_bounds(token) else {
+        let Some(ends) = token_ends(token) else {
             return;
         };
+        let token_bounds = ends.bounds;
+        self.last_token_byte_end = Some(token_bounds.byte_end);
+        self.last_token_core_byte_end = ends.core_byte_end;
         self.include_bounds(token_bounds);
 
-        if token_bounds.byte_end > self.cut_byte {
+        if ends.core_byte_end.is_some_and(|end| end > self.cut_byte) {
             for sequence in &mut self.sequences {
                 if !sequence.first_suffix_token_seen {
                     sequence.first_suffix_token_seen = true;
@@ -356,11 +389,11 @@ impl TreeContextCollector {
         let Some(field) = self.fields.last().copied() else {
             return;
         };
-        let Some(terminator) = elidable_terminator_for_absent_field_ref(field) else {
+        let Some(terminator) = elidable_terminator_for_field(field) else {
             return;
         };
         if token.cmavo() == Some(terminator)
-            && token_bounds.byte_end > self.cut_byte
+            && ends.core_byte_end.is_some_and(|end| end > self.cut_byte)
             && let Some(node) = self.nodes.last_mut()
         {
             node.elidable_terminators.insert(terminator);
@@ -370,6 +403,10 @@ impl TreeContextCollector {
     #[requires(true)]
     #[ensures(true)]
     fn visit_recovered_error(&mut self, item: &SyntaxRecoveryItem) {
+        // A recovery item is not a real token. Its span must not give a
+        // position to a node that holds no token.
+        self.last_token_byte_end = None;
+        self.last_token_core_byte_end = None;
         let mut saw_suffix_span = false;
         item.visit_source_spans(&mut |span| {
             self.include_bounds(TreeBounds::from_span(span));
@@ -488,14 +525,15 @@ impl RecoveredSkippedTokenVisitor {
         }];
         let mut saw_suffix_token = false;
         for token in tokens {
-            let Some(token_bounds) = token_bounds(token) else {
+            let Some(ends) = token_ends(token) else {
                 continue;
             };
+            let token_bounds = ends.bounds;
             bounds = Some(match bounds {
                 Some(existing) => existing.including_bounds(token_bounds),
                 None => token_bounds,
             });
-            if token_bounds.byte_end > self.cut_byte && !saw_suffix_token {
+            if ends.core_byte_end.is_some_and(|end| end > self.cut_byte) && !saw_suffix_token {
                 saw_suffix_token = true;
                 if let Some(cmavo) = token.cmavo() {
                     self.suffix_consistent_cmavo.insert(cmavo);
@@ -751,12 +789,27 @@ fn text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
     }
 }
 
+/// The two ends of one token. The bounds cover the whole token, with
+/// its indicators and nai. The core end marks the end of the core word.
+/// Source coverage takes the bounds. A test that asks whether a written
+/// closer still lies ahead takes the core end, because an indicator
+/// after the closer does not reopen its construct.
+#[invariant(core_byte_end.is_none_or(|end| bounds.byte_start <= end && end <= bounds.byte_end))]
+#[derive(Debug, Clone, Copy)]
+struct TokenEnds {
+    bounds: TreeBounds,
+    core_byte_end: Option<usize>,
+}
+
 #[requires(true)]
-#[ensures(ret.is_none_or(|bounds| bounds.byte_start <= bounds.byte_end))]
-fn token_bounds(token: &Token) -> Option<TreeBounds> {
-    let range = token.core_word().byte_range()?;
-    Some(new!(TreeBounds {
-        byte_start: range.start,
-        byte_end: range.end,
+#[ensures(ret.is_none_or(|ends| ends.bounds.byte_start <= ends.bounds.byte_end))]
+fn token_ends(token: &Token) -> Option<TokenEnds> {
+    let range = token.byte_range()?;
+    Some(new!(TokenEnds {
+        bounds: new!(TreeBounds {
+            byte_start: range.start,
+            byte_end: range.end,
+        }),
+        core_byte_end: token.core_word().byte_range().map(|range| range.end),
     }))
 }
