@@ -2556,6 +2556,76 @@ class CargoUnitTests(unittest.TestCase):
         self.assertFalse(stale_dir.exists())
         self.assertTrue(current_dir.is_dir())
 
+    def test_restore_diagnostics_separate_direct_and_propagated_causes(self) -> None:
+        self.ensure_git()
+        target = self.root / "diagnostics"
+        profile = target / "debug"
+        layout = c.Layout(self.workspace, target)
+        directories = {
+            name: profile / f"build/{name}/{suffix * 16}/fingerprint"
+            for name, suffix in (("raw", "a"), ("child", "b"), ("grandchild", "c"),
+                                 ("damaged", "d"), ("good", "e"), ("missing", "f"))
+        }
+        for name, directory in directories.items():
+            self.write_record(layout, directory, f"lib-{name}")
+        source = self.workspace / "input.txt"
+        source.write_text("SECRET_OLD_CONTENT")
+        units = {name: c.read_unit(layout, directory) for name, directory in directories.items()}
+        raw_record = c.load_record(units["raw"])
+        raw_record["files"] = {"workspace:input.txt": c.file_snapshot(source)}
+        raw_record["env"] = {"SECRET_ENV_VALUE": "SECRET_ENV_CONTENT"}
+        c.atomic_json(directories["raw"] / c.RECORD,
+                      {"data": raw_record, "sha256": c.record_signature(raw_record)})
+        for name, parent in (("child", "raw"), ("grandchild", "child")):
+            parent_key = units[parent].key
+            self.write_record(layout, directories[name], f"lib-{name}",
+                              {parent_key: c.record_signature(c.load_record(units[parent]))})
+        (directories["damaged"] / c.RECORD).write_text('{"damaged":true}')
+        (directories["missing"] / c.RECORD).unlink()
+        source.write_text("SECRET_NEW_CONTENT")
+
+        diagnostic = io.StringIO()
+        with patch.dict(os.environ, {c.DIAGNOSTICS: "1"}), redirect_stderr(diagnostic):
+            stats = c.restore(layout, normalize=False)
+        output = diagnostic.getvalue()
+        self.assertEqual(stats, {"retained": 1, "invalidated": 5})
+        self.assertIn(f"unit={units['raw'].key} kind=compile direct=file:workspace:input.txt", output)
+        self.assertIn(f"unit={units['child'].key} kind=compile direct=- propagated={units['raw'].key}", output)
+        self.assertIn(f"unit={units['grandchild'].key} kind=compile direct=- propagated={units['child'].key}", output)
+        self.assertIn(f"unit={units['damaged'].key} kind=compile direct=damaged-record", output)
+        self.assertIn(f"unit={units['missing'].key} kind=compile direct=missing-record", output)
+        self.assertIn("Cargo input rejection summary: reason=file:workspace:input.txt package=raw count=1", output)
+        self.assertNotIn("SECRET_OLD_CONTENT", output)
+        self.assertNotIn("SECRET_NEW_CONTENT", output)
+        self.assertNotIn("SECRET_ENV_CONTENT", output)
+
+        default_diagnostic = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), redirect_stderr(default_diagnostic):
+            os.environ.pop(c.DIAGNOSTICS, None)
+            default_stats = c.restore(layout, normalize=False)
+        self.assertEqual(default_stats, {"retained": 1, "invalidated": 0})
+        self.assertEqual(default_diagnostic.getvalue(), "")
+
+    def test_save_diagnostics_report_reused_units_without_selection_guesses(self) -> None:
+        self.ensure_git()
+        target = self.root / "save-diagnostics"
+        directory = target / "debug/build/unselected/aaaaaaaaaaaaaaaa/fingerprint"
+        layout = c.Layout(self.workspace, target)
+        self.write_record(layout, directory, "lib-unselected")
+        unit = c.read_unit(layout, directory)
+        session = self.root / "session-save-diagnostics"
+        c.begin(layout, session)
+        marker_ns = json.loads((session / "session.json").read_text())["marker_ns"]
+        os.utime(directory / "lib-unselected", ns=(marker_ns - 1_000_000, marker_ns - 1_000_000))
+
+        diagnostic = io.StringIO()
+        with patch.dict(os.environ, {c.DIAGNOSTICS: "1"}), redirect_stderr(diagnostic):
+            stats = c.save(layout, session)
+        output = diagnostic.getvalue()
+        self.assertEqual(stats["retained"], 1)
+        self.assertIn(f"unit={unit.key} kind=compile outcome=reused", output)
+        self.assertIn("built=0 reused=1 removed=0 unselected=not-observable", output)
+
     def assert_unfinished_dependency_drops_its_consumer(self, mode: str) -> None:
         library = "a" * 16
         consumer = "b" * 16

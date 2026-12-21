@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 import hashlib
@@ -13,8 +14,9 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tomllib
-from typing import Any
+from typing import Any, Iterator
 from uuid import uuid4
 
 from tools.cargo_inputs_trace import TraceError, trace
@@ -26,6 +28,7 @@ from tools.cargo_unit_layout import (
 VERSION = 2
 OLD_TIME_NS = 946684800_000000000
 HASH = re.compile(r"[0-9a-f]{64}")
+DIAGNOSTICS = "JBOTCI_CARGO_INPUT_DIAGNOSTICS"
 
 
 class InputError(Exception):
@@ -507,6 +510,24 @@ def load_record(unit: Unit) -> dict:
     return data
 
 
+def input_rejections(layout: Layout, record: dict, snapshots: dict[Path, dict] | None = None) -> Iterator[str]:
+    for key, value in record["files"].items():
+        try:
+            matches = HASH.fullmatch(value["sha256"]) and file_snapshot(layout.path(key), snapshots) == value
+        except (OSError, KeyError, ValueError, TypeError, InputError):
+            matches = False
+        if not matches:
+            yield f"file:{key}"
+    for key, members in record["directories"].items():
+        try:
+            current = directory_snapshot(layout, layout.path(key), members["package_default"])
+            matches = current == members
+        except (OSError, KeyError, ValueError, TypeError, InputError):
+            matches = False
+        if not matches:
+            yield f"directory:{key}"
+
+
 def inputs_match(layout: Layout, record: dict, snapshots: dict[Path, dict] | None = None) -> bool:
     try:
         for key, value in record["files"].items():
@@ -609,6 +630,35 @@ def scrub_outputs(layout: Layout, profiles: set[Path]) -> None:
         walk(layout.target)
 
 
+def validation_rejections(layout: Layout, units: dict[str, Unit], records: dict[str, dict],
+                          damaged: set[str] | None = None) -> dict[str, dict[str, list[str]]]:
+    reasons = {
+        key: {"direct": ["damaged-record" if damaged and key in damaged else "missing-record"], "propagated": []}
+        for key in set(units) - set(records)
+    }
+    snapshots: dict[Path, dict] = {}
+    for key, record in records.items():
+        direct = list(input_rejections(layout, record, snapshots))
+        for child, signature in record["dependencies"].items():
+            if child not in records:
+                direct.append(f"dependency-missing:{child}")
+            elif record_signature(records[child]) != signature:
+                direct.append(f"dependency-mismatch:{child}")
+        if direct:
+            reasons[key] = {"direct": direct, "propagated": []}
+    changed = True
+    while changed:
+        changed = False
+        for key, record in records.items():
+            causes = reasons.setdefault(key, {"direct": [], "propagated": []})
+            propagated = sorted(child for child in record["dependencies"]
+                                if child in reasons and child not in causes["propagated"])
+            if propagated:
+                causes["propagated"].extend(propagated)
+                changed = True
+    return {key: causes for key, causes in reasons.items() if causes["direct"] or causes["propagated"]}
+
+
 def validate_records(layout: Layout, units: dict[str, Unit], records: dict[str, dict]) -> set[str]:
     bad: set[str] = set(units) - set(records)
     snapshots: dict[Path, dict] = {}
@@ -626,6 +676,28 @@ def validate_records(layout: Layout, units: dict[str, Unit], records: dict[str, 
                 bad.add(key)
                 changed = True
     return bad
+
+
+def diagnostics_enabled() -> bool:
+    return os.environ.get(DIAGNOSTICS) == "1"
+
+
+def report_restore_rejections(units: dict[str, Unit], rejections: dict[str, dict[str, list[str]]]) -> None:
+    if not diagnostics_enabled():
+        return
+    summaries: Counter[tuple[str, str]] = Counter()
+    for key in sorted(rejections):
+        unit = units[key]
+        causes = rejections[key]
+        direct = ",".join(causes["direct"]) or "-"
+        propagated = ",".join(causes["propagated"]) or "-"
+        print(f"Cargo input rejection: unit={key} kind={unit.kind.value} "
+              f"direct={direct} propagated={propagated}", file=sys.stderr)
+        for group in causes.values():
+            for reason in group:
+                summaries[reason, unit_package_name(unit)] += 1
+    for (reason, package), count in sorted(summaries.items()):
+        print(f"Cargo input rejection summary: reason={reason} package={package} count={count}", file=sys.stderr)
 
 
 def normalize_checkout(workspace: Path) -> None:
@@ -651,12 +723,20 @@ def restore(layout: Layout, normalize: bool = True) -> dict[str, int]:
     units = scanned.committed
     profiles = profile_directories(layout, scanned)
     records: dict[str, dict] = {}
+    damaged: set[str] = set()
     for key, unit in units.items():
         try:
             records[key] = load_record(unit)
-        except (OSError, KeyError, ValueError, TypeError, InputError):
+        except FileNotFoundError:
             pass
-    bad = validate_records(layout, units, records)
+        except (OSError, KeyError, ValueError, TypeError, InputError):
+            damaged.add(key)
+    if diagnostics_enabled():
+        rejections = validation_rejections(layout, units, records, damaged)
+        bad = set(rejections)
+        report_restore_rejections(units, rejections)
+    else:
+        bad = validate_records(layout, units, records)
     discard_unrecorded(layout, scanned, set(units) - bad, profiles)
     # Direct execution must never find a stale uplifted binary or DX bundle.
     scrub_outputs(layout, profiles)
@@ -787,6 +867,24 @@ def check_reads(layout: Layout, unit: Unit, record: dict, reads: set[str]) -> No
             raise InputError(f"Undeclared input read by {unit.key}: {path.relative_to(layout.workspace)}")
 
 
+def report_save_outcomes(units: dict[str, Unit], unfinished: dict[str, Path],
+                         built: set[str], bad: set[str]) -> None:
+    if not diagnostics_enabled():
+        return
+    outcomes = {
+        "built": built - bad,
+        "reused": set(units) - built - bad,
+        "removed": bad,
+    }
+    for outcome, keys in outcomes.items():
+        for key in sorted(keys):
+            print(f"Cargo input save: unit={key} kind={units[key].kind.value} outcome={outcome}", file=sys.stderr)
+    for key in sorted(unfinished):
+        print(f"Cargo input save: unit={key} kind=unfinished outcome=removed", file=sys.stderr)
+    print(f"Cargo input save summary: built={len(outcomes['built'])} reused={len(outcomes['reused'])} "
+          f"removed={len(bad) + len(unfinished)} unselected=not-observable", file=sys.stderr)
+
+
 def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
     state = json.loads((session / "session.json").read_text())
     marker_ns = state["marker_ns"]
@@ -872,6 +970,7 @@ def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
             atomic_json(units[key].directory / RECORD, {"data": record, "sha256": record_signature(record)})
     if scrub:
         scrub_outputs(layout, profiles)
+    report_save_outcomes(units, scanned.uncommitted, built, bad)
     return {"built": len(built), "recorded": len(built - bad), "discarded": len(bad),
             "retained": len(units) - len(bad),
             "dx_units": sum(bool(descriptors.get(key, {}).get("via_dx")) for key in built - bad)}
