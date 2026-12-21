@@ -31,6 +31,9 @@ use support::fixtures::{
 use support::fixtures::fixture_paths;
 
 #[cfg(not(debug_assertions))]
+use jbotci_tree::RecoveryItemState;
+
+#[cfg(not(debug_assertions))]
 use support::fixtures::{
     RecoveredTreeExpectation, RecoveredTreeRecoveryItemExpectation,
     RecoveredTreeRecoveryItemKindExpectation,
