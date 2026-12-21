@@ -14,7 +14,6 @@ use bityzba::{contract_trait, data, ensures, invariant, new, requires};
 use jbotci_diagnostics::Diagnostic;
 use jbotci_output::TextLayout;
 use jbotci_source::{IndexedSource, SourceId};
-use jbotci_tree::RecoveryItemState;
 use support::fixtures::{
     BracketExpectations, CllSelector, CommandOutputExpectation, DiagnosticExpectation,
     ExpectationStatus, Expectations, Facet, FacetResult, FixtureBackend, FixtureError,
