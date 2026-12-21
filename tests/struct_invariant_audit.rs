@@ -1094,14 +1094,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "link resolution visitor is private traversal accumulator state",
     ),
     (
-        "crates/jbotci-cll/src/math.rs:Delimiter",
-        "An mfenced delimiter stores plain TeX and an optional sizing token. Every pairing of those two strings can be rendered.",
-    ),
-    (
-        "crates/jbotci-cll/src/math.rs:TexPiece",
-        "A rendered fragment is any TeX string plus one of the three heights. The character rules are on math_latex_text.",
-    ),
-    (
         "crates/jbotci-cll/src/model.rs:CllMetadata",
         "site metadata pairs a validated CllEdition with a chapter count that CllSite already ties to the loaded chapters",
     ),

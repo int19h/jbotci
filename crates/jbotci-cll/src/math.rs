@@ -203,7 +203,12 @@ impl MathHeight {
     }
 }
 
-#[invariant(true)]
+/// One rendered fragment and its height.
+///
+/// A line-height fragment may be empty. An `indexterm` and a missing child
+/// are empty. A script or a tall fragment always has TeX. Those heights come
+/// from a command, or from a child that already has text.
+#[invariant(self.height == MathHeight::Line || !self.tex.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TexPiece {
     tex: String,
@@ -226,34 +231,51 @@ enum FenceSide {
 ///
 /// A fence stays a fence until the row is assembled. Searching the finished
 /// TeX for delimiters would also resize parentheses that the author wrote
-/// as text. A piece may hold any rendered fragment. A fence's plain token,
-/// sized token and side are the same delimiter.
+/// as text. A piece may hold any rendered fragment. The plain token is also
+/// the token after `\left` or `\right`. An `mo` fence is one of the seven
+/// visible delimiters, so the two forms are the same string.
 #[invariant(::Piece(_) => true)]
-#[invariant(::Fence { plain, sized, side, .. } => matches!(
-    (plain.as_str(), sized.as_deref(), side),
-    ("(", Some("("), FenceSide::Open)
-        | ("[", Some("["), FenceSide::Open)
-        | ("\\{", Some("\\{"), FenceSide::Open)
-        | (")", Some(")"), FenceSide::Close)
-        | ("]", Some("]"), FenceSide::Close)
-        | ("\\}", Some("\\}"), FenceSide::Close)
-        | ("|", Some("|"), FenceSide::Bar)
+#[invariant(::Fence { plain, side, .. } => matches!(
+    (plain.as_str(), side),
+    ("(", FenceSide::Open)
+        | ("[", FenceSide::Open)
+        | ("\\{", FenceSide::Open)
+        | (")", FenceSide::Close)
+        | ("]", FenceSide::Close)
+        | ("\\}", FenceSide::Close)
+        | ("|", FenceSide::Bar)
 ))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HorizontalItem {
     Piece(TexPiece),
     Fence {
-        /// TeX for the fence when it is not stretched. `{` is already `\{`.
+        /// TeX for the fence. `{` is already `\{`. The same token follows
+        /// `\left` or `\right` when the pair stretches.
         plain: String,
-        /// Token that may follow `\left` or `\right`.
-        sized: Option<String>,
         side: FenceSide,
         stretchy: bool,
     },
 }
 
 /// The opening or closing attribute of `mfenced`.
-#[invariant(true)]
+///
+/// A single fence character keeps that TeX token for the plain form and for
+/// `\left` or `\right`. An empty delimiter uses `.` as the null token after
+/// those commands. Any other authored string is plain TeX and has no sizing
+/// token. A sizing token that is not one of those eight values cannot render.
+#[invariant(
+    matches!(
+        (self.plain.as_str(), self.sized.as_deref()),
+        ("(", Some("("))
+            | ("[", Some("["))
+            | ("\\{", Some("\\{"))
+            | (")", Some(")"))
+            | ("]", Some("]"))
+            | ("\\}", Some("\\}"))
+            | ("|", Some("|"))
+            | ("", Some("."))
+    ) || self.sized.is_none()
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Delimiter {
     plain: String,
@@ -263,7 +285,8 @@ struct Delimiter {
 #[requires(node.is_element())]
 #[ensures(true)]
 fn render_math_latex_node(node: Node<'_, '_>) -> String {
-    render_piece(node).tex
+    // `TexPiece` only lends its fields. Move the string out of the owned piece.
+    render_piece(node).into_data().tex
 }
 
 #[requires(node.is_element())]
@@ -284,18 +307,18 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
         "mfenced" => render_mfenced(node),
         "mtable" => render_table(node),
         "mtr" | "mlabeledtr" => render_table_row(node),
-        "mi" | "mn" | "mo" | "mtext" => TexPiece {
+        "mi" | "mn" | "mo" | "mtext" => new!(TexPiece {
             tex: math_latex_text(&raw_text(node)),
             height: MathHeight::Line,
-        },
-        "mspace" => TexPiece {
+        }),
+        "mspace" => new!(TexPiece {
             tex: " ".to_owned(),
             height: MathHeight::Line,
-        },
-        "indexterm" => TexPiece {
+        }),
+        "indexterm" => new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Line,
-        },
+        }),
         _ => assemble(&horizontal_items(node)),
     }
 }
@@ -336,10 +359,10 @@ fn render_docbook_script(node: Node<'_, '_>, script: DocbookScript) -> TexPiece 
     );
     append_tex(&mut tex, &inner.tex);
     tex.push('}');
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: inner.height.add_layer(),
-    }
+    })
 }
 
 #[requires(node.is_element())]
@@ -366,10 +389,10 @@ fn render_scripted(node: Node<'_, '_>, form: ScriptForm) -> TexPiece {
             base.height.join(first.height).join(second.height)
         }
     };
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: height.add_layer(),
-    }
+    })
 }
 
 #[requires(marker == "_{" || marker == "^{")]
@@ -393,10 +416,10 @@ fn render_frac(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, "}{");
     append_tex(&mut tex, &denominator.tex);
     tex.push('}');
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: MathHeight::Tall,
-    }
+    })
 }
 
 #[requires(node.is_element())]
@@ -410,10 +433,10 @@ fn render_sqrt(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, "\\sqrt{");
     append_tex(&mut tex, &body.tex);
     tex.push('}');
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: MathHeight::Tall,
-    }
+    })
 }
 
 #[requires(node.is_element())]
@@ -429,10 +452,10 @@ fn render_root(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, "]{");
     append_tex(&mut tex, &body.tex);
     tex.push('}');
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: MathHeight::Tall,
-    }
+    })
 }
 
 #[requires(node.is_element())]
@@ -457,10 +480,10 @@ fn render_table(node: Node<'_, '_>) -> TexPiece {
     append_tex(&mut tex, &body);
     append_tex(&mut tex, "\\end{matrix}");
     // A matrix is tall even when every cell is a single digit.
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: MathHeight::Tall,
-    }
+    })
 }
 
 #[requires(node.is_element())]
@@ -477,7 +500,7 @@ fn render_table_row(node: Node<'_, '_>) -> TexPiece {
         append_tex(&mut tex, &cell.tex);
         height = height.join(cell.height);
     }
-    TexPiece { tex, height }
+    new!(TexPiece { tex, height })
 }
 
 #[requires(node.is_element())]
@@ -491,10 +514,10 @@ fn render_mfenced(node: Node<'_, '_>) -> TexPiece {
     for (index, child) in children.iter().enumerate() {
         if index > 0 && !separators.is_empty() {
             let separator = separators[(index - 1).min(separators.len() - 1)];
-            items.push(new!(HorizontalItem::Piece(TexPiece {
+            items.push(new!(HorizontalItem::Piece(new!(TexPiece {
                 tex: math_latex_text(&separator.to_string()),
                 height: MathHeight::Line,
-            })));
+            }))));
         }
         push_element_item(&mut items, *child);
     }
@@ -539,23 +562,23 @@ fn delimiter_from_text(text: &str) -> Delimiter {
     if let (Some(ch), None) = (chars.next(), chars.next())
         && let Some((tex, _)) = fence_tex(ch)
     {
-        return Delimiter {
+        return new!(Delimiter {
             plain: tex.to_owned(),
             sized: Some(tex.to_owned()),
-        };
+        });
     }
     if text.is_empty() {
         // TeX has no empty delimiter. `.` is the null delimiter, and it is
         // emitted only together with `\left` or `\right` on the other side.
-        return Delimiter {
+        return new!(Delimiter {
             plain: String::new(),
             sized: Some(".".to_owned()),
-        };
+        });
     }
-    Delimiter {
+    new!(Delimiter {
         plain: math_latex_text(text),
         sized: None,
-    }
+    })
 }
 
 #[requires(node.is_element())]
@@ -566,10 +589,10 @@ fn horizontal_items(node: Node<'_, '_>) -> Vec<HorizontalItem> {
         if child.is_text() {
             let tex = math_latex_text(child.text().unwrap_or_default());
             if !tex.is_empty() {
-                items.push(new!(HorizontalItem::Piece(TexPiece {
+                items.push(new!(HorizontalItem::Piece(new!(TexPiece {
                     tex,
                     height: MathHeight::Line,
-                })));
+                }))));
             }
         } else if child.is_element() && !child.has_tag_name("indexterm") {
             push_element_item(&mut items, child);
@@ -607,7 +630,6 @@ fn mo_fence(node: Node<'_, '_>) -> Option<HorizontalItem> {
     let (tex, side) = fence_tex(ch)?;
     Some(new!(HorizontalItem::Fence {
         plain: tex.to_owned(),
-        sized: Some(tex.to_owned()),
         side,
         // A fence stretches unless the author sets `stretchy="false"`.
         // Stretching one side alone would emit an unmatched `\left` or `\right`.
@@ -623,7 +645,19 @@ fn attr_is(node: Node<'_, '_>, name: &str, expected: &str) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(match ret {
+    None => true,
+    Some((tex, side)) => matches!(
+        (tex, side),
+        ("(", FenceSide::Open)
+            | ("[", FenceSide::Open)
+            | ("\\{", FenceSide::Open)
+            | (")", FenceSide::Close)
+            | ("]", FenceSide::Close)
+            | ("\\}", FenceSide::Close)
+            | ("|", FenceSide::Bar)
+    ),
+})]
 fn fence_tex(ch: char) -> Option<(&'static str, FenceSide)> {
     match ch {
         '(' => Some(("(", FenceSide::Open)),
@@ -737,10 +771,10 @@ fn assemble_range(
             index += 1;
         }
     }
-    TexPiece {
+    new!(TexPiece {
         tex: normalized_plain_text(&tex),
         height,
-    }
+    })
 }
 
 #[requires(true)]
@@ -750,23 +784,21 @@ fn wrap_item_pair(open: &HorizontalItem, inner: &TexPiece, close: &HorizontalIte
         (
             data!(HorizontalItem::Fence {
                 plain: open_plain,
-                sized: open_sized,
                 stretchy: open_stretchy,
                 ..
             }),
             data!(HorizontalItem::Fence {
                 plain: close_plain,
-                sized: close_sized,
                 stretchy: close_stretchy,
                 ..
             }),
         ) => wrap_delimiters(
             open_plain,
-            open_sized.as_deref(),
+            Some(open_plain.as_str()),
             *open_stretchy,
             inner,
             close_plain,
-            close_sized.as_deref(),
+            Some(close_plain.as_str()),
             *close_stretchy,
         ),
         // `match_pairs` records only fence pairs. This arm keeps the inner
@@ -780,7 +812,32 @@ fn wrap_item_pair(open: &HorizontalItem, inner: &TexPiece, close: &HorizontalIte
 /// One command without the other is unmatched. `stretchy="false"` and a
 /// delimiter TeX cannot size both refuse the pair. The height stays the
 /// height of the contents.
-#[requires(true)]
+#[requires(
+    matches!(
+        (open_plain, open_sized),
+        ("(", Some("("))
+            | ("[", Some("["))
+            | ("\\{", Some("\\{"))
+            | (")", Some(")"))
+            | ("]", Some("]"))
+            | ("\\}", Some("\\}"))
+            | ("|", Some("|"))
+            | ("", Some("."))
+    ) || open_sized.is_none()
+)]
+#[requires(
+    matches!(
+        (close_plain, close_sized),
+        ("(", Some("("))
+            | ("[", Some("["))
+            | ("\\{", Some("\\{"))
+            | (")", Some(")"))
+            | ("]", Some("]"))
+            | ("\\}", Some("\\}"))
+            | ("|", Some("|"))
+            | ("", Some("."))
+    ) || close_sized.is_none()
+)]
 #[ensures(ret.height == inner.height)]
 fn wrap_delimiters(
     open_plain: &str,
@@ -813,10 +870,10 @@ fn wrap_delimiters(
         append_tex(&mut tex, &inner.tex);
         append_tex(&mut tex, close_plain);
     }
-    TexPiece {
+    new!(TexPiece {
         tex,
         height: inner.height,
-    }
+    })
 }
 
 #[requires(true)]
@@ -825,10 +882,10 @@ fn child_piece(children: &[Node<'_, '_>], index: usize) -> TexPiece {
     children
         .get(index)
         .map(|child| render_piece(*child))
-        .unwrap_or(TexPiece {
+        .unwrap_or(new!(TexPiece {
             tex: String::new(),
             height: MathHeight::Line,
-        })
+        }))
 }
 
 #[requires(node.is_element())]
@@ -843,12 +900,20 @@ fn math_latex_child_elements<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a,
 ///
 /// A character stays a character when both KaTeX and MathJax give it the same
 /// glyph and the same spacing class as the command. `\times` and `\div` stay
-/// commands because MathJax gives `×` and `÷` ordinary spacing. `\%`, `\{`,
-/// and `\}` stay commands because the raw character is a comment or a group.
+/// commands because MathJax gives `×` and `÷` ordinary spacing. The ratio
+/// sign U+2236 stays `\mathbin{:}` because strict KaTeX rejects it and
+/// MathJax 3 draws it as text. ASCII `:` stays a colon. `\%`, `\{`, and
+/// `\}` stay commands because the raw character is a comment or a group.
 /// A bare `√` is `\surd`. A root with a radicand is `msqrt` or `mroot`, not
 /// this function. U+2062 is invisible times and contributes nothing.
 #[requires(true)]
-#[ensures(!ret.contains('\u{2062}') && !ret.contains('√') && !ret.contains('×') && !ret.contains('÷'))]
+#[ensures(
+    !ret.contains('\u{2062}')
+        && !ret.contains('√')
+        && !ret.contains('×')
+        && !ret.contains('÷')
+        && !ret.contains('∶')
+)]
 fn math_latex_text(text: &str) -> String {
     let normalized = normalized_plain_text(text);
     let mut output = String::new();
@@ -857,6 +922,8 @@ fn math_latex_text(text: &str) -> String {
             '\u{2062}' => {}
             '×' => append_tex(&mut output, "\\times"),
             '÷' => append_tex(&mut output, "\\div"),
+            // U+2236 RATIO. ASCII ':' is the next arm and stays a colon.
+            '∶' => append_tex(&mut output, "\\mathbin{:}"),
             '√' => append_tex(&mut output, "\\surd"),
             '%' => append_tex(&mut output, "\\%"),
             '{' => append_tex(&mut output, "\\{"),
@@ -911,10 +978,13 @@ fn starts_with_ascii_letter(tex: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[allow(unused_imports)]
-    use bityzba::{ensures, requires};
+    use bityzba::{ensures, requires, try_new};
     use roxmltree::Document;
 
-    use super::render_math_latex_node;
+    use super::{
+        Delimiter, FenceSide, HorizontalItem, HorizontalItemData, MathHeight, TexPiece,
+        render_math_latex_node,
+    };
 
     #[requires(true)]
     #[ensures(true)]
@@ -948,6 +1018,8 @@ mod tests {
             ("%", "\\%"),
             ("{", "\\{"),
             ("}", "\\}"),
+            ("∶", "\\mathbin{:}"),
+            ("3:22:40", "3:22:40"),
             ("&lt;", "<"),
             ("&gt;", ">"),
             ("3&#x2062;x", "3x"),
@@ -1190,5 +1262,306 @@ mod tests {
             ),
             "3x+2y"
         );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn latex_of_xml(xml: &str) -> String {
+        let document = Document::parse(xml)
+            .unwrap_or_else(|error| panic!("math fixture should parse: {error} in {xml}"));
+        render_math_latex_node(document.root_element())
+    }
+
+    // One test for each row of the shared "Which characters to write" table.
+    // A row that names a command maps that character. A row that names a
+    // character passes that character through.
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn addition_and_positive_sign_stay_characters() {
+        assert_eq!(latex_of("+"), "+");
+        assert_eq!(latex_of("+1"), "+1");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn subtraction_and_negative_sign_stay_characters() {
+        assert_eq!(latex_of("-"), "-");
+        assert_eq!(latex_of("-1"), "-1");
+        // U+2212 MINUS SIGN. The table keeps it because it matches `-`.
+        assert_eq!(latex_of("−"), "−");
+        assert_eq!(latex_of("−1"), "−1");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn multiplication_sign_stays_times() {
+        assert_eq!(latex_of("×"), "\\times");
+        assert_eq!(latex_of("2×3"), "2\\times3");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn division_sign_stays_div() {
+        assert_eq!(latex_of("÷"), "\\div");
+        assert_eq!(latex_of("2÷3"), "2\\div3");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ratio_sign_stays_mathbin_and_ascii_colon_stays() {
+        assert_eq!(
+            latex_of_xml("<math><mrow><mn>2</mn><mo>∶</mo><mn>3</mn></mrow></math>"),
+            "2\\mathbin{:}3"
+        );
+        assert_eq!(latex_of("∶"), "\\mathbin{:}");
+        assert_eq!(latex_of("2∶3"), "2\\mathbin{:}3");
+        // Chapter 18 writes clock times with ASCII ':'.
+        assert_eq!(latex_of_xml("<dbmath>3:22:40</dbmath>"), "3:22:40");
+        assert_eq!(latex_of("2:3"), "2:3");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn approximation_stays_character() {
+        assert_eq!(latex_of("≈"), "≈");
+        assert_eq!(latex_of("π≈3"), "π≈3");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn at_most_and_at_least_stay_characters() {
+        assert_eq!(latex_of("≤"), "≤");
+        assert_eq!(latex_of("≥"), "≥");
+        assert_eq!(latex_of("a≤b≥c"), "a≤b≥c");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn less_and_greater_stay_characters() {
+        assert_eq!(latex_of("<mo>&lt;</mo>"), "<");
+        assert_eq!(latex_of("<mo>&gt;</mo>"), ">");
+        assert_eq!(latex_of("<mn>1</mn><mo>&lt;</mo><mn>2</mn>"), "1<2");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn infinity_stays_character() {
+        assert_eq!(latex_of("∞"), "∞");
+        assert_eq!(latex_of("+∞"), "+∞");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn circle_constant_stays_character() {
+        assert_eq!(latex_of("π"), "π");
+        assert_eq!(latex_of("2π"), "2π");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn golden_ratio_stays_character() {
+        // The table writes φ (U+03C6). It says ϕ (U+03D5) matches `\phi`,
+        // so that literal stays a character too. Neither becomes a command.
+        assert_eq!(latex_of("φ"), "φ");
+        assert_eq!(latex_of("ϕ"), "ϕ");
+        assert_eq!(latex_of("(1 + φ) / 2"), "(1 + φ) / 2");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cardinal_symbol_stays_character() {
+        assert_eq!(latex_of("ℵ"), "ℵ");
+        assert_eq!(latex_of("ℵ<subscript>0</subscript>"), "ℵ_{0}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn euler_and_imaginary_unit_stay_authored_letters() {
+        // The table writes `\mathrm{e}` and `\mathrm{i}` for those two roles.
+        // A MathML letter does not record the role. Cukta leaves the letter.
+        assert_eq!(latex_of("<mi>e</mi>"), "e");
+        assert_eq!(latex_of("<mi>i</mi>"), "i");
+        assert_eq!(latex_of("<msup><mi>e</mi><mi>i</mi></msup>"), "e^{i}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn percent_stays_comment_escape() {
+        assert_eq!(latex_of("%"), "\\%");
+        assert_eq!(latex_of("50%"), "50\\%");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn digits_point_question_and_comma_stay_characters() {
+        assert_eq!(latex_of("0123456789"), "0123456789");
+        assert_eq!(latex_of("3.14"), "3.14");
+        assert_eq!(latex_of("?"), "?");
+        assert_eq!(latex_of("1,000"), "1,000");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn variables_and_letter_runs_stay_authored() {
+        assert_eq!(latex_of("<mi>a</mi>"), "a");
+        assert_eq!(latex_of("<mi>Z</mi>"), "Z");
+        // A run of letters stays as written. `tan` in the book is not a name
+        // that cukta rewrites with `\mathrm`.
+        assert_eq!(latex_of("tan"), "tan");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn parentheses_and_brackets_stay_characters() {
+        assert_eq!(latex_of("(a)"), "(a)");
+        assert_eq!(latex_of("[b]"), "[b]");
+        assert_eq!(
+            latex_of("<mrow><mo>(</mo><mi>a</mi><mo>)</mo></mrow>"),
+            "(a)"
+        );
+        assert_eq!(
+            latex_of("<mrow><mo>[</mo><mi>b</mi><mo>]</mo></mrow>"),
+            "[b]"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn power_and_index_use_braced_scripts() {
+        assert_eq!(latex_of("<msup><mi>a</mi><mn>2</mn></msup>"), "a^{2}");
+        assert_eq!(latex_of("<msub><mi>a</mi><mn>2</mn></msub>"), "a_{2}");
+        assert_eq!(latex_of("x<superscript>2</superscript>"), "x^{2}");
+        assert_eq!(latex_of("x<subscript>2</subscript>"), "x_{2}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fraction_root_and_bar_follow_cukta_structure() {
+        assert_eq!(
+            latex_of("<mfrac><mn>1</mn><mn>2</mn></mfrac>"),
+            "\\frac{1}{2}"
+        );
+        assert_eq!(latex_of("<msqrt><mn>5</mn></msqrt>"), "\\sqrt{5}");
+        assert_eq!(
+            latex_of("<mroot><mn>9</mn><mn>3</mn></mroot>"),
+            "\\sqrt[3]{9}"
+        );
+        // A bare radical has no radicand, so it is `\surd` and not `\sqrt`.
+        assert_eq!(latex_of("√5"), "\\surd5");
+        // Cukta keeps `mover` as a superscript. The repeat bar is not
+        // `\overline`, and a bare macron does not take the next character.
+        assert_eq!(latex_of("<mover><mi>x</mi><mo>¯</mo></mover>"), "x^{¯}");
+        assert_eq!(latex_of("¯x"), "¯x");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn kept_words_stay_plain_text() {
+        // Cukta flattens `mtext`. It does not wrap the word in `\text`, and
+        // it does not invent `\,` or `\;` for an authored space.
+        assert_eq!(latex_of("<mtext>te'a</mtext>"), "te'a");
+        assert_eq!(latex_of("<mtext>a b</mtext>"), "a b");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn equality_inequality_and_plus_or_minus_stay_characters() {
+        assert_eq!(latex_of("="), "=");
+        assert_eq!(latex_of("≠"), "≠");
+        assert_eq!(latex_of("±"), "±");
+        assert_eq!(latex_of("2 + 2 ≠ 5"), "2 + 2 ≠ 5");
+        assert_eq!(latex_of("±1"), "±1");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn delimiter_and_piece_invariants_reject_unrenderable_values() {
+        let bad_token = try_new!(Delimiter {
+            plain: "(".to_owned(),
+            sized: Some("abc".to_owned()),
+        });
+        assert!(bad_token.is_err());
+        let mismatch = try_new!(Delimiter {
+            plain: "(".to_owned(),
+            sized: Some(".".to_owned()),
+        });
+        assert!(mismatch.is_err());
+        let empty_token = try_new!(Delimiter {
+            plain: String::new(),
+            sized: Some("".to_owned()),
+        });
+        assert!(empty_token.is_err());
+        let null_delimiter = try_new!(Delimiter {
+            plain: String::new(),
+            sized: Some(".".to_owned()),
+        });
+        assert!(null_delimiter.is_ok());
+        let plain_only = try_new!(Delimiter {
+            plain: "3:22".to_owned(),
+            sized: None,
+        });
+        assert!(plain_only.is_ok());
+        let fence = try_new!(Delimiter {
+            plain: "\\{".to_owned(),
+            sized: Some("\\{".to_owned()),
+        });
+        assert!(fence.is_ok());
+
+        let empty_tall = try_new!(TexPiece {
+            tex: String::new(),
+            height: MathHeight::Tall,
+        });
+        assert!(empty_tall.is_err());
+        let empty_script = try_new!(TexPiece {
+            tex: String::new(),
+            height: MathHeight::Script,
+        });
+        assert!(empty_script.is_err());
+        let empty_line = try_new!(TexPiece {
+            tex: String::new(),
+            height: MathHeight::Line,
+        });
+        assert!(empty_line.is_ok());
+        let tall = try_new!(TexPiece {
+            tex: "\\frac{1}{2}".to_owned(),
+            height: MathHeight::Tall,
+        });
+        assert!(tall.is_ok());
+
+        let bad_fence = try_new!(HorizontalItem::Fence {
+            plain: "abc".to_owned(),
+            side: FenceSide::Open,
+            stretchy: true,
+        });
+        assert!(bad_fence.is_err());
+        let good_fence = try_new!(HorizontalItem::Fence {
+            plain: "(".to_owned(),
+            side: FenceSide::Open,
+            stretchy: true,
+        });
+        assert!(good_fence.is_ok());
     }
 }
