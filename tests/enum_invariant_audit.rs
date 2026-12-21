@@ -1558,6 +1558,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test-only inventory data whose every field is a probe or an expected name; `every_inventoried_element_is_treated_as_the_inventory_declares` runs each entry through the real importer, so a malformed probe or empty expectation fails there rather than at construction",
     ),
     (
+        "crates/jbotci-cll/src/math.rs:HorizontalItem::Piece",
+        "A piece holds any rendered fragment. Its text and height have no further constraint.",
+    ),
+    (
         "crates/jbotci-cll/src/model.rs:CllBlock::BlockQuote",
         "CLL content blocks are parsed presentation variants generated only by the DocBook loader",
     ),
