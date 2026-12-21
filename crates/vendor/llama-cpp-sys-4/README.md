@@ -103,3 +103,11 @@ Key decisions in `build.rs`:
 - **OpenMP auto-detection** — reads `GGML_OPENMP_ENABLED` from the CMake
   cache rather than relying solely on the `openmp` feature flag, because
   some ARM toolchains enable OpenMP unconditionally.
+
+## jbotci
+
+jbotci vendors this crate inside its workspace.
+The manifest ends with an empty `[lints]` table.
+The empty table tells Cargo that this crate does not inherit the jbotci workspace lints.
+If you update this crate and the new `Cargo.toml` has no `[lints]` table, add that empty table again.
+Do not set `workspace = true`.
