@@ -1707,7 +1707,7 @@ where
     M: SyntaxRenderModel,
 {
     #[requires(true)]
-    #[ensures(ret.source == source)]
+    #[ensures(std::ptr::eq(ret.source, source))]
     fn new(
         source: &'source str,
         options: TreeRenderOptions,
@@ -1718,7 +1718,7 @@ where
     }
 
     #[requires(true)]
-    #[ensures(ret.source == source)]
+    #[ensures(std::ptr::eq(ret.source, source))]
     fn new_with_provenance(
         source: &'source str,
         options: TreeRenderOptions,
@@ -1744,7 +1744,7 @@ where
     }
 
     #[requires(true)]
-    #[ensures(ret.source == source)]
+    #[ensures(std::ptr::eq(ret.source, source))]
     fn new_recovered_with_provenance(
         source: &'source str,
         options: TreeRenderOptions,
@@ -3547,7 +3547,8 @@ impl TreeRenderer<'_> {
     }
 
     #[requires(true)]
-    #[ensures(!self.color -> ret == text)]
+    #[ensures(!self.color -> ret.len() == text.len())]
+    #[expensive_ensures(!self.color -> ret == text)]
     fn color_token(&self, text: &str, role: ColorRole) -> String {
         if !self.color {
             return text.to_owned();
@@ -3779,7 +3780,7 @@ struct MorphologyTreeBuilder<'source, 'prov> {
 
 impl<'source, 'prov> MorphologyTreeBuilder<'source, 'prov> {
     #[requires(true)]
-    #[ensures(ret.source == source)]
+    #[ensures(std::ptr::eq(ret.source, source))]
     fn new_with_provenance(
         source: &'source str,
         options: TreeRenderOptions,

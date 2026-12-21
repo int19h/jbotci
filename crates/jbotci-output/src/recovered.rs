@@ -913,7 +913,7 @@ struct RecoveredBracketBuilder<'source, 'errors> {
 
 impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
     #[requires(true)]
-    #[ensures(ret.source == source)]
+    #[ensures(std::ptr::eq(ret.source, source))]
     #[ensures(ret.errors.as_ptr() == errors.as_ptr() && ret.errors.len() == errors.len())]
     #[ensures(ret.stack.is_empty() && ret.root.is_none() && ret.render_error.is_none())]
     fn new(
