@@ -6,8 +6,8 @@ mod render;
 mod serde;
 
 pub use model::{
-    FractionKind, GroupKind, HorizontalOperator, IndexKind, MathPlacement, MeksoDocument,
-    MeksoExpr, MeksoNumberSign, MeksoPrefix, MeksoRun, PlainLeaf, PlainOccurrence,
+    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MathPlacement,
+    MeksoDocument, MeksoExpr, MeksoNumberSign, MeksoPrefix, MeksoRun, PlainLeaf, PlainOccurrence,
 };
 #[doc(hidden)]
 pub use model::{

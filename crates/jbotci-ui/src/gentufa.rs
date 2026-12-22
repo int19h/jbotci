@@ -2164,7 +2164,7 @@ fn gentufa_success_view(
     let toolbar_layout = signals.toolbar_layout;
     let output_frame = page_find_wrap(
         page_find_seq(vec![
-            gentufa_surface_output_view(success, values.output, values.script, base_path, source),
+            gentufa_surface_output_view(success, values.output, values.script, base_path),
             page_find_excluded(PageFindExclusion::Control, move || {
                 let toolbar_layout_value = *toolbar_layout.read();
                 rsx! {
@@ -2246,7 +2246,6 @@ pub(super) fn gentufa_surface_output_view(
     output: GentufaTextOutput,
     script: GentufaScript,
     base_path: &str,
-    source: &IndexedSource<'_>,
 ) -> PageFindNode {
     let content = match output {
         GentufaTextOutput::Groups => {
@@ -2255,13 +2254,16 @@ pub(super) fn gentufa_surface_output_view(
         GentufaTextOutput::Plain => {
             gentufa_bracket_fragments_view(&success.plain_fragments, script, base_path)
         }
-        GentufaTextOutput::Mekso => match gentufa_mekso_presentation_for_success(success, source) {
-            Some(presentation) => gentufa_mekso_presentation_view(&presentation, script, base_path),
+        // The worker of this build always sends a presentation or an error.
+        // A result without both comes from a worker of an older build, and the
+        // view does not recompute it on the UI thread.
+        GentufaTextOutput::Mekso => match &success.mekso_presentation {
+            Some(presentation) => gentufa_mekso_presentation_view(presentation, script, base_path),
             None => page_find_text(
                 success
                     .mekso_error
                     .as_deref()
-                    .unwrap_or("Mekso output is unavailable for this cached result."),
+                    .unwrap_or("Mekso output is unavailable for this result."),
             ),
         },
         GentufaTextOutput::Ipa => page_find_text(success.ipa_text.as_str()),
@@ -2291,26 +2293,6 @@ pub(super) fn gentufa_surface_output_view(
             }
         }
     })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn gentufa_mekso_presentation_for_success(
-    success: &GentufaSuccess,
-    source: &IndexedSource<'_>,
-) -> Option<GentufaMeksoPresentation> {
-    if let Some(presentation) = &success.mekso_presentation {
-        return Some(presentation.clone());
-    }
-    if success.mekso_error.is_some() {
-        return None;
-    }
-    let GentufaWebResult::Success(recomputed) =
-        jbotci_web_core::parse_gentufa_indexed_for_web(source, &success.options)
-    else {
-        return None;
-    };
-    recomputed.mekso_presentation
 }
 
 #[requires(true)]

@@ -370,8 +370,7 @@ fn render_gentufa(
                 &generated_model,
                 text,
                 options,
-                jbotci_output::budget::ByteLimit::new(usize::MAX)
-                    .expect("positive unlimited limit"),
+                render_limits.text,
                 cancellation,
             )
             .map_err(interruptible_output_error)?;
@@ -495,8 +494,7 @@ fn render_recovered_gentufa_output(
                 recovered,
                 source,
                 options,
-                jbotci_output::budget::ByteLimit::new(usize::MAX)
-                    .expect("positive unlimited limit"),
+                render_limits.text,
                 cancellation,
             )
             .map_err(interruptible_output_error)?;

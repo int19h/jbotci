@@ -1884,10 +1884,11 @@ mod tests {
         );
         let schema = tool_request_schema::<ToolGentufaRequest>();
         assert!(
-            schema["properties"]["format"]["enum"]
+            schema["properties"]["format"]["oneOf"]
                 .as_array()
-                .expect("format enum")
-                .contains(&serde_json::json!("mekso"))
+                .expect("format variants")
+                .iter()
+                .any(|variant| variant["const"] == "mekso")
         );
         let decoded: ToolGentufaRequest = serde_json::from_value(serde_json::json!({
             "text": "pa re",
@@ -2118,14 +2119,22 @@ mod tests {
                 .strip_suffix(ungrounded)
                 .expect("show-defs only prepends definitions");
 
+            let (first, second) = if format == ToolGentufaFormat::Mekso {
+                (
+                    "1\\. mi \\| by: officialdata \\| cmavo: KOhA3",
+                    "\n2\\. klama \\| by: officialdata \\| gismu",
+                )
+            } else {
+                (
+                    "1. mi | by: officialdata | cmavo: KOhA3",
+                    "\n2. klama | by: officialdata | gismu",
+                )
+            };
             assert!(
-                definitions.starts_with("1. mi | by: officialdata | cmavo: KOhA3"),
-                "{format:?}"
+                definitions.starts_with(first),
+                "{format:?}: {definitions:?}"
             );
-            assert!(
-                definitions.contains("\n2. klama | by: officialdata | gismu"),
-                "{format:?}"
-            );
+            assert!(definitions.contains(second), "{format:?}: {definitions:?}");
             assert!(definitions.ends_with('\n'), "{format:?}");
         }
     }

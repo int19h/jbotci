@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use super::model::{MeksoExprData, MeksoRunData};
 use super::{
-    FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoDocument, MeksoExpr,
+    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoDocument, MeksoExpr,
     MeksoNumberSign, MeksoPrefix, MeksoRun, PlainOccurrence,
 };
 
@@ -46,16 +46,26 @@ fn expression_to_json(expression: &MeksoExpr) -> Value {
                 ("body", expression_to_json(body)),
             ],
         ),
-        data!(MeksoExpr::Horizontal {
-            left,
-            operator,
-            right,
-        }) => json(
-            "horizontal",
+        // The links of a long fold stay one flat array, so a worker message
+        // nests no deeper than the written grouping.
+        data!(MeksoExpr::Chain { first, links }) => json(
+            "chain",
             [
-                ("left", expression_to_json(left)),
-                ("operator", horizontal_to_json(operator)),
-                ("right", expression_to_json(right)),
+                ("first", expression_to_json(first)),
+                (
+                    "links",
+                    Value::Array(
+                        links
+                            .iter()
+                            .map(|link| {
+                                Value::Object(Map::from_iter([
+                                    ("operator".to_owned(), horizontal_to_json(&link.operator)),
+                                    ("operand".to_owned(), expression_to_json(&link.operand)),
+                                ]))
+                            })
+                            .collect(),
+                    ),
+                ),
             ],
         ),
         data!(MeksoExpr::Fraction {
@@ -265,10 +275,9 @@ fn expression_from_json(value: Value) -> Result<MeksoExpr, String> {
             operator: prefix_field(&mut object)?,
             body: Box::new(expression_field(&mut object, "body")?),
         }),
-        "horizontal" => try_new!(MeksoExpr::Horizontal {
-            left: Box::new(expression_field(&mut object, "left")?),
-            operator: horizontal_field(&mut object)?,
-            right: Box::new(expression_field(&mut object, "right")?),
+        "chain" => try_new!(MeksoExpr::Chain {
+            first: Box::new(expression_field(&mut object, "first")?),
+            links: chain_links_field(&mut object)?,
         }),
         "fraction" => try_new!(MeksoExpr::Fraction {
             kind: fraction_kind_field(&mut object)?,
@@ -314,6 +323,29 @@ fn expression_from_json(value: Value) -> Result<MeksoExpr, String> {
         _ => return Err(format!("unknown formula kind {kind:?}")),
     }
     .map_err(|error| error.to_string())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|links| !links.is_empty()) || ret.is_err())]
+fn chain_links_field(object: &mut Map<String, Value>) -> Result<Vec<ChainLink>, String> {
+    let Some(Value::Array(links)) = object.remove("links") else {
+        return Err("a chain needs a links array".to_owned());
+    };
+    if links.is_empty() {
+        return Err("a chain needs at least one link".to_owned());
+    }
+    links
+        .into_iter()
+        .map(|link| {
+            let Value::Object(mut link) = link else {
+                return Err("a chain link must be a JSON object".to_owned());
+            };
+            Ok(ChainLink {
+                operator: horizontal_field(&mut link)?,
+                operand: expression_field(&mut link, "operand")?,
+            })
+        })
+        .collect()
 }
 
 #[requires(true)]

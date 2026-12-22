@@ -306,7 +306,6 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
             })],
         }),
         mekso_error: None,
-        options: GentufaWebOptions::default(),
         blocks_layout: new!(GentufaBlocksLayout {
             blocks: vec![new!(GentufaBlock {
                 compound_kind: None,

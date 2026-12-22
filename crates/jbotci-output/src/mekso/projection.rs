@@ -1,36 +1,48 @@
-use std::collections::HashMap;
+//! Projection of a gentufa syntax tree onto plain occurrences and formulas.
+//!
+//! One walker drives the whole projection. In plain mode it moves a cursor over
+//! the occurrence list of the plain projection, one word at a time. At an entry
+//! role of §1 it tries a formula: it switches to build mode and walks the same
+//! subtree once, reducing every node onto a value stack. A successful candidate
+//! records the half-open occurrence range that its words consumed. A failed
+//! candidate rewinds the cursor, and the walk descends in plain mode, so clean
+//! children can still become formulas. At the end the occurrences move into runs
+//! without copies.
+//!
+//! Embedded prose (a MOhE sumti, or a NIhE or NAhU selbri) is walked in plain
+//! mode inside a build, so its own numbers become nested formulas in the same
+//! pass. A recovered tree uses the same reductions: the recovered walker locates
+//! the candidates, and a candidate without recovery items converts to the strict
+//! model and runs through this walker.
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, invariant, new, requires, try_new};
+use bityzba::{
+    contract_trait, data, ensures, expensive_ensures, invariant, new, requires, try_new,
+};
 use jbotci_morphology::{Cmavo, WordLikeData};
-use jbotci_syntax::generated_model::{self as model, TreeWalkable as _};
+use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
 use crate::budget::{ByteLimit, RequestOutput};
 use crate::mekso::model::{MeksoExprData, MeksoRunData};
 use crate::mekso::{
-    FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign, MeksoPrefix,
+    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign, MeksoPrefix,
 };
-use crate::{BracketRenderOptions, OutputError};
+use crate::{BracketRenderOptions, BracketSourceFragmentRole, OutputError};
 
 use super::{MeksoDocument, MeksoExpr, MeksoRun, PlainOccurrence};
 
 #[requires(true)]
-#[ensures(true)]
-fn discard_supplied_sentence_vau(occurrences: &mut Vec<PlainOccurrence>) {
-    // The supplied outer sentence closer is outside the mekso display. A
-    // written VAU has a normal role and remains in source order.
-    if occurrences.last().is_some_and(|occurrence| {
-        occurrence.leaves.len() == 1
-            && occurrence.leaves[0].role == crate::BracketSourceFragmentRole::Elided
-            && occurrence.leaves[0].text == "vau"
-    }) {
-        occurrences.pop();
-    }
-}
-
-#[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[expensive_ensures(ret.as_ref().is_err() || reconstructs(
+    ret.as_ref().expect("checked"),
+    &crate::brackets::generated_model_plain_occurrences(
+        tree,
+        options,
+        &crate::budget::OutputBudget::unlimited(),
+        &jbotci_interrupt::CancellationToken::never(),
+    ).expect("an unlimited plain projection succeeds"),
+), "the runs reconstruct plain exactly")]
 pub fn project_mekso(
     tree: &model::TextSyntax,
     source: &str,
@@ -38,97 +50,656 @@ pub fn project_mekso(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<MeksoDocument, OutputError> {
+    // The strict tree holds its own spans. The source is part of the shared
+    // signature because the recovered projection needs it for its markers.
     let _ = source;
     let request = RequestOutput::for_text(limit);
-    let mut occurrences = crate::brackets::generated_model_plain_occurrences(
+    let occurrences = crate::brackets::generated_model_plain_occurrences(
         tree,
         options,
         &request.projection(),
         cancellation,
     )?;
-    discard_supplied_sentence_vau(&mut occurrences);
-    project_valid_node_with_occurrences(
-        tree,
-        options,
-        request.projection(),
-        occurrences,
-        cancellation,
-    )
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn project_valid_node<T>(
-    node: &T,
-    options: BracketRenderOptions,
-    budget: crate::budget::OutputBudget,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<MeksoDocument, OutputError>
-where
-    T: model::TreeNode + for<'tree> model::TreeWalkable<'tree>,
-{
-    let occurrences =
-        crate::brackets::generated_model_plain_occurrences(node, options, &budget, cancellation)?;
-    project_valid_node_with_occurrences(node, options, budget, occurrences, cancellation)
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn project_valid_node_with_occurrences<T>(
-    node: &T,
-    options: BracketRenderOptions,
-    budget: crate::budget::OutputBudget,
-    occurrences: Vec<PlainOccurrence>,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<MeksoDocument, OutputError>
-where
-    T: model::TreeNode + for<'tree> model::TreeWalkable<'tree>,
-{
-    let mut projection = ValidProjection {
-        occurrences,
-        cursor: 0,
-        runs: Vec::new(),
-        options,
-        cancellation: cancellation.clone(),
-        error: None,
-        math_depth: 0,
-        operator_words: 0,
-        budget,
+    let formulas = {
+        let mut projection = Projection::new(&occurrences, options, cancellation);
+        tree.walk_with(&mut projection);
+        projection.finish()?
     };
-    node.walk_with(&mut projection);
-    if let Some(error) = projection.error {
-        return Err(error);
+    Ok(assemble(occurrences, formulas))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[expensive_ensures(ret.as_ref().is_err() || reconstructs(
+    ret.as_ref().expect("checked"),
+    &crate::recovered::recovered_plain_occurrences(
+        recovered.parse_tree.as_ref(),
+        &recovered.errors,
+        source,
+        options,
+        &crate::budget::OutputBudget::unlimited(),
+        &jbotci_interrupt::CancellationToken::never(),
+    ).expect("an unlimited plain projection succeeds"),
+), "the runs reconstruct plain exactly")]
+pub fn project_recovered_mekso(
+    recovered: &jbotci_syntax::RecoveredSyntaxParse,
+    source: &str,
+    options: BracketRenderOptions,
+    limit: ByteLimit,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<MeksoDocument, OutputError> {
+    let request = RequestOutput::for_text(limit);
+    let occurrences = crate::recovered::recovered_plain_occurrences(
+        recovered.parse_tree.as_ref(),
+        &recovered.errors,
+        source,
+        options,
+        &request.projection(),
+        cancellation,
+    )?;
+    let formulas = {
+        let mut projection = RecoveredProjection {
+            inner: Projection::new(&occurrences, options, cancellation),
+            recovery: jbotci_tree::RecoveryProjection::default(),
+        };
+        recovered::TreeWalkable::walk_with(recovered.parse_tree.as_ref(), &mut projection);
+        projection.inner.finish()?
+    };
+    Ok(assemble(occurrences, formulas))
+}
+
+/// Whether the runs hold exactly the plain occurrences, in order. Both public
+/// projections state this as their reconstruction postcondition.
+#[requires(true)]
+#[ensures(true)]
+fn reconstructs(document: &MeksoDocument, plain: &[PlainOccurrence]) -> bool {
+    document
+        .runs
+        .iter()
+        .flat_map(|run| match run.as_data() {
+            data!(MeksoRun::Plain { occurrences })
+            | data!(MeksoRun::Formula {
+                original: occurrences,
+                ..
+            }) => occurrences.iter(),
+        })
+        .eq(plain.iter())
+}
+
+/// Move the occurrences into runs: each planned formula takes its range, and
+/// the words between formulas form one plain run.
+#[requires(formulas.windows(2).all(|pair| pair[0].end <= pair[1].start))]
+#[requires(formulas.last().is_none_or(|formula| formula.end <= occurrences.len()))]
+#[ensures(ret.runs.iter().filter(|run| matches!(run.as_data(), data!(MeksoRun::Formula { .. }))).count() == old(formulas.len()))]
+fn assemble(occurrences: Vec<PlainOccurrence>, formulas: Vec<PlannedFormula>) -> MeksoDocument {
+    let mut runs = Vec::with_capacity(formulas.len() * 2 + 1);
+    let mut occurrences = occurrences.into_iter().enumerate().peekable();
+    let mut plain = Vec::new();
+    for formula in formulas {
+        let data!(PlannedFormula {
+            start,
+            end,
+            expression,
+        }) = formula.into_data();
+        while let Some((_, occurrence)) = occurrences.next_if(|(index, _)| *index < start) {
+            plain.push(occurrence);
+        }
+        if !plain.is_empty() {
+            runs.push(new!(MeksoRun::Plain {
+                occurrences: std::mem::take(&mut plain),
+            }));
+        }
+        let original = occurrences
+            .by_ref()
+            .take(end - start)
+            .map(|(_, occurrence)| occurrence)
+            .collect();
+        runs.push(new!(MeksoRun::Formula {
+            original,
+            expression,
+        }));
     }
-    projection.flush_elided();
-    if projection.cursor != projection.occurrences.len() {
-        return Err(OutputError::Render(
-            "mekso projection did not consume every plain occurrence".to_owned(),
-        ));
+    plain.extend(occurrences.map(|(_, occurrence)| occurrence));
+    if !plain.is_empty() {
+        runs.push(new!(MeksoRun::Plain { occurrences: plain }));
     }
-    Ok(new!(MeksoDocument {
-        runs: projection.runs,
-    }))
+    new!(MeksoDocument { runs })
+}
+
+/// A supplied terminator: every leaf of the occurrence is elided.
+#[requires(true)]
+#[ensures(ret == occurrence.leaves.iter().all(|leaf| leaf.role == BracketSourceFragmentRole::Elided))]
+fn is_supplied(occurrence: &PlainOccurrence) -> bool {
+    occurrence
+        .leaves
+        .iter()
+        .all(|leaf| leaf.role == BracketSourceFragmentRole::Elided)
 }
 
 #[invariant(true)]
-struct ValidProjection {
-    occurrences: Vec<PlainOccurrence>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Plain words. Entry roles try a formula.
+    Plain,
+    /// A formula candidate. Every reduced node pushes exactly one value.
+    Build,
+}
+
+/// A formula over the half-open occurrence range `start..end`.
+#[invariant(start < end, "a formula holds at least one word")]
+#[derive(Debug)]
+struct PlannedFormula {
+    start: usize,
+    end: usize,
+    expression: MeksoExpr,
+}
+
+/// The identity of an operator, decided from its cmavo and never from its
+/// spelling. The words keep the spelling of the plain projection.
+#[invariant(::Power { .. } => true, "any word of the operator token")]
+#[invariant(::Root { .. } => true, "any word of the operator token")]
+#[invariant(::RadixBase { .. } => true, "any word of the operator token")]
+#[invariant(::Negate { .. } => true, "any word of the operator token")]
+#[invariant(::Named { .. } => true, "any operator display")]
+#[derive(Debug)]
+enum Operator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Ratio,
+    /// `te'a`: a power.
+    Power {
+        word: MeksoExpr,
+    },
+    /// `fe'a`: a root. Binary with an index, unary as a square root.
+    Root {
+        word: MeksoExpr,
+    },
+    /// `ju'u`: a numeral base.
+    RadixBase {
+        word: MeksoExpr,
+    },
+    /// `va'a`: a negation when it has one operand.
+    Negate {
+        word: MeksoExpr,
+    },
+    /// Any other operator, shown by its words.
+    Named {
+        display: MeksoExpr,
+    },
+}
+
+impl Operator {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from_token(token: &Token, options: BracketRenderOptions) -> Self {
+        match token.cmavo() {
+            Some(Cmavo::Suhi) => Self::Add,
+            Some(Cmavo::Vuhu) => Self::Subtract,
+            Some(Cmavo::Pihi) => Self::Multiply,
+            Some(Cmavo::Fehi) => Self::Divide,
+            Some(Cmavo::Pahi) => Self::Ratio,
+            Some(Cmavo::Teha) => Self::Power {
+                word: token_literal(token, options),
+            },
+            Some(Cmavo::Feha) => Self::Root {
+                word: token_literal(token, options),
+            },
+            Some(Cmavo::Juhu) => Self::RadixBase {
+                word: token_literal(token, options),
+            },
+            Some(Cmavo::Vaha) => Self::Negate {
+                word: token_literal(token, options),
+            },
+            _ => Self::Named {
+                display: token_literal(token, options),
+            },
+        }
+    }
+
+    /// The notation for the operator on its own.
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_display(self) -> MeksoExpr {
+        match self {
+            Self::Add => operator_symbol("+"),
+            Self::Subtract => operator_symbol("−"),
+            Self::Multiply => operator_symbol("×"),
+            Self::Divide => operator_symbol("÷"),
+            Self::Ratio => operator_symbol("∶"),
+            Self::Power { word }
+            | Self::Root { word }
+            | Self::RadixBase { word }
+            | Self::Negate { word }
+            | Self::Named { display: word } => word,
+        }
+    }
+}
+
+/// A reduced child on the build stack.
+#[invariant(::Expr(_) => true, "any reduced formula")]
+#[invariant(::Operator(_) => true, "any reduced operator")]
+#[invariant(::Prose(_) => true, "any prose row")]
+#[derive(Debug)]
+enum Value {
+    Expr(MeksoExpr),
+    Operator(Operator),
+    /// Embedded prose: words and nested formulas of a MOhE sumti or a NIhE or
+    /// NAhU selbri.
+    Prose(MeksoExpr),
+}
+
+/// The values that the children of one node pushed, in source order.
+#[invariant(true)]
+struct Children {
+    values: std::vec::IntoIter<Value>,
+}
+
+impl Children {
+    #[requires(true)]
+    #[ensures(true)]
+    fn expr(&mut self) -> Option<MeksoExpr> {
+        match self.values.next()? {
+            Value::Expr(expression) => Some(expression),
+            Value::Operator(_) | Value::Prose(_) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn operator(&mut self) -> Option<Operator> {
+        match self.values.next()? {
+            Value::Operator(operator) => Some(operator),
+            Value::Expr(_) | Value::Prose(_) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prose(&mut self) -> Option<MeksoExpr> {
+        match self.values.next()? {
+            Value::Prose(prose) => Some(prose),
+            Value::Expr(_) | Value::Operator(_) => None,
+        }
+    }
+}
+
+/// The walker state. Its fields change on every event, so its consistency is
+/// stated on the methods that change it.
+#[invariant(true)]
+struct Projection<'o> {
+    occurrences: &'o [PlainOccurrence],
+    /// The next unconsumed occurrence.
     cursor: usize,
-    runs: Vec<MeksoRun>,
+    /// Accepted formulas in source order. An embedded frame takes back the ones
+    /// that it planned.
+    formulas: Vec<PlannedFormula>,
     options: BracketRenderOptions,
     cancellation: jbotci_interrupt::CancellationToken,
     error: Option<OutputError>,
+    mode: Mode,
+    values: Vec<Value>,
+    /// The current candidate cannot become one formula.
+    failed: bool,
+    /// Plain-mode depth inside a mekso whose compact form failed. A letter
+    /// string there is mathematical.
     math_depth: usize,
+    /// Plain-mode depth inside a chain that keeps its operator words (§4).
     operator_words: usize,
-    budget: crate::budget::OutputBudget,
 }
 
+impl<'o> Projection<'o> {
+    #[requires(true)]
+    #[ensures(ret.cursor == 0 && ret.formulas.is_empty() && ret.mode == Mode::Plain && ret.values.is_empty())]
+    fn new(
+        occurrences: &'o [PlainOccurrence],
+        options: BracketRenderOptions,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Self {
+        Self {
+            occurrences,
+            cursor: 0,
+            formulas: Vec::new(),
+            options,
+            cancellation: cancellation.clone(),
+            error: None,
+            mode: Mode::Plain,
+            values: Vec::new(),
+            failed: false,
+            math_depth: 0,
+            operator_words: 0,
+        }
+    }
+
+    /// The planned formulas, after the walk consumed every occurrence.
+    #[requires(self.mode == Mode::Plain)]
+    #[ensures(ret.as_ref().is_ok_and(|formulas| formulas.windows(2).all(|pair| pair[0].end <= pair[1].start)) || ret.is_err())]
+    fn finish(mut self) -> Result<Vec<PlannedFormula>, OutputError> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(OutputError::Interrupted);
+        }
+        // Supplied terminators after the last word close the text.
+        while self.occurrences.get(self.cursor).is_some_and(is_supplied) {
+            self.cursor += 1;
+        }
+        if self.cursor != self.occurrences.len() {
+            return Err(OutputError::Render(
+                "mekso projection did not consume every plain occurrence".to_owned(),
+            ));
+        }
+        Ok(self.formulas)
+    }
+
+    /// The next occurrence that is not a supplied terminator.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|index| index >= self.cursor && index < self.occurrences.len() && !is_supplied(&self.occurrences[index])))]
+    fn next_word(&self) -> Option<usize> {
+        let mut index = self.cursor;
+        while let Some(occurrence) = self.occurrences.get(index) {
+            if !is_supplied(occurrence) {
+                return Some(index);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    /// Whether supplied terminators wait before the next word.
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_pending_supplied(&self) -> bool {
+        self.occurrences.get(self.cursor).is_some_and(is_supplied)
+    }
+
+    /// Consume one word, with the supplied terminators before it.
+    #[requires(true)]
+    #[ensures(self.error.is_some() || self.cursor > old(self.cursor))]
+    fn advance(&mut self) {
+        match self.next_word() {
+            Some(index) => self.cursor = index + 1,
+            None => {
+                self.error = Some(OutputError::Render(
+                    "mekso projection consumed too many plain occurrences".to_owned(),
+                ));
+            }
+        }
+    }
+
+    /// Consume the occurrence of one token of a formula candidate.
+    #[requires(self.mode == Mode::Build)]
+    #[ensures(self.error.is_some() || self.cursor > old(self.cursor))]
+    fn advance_token(&mut self, token: &Token) {
+        // Compact notation cannot hold an attached indicator or emphasis (§4).
+        if !matches!(
+            token.as_indicators().as_data(),
+            WithIndicatorsData::Plain(_)
+        ) {
+            self.failed = true;
+        }
+        self.advance();
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (self.mode == Mode::Build && (self.failed || self.error.is_some())))]
+    fn abandoned(&self) -> bool {
+        self.mode == Mode::Build && (self.failed || self.error.is_some())
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (self.mode == Mode::Build && !self.failed && self.error.is_none()))]
+    fn building(&self) -> bool {
+        self.mode == Mode::Build && !self.failed && self.error.is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(self.failed)]
+    fn fail(&mut self) {
+        self.failed = true;
+    }
+
+    #[requires(self.building())]
+    #[ensures(self.values.len() == old(self.values.len()) + 1)]
+    fn push(&mut self, value: Value) {
+        self.values.push(value);
+    }
+
+    #[requires(self.building())]
+    #[ensures(self.values.len() == old(self.values.len()) + 1)]
+    fn push_expr(&mut self, expression: MeksoExpr) {
+        self.push(Value::Expr(expression));
+    }
+
+    #[requires(self.building())]
+    #[ensures(self.values.len() == old(self.values.len()) + 1)]
+    fn push_named_operator(&mut self, display: MeksoExpr) {
+        self.push(Value::Operator(Operator::Named { display }));
+    }
+
+    /// Take the values that the children of a node pushed. Any other count
+    /// means that the subtree holds a construct without a reduction here, for
+    /// example a number inside a tense of a connective, so the candidate fails.
+    #[requires(base <= self.values.len())]
+    #[ensures(self.values.len() == base)]
+    #[ensures(ret.is_some() == (old(self.values.len()) == base + count))]
+    #[ensures(ret.is_none() -> self.failed)]
+    fn children(&mut self, base: usize, count: usize) -> Option<Children> {
+        if self.values.len() != base + count {
+            self.values.truncate(base);
+            self.failed = true;
+            return None;
+        }
+        Some(Children {
+            values: self.values.split_off(base).into_iter(),
+        })
+    }
+
+    /// All the values that the children of a node pushed.
+    #[requires(base <= self.values.len())]
+    #[ensures(self.values.len() == base)]
+    fn all_children(&mut self, base: usize) -> Children {
+        Children {
+            values: self.values.split_off(base).into_iter(),
+        }
+    }
+
+    /// Plain-mode descent into a sumti or selbri. Prose inside a failed mekso,
+    /// such as a MOhE sumti, starts outside every mekso again: its letters are
+    /// words, and its chains do not inherit the outer operator words.
+    #[requires(self.mode == Mode::Plain)]
+    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words))]
+    fn outside_math(&mut self, descend: impl FnOnce(&mut Self)) {
+        let saved = (self.math_depth, self.operator_words);
+        self.math_depth = 0;
+        self.operator_words = 0;
+        descend(self);
+        (self.math_depth, self.operator_words) = saved;
+    }
+
+    /// Plain-mode descent below an entry role whose compact form failed.
+    #[requires(self.mode == Mode::Plain)]
+    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words))]
+    fn descend_math(&mut self, retain_operator_words: bool, descend: impl FnOnce(&mut Self)) {
+        self.math_depth += 1;
+        if retain_operator_words {
+            self.operator_words += 1;
+        }
+        descend(self);
+        if retain_operator_words {
+            self.operator_words -= 1;
+        }
+        self.math_depth -= 1;
+    }
+
+    /// Try to replace the subtree at `node` with one formula. The result is
+    /// true when the subtree needs no further descent: it became a formula, or
+    /// the projection stopped with an error.
+    #[requires(self.mode == Mode::Plain)]
+    #[ensures(self.mode == Mode::Plain && self.values.len() == old(self.values.len()))]
+    #[ensures(!ret -> self.formulas.len() == old(self.formulas.len()))]
+    #[ensures(ret && self.error.is_none() -> self.formulas.len() == old(self.formulas.len()) + 1)]
+    fn try_formula<T>(&mut self, node: &T) -> bool
+    where
+        T: for<'tree> model::TreeWalkable<'tree>,
+    {
+        if self.error.is_some() {
+            return true;
+        }
+        if self.cancellation.is_cancelled() {
+            self.error = Some(OutputError::Interrupted);
+            return true;
+        }
+        let Some(start) = self.next_word() else {
+            return false;
+        };
+        let base = self.values.len();
+        self.cursor = start;
+        self.mode = Mode::Build;
+        self.failed = false;
+        node.walk_with(self);
+        let built = self.building() && self.values.len() == base + 1;
+        self.mode = Mode::Plain;
+        self.failed = false;
+        let value = if built { self.values.pop() } else { None };
+        self.values.truncate(base);
+        if self.error.is_some() {
+            return true;
+        }
+        let end = self.cursor;
+        let expression = match value {
+            Some(Value::Expr(expression)) => Some(expression),
+            Some(Value::Operator(operator)) => Some(operator.into_display()),
+            Some(Value::Prose(_)) | None => None,
+        };
+        match expression {
+            Some(expression)
+                if end > start
+                    && self.range_is_compact(start, end)
+                    && expression_literals_supported(&expression) =>
+            {
+                self.formulas.push(new!(PlannedFormula {
+                    start,
+                    end,
+                    expression,
+                }));
+                true
+            }
+            _ => {
+                self.cursor = start;
+                false
+            }
+        }
+    }
+
+    /// Compact notation needs written words on one line: a supplied
+    /// terminator, a recovery marker or a hard break inside it keeps the
+    /// source order (§4).
+    #[requires(start <= end && end <= self.occurrences.len())]
+    #[ensures(true)]
+    fn range_is_compact(&self, start: usize, end: usize) -> bool {
+        self.occurrences[start..end].iter().all(|occurrence| {
+            occurrence.leaves.iter().all(|leaf| {
+                leaf.role == BracketSourceFragmentRole::Normal && !leaf.text.contains(['\n', '\r'])
+            })
+        })
+    }
+
+    /// Walk embedded prose in plain mode inside a candidate, then push its
+    /// words and nested formulas as one prose value.
+    #[requires(self.mode == Mode::Build)]
+    #[ensures(self.mode == Mode::Build)]
+    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words))]
+    #[ensures(self.formulas.len() == old(self.formulas.len()))]
+    fn embedded_prose(&mut self, descend: impl FnOnce(&mut Self)) {
+        if self.abandoned() {
+            return;
+        }
+        let start = self.cursor;
+        let formulas = self.formulas.len();
+        let saved = (self.math_depth, self.operator_words);
+        // The prose starts outside every mekso: its letters are words again,
+        // and its own chains do not inherit the outer operator words.
+        self.mode = Mode::Plain;
+        self.math_depth = 0;
+        self.operator_words = 0;
+        descend(self);
+        self.mode = Mode::Build;
+        (self.math_depth, self.operator_words) = saved;
+        let nested = self.formulas.split_off(formulas);
+        if self.error.is_some() {
+            return;
+        }
+        match prose_expression(self.occurrences, start, self.cursor, nested) {
+            Some(prose) => self.push(Value::Prose(prose)),
+            None => self.fail(),
+        }
+    }
+}
+
+/// Words and nested formulas of embedded prose as one row.
+#[requires(start <= end && end <= occurrences.len())]
+#[requires(formulas.iter().all(|formula| start <= formula.start && formula.end <= end))]
+#[ensures(true)]
+fn prose_expression(
+    occurrences: &[PlainOccurrence],
+    start: usize,
+    end: usize,
+    formulas: Vec<PlannedFormula>,
+) -> Option<MeksoExpr> {
+    let mut items = Vec::new();
+    let mut words = String::new();
+    let mut formulas = formulas.into_iter().peekable();
+    let mut index = start;
+    while index < end {
+        if let Some(formula) = formulas.next_if(|formula| formula.start == index) {
+            let data!(PlannedFormula {
+                end,
+                expression,
+                ..
+            }) = formula.into_data();
+            if !words.is_empty() {
+                items.push(
+                    try_new!(MeksoExpr::Literal {
+                        text: std::mem::take(&mut words)
+                    })
+                    .ok()?,
+                );
+                items.push(new!(MeksoExpr::Space));
+            }
+            items.push(expression);
+            items.push(new!(MeksoExpr::Space));
+            index = end;
+            continue;
+        }
+        for leaf in &occurrences[index].leaves {
+            if !words.is_empty() {
+                words.push(' ');
+            }
+            words.push_str(&leaf.text);
+        }
+        index += 1;
+    }
+    if !words.is_empty() {
+        items.push(try_new!(MeksoExpr::Literal { text: words }).ok()?);
+    } else if matches!(
+        items.last().map(MeksoExpr::as_data),
+        Some(data!(MeksoExpr::Space))
+    ) {
+        items.pop();
+    }
+    (!items.is_empty()).then(|| row(items))
+}
+
+/// The plain shape of a mekso that decides whether a source-order rendering
+/// keeps its operator words (§4).
 #[invariant(true)]
 #[derive(Default)]
 struct MeksoShape {
     operations: usize,
     bihe: bool,
-    free_modifiers: bool,
 }
 
 impl MeksoShape {
@@ -141,7 +712,7 @@ impl MeksoShape {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == (self.operations > 1 || self.bihe))]
     fn retain_operator_words(&self) -> bool {
         self.operations > 1 || self.bihe
     }
@@ -161,309 +732,1230 @@ impl<'tree> model::TreeWalker<'tree> for MeksoShape {
         self.bihe = true;
         model::walk::mekso_precedence_tail(self, node);
     }
+}
+
+impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
+    #[requires(true)]
+    #[ensures(self.error.is_some() || self.abandoned() || self.cursor > old(self.cursor))]
+    fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
+        let model::AtomRef::Token(token) = atom;
+        match self.mode {
+            Mode::Plain => self.advance(),
+            Mode::Build if self.abandoned() => {}
+            Mode::Build => self.advance_token(token),
+        }
+    }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_free_modifier(&mut self, node: &'tree model::FreeModifierSyntax) {
-        if !matches!(node, model::FreeModifierSyntax::XiFreeModifier(_)) {
-            self.free_modifiers = true;
+        if self.abandoned() {
+            return;
+        }
+        // Only an XI subscript belongs to notation. Any other free modifier
+        // keeps the source order (§4).
+        if self.mode == Mode::Build && !matches!(node, model::FreeModifierSyntax::XiFreeModifier(_))
+        {
+            self.fail();
+            return;
         }
         model::walk::free_modifier(self, node);
     }
-}
-
-impl ValidProjection {
-    #[requires(true)]
-    #[ensures(true)]
-    fn flush_elided(&mut self) {
-        while let Some(occurrence) = self.occurrences.get(self.cursor)
-            && occurrence
-                .leaves
-                .iter()
-                .all(|leaf| leaf.role == crate::BracketSourceFragmentRole::Elided)
-        {
-            self.push_plain_occurrence();
-        }
-    }
-
-    #[requires(self.cursor < self.occurrences.len())]
-    #[ensures(self.cursor == old(self.cursor) + 1)]
-    fn push_plain_occurrence(&mut self) {
-        let occurrence = self.occurrences[self.cursor].clone();
-        self.cursor += 1;
-        self.runs.push(new!(MeksoRun::Plain {
-            occurrences: vec![occurrence],
-        }));
-    }
 
     #[requires(true)]
-    #[ensures(true)]
-    fn emit_atom(&mut self) {
-        self.flush_elided();
-        if self.cursor < self.occurrences.len() {
-            self.push_plain_occurrence();
-        } else {
-            self.error = Some(OutputError::Render(
-                "mekso projection consumed too many plain occurrences".to_owned(),
-            ));
+    #[ensures(self.math_depth == old(self.math_depth))]
+    fn walk_sumti(&mut self, node: &'tree model::SumtiSyntax) {
+        match self.mode {
+            Mode::Plain => self.outside_math(|this| model::walk::sumti(this, node)),
+            Mode::Build => self.embedded_prose(|this| model::walk::sumti(this, node)),
         }
     }
 
     #[requires(true)]
-    #[ensures(ret || self.cursor >= old(self.cursor))]
-    fn try_replace<T>(&mut self, node: &T) -> bool
-    where
-        T: model::TreeNode + for<'tree> model::TreeWalkable<'tree>,
-    {
-        if self.error.is_some() || self.cancellation.is_cancelled() {
-            return false;
+    #[ensures(self.math_depth == old(self.math_depth))]
+    fn walk_selbri(&mut self, node: &'tree model::SelbriSyntax) {
+        match self.mode {
+            Mode::Plain => self.outside_math(|this| model::walk::selbri(this, node)),
+            Mode::Build => self.embedded_prose(|this| model::walk::selbri(this, node)),
         }
-        self.flush_elided();
-        let start = self.cursor;
-        let Some(expression) =
-            ExpressionBuilder::build(node, self.options, self.budget.clone(), &self.cancellation)
-        else {
-            return false;
-        };
-        if !expression_literals_supported(&expression) {
-            return false;
-        }
-        // This pass only counts the candidate's occurrences. Charging it would
-        // count the same source leaves a second time.
-        let original = match crate::brackets::generated_model_plain_occurrences(
-            node,
-            self.options,
-            &crate::budget::OutputBudget::unlimited(),
-            &self.cancellation,
-        ) {
-            Ok(original) => original,
-            Err(error) => {
-                self.error = Some(error);
-                return false;
-            }
-        };
-        let Some(end) = start.checked_add(original.len()) else {
-            self.error = Some(OutputError::Render(
-                "mekso occurrence count overflowed".to_owned(),
-            ));
-            return false;
-        };
-        if end > self.occurrences.len() {
-            self.error = Some(OutputError::Render(
-                "mekso formula extends beyond the plain projection".to_owned(),
-            ));
-            return false;
-        }
-        let original = self.occurrences[start..end].to_vec();
-        self.cursor = end;
-        self.runs.push(new!(MeksoRun::Formula {
-            original,
-            expression,
-        }));
-        true
-    }
-}
-
-impl<'tree> model::TreeWalker<'tree> for ValidProjection {
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
-        let model::AtomRef::Token(_token) = atom;
-        self.emit_atom();
     }
 
+    // Entry roles (§1). In plain mode each tries a formula, then descends.
+
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_mekso(&mut self, node: &'tree model::MeksoSyntax) {
-        let shape = MeksoShape::of(node);
-        if !self.options.show_elided && !shape.free_modifiers && self.try_replace(node) {
+        if self.abandoned() {
             return;
         }
-        self.math_depth += 1;
-        if shape.retain_operator_words() {
-            self.operator_words += 1;
+        if self.mode == Mode::Build {
+            model::walk::mekso(self, node);
+            return;
         }
-        model::walk::mekso(self, node);
-        if shape.retain_operator_words() {
-            self.operator_words -= 1;
+        if !self.options.show_elided && self.try_formula(node) {
+            return;
         }
-        self.math_depth -= 1;
+        let retain = MeksoShape::of(node).retain_operator_words();
+        self.descend_math(retain, |this| model::walk::mekso(this, node));
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_number_words(&mut self, node: &'tree model::NumberWordsSyntax) {
-        if !self.try_replace(node) {
-            model::walk::number_words(self, node);
+        if self.abandoned() {
+            return;
         }
+        if self.mode == Mode::Plain {
+            if !self.try_formula(node) {
+                model::walk::number_words(self, node);
+            }
+            return;
+        }
+        // A number reads its tokens directly. Values inside a composite
+        // letter word are not separate operands.
+        let base = self.values.len();
+        model::walk::number_words(self, node);
+        if !self.building() {
+            return;
+        }
+        self.values.truncate(base);
+        let expression = match number_tokens(node) {
+            Some(tokens) => parse_number_tokens(&tokens, self.options),
+            None => literal(node_plain_text(node, self.options)),
+        };
+        self.push_expr(expression);
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_letter_string(&mut self, node: &'tree model::LetterStringSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        if self.mode == Mode::Plain {
+            if !(self.math_depth > 0 && self.try_formula(node)) {
+                model::walk::letter_string(self, node);
+            }
+            return;
+        }
+        let base = self.values.len();
+        model::walk::letter_string(self, node);
+        if !self.building() {
+            return;
+        }
+        self.values.truncate(base);
+        let expression = parse_letter_string(node, self.options);
+        self.push_expr(expression);
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_number_or_letter_words(&mut self, node: &'tree model::NumberOrLetterWordsSyntax) {
-        if !self.try_replace(node) {
-            model::walk::number_or_letter_words(self, node);
+        if self.abandoned() {
+            return;
         }
+        if self.mode == Mode::Plain && self.try_formula(node) {
+            return;
+        }
+        model::walk::number_or_letter_words(self, node);
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_pa_run_quantifier(&mut self, node: &'tree model::PaRunQuantifierSyntax) {
-        if self.options.show_elided || node.free_modifiers.is_empty() || !self.try_replace(node) {
-            model::walk::pa_run_quantifier(self, node);
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_quantifier(&mut self, node: &'tree model::MeksoQuantifierSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if self.abandoned() {
             return;
         }
-        self.math_depth += 1;
-        model::walk::mekso_quantifier(self, node);
-        self.math_depth -= 1;
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mekso_quantifier(&mut self, node: &'tree model::ExpMeksoQuantifierSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if self.mode == Mode::Plain {
+            // A bare number becomes a formula at the number words. Only an
+            // attached XI makes the quantifier itself the candidate.
+            if self.options.show_elided || node.free_modifiers.is_empty() || !self.try_formula(node)
+            {
+                model::walk::pa_run_quantifier(self, node);
+            }
             return;
         }
-        self.math_depth += 1;
-        model::walk::exp_mekso_quantifier(self, node);
-        self.math_depth -= 1;
+        let base = self.values.len();
+        model::walk::pa_run_quantifier(self, node);
+        self.reduce_subscripted(base);
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_number_mekso(&mut self, node: &'tree model::NumberMeksoSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if self.abandoned() {
+            return;
+        }
+        if self.mode == Mode::Plain && !self.options.show_elided && self.try_formula(node) {
             return;
         }
         model::walk::number_mekso(self, node);
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_lerfu_string_mekso(&mut self, node: &'tree model::LerfuStringMeksoSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if self.abandoned() {
             return;
         }
-        self.math_depth += 1;
+        if self.mode == Mode::Plain {
+            if !self.options.show_elided && self.try_formula(node) {
+                return;
+            }
+            self.descend_math(false, |this| model::walk::lerfu_string_mekso(this, node));
+            return;
+        }
+        let base = self.values.len();
         model::walk::lerfu_string_mekso(self, node);
-        self.math_depth -= 1;
+        self.reduce_subscripted(base);
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_lerfu_string_sumti(&mut self, node: &'tree model::LerfuStringSumtiSyntax) {
-        let has_numeric_continuation = node.words.continuations.iter().any(|continuation| {
-            matches!(
-                &**continuation,
-                model::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
-            )
-        });
-        if (has_numeric_continuation || !node.free_modifiers.is_empty()) && self.try_replace(node) {
+        if self.abandoned() {
             return;
         }
+        if self.mode == Mode::Plain {
+            // A plain letter sumti stays a word. Digits or a subscript make it
+            // an identifier.
+            let has_numeric_continuation = node.words.continuations.iter().any(|continuation| {
+                matches!(
+                    &**continuation,
+                    model::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
+                )
+            });
+            if !((has_numeric_continuation || !node.free_modifiers.is_empty())
+                && self.try_formula(node))
+            {
+                model::walk::lerfu_string_sumti(self, node);
+            }
+            return;
+        }
+        let base = self.values.len();
         model::walk::lerfu_string_sumti(self, node);
+        self.reduce_subscripted(base);
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_mekso_quantifier(&mut self, node: &'tree model::MeksoQuantifierSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        if self.mode == Mode::Plain {
+            if !self.options.show_elided && self.try_formula(node) {
+                return;
+            }
+            self.descend_math(false, |this| model::walk::mekso_quantifier(this, node));
+            return;
+        }
+        let base = self.values.len();
+        model::walk::mekso_quantifier(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        self.push_expr(parenthesized(body));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_mekso_quantifier(&mut self, node: &'tree model::ExpMeksoQuantifierSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        if self.mode == Mode::Plain {
+            if !self.options.show_elided && self.try_formula(node) {
+                return;
+            }
+            self.descend_math(false, |this| model::walk::exp_mekso_quantifier(this, node));
+            return;
+        }
+        model::walk::exp_mekso_quantifier(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_parenthesized_mekso_operand(
         &mut self,
         node: &'tree model::ParenthesizedMeksoOperandSyntax,
     ) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if self.abandoned() {
             return;
         }
-        self.math_depth += 1;
+        if self.mode == Mode::Plain {
+            if !self.options.show_elided && self.try_formula(node) {
+                return;
+            }
+            self.descend_math(false, |this| {
+                model::walk::parenthesized_mekso_operand(this, node)
+            });
+            return;
+        }
+        let base = self.values.len();
         model::walk::parenthesized_mekso_operand(self, node);
-        self.math_depth -= 1;
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        self.push_expr(parenthesized(body));
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_atomic_mekso_operator(&mut self, node: &'tree model::AtomicMeksoOperatorSyntax) {
-        if self.operator_words == 0 && self.try_replace(node) {
+        if self.abandoned() {
+            return;
+        }
+        if self.mode == Mode::Plain && self.operator_words == 0 && self.try_formula(node) {
             return;
         }
         model::walk::atomic_mekso_operator(self, node);
     }
 
     #[requires(true)]
-    #[ensures(true)]
-    fn walk_letter_string(&mut self, node: &'tree model::LetterStringSyntax) {
-        if self.math_depth > 0 && self.try_replace(node) {
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_mex2(&mut self, node: &'tree model::ExpMex2Syntax) {
+        if self.abandoned() {
             return;
         }
-        model::walk::letter_string(self, node);
+        if self.mode == Mode::Plain {
+            if !self.options.show_elided && self.try_formula(node) {
+                return;
+            }
+            self.descend_math(false, |this| model::walk::exp_mex2(this, node));
+            return;
+        }
+        model::walk::exp_mex2(self, node);
+    }
+
+    // Reductions. In plain mode each only descends.
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_infix_mekso(&mut self, node: &'tree model::InfixMeksoSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::infix_mekso(self, node);
+        if !self.building() {
+            return;
+        }
+        let count = 1 + 2 * node.continuations.len();
+        let Some(children) = self.children(base, count) else {
+            return;
+        };
+        match fold_infix(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
     }
 
     #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mex2(&mut self, node: &'tree model::ExpMex2Syntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_mekso_precedence(&mut self, node: &'tree model::MeksoPrecedenceSyntax) {
+        if self.abandoned() {
             return;
         }
-        self.math_depth += 1;
-        model::walk::exp_mex2(self, node);
-        self.math_depth -= 1;
+        let base = self.values.len();
+        model::walk::mekso_precedence(self, node);
+        if !self.building() {
+            return;
+        }
+        let count = if node.tail.is_some() { 3 } else { 1 };
+        let Some(children) = self.children(base, count) else {
+            return;
+        };
+        match fold_infix(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
     }
-}
 
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-pub fn project_recovered_mekso(
-    recovered: &jbotci_syntax::RecoveredSyntaxParse,
-    source: &str,
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<MeksoDocument, OutputError> {
-    let request = RequestOutput::for_text(limit);
-    let mut occurrences = crate::recovered::recovered_plain_occurrences(
-        recovered.parse_tree.as_ref(),
-        &recovered.errors,
-        source,
-        options,
-        &request.projection(),
-        cancellation,
-    )?;
-    discard_supplied_sentence_vau(&mut occurrences);
-    let mut projection = RecoveredProjection {
-        occurrences,
-        cursor: 0,
-        runs: Vec::new(),
-        options,
-        cancellation: cancellation.clone(),
-        error: None,
-        errors: &recovered.errors,
-        source,
-        math_depth: 0,
-        operator_words: 0,
-        budget: request.projection(),
-        recovery_projection: jbotci_tree::RecoveryProjection::default(),
-    };
-    recovered::TreeWalkable::walk_with(recovered.parse_tree.as_ref(), &mut projection);
-    if let Some(error) = projection.error {
-        return Err(error);
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_mex(&mut self, node: &'tree model::ExpMexSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::exp_mex(self, node);
+        if !self.building() {
+            return;
+        }
+        let count = 1 + 2 * node.continuations.len();
+        let Some(children) = self.children(base, count) else {
+            return;
+        };
+        match fold_infix(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
     }
-    projection.flush_elided();
-    if projection.cursor != projection.occurrences.len() {
-        return Err(OutputError::Render(
-            "recovered mekso projection did not consume every plain occurrence".to_owned(),
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_mex1(&mut self, node: &'tree model::ExpMex1Syntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::exp_mex1(self, node);
+        if !self.building() {
+            return;
+        }
+        let count = if node.tail.is_some() { 3 } else { 1 };
+        let Some(children) = self.children(base, count) else {
+            return;
+        };
+        match fold_infix(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_forethought_call_mekso(&mut self, node: &'tree model::ForethoughtCallMeksoSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::forethought_call_mekso(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(children) = self.children(base, 1 + node.operands.len()) else {
+            return;
+        };
+        match reduce_call(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_peho_forethought_call_mekso(
+        &mut self,
+        node: &'tree model::ExpPehoForethoughtCallMeksoSyntax,
+    ) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::exp_peho_forethought_call_mekso(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(children) = self.children(base, 1 + node.operands.len()) else {
+            return;
+        };
+        match reduce_call(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_mekso_operand(&mut self, node: &'tree model::MeksoOperandSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::mekso_operand(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(continuation) = &node.grouped_continuation else {
+            return;
+        };
+        // `a .e ke b ke'e`: the KE group becomes parentheses after the
+        // connective words.
+        let Some(mut children) = self.children(base, 2) else {
+            return;
+        };
+        let (Some(left), Some(body)) = (children.expr(), children.expr()) else {
+            return self.fail();
+        };
+        let mut connective = node_plain_text(&continuation.operand_connective, self.options);
+        if let Some(tense) = &continuation.tense_modal {
+            connective.push(' ');
+            connective.push_str(&node_plain_text(&**tense, self.options));
+        }
+        self.push_expr(parenthesized(row(vec![
+            left,
+            new!(MeksoExpr::Space),
+            literal(connective),
+            new!(MeksoExpr::Space),
+            parenthesized(body),
+        ])));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_afterthought_mekso_operand(
+        &mut self,
+        node: &'tree model::AfterthoughtMeksoOperandSyntax,
+    ) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::afterthought_mekso_operand(self, node);
+        if !self.building() || node.0.links.is_empty() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 1 + node.0.links.len()) else {
+            return;
+        };
+        let Some(first) = children.expr() else {
+            return self.fail();
+        };
+        let mut items = vec![first];
+        for link in &node.0.links {
+            let Some(operand) = children.expr() else {
+                return self.fail();
+            };
+            items.push(new!(MeksoExpr::Space));
+            items.push(literal(node_plain_text(
+                &link.operand_connective,
+                self.options,
+            )));
+            items.push(new!(MeksoExpr::Space));
+            items.push(operand);
+        }
+        self.push_expr(parenthesized(row(items)));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_bound_mekso_operand(&mut self, node: &'tree model::BoundMeksoOperandSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::bound_mekso_operand(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 2) else {
+            return;
+        };
+        let (Some(left), Some(right)) = (children.expr(), children.expr()) else {
+            return self.fail();
+        };
+        self.push_expr(parenthesized(row(vec![
+            left,
+            new!(MeksoExpr::Space),
+            literal(node_plain_text(&node.operand_connective, self.options)),
+            new!(MeksoExpr::Space),
+            token_literal(&node.bo.value, self.options),
+            new!(MeksoExpr::Space),
+            right,
+        ])));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_forethought_mekso_operand(
+        &mut self,
+        node: &'tree model::ForethoughtMeksoOperandSyntax,
+    ) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::forethought_mekso_operand(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 2) else {
+            return;
+        };
+        let (Some(left), Some(right)) = (children.expr(), children.expr()) else {
+            return self.fail();
+        };
+        self.push_expr(forethought(
+            node_plain_text(&node.gek, self.options),
+            left,
+            node_plain_text(&node.gik, self.options),
+            right,
         ));
     }
-    Ok(new!(MeksoDocument {
-        runs: projection.runs,
-    }))
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_forethought_mex_operand(
+        &mut self,
+        node: &'tree model::ExpForethoughtMexOperandSyntax,
+    ) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::exp_forethought_mex_operand(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 2) else {
+            return;
+        };
+        let (Some(left), Some(right)) = (children.expr(), children.expr()) else {
+            return self.fail();
+        };
+        self.push_expr(forethought(
+            node_plain_text(&node.gek, self.options),
+            left,
+            node_plain_text(&node.gik, self.options),
+            right,
+        ));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_lahe_qualified_mekso_operand(
+        &mut self,
+        node: &'tree model::LaheQualifiedMeksoOperandSyntax,
+    ) {
+        let introducer = token_literal(&node.lahe.value, self.options);
+        self.reduce_named_group(introducer, |this| {
+            model::walk::lahe_qualified_mekso_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_qualified_mekso_operand(&mut self, node: &'tree model::QualifiedMeksoOperandSyntax) {
+        let introducer = row(vec![
+            token_literal(&node.nahe, self.options),
+            new!(MeksoExpr::Space),
+            token_literal(&node.bo, self.options),
+        ]);
+        self.reduce_named_group(introducer, |this| {
+            model::walk::qualified_mekso_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_scalar_negated_mekso_operand(
+        &mut self,
+        node: &'tree model::ScalarNegatedMeksoOperandSyntax,
+    ) {
+        let introducer = token_literal(&node.nahe.value, self.options);
+        self.reduce_named_group(introducer, |this| {
+            model::walk::scalar_negated_mekso_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_nahe_bo_mex_operand(&mut self, node: &'tree model::ExpNaheBoMexOperandSyntax) {
+        let introducer = row(vec![
+            token_literal(&node.nahe.value, self.options),
+            new!(MeksoExpr::Space),
+            token_literal(&node.bo.value, self.options),
+        ]);
+        self.reduce_named_group(introducer, |this| {
+            model::walk::exp_nahe_bo_mex_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_nahe_mex_operand(&mut self, node: &'tree model::ExpNaheMexOperandSyntax) {
+        let introducer = token_literal(&node.nahe.value, self.options);
+        self.reduce_named_group(introducer, |this| {
+            model::walk::exp_nahe_mex_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_lahe_mex_operand(&mut self, node: &'tree model::ExpLaheMexOperandSyntax) {
+        let introducer = token_literal(&node.lahe.value, self.options);
+        self.reduce_named_group(introducer, |this| {
+            model::walk::exp_lahe_mex_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_sumti_mekso_operand(&mut self, node: &'tree model::SumtiMeksoOperandSyntax) {
+        let introducer = token_literal(&node.mohe.value, self.options);
+        self.reduce_prose_group(introducer, |this| {
+            model::walk::sumti_mekso_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_selbri_mekso_operand(&mut self, node: &'tree model::SelbriMeksoOperandSyntax) {
+        let introducer = token_literal(&node.nihe.value, self.options);
+        self.reduce_prose_group(introducer, |this| {
+            model::walk::selbri_mekso_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_parenthesized_mex(&mut self, node: &'tree model::ExpParenthesizedMexSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::exp_parenthesized_mex(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        self.push_expr(parenthesized(body));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_array_mekso_operand(&mut self, node: &'tree model::ArrayMeksoOperandSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::array_mekso_operand(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(mut children) = self.children(base, node.expressions.len()) else {
+            return;
+        };
+        let mut elements = Vec::with_capacity(node.expressions.len());
+        for _ in 0..node.expressions.len() {
+            let Some(element) = children.expr() else {
+                return self.fail();
+            };
+            elements.push(element);
+        }
+        self.push_expr(new!(MeksoExpr::Vector { elements }));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_primitive_mekso_operator(&mut self, node: &'tree model::PrimitiveMeksoOperatorSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::primitive_mekso_operator(self, node);
+        if !self.building() || self.children(base, 0).is_none() {
+            return;
+        }
+        let operator = Operator::from_token(&node.0.value, self.options);
+        self.push(Value::Operator(operator));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_experimental_connective_mekso_operator(
+        &mut self,
+        node: &'tree model::ExperimentalConnectiveMeksoOperatorSyntax,
+    ) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::experimental_connective_mekso_operator(self, node);
+        if !self.building() || self.children(base, 0).is_none() {
+            return;
+        }
+        self.push_named_operator(literal(node_plain_text(node, self.options)));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_converted_mekso_operator(&mut self, node: &'tree model::ConvertedMeksoOperatorSyntax) {
+        let word = token_literal(&node.se.value, self.options);
+        self.reduce_prefixed_operator(word, |this| {
+            model::walk::converted_mekso_operator(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_scalar_negated_mekso_operator(
+        &mut self,
+        node: &'tree model::ScalarNegatedMeksoOperatorSyntax,
+    ) {
+        let word = token_literal(&node.nahe.value, self.options);
+        self.reduce_prefixed_operator(word, |this| {
+            model::walk::scalar_negated_mekso_operator(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_grouped_mekso_operator(&mut self, node: &'tree model::GroupedMeksoOperatorSyntax) {
+        let word = token_literal(&node.ke.value, self.options);
+        self.reduce_prefixed_operator(word, |this| model::walk::grouped_mekso_operator(this, node));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_selbri_mekso_operator(&mut self, node: &'tree model::SelbriMeksoOperatorSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::selbri_mekso_operator(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.prose())
+        else {
+            return self.fail();
+        };
+        let introducer = token_literal(&node.nahu.value, self.options);
+        self.push_named_operator(new!(MeksoExpr::NamedGroup {
+            introducer: Box::new(introducer),
+            body: Box::new(body),
+        }));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_operand_mekso_operator(&mut self, node: &'tree model::OperandMeksoOperatorSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::operand_mekso_operator(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        // `ma'o fy` names the function f. Any other operand keeps its MAhO.
+        let display = match body.as_data() {
+            data!(MeksoExpr::Identifier { .. }) => body,
+            _ => new!(MeksoExpr::NamedGroup {
+                introducer: Box::new(token_literal(&node.maho.value, self.options)),
+                body: Box::new(body),
+            }),
+        };
+        self.push_named_operator(display);
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_bound_mekso_operator(&mut self, node: &'tree model::BoundMeksoOperatorSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::bound_mekso_operator(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 2) else {
+            return;
+        };
+        let (Some(left), Some(right)) = (children.operator(), children.operator()) else {
+            return self.fail();
+        };
+        let mut connective = node_plain_text(&node.connective, self.options);
+        if let Some(tense) = &node.tense_modal {
+            connective.push(' ');
+            connective.push_str(&node_plain_text(&**tense, self.options));
+        }
+        self.push_named_operator(parenthesized(row(vec![
+            left.into_display(),
+            new!(MeksoExpr::Space),
+            literal(connective),
+            new!(MeksoExpr::Space),
+            token_literal(&node.bo.value, self.options),
+            new!(MeksoExpr::Space),
+            right.into_display(),
+        ])));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_forethought_mekso_operator(
+        &mut self,
+        node: &'tree model::ForethoughtMeksoOperatorSyntax,
+    ) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::forethought_mekso_operator(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 2) else {
+            return;
+        };
+        let (Some(left), Some(right)) = (children.operator(), children.operator()) else {
+            return self.fail();
+        };
+        self.push_named_operator(forethought(
+            node_plain_text(&node.guhek, self.options),
+            left.into_display(),
+            node_plain_text(&node.gik, self.options),
+            right.into_display(),
+        ));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_mekso_operator(&mut self, node: &'tree model::MeksoOperatorSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::mekso_operator(self, node);
+        if !self.building() || node.continuations.is_empty() {
+            return;
+        }
+        let Some(mut children) = self.children(base, 1 + node.continuations.len()) else {
+            return;
+        };
+        let Some(leading) = children.operator() else {
+            return self.fail();
+        };
+        let mut items = vec![leading.into_display()];
+        for continuation in &node.continuations {
+            let Some(operator) = children.operator() else {
+                return self.fail();
+            };
+            items.push(new!(MeksoExpr::Space));
+            match &**continuation {
+                model::MeksoOperatorContinuationSyntax::AfterthoughtMeksoOperatorContinuation(
+                    part,
+                ) => {
+                    items.push(literal(node_plain_text(&part.connective, self.options)));
+                    items.push(new!(MeksoExpr::Space));
+                    items.push(operator.into_display());
+                }
+                model::MeksoOperatorContinuationSyntax::GroupedMeksoOperatorContinuation(part) => {
+                    let mut connective = node_plain_text(&*part.connective, self.options);
+                    if let Some(tense) = &part.tense_modal {
+                        connective.push(' ');
+                        connective.push_str(&node_plain_text(&**tense, self.options));
+                    }
+                    items.push(literal(connective));
+                    items.push(new!(MeksoExpr::Space));
+                    items.push(parenthesized(operator.into_display()));
+                }
+            }
+        }
+        self.push_named_operator(parenthesized(row(items)));
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_rp_parts(&mut self, node: &'tree model::ExpRpPartsSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::exp_rp_parts(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(children) = self.children(base, 1 + 2 * node.tails.len()) else {
+            return;
+        };
+        match fold_postfix(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_reverse_polish_parts(&mut self, node: &'tree model::ReversePolishPartsSyntax) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        model::walk::reverse_polish_parts(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(children) = self.children(base, 1 + 2 * node.tails.len()) else {
+            return;
+        };
+        match fold_postfix(children) {
+            Some(expression) => self.push_expr(expression),
+            None => self.fail(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_exp_reverse_polish_mex(&mut self, node: &'tree model::ExpReversePolishMexSyntax) {
+        let introducer = token_literal(&node.fuha, self.options);
+        self.reduce_introduced(introducer, |this| {
+            model::walk::exp_reverse_polish_mex(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.mode == old(self.mode))]
+    #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
+    fn walk_reverse_polish_mekso(&mut self, node: &'tree model::ReversePolishMeksoSyntax) {
+        let introducer = token_literal(&node.fuha.value, self.options);
+        self.reduce_introduced(introducer, |this| {
+            model::walk::reverse_polish_mekso(this, node)
+        });
+    }
 }
 
-use jbotci_syntax::generated_model::recovered;
+impl Projection<'_> {
+    /// Attach the XI subscripts that follow a number or letter string.
+    #[requires(true)]
+    #[ensures(true)]
+    fn reduce_subscripted(&mut self, base: usize) {
+        if !self.building() {
+            return;
+        }
+        let mut children = self.all_children(base);
+        let Some(mut expression) = children.expr() else {
+            return self.fail();
+        };
+        for value in children.values {
+            let Value::Expr(index) = value else {
+                return self.fail();
+            };
+            expression = attach_xi(expression, index);
+        }
+        self.push_expr(expression);
+    }
+
+    /// A qualifier word before one operand: `la'e`, `na'e bo`, a scalar
+    /// negator.
+    #[requires(true)]
+    #[ensures(true)]
+    fn reduce_named_group(&mut self, introducer: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        descend(self);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        self.push_expr(new!(MeksoExpr::NamedGroup {
+            introducer: Box::new(introducer),
+            body: Box::new(body),
+        }));
+    }
+
+    /// A MOhE sumti or a NIhE selbri as an operand.
+    #[requires(true)]
+    #[ensures(true)]
+    fn reduce_prose_group(&mut self, introducer: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        descend(self);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.prose())
+        else {
+            return self.fail();
+        };
+        self.push_expr(new!(MeksoExpr::NamedGroup {
+            introducer: Box::new(introducer),
+            body: Box::new(body),
+        }));
+    }
+
+    /// A word before one operator: `se`, a scalar negator, `ke`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn reduce_prefixed_operator(&mut self, word: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        descend(self);
+        if !self.building() {
+            return;
+        }
+        let Some(inner) = self
+            .children(base, 1)
+            .and_then(|mut children| children.operator())
+        else {
+            return self.fail();
+        };
+        self.push_named_operator(parenthesized(row(vec![
+            word,
+            new!(MeksoExpr::Space),
+            inner.into_display(),
+        ])));
+    }
+
+    /// A reverse Polish expression after its `fu'a`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn reduce_introduced(&mut self, introducer: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+        if self.abandoned() {
+            return;
+        }
+        let base = self.values.len();
+        descend(self);
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        self.push_expr(row(vec![introducer, new!(MeksoExpr::Space), body]));
+    }
+}
+
+/// The recovered walker locates candidates and keeps recovery items as
+/// barriers. A candidate without recovery items converts to the strict model
+/// and runs through the shared reductions.
+#[invariant(true)]
+struct RecoveredProjection<'o> {
+    inner: Projection<'o>,
+    recovery: jbotci_tree::RecoveryProjection,
+}
+
+impl RecoveredProjection<'_> {
+    /// Supplied terminators before a word are non-recovery items for the
+    /// marker deduplication, exactly as in the plain projection.
+    #[requires(true)]
+    #[ensures(true)]
+    fn separate_pending_supplied(&mut self) {
+        if self.inner.has_pending_supplied() {
+            self.recovery.separate();
+        }
+    }
+
+    #[requires(self.inner.mode == Mode::Plain)]
+    #[ensures(self.inner.mode == Mode::Plain)]
+    fn try_valid<T: RecoveredMeksoNode>(&mut self, node: &T) -> bool {
+        self.separate_pending_supplied();
+        let Ok(valid) = node.clone().into_valid() else {
+            return false;
+        };
+        self.try_converted(&valid)
+    }
+
+    #[requires(self.inner.mode == Mode::Plain)]
+    #[ensures(self.inner.mode == Mode::Plain)]
+    fn try_converted<T>(&mut self, valid: &T) -> bool
+    where
+        T: for<'tree> model::TreeWalkable<'tree>,
+    {
+        let replaced = self.inner.try_formula(valid);
+        if replaced {
+            self.recovery.separate();
+        }
+        replaced
+    }
+
+    #[requires(self.inner.mode == Mode::Plain)]
+    #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
+    fn descend_math(&mut self, retain_operator_words: bool, descend: impl FnOnce(&mut Self)) {
+        self.inner.math_depth += 1;
+        if retain_operator_words {
+            self.inner.operator_words += 1;
+        }
+        descend(self);
+        if retain_operator_words {
+            self.inner.operator_words -= 1;
+        }
+        self.inner.math_depth -= 1;
+    }
+}
 
 #[contract_trait]
 trait RecoveredMeksoNode: Clone {
@@ -503,167 +1995,66 @@ recovered_mekso_node!(AtomicMeksoOperatorSyntax);
 recovered_mekso_node!(ExpMex2Syntax);
 recovered_mekso_node!(LetterStringSyntax);
 
-#[invariant(true)]
-struct RecoveredProjection<'a> {
-    occurrences: Vec<PlainOccurrence>,
-    cursor: usize,
-    runs: Vec<MeksoRun>,
-    options: BracketRenderOptions,
-    cancellation: jbotci_interrupt::CancellationToken,
-    error: Option<OutputError>,
-    errors: &'a [jbotci_syntax::SyntaxError],
-    source: &'a str,
-    math_depth: usize,
-    operator_words: usize,
-    budget: crate::budget::OutputBudget,
-    recovery_projection: jbotci_tree::RecoveryProjection,
-}
-
-impl RecoveredProjection<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn flush_elided(&mut self) {
-        while let Some(occurrence) = self.occurrences.get(self.cursor)
-            && occurrence
-                .leaves
-                .iter()
-                .all(|leaf| leaf.role == crate::BracketSourceFragmentRole::Elided)
-        {
-            self.recovery_projection.separate();
-            self.push_plain_occurrence();
-        }
-    }
-
-    #[requires(self.cursor < self.occurrences.len())]
-    #[ensures(self.cursor == old(self.cursor) + 1)]
-    fn push_plain_occurrence(&mut self) {
-        let occurrence = self.occurrences[self.cursor].clone();
-        self.cursor += 1;
-        self.runs.push(new!(MeksoRun::Plain {
-            occurrences: vec![occurrence],
-        }));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn emit_atom(&mut self) {
-        self.flush_elided();
-        if self.cursor < self.occurrences.len() {
-            self.push_plain_occurrence();
-        } else {
-            self.error = Some(OutputError::Render(
-                "recovered mekso projection consumed too many plain occurrences".to_owned(),
-            ));
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(ret || self.cursor >= old(self.cursor))]
-    fn try_replace<T>(&mut self, node: &T) -> bool
-    where
-        T: recovered::TreeNode + for<'tree> recovered::TreeWalkable<'tree> + RecoveredMeksoNode,
-    {
-        if self.error.is_some() || self.cancellation.is_cancelled() {
-            return false;
-        }
-        self.flush_elided();
-        let start = self.cursor;
-        let Ok(valid) = node.clone().into_valid() else {
-            return false;
-        };
-        let Some(expression) = ExpressionBuilder::build(
-            &valid,
-            self.options,
-            self.budget.clone(),
-            &self.cancellation,
-        ) else {
-            return false;
-        };
-        if !expression_literals_supported(&expression) {
-            return false;
-        }
-        // This pass only counts the candidate's occurrences. Charging it would
-        // count the same source leaves a second time.
-        let original = match crate::recovered::recovered_plain_occurrences(
-            node,
-            self.errors,
-            self.source,
-            self.options,
-            &crate::budget::OutputBudget::unlimited(),
-            &self.cancellation,
-        ) {
-            Ok(original) => original,
-            Err(error) => {
-                self.error = Some(error);
-                return false;
-            }
-        };
-        let Some(end) = start.checked_add(original.len()) else {
-            self.error = Some(OutputError::Render(
-                "recovered mekso occurrence count overflowed".to_owned(),
-            ));
-            return false;
-        };
-        if end > self.occurrences.len() {
-            self.error = Some(OutputError::Render(
-                "recovered mekso formula extends beyond the plain projection".to_owned(),
-            ));
-            return false;
-        }
-        let original = self.occurrences[start..end].to_vec();
-        self.recovery_projection.separate();
-        self.cursor = end;
-        self.runs.push(new!(MeksoRun::Formula {
-            original,
-            expression,
-        }));
-        true
-    }
-}
-
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
+    #[requires(true)]
+    #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
+    fn walk_sumti(&mut self, node: &'tree recovered::SumtiSyntax) {
+        let saved = (self.inner.math_depth, self.inner.operator_words);
+        self.inner.math_depth = 0;
+        self.inner.operator_words = 0;
+        recovered::walk::sumti(self, node);
+        (self.inner.math_depth, self.inner.operator_words) = saved;
+    }
+
+    #[requires(true)]
+    #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
+    fn walk_selbri(&mut self, node: &'tree recovered::SelbriSyntax) {
+        let saved = (self.inner.math_depth, self.inner.operator_words);
+        self.inner.math_depth = 0;
+        self.inner.operator_words = 0;
+        recovered::walk::selbri(self, node);
+        (self.inner.math_depth, self.inner.operator_words) = saved;
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn walk_atom(&mut self, atom: recovered::AtomRef<'tree>) {
         let recovered::AtomRef::Token(_token) = atom;
-        self.recovery_projection.separate();
-        self.emit_atom();
+        self.recovery.separate();
+        self.inner.advance();
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_recovered_error(&mut self, item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
-        if self.recovery_projection.include(item) {
-            self.emit_atom();
+        if self.recovery.include(item) {
+            self.separate_pending_supplied();
+            self.inner.advance();
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_mekso(&mut self, node: &'tree recovered::MeksoSyntax) {
-        let shape = node
-            .clone()
-            .into_valid()
-            .map(|valid| MeksoShape::of(&valid))
-            .unwrap_or_default();
-        if !self.options.show_elided && !shape.free_modifiers && self.try_replace(node) {
-            return;
+        let valid = node.clone().into_valid().ok();
+        if let Some(valid) = &valid
+            && !self.inner.options.show_elided
+        {
+            self.separate_pending_supplied();
+            if self.try_converted(valid) {
+                return;
+            }
         }
-        self.math_depth += 1;
-        if shape.retain_operator_words() {
-            self.operator_words += 1;
-        }
-        recovered::walk::mekso(self, node);
-        if shape.retain_operator_words() {
-            self.operator_words -= 1;
-        }
-        self.math_depth -= 1;
+        let retain = valid
+            .as_ref()
+            .is_some_and(|valid| MeksoShape::of(valid).retain_operator_words());
+        self.descend_math(retain, |this| recovered::walk::mekso(this, node));
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_number_words(&mut self, node: &'tree recovered::NumberWordsSyntax) {
-        if !self.try_replace(node) {
+        if !self.try_valid(node) {
             recovered::walk::number_words(self, node);
         }
     }
@@ -671,7 +2062,7 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_number_or_letter_words(&mut self, node: &'tree recovered::NumberOrLetterWordsSyntax) {
-        if !self.try_replace(node) {
+        if !self.try_valid(node) {
             recovered::walk::number_or_letter_words(self, node);
         }
     }
@@ -679,9 +2070,9 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_pa_run_quantifier(&mut self, node: &'tree recovered::PaRunQuantifierSyntax) {
-        if self.options.show_elided
+        if self.inner.options.show_elided
             || node.free_modifiers.payload().is_empty()
-            || !self.try_replace(node)
+            || !self.try_valid(node)
         {
             recovered::walk::pa_run_quantifier(self, node);
         }
@@ -690,29 +2081,27 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_mekso_quantifier(&mut self, node: &'tree recovered::MeksoQuantifierSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if !self.inner.options.show_elided && self.try_valid(node) {
             return;
         }
-        self.math_depth += 1;
-        recovered::walk::mekso_quantifier(self, node);
-        self.math_depth -= 1;
+        self.descend_math(false, |this| recovered::walk::mekso_quantifier(this, node));
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_exp_mekso_quantifier(&mut self, node: &'tree recovered::ExpMeksoQuantifierSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if !self.inner.options.show_elided && self.try_valid(node) {
             return;
         }
-        self.math_depth += 1;
-        recovered::walk::exp_mekso_quantifier(self, node);
-        self.math_depth -= 1;
+        self.descend_math(false, |this| {
+            recovered::walk::exp_mekso_quantifier(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_number_mekso(&mut self, node: &'tree recovered::NumberMeksoSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if !self.inner.options.show_elided && self.try_valid(node) {
             return;
         }
         recovered::walk::number_mekso(self, node);
@@ -721,32 +2110,34 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_lerfu_string_mekso(&mut self, node: &'tree recovered::LerfuStringMeksoSyntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if !self.inner.options.show_elided && self.try_valid(node) {
             return;
         }
-        self.math_depth += 1;
-        recovered::walk::lerfu_string_mekso(self, node);
-        self.math_depth -= 1;
+        self.descend_math(false, |this| {
+            recovered::walk::lerfu_string_mekso(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_lerfu_string_sumti(&mut self, node: &'tree recovered::LerfuStringSumtiSyntax) {
         let has_numeric_continuation = match &**node.words.payload() {
-            recovered::Recovered::Valid(words) => words.continuations.payload().iter().any(|continuation| {
-                matches!(
-                    &**continuation,
-                    recovered::Recovered::Valid(continuation)
-                        if matches!(
-                            &**continuation,
-                            recovered::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
-                        )
-                )
-            }),
+            recovered::Recovered::Valid(words) => {
+                words.continuations.payload().iter().any(|continuation| {
+                    matches!(
+                        &**continuation,
+                        recovered::Recovered::Valid(continuation)
+                            if matches!(
+                                &**continuation,
+                                recovered::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
+                            )
+                    )
+                })
+            }
             recovered::Recovered::Error(_) => false,
         };
         if (has_numeric_continuation || !node.free_modifiers.payload().is_empty())
-            && self.try_replace(node)
+            && self.try_valid(node)
         {
             return;
         }
@@ -759,18 +2150,18 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
         &mut self,
         node: &'tree recovered::ParenthesizedMeksoOperandSyntax,
     ) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if !self.inner.options.show_elided && self.try_valid(node) {
             return;
         }
-        self.math_depth += 1;
-        recovered::walk::parenthesized_mekso_operand(self, node);
-        self.math_depth -= 1;
+        self.descend_math(false, |this| {
+            recovered::walk::parenthesized_mekso_operand(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_atomic_mekso_operator(&mut self, node: &'tree recovered::AtomicMeksoOperatorSyntax) {
-        if self.operator_words == 0 && self.try_replace(node) {
+        if self.inner.operator_words == 0 && self.try_valid(node) {
             return;
         }
         recovered::walk::atomic_mekso_operator(self, node);
@@ -779,7 +2170,7 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_letter_string(&mut self, node: &'tree recovered::LetterStringSyntax) {
-        if self.math_depth > 0 && self.try_replace(node) {
+        if self.inner.math_depth > 0 && self.try_valid(node) {
             return;
         }
         recovered::walk::letter_string(self, node);
@@ -788,968 +2179,81 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_exp_mex2(&mut self, node: &'tree recovered::ExpMex2Syntax) {
-        if !self.options.show_elided && self.try_replace(node) {
+        if !self.inner.options.show_elided && self.try_valid(node) {
             return;
         }
-        self.math_depth += 1;
-        recovered::walk::exp_mex2(self, node);
-        self.math_depth -= 1;
+        self.descend_math(false, |this| recovered::walk::exp_mex2(this, node));
     }
 }
 
-#[invariant(true)]
-struct ExpressionBuilder {
-    expressions: HashMap<usize, MeksoExpr>,
-    options: BracketRenderOptions,
-    cancellation: jbotci_interrupt::CancellationToken,
-    unsupported: bool,
-    budget: crate::budget::OutputBudget,
+/// Fold `first (operator operand)*` to the left (§2): every continuation takes
+/// the accumulated result as its left operand.
+#[requires(true)]
+#[ensures(true)]
+fn fold_infix(mut children: Children) -> Option<MeksoExpr> {
+    let mut expression = children.expr()?;
+    while children.values.len() > 0 {
+        let operator = children.operator()?;
+        let right = children.expr()?;
+        expression = make_infix(expression, operator, right);
+    }
+    Some(expression)
 }
 
-impl ExpressionBuilder {
-    #[requires(true)]
-    #[ensures(true)]
-    fn build<T>(
-        node: &T,
-        options: BracketRenderOptions,
-        budget: crate::budget::OutputBudget,
-        cancellation: &jbotci_interrupt::CancellationToken,
-    ) -> Option<MeksoExpr>
-    where
-        T: for<'tree> model::TreeWalkable<'tree>,
-    {
-        let mut builder = Self {
-            expressions: HashMap::new(),
-            options,
-            cancellation: cancellation.clone(),
-            unsupported: false,
-            budget,
-        };
-        node.walk_with(&mut builder);
-        if builder.unsupported || builder.cancellation.is_cancelled() {
+/// Fold reverse Polish parts: each tail is a right operand and an operator.
+#[requires(true)]
+#[ensures(true)]
+fn fold_postfix(mut children: Children) -> Option<MeksoExpr> {
+    let mut expression = children.expr()?;
+    while children.values.len() > 0 {
+        let right = children.expr()?;
+        let operator = children.operator()?;
+        expression = new!(MeksoExpr::Postfix {
+            left: Box::new(expression),
+            right: Box::new(right),
+            operator: Box::new(operator.into_display()),
+        });
+    }
+    Some(expression)
+}
+
+/// An operator applied to its operands in forethought.
+#[requires(true)]
+#[ensures(true)]
+fn reduce_call(mut children: Children) -> Option<MeksoExpr> {
+    let function = children.operator()?;
+    let mut arguments = Vec::new();
+    for value in children.values {
+        let Value::Expr(argument) = value else {
             return None;
-        }
-        builder.expressions.remove(&node_key(node))
+        };
+        arguments.push(argument);
     }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn store<T>(&mut self, node: &T, expression: MeksoExpr) {
-        self.expressions.insert(node_key(node), expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn take<T>(&mut self, node: &T) -> MeksoExpr {
-        self.expressions.remove(&node_key(node)).unwrap_or_else(|| {
-            panic!(
-                "generated walker reduces {} children before their parent",
-                std::any::type_name::<T>()
-            )
-        })
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn try_take<T>(&mut self, node: &T) -> Option<MeksoExpr> {
-        self.expressions.remove(&node_key(node))
-    }
+    (!arguments.is_empty()).then(|| make_call(function, arguments))
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn node_key<T>(node: &T) -> usize {
-    std::ptr::from_ref(node) as usize
-}
-
-impl<'tree> model::TreeWalker<'tree> for ExpressionBuilder {
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
-        let model::AtomRef::Token(token) = atom;
-        if !matches!(
-            token.as_indicators().as_data(),
-            WithIndicatorsData::Plain(_)
-        ) {
-            self.unsupported = true;
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_number_words(&mut self, node: &'tree model::NumberWordsSyntax) {
-        model::walk::number_words(self, node);
-        let expression = match number_tokens(node) {
-            Some(tokens) => parse_number_tokens(&tokens, self.options),
-            None => literal(node_plain_text(node, self.options)),
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_letter_string(&mut self, node: &'tree model::LetterStringSyntax) {
-        model::walk::letter_string(self, node);
-        let expression = parse_letter_string(node, self.options);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_number_or_letter_words(&mut self, node: &'tree model::NumberOrLetterWordsSyntax) {
-        model::walk::number_or_letter_words(self, node);
-        let expression = match node {
-            model::NumberOrLetterWordsSyntax::NumberWords(number) => self.take(&**number),
-            model::NumberOrLetterWordsSyntax::LetterString(letters) => self.take(&**letters),
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_pa_run_quantifier(&mut self, node: &'tree model::PaRunQuantifierSyntax) {
-        model::walk::pa_run_quantifier(self, node);
-        let mut expression = self.take(&*node.number);
-        for modifier in &node.free_modifiers {
-            let Some(index) = self.try_take(&**modifier) else {
-                self.unsupported = true;
-                return;
-            };
-            expression = attach_xi(expression, index);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_number_mekso(&mut self, node: &'tree model::NumberMeksoSyntax) {
-        model::walk::number_mekso(self, node);
-        let expression = self.take(&*node.0);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_lerfu_string_mekso(&mut self, node: &'tree model::LerfuStringMeksoSyntax) {
-        model::walk::lerfu_string_mekso(self, node);
-        let mut expression = self.take(&*node.letters);
-        for modifier in &node.free_modifiers {
-            let Some(index) = self.try_take(&**modifier) else {
-                self.unsupported = true;
-                return;
-            };
-            expression = attach_xi(expression, index);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_lerfu_string_sumti(&mut self, node: &'tree model::LerfuStringSumtiSyntax) {
-        model::walk::lerfu_string_sumti(self, node);
-        let mut expression = self.take(&*node.words);
-        for modifier in &node.free_modifiers {
-            let Some(index) = self.try_take(&**modifier) else {
-                self.unsupported = true;
-                return;
-            };
-            expression = attach_xi(expression, index);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_xi_number_free_modifier(&mut self, node: &'tree model::XiNumberFreeModifierSyntax) {
-        model::walk::xi_number_free_modifier(self, node);
-        let expression = self.take(&*node.expression);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_xi_lerfu_string_free_modifier(
-        &mut self,
-        node: &'tree model::XiLerfuStringFreeModifierSyntax,
-    ) {
-        model::walk::xi_lerfu_string_free_modifier(self, node);
-        let expression = self.take(&*node.expression);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_xi_parenthesized_free_modifier(
-        &mut self,
-        node: &'tree model::XiParenthesizedFreeModifierSyntax,
-    ) {
-        model::walk::xi_parenthesized_free_modifier(self, node);
-        let expression = self.take(&*node.expression);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mex2_xi_free_modifier(&mut self, node: &'tree model::ExpMex2XiFreeModifierSyntax) {
-        model::walk::exp_mex2_xi_free_modifier(self, node);
-        let expression = self.take(&*node.expression);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_free_modifier(&mut self, node: &'tree model::FreeModifierSyntax) {
-        match node {
-            model::FreeModifierSyntax::XiFreeModifier(modifier) => {
-                model::walk::free_modifier_xi_free_modifier(self, modifier);
-                let expression = match &**modifier {
-                    model::XiFreeModifierSyntax::XiNumberFreeModifier(number) => {
-                        self.take(&**number)
-                    }
-                    model::XiFreeModifierSyntax::XiLerfuStringFreeModifier(letters) => {
-                        self.take(&**letters)
-                    }
-                    model::XiFreeModifierSyntax::XiParenthesizedFreeModifier(group) => {
-                        self.take(&**group)
-                    }
-                    model::XiFreeModifierSyntax::ExpMex2XiFreeModifier(expression) => {
-                        self.take(&**expression)
-                    }
-                };
-                self.store(node, expression);
-            }
-            _ => self.unsupported = true,
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso(&mut self, node: &'tree model::MeksoSyntax) {
-        model::walk::mekso(self, node);
-        let expression = match node {
-            model::MeksoSyntax::InfixMekso(infix) => self.take(&**infix),
-            model::MeksoSyntax::ReversePolishMekso(postfix) => self.take(&**postfix),
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_infix_mekso(&mut self, node: &'tree model::InfixMeksoSyntax) {
-        model::walk::infix_mekso(self, node);
-        let mut expression = self.take(&*node.first_expression);
-        for continuation in &node.continuations {
-            let operator = self.take(&*continuation.operator);
-            let right = self.take(&*continuation.right_expression);
-            expression = make_infix(expression, operator, right);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_precedence(&mut self, node: &'tree model::MeksoPrecedenceSyntax) {
-        model::walk::mekso_precedence(self, node);
-        let mut expression = self.take(&*node.left_expression);
-        if let Some(tail) = &node.tail {
-            let operator = self.take(&*tail.operator);
-            let right = self.take(&*tail.right_expression);
-            expression = make_infix(expression, operator, right);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_base(&mut self, node: &'tree model::MeksoBaseSyntax) {
-        model::walk::mekso_base(self, node);
-        let expression = match node {
-            model::MeksoBaseSyntax::MeksoOperand(operand) => self.take(&**operand),
-            model::MeksoBaseSyntax::ForethoughtCallMekso(call) => self.take(&**call),
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_quantifier(&mut self, node: &'tree model::MeksoQuantifierSyntax) {
-        model::walk::mekso_quantifier(self, node);
-        let body = self.take(&*node.mekso);
-        self.store(node, parenthesized(body));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mekso_quantifier(&mut self, node: &'tree model::ExpMeksoQuantifierSyntax) {
-        model::walk::exp_mekso_quantifier(self, node);
-        let expression = self.take(&*node.0);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_parenthesized_mekso_operand(
-        &mut self,
-        node: &'tree model::ParenthesizedMeksoOperandSyntax,
-    ) {
-        model::walk::parenthesized_mekso_operand(self, node);
-        let body = self.take(&*node.inner_expression);
-        self.store(node, parenthesized(body));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_forethought_call_mekso(&mut self, node: &'tree model::ForethoughtCallMeksoSyntax) {
-        model::walk::forethought_call_mekso(self, node);
-        let function = self.take(&*node.operator);
-        let arguments = node
-            .operands
-            .iter()
-            .map(|operand| self.take(&**operand))
-            .collect::<Vec<_>>();
-        self.store(node, make_call(function, arguments));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_operand(&mut self, node: &'tree model::MeksoOperandSyntax) {
-        model::walk::mekso_operand(self, node);
-        let expression = if node.grouped_continuation.is_some() {
-            self.unsupported = true;
-            return;
-        } else {
-            self.take(&*node.connected_expression)
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_afterthought_mekso_operand(
-        &mut self,
-        node: &'tree model::AfterthoughtMeksoOperandSyntax,
-    ) {
-        model::walk::afterthought_mekso_operand(self, node);
-        let first = self.take(&*node.0.first);
-        if node.0.links.is_empty() {
-            self.store(node, first);
-            return;
-        }
-        let mut items = vec![first];
-        for link in &node.0.links {
-            items.push(new!(MeksoExpr::Space));
-            items.push(literal(node_plain_text(
-                &link.operand_connective,
-                self.options,
-            )));
-            items.push(new!(MeksoExpr::Space));
-            items.push(self.take(&*link.trailing_expression));
-        }
-        self.store(node, parenthesized(row(items)));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_bound_or_simple_mekso_operand(
-        &mut self,
-        node: &'tree model::BoundOrSimpleMeksoOperandSyntax,
-    ) {
-        model::walk::bound_or_simple_mekso_operand(self, node);
-        let expression = match node {
-            model::BoundOrSimpleMeksoOperandSyntax::BoundMeksoOperand(operator) => {
-                let left = self.take(&*operator.left_expression);
-                let right = self.take(&*operator.right_expression);
-                parenthesized(row(vec![
-                    left,
-                    new!(MeksoExpr::Space),
-                    literal(node_plain_text(&operator.operand_connective, self.options)),
-                    new!(MeksoExpr::Space),
-                    token_literal(&operator.bo.value, self.options),
-                    new!(MeksoExpr::Space),
-                    right,
-                ]))
-            }
-            model::BoundOrSimpleMeksoOperandSyntax::SimpleMeksoOperand(operand) => {
-                self.take(&**operand)
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_simple_mekso_operand(&mut self, node: &'tree model::SimpleMeksoOperandSyntax) {
-        model::walk::simple_mekso_operand(self, node);
-        let expression = match node {
-            model::SimpleMeksoOperandSyntax::ParenthesizedMeksoOperand(group) => {
-                self.take(&**group)
-            }
-            model::SimpleMeksoOperandSyntax::NumberMekso(number) => self.take(&**number),
-            model::SimpleMeksoOperandSyntax::LerfuStringMekso(letters) => self.take(&**letters),
-            model::SimpleMeksoOperandSyntax::LaheQualifiedMeksoOperand(group) => {
-                self.take(&**group)
-            }
-            model::SimpleMeksoOperandSyntax::QualifiedMeksoOperand(group) => self.take(&**group),
-            model::SimpleMeksoOperandSyntax::ScalarNegatedMeksoOperand(group) => {
-                self.take(&**group)
-            }
-            model::SimpleMeksoOperandSyntax::SumtiMeksoOperand(group) => self.take(&**group),
-            model::SimpleMeksoOperandSyntax::SelbriMeksoOperand(group) => self.take(&**group),
-            model::SimpleMeksoOperandSyntax::ArrayMeksoOperand(array) => self.take(&**array),
-            _ => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_lahe_qualified_mekso_operand(
-        &mut self,
-        node: &'tree model::LaheQualifiedMeksoOperandSyntax,
-    ) {
-        model::walk::lahe_qualified_mekso_operand(self, node);
-        let introducer = token_literal(&node.lahe.value, self.options);
-        let body = self.take(&*node.inner_expression);
-        self.store(
-            node,
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-            }),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_qualified_mekso_operand(&mut self, node: &'tree model::QualifiedMeksoOperandSyntax) {
-        model::walk::qualified_mekso_operand(self, node);
-        let introducer = row(vec![
-            token_literal(&node.nahe, self.options),
-            new!(MeksoExpr::Space),
-            token_literal(&node.bo, self.options),
-        ]);
-        let body = self.take(&*node.inner_expression);
-        self.store(
-            node,
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-            }),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_scalar_negated_mekso_operand(
-        &mut self,
-        node: &'tree model::ScalarNegatedMeksoOperandSyntax,
-    ) {
-        model::walk::scalar_negated_mekso_operand(self, node);
-        let introducer = token_literal(&node.nahe.value, self.options);
-        let body = self.take(&*node.inner_expression);
-        self.store(
-            node,
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-            }),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_sumti_mekso_operand(&mut self, node: &'tree model::SumtiMeksoOperandSyntax) {
-        model::walk::sumti_mekso_operand(self, node);
-        let introducer = token_literal(&node.mohe.value, self.options);
-        let body = match project_valid_node(
-            &*node.sumti,
-            self.options,
-            self.budget.clone(),
-            &self.cancellation,
-        )
-        .ok()
-        .and_then(words_expression)
-        {
-            Some(body) => body,
-            None => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(
-            node,
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-            }),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_selbri_mekso_operand(&mut self, node: &'tree model::SelbriMeksoOperandSyntax) {
-        model::walk::selbri_mekso_operand(self, node);
-        let introducer = token_literal(&node.nihe.value, self.options);
-        let body = match project_valid_node(
-            &*node.selbri,
-            self.options,
-            self.budget.clone(),
-            &self.cancellation,
-        )
-        .ok()
-        .and_then(words_expression)
-        {
-            Some(body) => body,
-            None => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(
-            node,
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-            }),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_array_mekso_operand(&mut self, node: &'tree model::ArrayMeksoOperandSyntax) {
-        model::walk::array_mekso_operand(self, node);
-        let elements = node
-            .expressions
-            .iter()
-            .map(|expression| self.take(&**expression))
-            .collect();
-        self.store(node, new!(MeksoExpr::Vector { elements }));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_standard_mekso_array_element(
-        &mut self,
-        node: &'tree model::StandardMeksoArrayElementSyntax,
-    ) {
-        model::walk::standard_mekso_array_element(self, node);
-        let expression = match node {
-            model::StandardMeksoArrayElementSyntax::MeksoOperand(operand) => self.take(&**operand),
-            model::StandardMeksoArrayElementSyntax::ForethoughtCallMekso(call) => {
-                self.take(&**call)
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_primitive_mekso_operator(&mut self, node: &'tree model::PrimitiveMeksoOperatorSyntax) {
-        model::walk::primitive_mekso_operator(self, node);
-        let expression = operator_for_token(&node.0.value, self.options);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_atomic_mekso_operator(&mut self, node: &'tree model::AtomicMeksoOperatorSyntax) {
-        model::walk::atomic_mekso_operator(self, node);
-        let expression = match node {
-            model::AtomicMeksoOperatorSyntax::PrimitiveMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::AtomicMeksoOperatorSyntax::ConvertedMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::AtomicMeksoOperatorSyntax::ScalarNegatedMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::AtomicMeksoOperatorSyntax::SelbriMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::AtomicMeksoOperatorSyntax::OperandMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::AtomicMeksoOperatorSyntax::ExperimentalConnectiveMeksoOperator(_) => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_converted_mekso_operator(&mut self, node: &'tree model::ConvertedMeksoOperatorSyntax) {
-        model::walk::converted_mekso_operator(self, node);
-        let inner = self.take(&*node.inner_operator);
-        self.store(
-            node,
-            parenthesized(row(vec![
-                token_literal(&node.se.value, self.options),
-                new!(MeksoExpr::Space),
-                inner,
-            ])),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_scalar_negated_mekso_operator(
-        &mut self,
-        node: &'tree model::ScalarNegatedMeksoOperatorSyntax,
-    ) {
-        model::walk::scalar_negated_mekso_operator(self, node);
-        let inner = self.take(&*node.inner_operator);
-        self.store(
-            node,
-            parenthesized(row(vec![
-                token_literal(&node.nahe.value, self.options),
-                new!(MeksoExpr::Space),
-                inner,
-            ])),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_selbri_mekso_operator(&mut self, node: &'tree model::SelbriMeksoOperatorSyntax) {
-        model::walk::selbri_mekso_operator(self, node);
-        let introducer = token_literal(&node.nahu.value, self.options);
-        let body = match project_valid_node(
-            &*node.selbri,
-            self.options,
-            self.budget.clone(),
-            &self.cancellation,
-        )
-        .ok()
-        .and_then(words_expression)
-        {
-            Some(body) => body,
-            None => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(
-            node,
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-            }),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_operand_mekso_operator(&mut self, node: &'tree model::OperandMeksoOperatorSyntax) {
-        model::walk::operand_mekso_operator(self, node);
-        let body = self.take(&*node.mekso);
-        let function = match body.as_data() {
-            data!(MeksoExpr::Identifier { .. }) => body,
-            _ => {
-                let introducer = token_literal(&node.maho.value, self.options);
-                new!(MeksoExpr::NamedGroup {
-                    introducer: Box::new(introducer),
-                    body: Box::new(body),
-                })
-            }
-        };
-        self.store(node, function);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_simple_mekso_operator(&mut self, node: &'tree model::SimpleMeksoOperatorSyntax) {
-        model::walk::simple_mekso_operator(self, node);
-        let expression = match node {
-            model::SimpleMeksoOperatorSyntax::AtomicMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::SimpleMeksoOperatorSyntax::GroupedMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_grouped_mekso_operator(&mut self, node: &'tree model::GroupedMeksoOperatorSyntax) {
-        model::walk::grouped_mekso_operator(self, node);
-        let inner = self.take(&*node.inner_operator);
-        self.store(
-            node,
-            parenthesized(row(vec![
-                token_literal(&node.ke.value, self.options),
-                new!(MeksoExpr::Space),
-                inner,
-            ])),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_inner_mekso_operator(&mut self, node: &'tree model::InnerMeksoOperatorSyntax) {
-        model::walk::inner_mekso_operator(self, node);
-        let expression = match node {
-            model::InnerMeksoOperatorSyntax::SimpleMeksoOperator(operator) => {
-                self.take(&**operator)
-            }
-            model::InnerMeksoOperatorSyntax::BoundMeksoOperator(operator) => {
-                let left = self.take(&*operator.left_operator);
-                let right = self.take(&*operator.right_operator);
-                parenthesized(row(vec![
-                    left,
-                    new!(MeksoExpr::Space),
-                    literal(node_plain_text(&operator.connective, self.options)),
-                    new!(MeksoExpr::Space),
-                    token_literal(&operator.bo.value, self.options),
-                    new!(MeksoExpr::Space),
-                    right,
-                ]))
-            }
-            model::InnerMeksoOperatorSyntax::ForethoughtMeksoOperator(_) => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_operator(&mut self, node: &'tree model::MeksoOperatorSyntax) {
-        model::walk::mekso_operator(self, node);
-        let leading = self.take(&*node.leading_operator);
-        if node.continuations.is_empty() {
-            self.store(node, leading);
-            return;
-        }
-        let mut items = vec![leading];
-        for continuation in &node.continuations {
-            match &**continuation {
-                model::MeksoOperatorContinuationSyntax::AfterthoughtMeksoOperatorContinuation(
-                    part,
-                ) => {
-                    items.push(new!(MeksoExpr::Space));
-                    items.push(literal(node_plain_text(&part.connective, self.options)));
-                    items.push(new!(MeksoExpr::Space));
-                    items.push(self.take(&*part.trailing_operator));
-                }
-                model::MeksoOperatorContinuationSyntax::GroupedMeksoOperatorContinuation(_) => {
-                    self.unsupported = true;
-                    return;
-                }
-            }
-        }
-        self.store(node, parenthesized(row(items)));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mex2(&mut self, node: &'tree model::ExpMex2Syntax) {
-        model::walk::exp_mex2(self, node);
-        let expression = match node {
-            model::ExpMex2Syntax::QualifiedMeksoOperand(group) => self.take(&**group),
-            model::ExpMex2Syntax::ScalarNegatedMeksoOperand(group) => self.take(&**group),
-            model::ExpMex2Syntax::LaheQualifiedMeksoOperand(group) => self.take(&**group),
-            model::ExpMex2Syntax::SumtiMeksoOperand(group) => self.take(&**group),
-            model::ExpMex2Syntax::SelbriMeksoOperand(group) => self.take(&**group),
-            model::ExpMex2Syntax::ExpPehoForethoughtCallMekso(call) => self.take(&**call),
-            model::ExpMex2Syntax::ExpReversePolishMex(postfix) => self.take(&**postfix),
-            _ => {
-                self.unsupported = true;
-                return;
-            }
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_complete_mex2(&mut self, node: &'tree model::ExpCompleteMex2Syntax) {
-        model::walk::exp_complete_mex2(self, node);
-        let expression = match node {
-            model::ExpCompleteMex2Syntax::ExpNumberMex(number) => self.take(&**number),
-            model::ExpCompleteMex2Syntax::LerfuStringMekso(letters) => self.take(&**letters),
-            model::ExpCompleteMex2Syntax::ExpParenthesizedMex(group) => self.take(&**group),
-            model::ExpCompleteMex2Syntax::ExpMex2(expression) => self.take(&**expression),
-        };
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_number_mex(&mut self, node: &'tree model::ExpNumberMexSyntax) {
-        model::walk::exp_number_mex(self, node);
-        let expression = self.take(&*node.0);
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_parenthesized_mex(&mut self, node: &'tree model::ExpParenthesizedMexSyntax) {
-        model::walk::exp_parenthesized_mex(self, node);
-        let body = self.take(&*node.inner_expression);
-        self.store(node, parenthesized(body));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mex(&mut self, node: &'tree model::ExpMexSyntax) {
-        model::walk::exp_mex(self, node);
-        let mut expression = self.take(&*node.first_expression);
-        for continuation in &node.continuations {
-            let operator = self.take(&*continuation.operator);
-            let right = self.take(&*continuation.right_expression);
-            expression = make_infix(expression, operator, right);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mex1(&mut self, node: &'tree model::ExpMex1Syntax) {
-        model::walk::exp_mex1(self, node);
-        let mut expression = self.take(&*node.left_expression);
-        if let Some(tail) = &node.tail {
-            let operator = self.take(&*tail.operator);
-            let right = self.take(&*tail.right_expression);
-            expression = make_infix(expression, operator, right);
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_peho_forethought_call_mekso(
-        &mut self,
-        node: &'tree model::ExpPehoForethoughtCallMeksoSyntax,
-    ) {
-        model::walk::exp_peho_forethought_call_mekso(self, node);
-        let function = self.take(&*node.operator);
-        let arguments = node
-            .operands
-            .iter()
-            .map(|operand| self.take(&**operand))
-            .collect::<Vec<_>>();
-        self.store(node, make_call(function, arguments));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_rp_parts(&mut self, node: &'tree model::ExpRpPartsSyntax) {
-        model::walk::exp_rp_parts(self, node);
-        let mut expression = self.take(&*node.first_operand);
-        for tail in &node.tails {
-            let right = self.take(&*tail.right_parts);
-            let operator = self.take(&*tail.operator);
-            expression = new!(MeksoExpr::Postfix {
-                left: Box::new(expression),
-                right: Box::new(right),
-                operator: Box::new(operator),
-            });
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_reverse_polish_mex(&mut self, node: &'tree model::ExpReversePolishMexSyntax) {
-        model::walk::exp_reverse_polish_mex(self, node);
-        let body = self.take(&*node.parts);
-        self.store(
-            node,
-            row(vec![
-                token_literal(&node.fuha, self.options),
-                new!(MeksoExpr::Space),
-                body,
-            ]),
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_reverse_polish_parts(&mut self, node: &'tree model::ReversePolishPartsSyntax) {
-        model::walk::reverse_polish_parts(self, node);
-        let mut expression = self.take(&*node.first_operand);
-        for tail in &node.tails {
-            let right = self.take(&*tail.right_parts);
-            let operator = self.take(&*tail.operator);
-            expression = new!(MeksoExpr::Postfix {
-                left: Box::new(expression),
-                right: Box::new(right),
-                operator: Box::new(operator),
-            });
-        }
-        self.store(node, expression);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_reverse_polish_mekso(&mut self, node: &'tree model::ReversePolishMeksoSyntax) {
-        model::walk::reverse_polish_mekso(self, node);
-        let body = self.take(&*node.parts);
-        self.store(
-            node,
-            row(vec![
-                token_literal(&node.fuha.value, self.options),
-                new!(MeksoExpr::Space),
-                body,
-            ]),
-        );
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn words_expression(document: MeksoDocument) -> Option<MeksoExpr> {
-    let mut items = Vec::new();
-    let mut plain = String::new();
-    for run in document.into_data().runs {
-        match run.into_data() {
-            data!(MeksoRun::Plain { occurrences }) => {
-                for occurrence in occurrences {
-                    for leaf in occurrence.into_data().leaves {
-                        if !plain.is_empty() {
-                            plain.push(' ');
-                        }
-                        plain.push_str(&leaf.text);
-                    }
-                }
-            }
-            data!(MeksoRun::Formula { expression, .. }) => {
-                if !plain.is_empty() {
-                    items.push(try_new!(MeksoExpr::Literal { text: plain }).ok()?);
-                    items.push(new!(MeksoExpr::Space));
-                    plain = String::new();
-                }
-                items.push(expression);
-                items.push(new!(MeksoExpr::Space));
-            }
-        }
-    }
-    if !plain.is_empty() {
-        items.push(try_new!(MeksoExpr::Literal { text: plain }).ok()?);
-    } else if matches!(
-        items.last().map(MeksoExpr::as_data),
-        Some(data!(MeksoExpr::Space))
-    ) {
-        items.pop();
-    }
-    if items.is_empty() {
-        None
-    } else {
-        Some(row(items))
-    }
+/// `ga a gi b` and similar forethought connections keep their words.
+#[requires(!first_word.is_empty() && !second_word.is_empty())]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Group { .. })))]
+fn forethought(
+    first_word: String,
+    first: MeksoExpr,
+    second_word: String,
+    second: MeksoExpr,
+) -> MeksoExpr {
+    parenthesized(row(vec![
+        literal(first_word),
+        new!(MeksoExpr::Space),
+        first,
+        new!(MeksoExpr::Space),
+        literal(second_word),
+        new!(MeksoExpr::Space),
+        second,
+    ]))
 }
 
 #[requires(!items.is_empty())]
-#[ensures(true)]
+#[ensures(old(items.len()) == 1 || matches!(ret.as_data(), data!(MeksoExpr::Row { .. })))]
 fn row(items: Vec<MeksoExpr>) -> MeksoExpr {
     if items.len() == 1 {
         items.into_iter().next().expect("one row item")
@@ -1759,7 +2263,7 @@ fn row(items: Vec<MeksoExpr>) -> MeksoExpr {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Group { kind: GroupKind::Parentheses, .. })))]
 fn parenthesized(body: MeksoExpr) -> MeksoExpr {
     new!(MeksoExpr::Group {
         kind: GroupKind::Parentheses,
@@ -1768,60 +2272,51 @@ fn parenthesized(body: MeksoExpr) -> MeksoExpr {
 }
 
 #[requires(!text.is_empty())]
-#[ensures(true)]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Literal { .. })))]
 fn literal(text: String) -> MeksoExpr {
     new!(MeksoExpr::Literal { text })
 }
 
-#[requires(true)]
-#[ensures(true)]
+#[requires(!text.is_empty())]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Numeral { .. })))]
 fn numeral(text: String) -> MeksoExpr {
     new!(MeksoExpr::Numeral { text })
 }
 
-#[requires(true)]
-#[ensures(true)]
+#[requires(!text.is_empty())]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Identifier { .. })))]
 fn identifier(text: String, upright: bool) -> MeksoExpr {
     new!(MeksoExpr::Identifier { text, upright })
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn operator(text: &str) -> MeksoExpr {
+#[requires(!text.is_empty())]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Operator { .. })))]
+fn operator_symbol(text: &str) -> MeksoExpr {
     new!(MeksoExpr::Operator {
         text: text.to_owned()
     })
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Literal { .. })))]
 fn token_literal(token: &Token, options: BracketRenderOptions) -> MeksoExpr {
     literal(token_plain_text(token, options))
 }
 
+/// The words of one token exactly as plain shows them, in the selected script.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn token_plain_text(token: &Token, options: BracketRenderOptions) -> String {
-    if let Some(cmavo) = token.cmavo()
-        && matches!(
-            token.as_indicators().as_data(),
-            WithIndicatorsData::Plain(_)
-        )
-    {
-        return cmavo.canonical_text().to_owned();
-    }
+    // Only the projection charges the request budget. This copy is the source
+    // of a notation literal, which the writers charge when they emit it.
     let context =
         crate::brackets::BracketContext::new(options, crate::budget::OutputBudget::unlimited());
     let expr = crate::brackets::word(token, &context).expect("unbounded token rendering");
     let occurrence = crate::sexpr::plain_occurrence(0, &expr);
-    occurrence
-        .leaves
-        .iter()
-        .map(|leaf| leaf.text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
+    join_leaves(std::slice::from_ref(&occurrence))
 }
 
+/// The words of a node exactly as plain shows them, in the selected script.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn node_plain_text<T: model::TreeNode>(node: &T, options: BracketRenderOptions) -> String {
@@ -1832,28 +2327,23 @@ fn node_plain_text<T: model::TreeNode>(node: &T, options: BracketRenderOptions) 
         &jbotci_interrupt::CancellationToken::never(),
     )
     .expect("unbounded node rendering");
-    occurrences
-        .iter()
-        .flat_map(|occurrence| &occurrence.leaves)
-        .map(|leaf| leaf.text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
+    join_leaves(&occurrences)
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn operator_for_token(token: &Token, options: BracketRenderOptions) -> MeksoExpr {
-    match token.cmavo() {
-        Some(Cmavo::Suhi) => operator("+"),
-        Some(Cmavo::Vuhu) => operator("−"),
-        Some(Cmavo::Pihi) => operator("×"),
-        Some(Cmavo::Fehi) => operator("÷"),
-        Some(Cmavo::Teha) => operator("^"),
-        Some(Cmavo::Pahi) => operator("∶"),
-        _ => token_literal(token, options),
+#[requires(occurrences.iter().any(|occurrence| !occurrence.leaves.is_empty()))]
+#[ensures(!ret.is_empty())]
+fn join_leaves(occurrences: &[PlainOccurrence]) -> String {
+    let mut text = String::new();
+    for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&leaf.text);
     }
+    text
 }
 
+/// Whether every literal can go into TeX `\text{...}` and MathML `mtext`.
 #[requires(true)]
 #[ensures(true)]
 fn expression_literals_supported(root: &MeksoExpr) -> bool {
@@ -1875,9 +2365,9 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
             data!(MeksoExpr::Group { body, .. })
             | data!(MeksoExpr::Signed { body, .. })
             | data!(MeksoExpr::Prefix { body, .. }) => pending.push(body),
-            data!(MeksoExpr::Horizontal { left, right, .. }) => {
-                pending.push(left);
-                pending.push(right);
+            data!(MeksoExpr::Chain { first, links }) => {
+                pending.push(first);
+                pending.extend(links.iter().map(|link| &link.operand));
             }
             data!(MeksoExpr::Fraction {
                 numerator,
@@ -1927,38 +2417,30 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
     true
 }
 
+/// One infix operation of the left fold (§2).
 #[requires(true)]
 #[ensures(true)]
-fn make_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoExpr {
-    if matches!(operator.as_data(), data!(MeksoExpr::Literal { text }) if text == "fe'a") {
-        return new!(MeksoExpr::Root {
-            radicand: Box::new(left),
-            index: Some(Box::new(right)),
-        });
-    }
-    let operator_text = match operator.as_data() {
-        data!(MeksoExpr::Operator { text }) => Some(text.as_str()),
-        _ => None,
-    };
-    match operator_text {
-        Some("+") => horizontal(left, HorizontalOperator::Add, right),
-        Some("−") => horizontal(left, HorizontalOperator::Subtract, right),
-        Some("×") => horizontal(left, HorizontalOperator::Multiply, right),
-        Some("∶") => horizontal(left, HorizontalOperator::Ratio, right),
-        Some("÷") => new!(MeksoExpr::Fraction {
+fn make_infix(left: MeksoExpr, operator: Operator, right: MeksoExpr) -> MeksoExpr {
+    match operator {
+        Operator::Add => chain(left, HorizontalOperator::Add, right),
+        Operator::Subtract => chain(left, HorizontalOperator::Subtract, right),
+        Operator::Multiply => chain(left, HorizontalOperator::Multiply, right),
+        Operator::Ratio => chain(left, HorizontalOperator::Ratio, right),
+        Operator::Divide => new!(MeksoExpr::Fraction {
             kind: FractionKind::Division,
             numerator: Box::new(left),
             denominator: Box::new(right),
         }),
-        Some("^") => new!(MeksoExpr::Power {
+        Operator::Power { .. } => new!(MeksoExpr::Power {
             base: Box::new(script_base(left)),
             exponent: Box::new(right),
         }),
-        Some("√") => new!(MeksoExpr::Root {
+        // `a fe'a b` is the b-th root of a.
+        Operator::Root { .. } => new!(MeksoExpr::Root {
             radicand: Box::new(left),
             index: Some(Box::new(right)),
         }),
-        _ if matches!(operator.as_data(), data!(MeksoExpr::Literal { text }) if text == "ju'u") => {
+        Operator::RadixBase { word } => {
             if is_decimal_numeral(&left) && is_unsigned_decimal(&right) {
                 new!(MeksoExpr::Index {
                     kind: IndexKind::Base,
@@ -1966,82 +2448,58 @@ fn make_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoEx
                     index: Box::new(right),
                 })
             } else {
-                named_infix(left, operator, right)
+                named_infix(left, word, right)
             }
         }
-        _ => named_infix(left, operator, right),
+        Operator::Negate { word } => named_infix(left, word, right),
+        Operator::Named { display } => named_infix(left, display, right),
     }
 }
 
+/// Extend a flat chain of the same level, or start a new one. The exact fold
+/// stays in the model: a coalesced chain is a left fold, and every other child
+/// keeps its parentheses.
 #[requires(true)]
-#[ensures(true)]
-fn make_call(function: MeksoExpr, arguments: Vec<MeksoExpr>) -> MeksoExpr {
-    if arguments.len() == 1 {
-        let argument = arguments.into_iter().next().expect("one argument");
-        match function.as_data() {
-            data!(MeksoExpr::Literal { text }) if text == "fe'a" => {
-                return new!(MeksoExpr::Root {
-                    radicand: Box::new(argument),
-                    index: None,
-                });
-            }
-            data!(MeksoExpr::Literal { text }) if text == "va'a" => {
-                return new!(MeksoExpr::Signed {
-                    sign: MeksoNumberSign::Negative,
-                    body: Box::new(script_base(argument)),
-                });
-            }
-            _ => {}
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Chain { .. })))]
+fn chain(left: MeksoExpr, operator: HorizontalOperator, right: MeksoExpr) -> MeksoExpr {
+    let level = operator.level();
+    let right = fence_chain_operand(right, level, true);
+    match left.into_data() {
+        data!(MeksoExpr::Chain { first, mut links })
+            if level != 0 && links[0].operator.level() == level =>
+        {
+            links.push(ChainLink {
+                operator,
+                operand: right,
+            });
+            new!(MeksoExpr::Chain { first, links })
         }
-        return new!(MeksoExpr::Call {
-            function: Box::new(function),
-            arguments: vec![argument],
-        });
+        left => new!(MeksoExpr::Chain {
+            first: Box::new(fence_chain_operand(
+                MeksoExpr::from_data(left),
+                level,
+                false
+            )),
+            links: vec![ChainLink {
+                operator,
+                operand: right,
+            }],
+        }),
     }
-    new!(MeksoExpr::Call {
-        function: Box::new(function),
-        arguments,
-    })
 }
 
-#[requires(true)]
+/// Parentheses for an operand of a chain at `parent_level`. A ratio fences
+/// every chain operand (§2: `(1+2) : 3`).
+#[requires(parent_level <= 2)]
 #[ensures(true)]
-fn named_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoExpr {
-    row(vec![
-        fence_compound(left),
-        new!(MeksoExpr::Space),
-        operator,
-        new!(MeksoExpr::Space),
-        fence_compound(right),
-    ])
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn horizontal(left: MeksoExpr, operator: HorizontalOperator, right: MeksoExpr) -> MeksoExpr {
-    let level = match operator {
-        HorizontalOperator::Add | HorizontalOperator::Subtract => 1,
-        HorizontalOperator::Multiply => 2,
-        HorizontalOperator::Ratio => 0,
-    };
-    new!(MeksoExpr::Horizontal {
-        left: Box::new(fence_horizontal_child(left, level, false)),
-        operator,
-        right: Box::new(fence_horizontal_child(right, level, true)),
-    })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn fence_horizontal_child(expression: MeksoExpr, parent_level: u8, right: bool) -> MeksoExpr {
+fn fence_chain_operand(expression: MeksoExpr, parent_level: u8, right: bool) -> MeksoExpr {
     match expression.as_data() {
-        data!(MeksoExpr::Horizontal { operator, .. }) => {
-            let child_level = match operator {
-                HorizontalOperator::Add | HorizontalOperator::Subtract => 1,
-                HorizontalOperator::Multiply => 2,
-                HorizontalOperator::Ratio => 0,
-            };
-            if child_level < parent_level || (right && child_level == parent_level) {
+        data!(MeksoExpr::Chain { links, .. }) => {
+            let child_level = links[0].operator.level();
+            if parent_level == 0
+                || child_level < parent_level
+                || (right && child_level == parent_level)
+            {
                 parenthesized(expression)
             } else {
                 expression
@@ -2058,9 +2516,65 @@ fn fence_horizontal_child(expression: MeksoExpr, parent_level: u8, right: bool) 
 
 #[requires(true)]
 #[ensures(true)]
+fn make_call(function: Operator, arguments: Vec<MeksoExpr>) -> MeksoExpr {
+    if arguments.len() == 1 {
+        let argument = arguments.into_iter().next().expect("one argument");
+        return match function {
+            Operator::Root { .. } => new!(MeksoExpr::Root {
+                radicand: Box::new(argument),
+                index: None,
+            }),
+            Operator::Negate { .. } => new!(MeksoExpr::Signed {
+                sign: MeksoNumberSign::Negative,
+                body: Box::new(signed_body(argument)),
+            }),
+            function => new!(MeksoExpr::Call {
+                function: Box::new(function.into_display()),
+                arguments: vec![argument],
+            }),
+        };
+    }
+    new!(MeksoExpr::Call {
+        function: Box::new(function.into_display()),
+        arguments,
+    })
+}
+
+/// Parentheses after a sign. A fraction, power or subscript stays bare:
+/// `−\frac{a}{b}` and `−x^2` already read as the negation of the whole.
+#[requires(true)]
+#[ensures(true)]
+fn signed_body(expression: MeksoExpr) -> MeksoExpr {
+    match expression.as_data() {
+        data!(MeksoExpr::Chain { .. })
+        | data!(MeksoExpr::Signed { .. })
+        | data!(MeksoExpr::Prefix { .. })
+        | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
+        data!(MeksoExpr::Literal { text }) if text.contains(' ') => parenthesized(expression),
+        _ => expression,
+    }
+}
+
+#[requires(true)]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Row { .. })))]
+fn named_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoExpr {
+    new!(MeksoExpr::Row {
+        items: vec![
+            fence_compound(left),
+            new!(MeksoExpr::Space),
+            operator,
+            new!(MeksoExpr::Space),
+            fence_compound(right),
+        ]
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
-        data!(MeksoExpr::Horizontal { .. })
+        data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Row { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
         _ => expression,
@@ -2068,13 +2582,13 @@ fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Index { kind: IndexKind::Subscript, .. })))]
 fn attach_xi(expression: MeksoExpr, index: MeksoExpr) -> MeksoExpr {
+    // A subscript on a subscripted base nests inside the innermost index.
     let mut bases = Vec::new();
     let mut current = expression;
     loop {
-        let data = current.into_data();
-        match data {
+        match current.into_data() {
             data!(MeksoExpr::Index {
                 kind: IndexKind::Subscript,
                 base,
@@ -2110,11 +2624,12 @@ fn attach_xi(expression: MeksoExpr, index: MeksoExpr) -> MeksoExpr {
     }
 }
 
+/// Parentheses for the base of a power or subscript.
 #[requires(true)]
 #[ensures(true)]
 fn script_base(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
-        data!(MeksoExpr::Horizontal { .. })
+        data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Power { .. })
@@ -2130,66 +2645,85 @@ fn script_base(expression: MeksoExpr) -> MeksoExpr {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> matches!(expression.as_data(), data!(MeksoExpr::Numeral { .. })))]
 fn is_decimal_numeral(expression: &MeksoExpr) -> bool {
     matches!(expression.as_data(), data!(MeksoExpr::Numeral { text }) if text.chars().all(|character| character.is_ascii_digit() || character == '.'))
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> matches!(expression.as_data(), data!(MeksoExpr::Numeral { .. })))]
 fn is_unsigned_decimal(expression: &MeksoExpr) -> bool {
     matches!(expression.as_data(), data!(MeksoExpr::Numeral { text }) if !text.is_empty() && text.chars().all(|character| character.is_ascii_digit()))
 }
 
+/// The tokens of a number run, or nothing when a letter word in it is not a
+/// simple lerfu word.
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|tokens| !tokens.is_empty()))]
-fn number_tokens(node: &model::NumberWordsSyntax) -> Option<Vec<Token>> {
-    let mut tokens = vec![node.first_number.clone()];
+#[ensures(ret.as_ref().is_none_or(|tokens| tokens.len() == 1 + node.continuations.len()))]
+fn number_tokens(node: &model::NumberWordsSyntax) -> Option<Vec<&Token>> {
+    let mut tokens = Vec::with_capacity(1 + node.continuations.len());
+    tokens.push(&node.first_number);
     for continuation in &node.continuations {
         match &**continuation {
             model::NumberWordContinuationSyntax::NumberWordPaContinuation(part) => {
-                tokens.push(part.0.clone());
+                tokens.push(&part.0);
             }
             model::NumberWordContinuationSyntax::NumberWordLerfuContinuation(part) => {
                 let model::LetterTokensSyntax::SimpleLerfuWord(simple) = &*part.0 else {
                     return None;
                 };
-                tokens.push(simple.0.clone());
+                tokens.push(&simple.0);
             }
         }
     }
     Some(tokens)
 }
 
-#[requires(true)]
+#[requires(!tokens.is_empty())]
 #[ensures(true)]
-fn parse_number_tokens(tokens: &[Token], options: BracketRenderOptions) -> MeksoExpr {
-    let literal_text = tokens
+fn parse_number_tokens(tokens: &[&Token], options: BracketRenderOptions) -> MeksoExpr {
+    let parsed = tokens
         .iter()
-        .map(|token| token_plain_text(token, options))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let Some(items) = tokens.iter().map(Token::cmavo).collect::<Option<Vec<_>>>() else {
-        return literal(literal_text);
-    };
-    parse_pa_items(&items).unwrap_or_else(|| literal(literal_text))
+        .map(|token| token.cmavo())
+        .collect::<Option<Vec<_>>>()
+        .and_then(|items| parse_pa_items(&items, tokens, options));
+    parsed.unwrap_or_else(|| {
+        let mut text = String::new();
+        for token in tokens {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&token_plain_text(token, options));
+        }
+        literal(text)
+    })
 }
 
-#[requires(!items.is_empty())]
+#[requires(!items.is_empty() && items.len() == tokens.len())]
 #[ensures(true)]
-fn parse_pa_items(items: &[Cmavo]) -> Option<MeksoExpr> {
-    let (sign, body) = match items {
-        [Cmavo::Mahu, rest @ ..] if !rest.is_empty() => (Some(MeksoNumberSign::Positive), rest),
-        [Cmavo::Nihu, rest @ ..] if !rest.is_empty() => (Some(MeksoNumberSign::Negative), rest),
-        _ => (None, items),
+fn parse_pa_items(
+    items: &[Cmavo],
+    tokens: &[&Token],
+    options: BracketRenderOptions,
+) -> Option<MeksoExpr> {
+    let (sign, body, body_tokens) = match items {
+        [Cmavo::Mahu, rest @ ..] if !rest.is_empty() => {
+            (Some(MeksoNumberSign::Positive), rest, &tokens[1..])
+        }
+        [Cmavo::Nihu, rest @ ..] if !rest.is_empty() => {
+            (Some(MeksoNumberSign::Negative), rest, &tokens[1..])
+        }
+        _ => (None, items, tokens),
     };
-    let (percent, body) = match body {
-        [rest @ .., Cmavo::Cehi] if !rest.is_empty() => (true, rest),
-        _ => (false, body),
+    let (percent, body, body_tokens) = match body {
+        [rest @ .., Cmavo::Cehi] if !rest.is_empty() => {
+            (true, rest, &body_tokens[..body_tokens.len() - 1])
+        }
+        _ => (false, body, body_tokens),
     };
-    let mut expression = parse_unsigned_pa(body)?;
+    let mut expression = parse_unsigned_pa(body, body_tokens, options)?;
     if percent {
-        expression = row(vec![expression, operator("%")]);
+        expression = row(vec![expression, operator_symbol("%")]);
     }
     if let Some(sign) = sign {
         expression = new!(MeksoExpr::Signed {
@@ -2200,14 +2734,18 @@ fn parse_pa_items(items: &[Cmavo]) -> Option<MeksoExpr> {
     Some(expression)
 }
 
-#[requires(!items.is_empty())]
+#[requires(!items.is_empty() && items.len() == tokens.len())]
 #[ensures(true)]
-fn parse_unsigned_pa(items: &[Cmavo]) -> Option<MeksoExpr> {
+fn parse_unsigned_pa(
+    items: &[Cmavo],
+    tokens: &[&Token],
+    options: BracketRenderOptions,
+) -> Option<MeksoExpr> {
     match items {
         [Cmavo::Pai] => return Some(identifier("π".to_owned(), false)),
         [Cmavo::Teho] => return Some(identifier("e".to_owned(), true)),
         [Cmavo::Kaho] => return Some(identifier("i".to_owned(), true)),
-        [Cmavo::Cihi] => return Some(operator("∞")),
+        [Cmavo::Cihi] => return Some(operator_symbol("∞")),
         [Cmavo::Cihi, Cmavo::No] => {
             return Some(new!(MeksoExpr::Index {
                 kind: IndexKind::Subscript,
@@ -2286,7 +2824,7 @@ fn parse_unsigned_pa(items: &[Cmavo]) -> Option<MeksoExpr> {
         }
         return None;
     }
-    if items.iter().any(|item| *item == Cmavo::Xo)
+    if items.contains(&Cmavo::Xo)
         && items
             .iter()
             .all(|item| decimal_digit(item).is_some() || *item == Cmavo::Xo)
@@ -2294,34 +2832,29 @@ fn parse_unsigned_pa(items: &[Cmavo]) -> Option<MeksoExpr> {
         return Some(numeral(
             items
                 .iter()
-                .map(|item| {
-                    if *item == Cmavo::Xo {
-                        '?'.to_string()
-                    } else {
-                        decimal_digit(item).unwrap().to_string()
-                    }
-                })
+                .map(|item| decimal_digit(item).unwrap_or('?'))
                 .collect(),
         ));
     }
-    if items.len() == 3
-        && decimal_digits(&items[..1])
-        && items[1] == Cmavo::Kaho
-        && decimal_digits(&items[2..])
+    // A complex number `a ka'o b` keeps its word between two decimal parts.
+    if let Some(position) = items.iter().position(|item| *item == Cmavo::Kaho)
+        && position > 0
+        && simple_decimal_items(&items[..position])
+        && simple_decimal_items(&items[position + 1..])
     {
         return Some(row(vec![
-            numeral(decimal_text(&items[..1], false)?),
+            numeral(decimal_text(&items[..position], false)?),
             new!(MeksoExpr::Space),
-            literal("ka'o".to_owned()),
+            token_literal(tokens[position], options),
             new!(MeksoExpr::Space),
-            numeral(decimal_text(&items[2..], false)?),
+            numeral(decimal_text(&items[position + 1..], false)?),
         ]));
     }
     decimal_text(items, true).map(numeral)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> !items.is_empty())]
 fn simple_decimal_items(items: &[Cmavo]) -> bool {
     !items.is_empty()
         && items
@@ -2332,13 +2865,13 @@ fn simple_decimal_items(items: &[Cmavo]) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret == items.iter().all(|item| decimal_digit(item).is_some()))]
 fn decimal_digits(items: &[Cmavo]) -> bool {
     items.iter().all(|item| decimal_digit(item).is_some())
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(items.is_empty() -> ret.as_deref() == Some(""))]
 fn decimal_text(items: &[Cmavo], grouping: bool) -> Option<String> {
     if items.is_empty() {
         return Some(String::new());
@@ -2351,24 +2884,19 @@ fn decimal_text(items: &[Cmavo], grouping: bool) -> Option<String> {
             .iter()
             .map(|item| {
                 if *item == Cmavo::Pi {
-                    ".".to_owned()
+                    Some('.')
                 } else {
-                    decimal_digit(item).unwrap().to_string()
+                    decimal_digit(item)
                 }
             })
-            .collect::<String>()
-            .into();
+            .collect();
     }
     let point = items.iter().position(|item| *item == Cmavo::Pi);
     let integer = &items[..point.unwrap_or(items.len())];
     let fraction = point.map(|position| &items[position + 1..]);
-    let integer = grouped_digits(integer, false)?;
-    let fraction = match fraction {
-        Some(fraction) => Some(grouped_digits(fraction, true)?),
-        None => None,
-    };
-    let mut output = integer;
+    let mut output = grouped_digits(integer, false)?;
     if let Some(fraction) = fraction {
+        let fraction = grouped_digits(fraction, true)?;
         if fraction.is_empty() {
             return None;
         }
@@ -2384,16 +2912,7 @@ fn grouped_digits(items: &[Cmavo], fractional: bool) -> Option<String> {
     if !items.contains(&Cmavo::Kiho) {
         return decimal_text(items, false);
     }
-    let mut groups = Vec::<Vec<Cmavo>>::new();
-    let mut current = Vec::new();
-    for item in items {
-        if *item == Cmavo::Kiho {
-            groups.push(std::mem::take(&mut current));
-        } else {
-            current.push(*item);
-        }
-    }
-    groups.push(current);
+    let groups = items.split(|item| *item == Cmavo::Kiho).collect::<Vec<_>>();
     if groups.len() < 2 || groups.iter().any(|group| !decimal_digits(group)) {
         return None;
     }
@@ -2413,9 +2932,8 @@ fn grouped_digits(items: &[Cmavo], fractional: bool) -> Option<String> {
         } else {
             3
         };
-        let zeros = width.saturating_sub(group.len());
-        output.extend(std::iter::repeat_n('0', zeros));
-        for item in group {
+        output.extend(std::iter::repeat_n('0', width.saturating_sub(group.len())));
+        for item in *group {
             output.push(decimal_digit(item)?);
         }
     }
@@ -2423,7 +2941,7 @@ fn grouped_digits(items: &[Cmavo], fractional: bool) -> Option<String> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_none_or(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_lowercase()))]
 fn decimal_digit(item: &Cmavo) -> Option<char> {
     Some(match item {
         Cmavo::No => '0',
@@ -2446,79 +2964,84 @@ fn decimal_digit(item: &Cmavo) -> Option<char> {
     })
 }
 
+/// A letter string as one identifier. `ga'e` and `to'a` shift every following
+/// letter up or down until another shift. `tau` changes the case of the next
+/// letter only, relative to the active shift (CLL §17.3). Anything else keeps
+/// the words.
 #[requires(true)]
 #[ensures(true)]
 fn parse_letter_string(
     node: &model::LetterStringSyntax,
     options: BracketRenderOptions,
 ) -> MeksoExpr {
-    let mut tokens = vec![(*node.first_letter).clone()];
-    let mut digits = Vec::new();
-    for continuation in &node.continuations {
-        match &**continuation {
-            model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
-                tokens.push((*part.0).clone());
-            }
-            model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
-                digits.push(part.0.clone());
-            }
-        }
-    }
-    let literal_text = node_plain_text(node, options);
+    let literal_words = || literal(node_plain_text(node, options));
     let mut output = String::new();
-    let mut uppercase = None;
-    for token in tokens {
+    let mut upper_shift = false;
+    let mut toggle_next = false;
+    // A shift word without a following letter has nothing to shift.
+    let mut dangling_shift = false;
+    let mut letter = |token: &model::LetterTokensSyntax, output: &mut String| -> Option<()> {
         let model::LetterTokensSyntax::SimpleLerfuWord(simple) = token else {
-            return literal(literal_text);
+            return None;
         };
         match simple.0.cmavo() {
             Some(Cmavo::Gahe) => {
-                if uppercase.is_some() {
-                    return literal(literal_text);
-                }
-                uppercase = Some(true);
-                continue;
+                upper_shift = true;
+                dangling_shift = true;
+                return Some(());
             }
             Some(Cmavo::Toha) => {
-                if uppercase.is_some() {
-                    return literal(literal_text);
-                }
-                uppercase = Some(false);
-                continue;
+                upper_shift = false;
+                dangling_shift = true;
+                return Some(());
             }
             Some(Cmavo::Tau) => {
-                if uppercase.is_some() {
-                    return literal(literal_text);
+                if toggle_next {
+                    return None;
                 }
-                uppercase = Some(true);
-                continue;
+                toggle_next = true;
+                dangling_shift = true;
+                return Some(());
             }
             _ => {}
         }
-        let Some(letter) = basic_letter_token(&simple.0) else {
-            return literal(literal_text);
-        };
-        let letter = match uppercase.take() {
-            Some(true) => letter.to_ascii_uppercase(),
-            Some(false) => letter.to_ascii_lowercase(),
-            None => letter,
-        };
-        output.push(letter);
+        let letter = basic_letter_token(&simple.0)?;
+        let upper = upper_shift != toggle_next;
+        toggle_next = false;
+        dangling_shift = false;
+        output.push(if upper {
+            letter.to_ascii_uppercase()
+        } else {
+            letter.to_ascii_lowercase()
+        });
+        Some(())
+    };
+    if letter(&*node.first_letter, &mut output).is_none() {
+        return literal_words();
     }
-    if output.is_empty() || uppercase.is_some() {
-        return literal(literal_text);
+    for continuation in &node.continuations {
+        match &**continuation {
+            model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
+                if letter(&*part.0, &mut output).is_none() {
+                    return literal_words();
+                }
+            }
+            model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
+                let Some(digit) = part.0.cmavo().and_then(|item| decimal_digit(&item)) else {
+                    return literal_words();
+                };
+                output.push(digit);
+            }
+        }
     }
-    for digit in digits {
-        let Some(cmavo) = digit.cmavo().and_then(|item| decimal_digit(&item)) else {
-            return literal(literal_text);
-        };
-        output.push(cmavo);
+    if output.is_empty() || dangling_shift {
+        return literal_words();
     }
     identifier(output, false)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_none_or(|letter| letter == '\'' || letter.is_ascii_lowercase()))]
 fn basic_letter_token(token: &Token) -> Option<char> {
     match token.core_word().as_data() {
         data!(WordLike::PlainWord(word)) => basic_letter(word.cmavo()?),
@@ -2540,33 +3063,27 @@ fn basic_letter_token(token: &Token) -> Option<char> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_none_or(|letter| letter == '\'' || letter.is_ascii_lowercase()))]
 fn basic_letter(word: Cmavo) -> Option<char> {
-    Some(match word.canonical_text() {
-        "abu" => 'a',
-        "by" => 'b',
-        "cy" => 'c',
-        "dy" => 'd',
-        "ebu" => 'e',
-        "fy" => 'f',
-        "gy" => 'g',
-        "ibu" => 'i',
-        "jy" => 'j',
-        "ky" => 'k',
-        "ly" => 'l',
-        "my" => 'm',
-        "ny" => 'n',
-        "obu" => 'o',
-        "py" => 'p',
-        "ry" => 'r',
-        "sy" => 's',
-        "ty" => 't',
-        "ubu" => 'u',
-        "vy" => 'v',
-        "xy" => 'x',
-        "zy" => 'z',
-        "ybu" => 'y',
-        "y'y" => '\'',
+    Some(match word {
+        Cmavo::By => 'b',
+        Cmavo::Cy => 'c',
+        Cmavo::Dy => 'd',
+        Cmavo::Fy => 'f',
+        Cmavo::Gy => 'g',
+        Cmavo::Jy => 'j',
+        Cmavo::Ky => 'k',
+        Cmavo::Ly => 'l',
+        Cmavo::My => 'm',
+        Cmavo::Ny => 'n',
+        Cmavo::Py => 'p',
+        Cmavo::Ry => 'r',
+        Cmavo::Sy => 's',
+        Cmavo::Ty => 't',
+        Cmavo::Vy => 'v',
+        Cmavo::Xy => 'x',
+        Cmavo::Zy => 'z',
+        Cmavo::Yhy => '\'',
         _ => return None,
     })
 }
@@ -2670,25 +3187,23 @@ mod tests {
                 expected_mathml_body(body, output);
                 output.push_str("</mrow>");
             }
-            data!(MeksoExpr::Horizontal {
-                left,
-                operator,
-                right,
-            }) => {
+            data!(MeksoExpr::Chain { first, links }) => {
                 output.push_str("<mrow>");
-                expected_mathml_body(left, output);
-                expected_text_element(
-                    "mo",
-                    "",
-                    match operator {
-                        HorizontalOperator::Add => "+",
-                        HorizontalOperator::Subtract => "−",
-                        HorizontalOperator::Multiply => "×",
-                        HorizontalOperator::Ratio => "∶",
-                    },
-                    output,
-                );
-                expected_mathml_body(right, output);
+                expected_mathml_body(first, output);
+                for link in links {
+                    expected_text_element(
+                        "mo",
+                        "",
+                        match link.operator {
+                            HorizontalOperator::Add => "+",
+                            HorizontalOperator::Subtract => "−",
+                            HorizontalOperator::Multiply => "×",
+                            HorizontalOperator::Ratio => "∶",
+                        },
+                        output,
+                    );
+                    expected_mathml_body(&link.operand, output);
+                }
                 output.push_str("</mrow>");
             }
             data!(MeksoExpr::Fraction {
@@ -3138,6 +3653,110 @@ mod tests {
         }
     }
 
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn project(source: &str, options: BracketRenderOptions) -> MeksoDocument {
+        let words = segment_words_with_modifiers(source).expect("morphology");
+        let tree = parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default(),
+        )
+        .unwrap_or_else(|error| panic!("syntax for {source:?}: {error:?}"));
+        project_mekso(
+            tree.as_ref(),
+            source,
+            options,
+            ByteLimit::new(usize::MAX).unwrap(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("mekso projection")
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn render_linear(source: &str) -> String {
+        let mut output = Vec::new();
+        crate::mekso::append_mekso_linear(&project(source, acceptance_options()), &mut output)
+            .expect("linear");
+        String::from_utf8(output).expect("UTF-8")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn renders_advisor_defect_cases() {
+        // C2: a ratio fences its chain operands.
+        assert_eq!(render("li pa su'i re pa'i ci"), "li $(1+2) \\mathbin{:} 3$");
+        // C3: `ga'e` shifts every following letter, `tau` only the next one.
+        // A name of several letters is upright (spec I rule).
+        assert_eq!(render("li ga'e by cy"), "li $\\mathrm{BC}$");
+        assert_eq!(render("li ga'e by tau cy"), "li $\\mathrm{Bc}$");
+        assert_eq!(render("li by tau cy"), "li $\\mathrm{bC}$");
+        // C4: a complex number with several digits on each side.
+        assert_eq!(render("li ci no ka'o re"), "li $30\\;\\text{ka'o}\\;2$");
+        // C7: prose inside a failed mekso is not mathematical.
+        assert!(
+            !render_with_elision("li mo'e by te'u su'i pa").contains("$b$"),
+            "a MOhE body keeps its words"
+        );
+        // C8: a fraction after a multiplication keeps its grouping in linear text.
+        assert_eq!(
+            render_linear("li re pi'i ci bi'e fe'i vo"),
+            "li 2 × (3 ÷ 4)"
+        );
+        // C9: a negated fraction needs no parentheses.
+        assert_eq!(render("li va'a pa fi'u re"), "li $-\\frac{1}{2}$");
+        // Embedded prose keeps its own numbers as nested formulas.
+        assert_eq!(
+            render("li mo'e vo danlu te'u su'i re"),
+            "li $\\text{mo'e}(4\\;\\text{danlu})+2$"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn kept_words_use_the_selected_script() {
+        let options = BracketRenderOptions {
+            script: jbotci_orthography::LojbanScript::Cyrillic,
+            ..acceptance_options()
+        };
+        let document = project("li mo'e lo danlu te'u su'i re", options);
+        let mut output = Vec::new();
+        append_mekso_markdown(&document, &mut output).expect("Markdown");
+        let output = String::from_utf8(output).expect("UTF-8");
+        assert!(output.contains('$'), "{output}");
+        assert!(
+            !output.contains("mo'e") && !output.contains("danlu"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn long_chains_stay_flat_through_worker_json() {
+        let source = format!("li {}", vec!["pa"; 512].join(" su'i "));
+        let document = project(&source, acceptance_options());
+        let json = serde_json::to_string(&document).expect("serialize");
+        // The default recursion limit of 128 applies, as in the app.
+        let decoded: MeksoDocument = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, document);
+        let formula = document
+            .runs
+            .iter()
+            .find_map(|run| match run.as_data() {
+                data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+                data!(MeksoRun::Plain { .. }) => None,
+            })
+            .expect("one formula");
+        let data!(MeksoExpr::Chain { links, .. }) = formula.as_data() else {
+            panic!("a flat chain: {formula:?}");
+        };
+        assert_eq!(links.len(), 511);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -3240,8 +3859,10 @@ mod tests {
     fn renders_elided_and_interleaved_source_order() {
         assert_eq!(
             render_with_elision("li re su'i pa lo'o"),
-            "li $2$ boi $+$ $1$ boi lo'o"
+            // Plain shows the supplied sentence closer too (§3 Prose, §4).
+            "li $2$ boi $+$ $1$ boi lo'o vau"
         );
+        assert!(render_with_elision("mi viska re lo ci prenu").ends_with(" vau"));
         assert_eq!(
             render("li pa su'i re boi .ui pi'i ci"),
             "li $1$ su'i $2$ boi .ui pi'i $3$"

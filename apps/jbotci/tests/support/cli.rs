@@ -2094,6 +2094,7 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
 fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
     let expected = b"li $(3+4) \\times 5$ du li $35$\n";
     for color in ["never", "always"] {
+        let color = format!("--color={color}");
         assert_eq!(
             run_success_bytes(&[
                 "jbotci",
@@ -2104,8 +2105,7 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
                 "none",
                 "--mark-glides",
                 "none",
-                "--color",
-                color,
+                color.as_str(),
                 "li ci su'i vo pi'i mu du li cimu",
             ]),
             expected

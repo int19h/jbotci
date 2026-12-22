@@ -309,8 +309,6 @@ pub struct GentufaSuccess {
     pub mekso_presentation: Option<GentufaMeksoPresentation>,
     #[serde(default)]
     pub mekso_error: Option<String>,
-    #[serde(default)]
-    pub options: GentufaWebOptions,
     pub blocks_layout: GentufaBlocksLayout,
     pub tree_rows: Vec<GentufaTreeRow>,
     pub diagnostics: Vec<Diagnostic>,
@@ -1000,16 +998,14 @@ fn valid_gentufa_result_for_web(
         &generated_model,
         source,
         bracket_options,
-        jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        mekso_text_limit(limits),
         cancellation,
     ) {
         Ok(document) => match gentufa_mekso_presentation_from_document(
-            &document,
+            document,
             &projection.bare,
             &projection.annotations,
-            limits.map(|limits| limits.text).unwrap_or_else(|| {
-                jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
-            }),
+            mekso_text_limit(limits),
         ) {
             Ok(presentation) => (Some(presentation), None),
             Err(error) => (None, Some(error.to_string())),
@@ -1033,7 +1029,6 @@ fn valid_gentufa_result_for_web(
         plain_fragments,
         mekso_presentation,
         mekso_error,
-        options: options.clone(),
         blocks_layout,
         tree_rows,
         diagnostics,
@@ -1120,16 +1115,14 @@ fn recovered_gentufa_success_for_web(
         parse,
         source,
         bracket_options,
-        jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        mekso_text_limit(limits),
         cancellation,
     ) {
         Ok(document) => match gentufa_mekso_presentation_from_document(
-            &document,
+            document,
             &projection.bare,
             &projection.annotations,
-            limits.map(|limits| limits.text).unwrap_or_else(|| {
-                jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
-            }),
+            mekso_text_limit(limits),
         ) {
             Ok(presentation) => (Some(presentation), None),
             Err(error) => (None, Some(error.to_string())),
@@ -1153,7 +1146,6 @@ fn recovered_gentufa_success_for_web(
         plain_fragments,
         mekso_presentation,
         mekso_error,
-        options: options.clone(),
         blocks_layout,
         tree_rows,
         diagnostics,
@@ -7359,37 +7351,50 @@ fn collect_non_minimal_bracket_spans(
     }
 }
 
+/// The request text limit for the mekso view. The view charges the same
+/// limit as plain, and a failure stays local to the view.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(limits.is_none_or(|limits| ret == limits.text))]
+fn mekso_text_limit(
+    limits: Option<jbotci_output::budget::RenderLimits>,
+) -> jbotci_output::budget::ByteLimit {
+    limits.map(|limits| limits.text).unwrap_or_else(|| {
+        jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
+    })
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|presentation| presentation.runs.len() == old(document.runs.len())) || ret.is_err())]
 fn gentufa_mekso_presentation_from_document(
-    document: &jbotci_output::mekso::MeksoDocument,
+    document: jbotci_output::mekso::MeksoDocument,
     blocks_layout: &GentufaBlocksLayout,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
     limit: jbotci_output::budget::ByteLimit,
 ) -> Result<GentufaMeksoPresentation, OutputError> {
     let runs = document
+        .into_data()
         .runs
-        .iter()
-        .map(|run| match run.as_data() {
+        .into_iter()
+        .map(|run| match run.into_data() {
             data!(jbotci_output::mekso::MeksoRun::Plain { occurrences }) => {
                 let fragments = gentufa_mekso_occurrences_from_source(
-                    occurrences,
+                    &occurrences,
                     blocks_layout,
                     dictionary_annotations,
                 );
-                new!(GentufaMeksoRun::Plain { fragments })
+                Ok(new!(GentufaMeksoRun::Plain { fragments }))
             }
             data!(jbotci_output::mekso::MeksoRun::Formula {
                 original,
                 expression
             }) => {
                 let original = gentufa_mekso_occurrences_from_source(
-                    original,
+                    &original,
                     blocks_layout,
                     dictionary_annotations,
                 );
                 let mut linear = jbotci_output::budget::OutputBudget::new(limit).writer();
-                jbotci_output::mekso::write_mekso_linear(expression, &mut linear).map_err(
+                jbotci_output::mekso::write_mekso_linear(&expression, &mut linear).map_err(
                     |error| match error.kind() {
                         std::io::ErrorKind::Interrupted => OutputError::Interrupted,
                         std::io::ErrorKind::FileTooLarge => OutputError::Limit { limit },
@@ -7397,14 +7402,14 @@ fn gentufa_mekso_presentation_from_document(
                     },
                 )?;
                 let linear = linear.into_string().expect("linear formula is UTF-8");
-                new!(GentufaMeksoRun::Formula {
+                Ok(new!(GentufaMeksoRun::Formula {
                     original,
-                    expression: expression.clone(),
+                    expression,
                     linear,
-                })
+                }))
             }
         })
-        .collect();
+        .collect::<Result<Vec<_>, OutputError>>()?;
     Ok(GentufaMeksoPresentation { runs })
 }
 

@@ -1,4 +1,5 @@
-use bityzba::{data, invariant};
+#[allow(unused_imports)]
+use bityzba::{data, ensures, expensive_invariant, invariant, requires};
 use serde::{Deserialize, Serialize};
 
 use crate::{BracketSourceFragmentRole, BracketSourceRange};
@@ -45,6 +46,29 @@ pub enum HorizontalOperator {
     Ratio,
 }
 
+impl HorizontalOperator {
+    /// The display level: a chain holds operators of one level only. A ratio
+    /// is loosest and never extends a chain, so it always has a single link.
+    #[requires(true)]
+    #[ensures(ret <= 2)]
+    #[ensures((ret == 0) == (self == Self::Ratio))]
+    pub fn level(self) -> u8 {
+        match self {
+            Self::Ratio => 0,
+            Self::Add | Self::Subtract => 1,
+            Self::Multiply => 2,
+        }
+    }
+}
+
+/// One operator and its right operand in a flat left fold.
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainLink {
+    pub operator: HorizontalOperator,
+    pub operand: MeksoExpr,
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -73,7 +97,7 @@ pub struct PlainLeaf {
     pub role: BracketSourceFragmentRole,
 }
 
-#[invariant(leaves.iter().all(|leaf| !leaf.text.is_empty()))]
+#[invariant(!leaves.is_empty() && leaves.iter().all(|leaf| !leaf.text.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct PlainOccurrence {
@@ -81,7 +105,7 @@ pub struct PlainOccurrence {
     pub leaves: Vec<PlainLeaf>,
 }
 
-#[invariant(::Plain { .. } => true)]
+#[invariant(::Plain { occurrences } => !occurrences.is_empty())]
 #[invariant(::Formula { original, .. } => !original.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeksoRun {
@@ -94,12 +118,13 @@ pub enum MeksoRun {
     },
 }
 
-#[invariant(runs.iter().flat_map(|run| match run.as_data() {
+/// The runs partition plain's occurrence sequence in source order. Each
+/// occurrence appears exactly once, and the identifiers count up from zero.
+#[invariant(runs.windows(2).all(|pair| !(matches!(pair[0].as_data(), data!(MeksoRun::Plain { .. }))
+    && matches!(pair[1].as_data(), data!(MeksoRun::Plain { .. })))), "adjacent plain runs are merged")]
+#[expensive_invariant(runs.iter().flat_map(|run| match run.as_data() {
     data!(MeksoRun::Plain { occurrences }) | data!(MeksoRun::Formula { original: occurrences, .. }) => occurrences,
-}).map(|occurrence| occurrence.id).collect::<std::collections::BTreeSet<_>>().len()
-    == runs.iter().map(|run| match run.as_data() {
-        data!(MeksoRun::Plain { occurrences }) | data!(MeksoRun::Formula { original: occurrences, .. }) => occurrences.len(),
-    }).sum::<usize>())]
+}).enumerate().all(|(index, occurrence)| occurrence.id == index), "occurrence identifiers are 0..n in order")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeksoDocument {
     pub runs: Vec<MeksoRun>,
@@ -117,7 +142,9 @@ pub struct MeksoDocument {
 #[invariant(::Group { .. } => true)]
 #[invariant(::Signed { .. } => true)]
 #[invariant(::Prefix { .. } => true)]
-#[invariant(::Horizontal { .. } => true)]
+#[invariant(::Chain { links, .. } => !links.is_empty()
+    && links.iter().all(|link| link.operator.level() == links[0].operator.level())
+    && (links[0].operator != HorizontalOperator::Ratio || links.len() == 1))]
 #[invariant(::Fraction { .. } => true)]
 #[invariant(::Power { .. } => true)]
 #[invariant(::Root { .. } => true)]
@@ -160,10 +187,10 @@ pub enum MeksoExpr {
         operator: MeksoPrefix,
         body: Box<MeksoExpr>,
     },
-    Horizontal {
-        left: Box<MeksoExpr>,
-        operator: HorizontalOperator,
-        right: Box<MeksoExpr>,
+    /// A flat left fold `first op1 x1 op2 x2 ...` of one display level.
+    Chain {
+        first: Box<MeksoExpr>,
+        links: Vec<ChainLink>,
     },
     Fraction {
         kind: FractionKind,

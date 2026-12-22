@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::{self, Write};
 
 #[allow(unused_imports)]
@@ -41,13 +40,10 @@ pub fn write_tex_body_with_ascii(
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let heights = structural_heights(expression);
     let mut actions = vec![TexAction::Expr(expression)];
     while let Some(action) = actions.pop() {
         match action {
-            TexAction::Expr(expression) => {
-                push_tex_expression(expression, ascii, &heights, &mut actions)
-            }
+            TexAction::Expr(expression) => push_tex_expression(expression, ascii, &mut actions),
             TexAction::Base(base) => {
                 let bare = bare_script_base(base);
                 if !bare {
@@ -83,7 +79,6 @@ pub fn write_tex_body_with_ascii(
 fn push_tex_expression<'a>(
     expression: &'a MeksoExpr,
     ascii: bool,
-    heights: &HashMap<usize, u8>,
     actions: &mut Vec<TexAction<'a>>,
 ) {
     match expression.as_data() {
@@ -117,7 +112,7 @@ fn push_tex_expression<'a>(
         }
         data!(MeksoExpr::Space) => actions.push(TexAction::Static("\\;")),
         data!(MeksoExpr::Group { kind, body }) => {
-            let (open, close) = group_tex(*kind, height_of(body, heights));
+            let (open, close) = group_tex(*kind, structural_height(body));
             actions.push(TexAction::Static(close));
             actions.push(TexAction::Expr(body));
             actions.push(TexAction::Static(open));
@@ -144,19 +139,17 @@ fn push_tex_expression<'a>(
                 (MeksoPrefix::GreaterThan, true) => "\\gt ",
             }));
         }
-        data!(MeksoExpr::Horizontal {
-            left,
-            operator,
-            right,
-        }) => {
-            actions.push(TexAction::Expr(right));
-            actions.push(TexAction::Static(match operator {
-                HorizontalOperator::Add => "+",
-                HorizontalOperator::Subtract => "-",
-                HorizontalOperator::Multiply => " \\times ",
-                HorizontalOperator::Ratio => " \\mathbin{:} ",
-            }));
-            actions.push(TexAction::Expr(left));
+        data!(MeksoExpr::Chain { first, links }) => {
+            for link in links.iter().rev() {
+                actions.push(TexAction::Expr(&link.operand));
+                actions.push(TexAction::Static(match link.operator {
+                    HorizontalOperator::Add => "+",
+                    HorizontalOperator::Subtract => "-",
+                    HorizontalOperator::Multiply => " \\times ",
+                    HorizontalOperator::Ratio => " \\mathbin{:} ",
+                }));
+            }
+            actions.push(TexAction::Expr(first));
         }
         data!(MeksoExpr::Fraction {
             numerator,
@@ -208,8 +201,10 @@ fn push_tex_expression<'a>(
             function,
             arguments,
         }) => {
-            let (open, close) =
-                group_tex(GroupKind::Parentheses, height_of_slice(arguments, heights));
+            let (open, close) = group_tex(
+                GroupKind::Parentheses,
+                structural_height_of_slice(arguments),
+            );
             actions.push(TexAction::Static(close));
             for argument in arguments.iter().rev() {
                 actions.push(TexAction::Expr(argument));
@@ -220,7 +215,8 @@ fn push_tex_expression<'a>(
             actions.push(TexAction::Expr(function));
         }
         data!(MeksoExpr::Vector { elements }) => {
-            let (open, close) = group_tex(GroupKind::Brackets, height_of_slice(elements, heights));
+            let (open, close) =
+                group_tex(GroupKind::Brackets, structural_height_of_slice(elements));
             actions.push(TexAction::Static(close));
             for element in elements.iter().rev() {
                 actions.push(TexAction::Expr(element));
@@ -241,7 +237,7 @@ fn push_tex_expression<'a>(
             actions.push(TexAction::Expr(left));
         }
         data!(MeksoExpr::NamedGroup { introducer, body }) => {
-            let (open, close) = group_tex(GroupKind::Parentheses, height_of(body, heights));
+            let (open, close) = group_tex(GroupKind::Parentheses, structural_height(body));
             actions.push(TexAction::Static(close));
             actions.push(TexAction::Expr(body));
             actions.push(TexAction::Static(open));
@@ -272,130 +268,92 @@ fn bare_script_base(base: &MeksoExpr) -> bool {
         || matches!(base.as_data(), data!(MeksoExpr::Operator { text }) if text.chars().count() == 1)
 }
 
+/// The height class of §3: 0 for a flat row, 1 with one script level, 2 with
+/// a fraction, a root or nested scripts. Groups at height 2 use `\left` and
+/// `\right`. The walk uses an explicit stack and stops at the first height 2.
 #[requires(true)]
-#[ensures(ret.contains_key(&(std::ptr::from_ref(root) as usize)))]
-fn structural_heights(root: &MeksoExpr) -> HashMap<usize, u8> {
-    let mut heights = HashMap::new();
-    let mut pending = vec![(root, false)];
-    while let Some((expression, visited)) = pending.pop() {
-        let key = std::ptr::from_ref(expression) as usize;
-        if visited {
-            let height = expression_height(expression, &heights);
-            heights.insert(key, height);
-        } else {
-            pending.push((expression, true));
-            for child in expression_children(expression) {
-                pending.push((child, false));
+#[ensures(ret <= 2)]
+fn structural_height(root: &MeksoExpr) -> u8 {
+    let mut height = 0;
+    let mut pending = vec![(root, 0_u8)];
+    while let Some((expression, scripts)) = pending.pop() {
+        let candidate = match expression.as_data() {
+            data!(MeksoExpr::Numeral { .. })
+            | data!(MeksoExpr::Identifier { .. })
+            | data!(MeksoExpr::Literal { .. })
+            | data!(MeksoExpr::Operator { .. })
+            | data!(MeksoExpr::Space) => scripts,
+            data!(MeksoExpr::Fraction { .. }) | data!(MeksoExpr::Root { .. }) => 2,
+            data!(MeksoExpr::Row { items }) => {
+                pending.extend(items.iter().map(|item| (item, scripts)));
+                scripts
             }
+            data!(MeksoExpr::Group { body, .. })
+            | data!(MeksoExpr::Signed { body, .. })
+            | data!(MeksoExpr::Prefix { body, .. }) => {
+                pending.push((body, scripts));
+                scripts
+            }
+            data!(MeksoExpr::Chain { first, links }) => {
+                pending.push((first, scripts));
+                pending.extend(links.iter().map(|link| (&link.operand, scripts)));
+                scripts
+            }
+            data!(MeksoExpr::Power {
+                base,
+                exponent: index
+            })
+            | data!(MeksoExpr::Index { base, index, .. }) => {
+                pending.push((base, scripts + 1));
+                pending.push((index, scripts + 1));
+                scripts + 1
+            }
+            data!(MeksoExpr::Repeat { prefix, .. })
+            | data!(MeksoExpr::Overline { body: prefix }) => {
+                pending.push((prefix, scripts + 1));
+                scripts + 1
+            }
+            data!(MeksoExpr::Call {
+                function,
+                arguments
+            }) => {
+                pending.push((function, scripts));
+                pending.extend(arguments.iter().map(|argument| (argument, scripts)));
+                scripts
+            }
+            data!(MeksoExpr::Vector { elements }) => {
+                pending.extend(elements.iter().map(|element| (element, scripts)));
+                scripts
+            }
+            data!(MeksoExpr::Postfix {
+                left,
+                right,
+                operator
+            }) => {
+                pending.push((left, scripts));
+                pending.push((right, scripts));
+                pending.push((operator, scripts));
+                scripts
+            }
+            data!(MeksoExpr::NamedGroup { introducer, body }) => {
+                pending.push((introducer, scripts));
+                pending.push((body, scripts));
+                scripts
+            }
+        };
+        height = height.max(candidate.min(2));
+        if height == 2 {
+            break;
         }
     }
-    heights
+    height
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn expression_children(expression: &MeksoExpr) -> Vec<&MeksoExpr> {
-    match expression.as_data() {
-        data!(MeksoExpr::Numeral { .. })
-        | data!(MeksoExpr::Identifier { .. })
-        | data!(MeksoExpr::Literal { .. })
-        | data!(MeksoExpr::Operator { .. })
-        | data!(MeksoExpr::Space) => Vec::new(),
-        data!(MeksoExpr::Row { items }) => items.iter().collect(),
-        data!(MeksoExpr::Group { body, .. })
-        | data!(MeksoExpr::Signed { body, .. })
-        | data!(MeksoExpr::Prefix { body, .. }) => vec![body],
-        data!(MeksoExpr::Horizontal { left, right, .. }) => vec![left, right],
-        data!(MeksoExpr::Fraction {
-            numerator,
-            denominator,
-            ..
-        }) => vec![numerator, denominator],
-        data!(MeksoExpr::Power { base, exponent }) => vec![base, exponent],
-        data!(MeksoExpr::Root { radicand, index }) => index
-            .iter()
-            .map(Box::as_ref)
-            .chain(std::iter::once(radicand.as_ref()))
-            .collect(),
-        data!(MeksoExpr::Index { base, index, .. }) => vec![base, index],
-        data!(MeksoExpr::Repeat { prefix, .. }) | data!(MeksoExpr::Overline { body: prefix }) => {
-            vec![prefix]
-        }
-        data!(MeksoExpr::Call {
-            function,
-            arguments
-        }) => std::iter::once(function.as_ref())
-            .chain(arguments.iter())
-            .collect(),
-        data!(MeksoExpr::Vector { elements }) => elements.iter().collect(),
-        data!(MeksoExpr::Postfix {
-            left,
-            right,
-            operator
-        }) => vec![left, right, operator],
-        data!(MeksoExpr::NamedGroup { introducer, body }) => vec![introducer, body],
-    }
-}
-
+/// The height class of a list of expressions, as inside a call or a vector.
 #[requires(true)]
 #[ensures(ret <= 2)]
-fn expression_height(expression: &MeksoExpr, heights: &HashMap<usize, u8>) -> u8 {
-    match expression.as_data() {
-        data!(MeksoExpr::Numeral { .. })
-        | data!(MeksoExpr::Identifier { .. })
-        | data!(MeksoExpr::Literal { .. })
-        | data!(MeksoExpr::Operator { .. })
-        | data!(MeksoExpr::Space) => 0,
-        data!(MeksoExpr::Row { items }) => height_of_slice(items, heights),
-        data!(MeksoExpr::Group { body, .. })
-        | data!(MeksoExpr::Signed { body, .. })
-        | data!(MeksoExpr::Prefix { body, .. }) => height_of(body, heights),
-        data!(MeksoExpr::Horizontal { left, right, .. }) => {
-            height_of(left, heights).max(height_of(right, heights))
-        }
-        data!(MeksoExpr::Fraction { .. }) | data!(MeksoExpr::Root { .. }) => 2,
-        data!(MeksoExpr::Power { base, exponent }) => {
-            1 + height_of(base, heights).max(height_of(exponent, heights))
-        }
-        data!(MeksoExpr::Index { base, index, .. }) => {
-            1 + height_of(base, heights).max(height_of(index, heights))
-        }
-        data!(MeksoExpr::Repeat { prefix, .. }) | data!(MeksoExpr::Overline { body: prefix }) => {
-            1 + height_of(prefix, heights)
-        }
-        data!(MeksoExpr::Call {
-            function,
-            arguments
-        }) => height_of(function, heights).max(height_of_slice(arguments, heights)),
-        data!(MeksoExpr::Vector { elements }) => height_of_slice(elements, heights),
-        data!(MeksoExpr::Postfix {
-            left,
-            right,
-            operator
-        }) => height_of(left, heights)
-            .max(height_of(right, heights))
-            .max(height_of(operator, heights)),
-        data!(MeksoExpr::NamedGroup { introducer, body }) => {
-            height_of(introducer, heights).max(height_of(body, heights))
-        }
-    }
-    .min(2)
-}
-
-#[requires(true)]
-#[ensures(ret <= 2)]
-fn height_of(expression: &MeksoExpr, heights: &HashMap<usize, u8>) -> u8 {
-    heights[&(std::ptr::from_ref(expression) as usize)]
-}
-
-#[requires(true)]
-#[ensures(ret <= 2)]
-fn height_of_slice(expressions: &[MeksoExpr], heights: &HashMap<usize, u8>) -> u8 {
-    expressions
-        .iter()
-        .map(|expression| height_of(expression, heights))
-        .max()
-        .unwrap_or(0)
+fn structural_height_of_slice(expressions: &[MeksoExpr]) -> u8 {
+    expressions.iter().map(structural_height).max().unwrap_or(0)
 }
 
 #[requires(!text.is_empty())]
@@ -616,22 +574,20 @@ fn push_mathml_expression<'a>(expression: &'a MeksoExpr, actions: &mut Vec<MathA
             }));
             actions.push(MathAction::Static("<mrow><mo>"));
         }
-        data!(MeksoExpr::Horizontal {
-            left,
-            operator,
-            right,
-        }) => {
+        data!(MeksoExpr::Chain { first, links }) => {
             actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Expr(right));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(match operator {
-                HorizontalOperator::Add => "+",
-                HorizontalOperator::Subtract => "−",
-                HorizontalOperator::Multiply => "×",
-                HorizontalOperator::Ratio => "∶",
-            }));
-            actions.push(MathAction::Static("<mo>"));
-            actions.push(MathAction::Expr(left));
+            for link in links.iter().rev() {
+                actions.push(MathAction::Expr(&link.operand));
+                actions.push(MathAction::Static("</mo>"));
+                actions.push(MathAction::Text(match link.operator {
+                    HorizontalOperator::Add => "+",
+                    HorizontalOperator::Subtract => "−",
+                    HorizontalOperator::Multiply => "×",
+                    HorizontalOperator::Ratio => "∶",
+                }));
+                actions.push(MathAction::Static("<mo>"));
+            }
+            actions.push(MathAction::Expr(first));
             actions.push(MathAction::Static("<mrow>"));
         }
         data!(MeksoExpr::Fraction {
@@ -1184,36 +1140,32 @@ pub fn write_mekso_linear(expression: &MeksoExpr, output: &mut impl Write) -> io
             )?;
             write_mekso_linear(body, output)
         }
-        data!(MeksoExpr::Horizontal {
-            left,
-            operator,
-            right,
-        }) => {
-            write_mekso_linear(left, output)?;
-            output.write_all(
-                match operator {
-                    HorizontalOperator::Add => " + ",
-                    HorizontalOperator::Subtract => " − ",
-                    HorizontalOperator::Multiply => " × ",
-                    HorizontalOperator::Ratio => " ∶ ",
+        data!(MeksoExpr::Chain { first, links }) => {
+            write_mekso_linear(first, output)?;
+            for link in links {
+                output.write_all(
+                    match link.operator {
+                        HorizontalOperator::Add => " + ",
+                        HorizontalOperator::Subtract => " − ",
+                        HorizontalOperator::Multiply => " × ",
+                        HorizontalOperator::Ratio => " ∶ ",
+                    }
+                    .as_bytes(),
+                )?;
+                // A linear fraction after `×` reads left to right with it:
+                // `2 × 3 ÷ 4` would mean (2 × 3) ÷ 4. Parentheses keep the
+                // grouping of the formula (§3).
+                if link.operator == HorizontalOperator::Multiply
+                    && matches!(link.operand.as_data(), data!(MeksoExpr::Fraction { .. }))
+                {
+                    output.write_all(b"(")?;
+                    write_mekso_linear(&link.operand, output)?;
+                    output.write_all(b")")?;
+                } else {
+                    write_mekso_linear(&link.operand, output)?;
                 }
-                .as_bytes(),
-            )?;
-            if matches!(operator, HorizontalOperator::Multiply)
-                && matches!(
-                    right.as_data(),
-                    data!(MeksoExpr::Fraction {
-                        kind: FractionKind::Literal,
-                        ..
-                    })
-                )
-            {
-                output.write_all(b"(")?;
-                write_mekso_linear(right, output)?;
-                output.write_all(b")")
-            } else {
-                write_mekso_linear(right, output)
             }
+            Ok(())
         }
         data!(MeksoExpr::Fraction {
             kind,
@@ -1295,7 +1247,7 @@ fn write_linear_fraction_slot(
     right: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let fence = matches!(expression.as_data(), data!(MeksoExpr::Horizontal { .. }))
+    let fence = matches!(expression.as_data(), data!(MeksoExpr::Chain { .. }))
         || (right && matches!(expression.as_data(), data!(MeksoExpr::Fraction { .. })));
     if fence {
         output.write_all(b"(")?;
@@ -1381,7 +1333,7 @@ mod tests {
     use roxmltree::Document;
 
     use super::*;
-    use crate::mekso::IndexKind;
+    use crate::mekso::{ChainLink, IndexKind};
 
     #[requires(true)]
     #[ensures(true)]
@@ -1443,18 +1395,22 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn writes_exact_grouped_mathml_and_tex() {
-        let sum = new!(MeksoExpr::Horizontal {
-            left: Box::new(numeral("3")),
-            operator: HorizontalOperator::Add,
-            right: Box::new(numeral("4")),
+        let sum = new!(MeksoExpr::Chain {
+            first: Box::new(numeral("3")),
+            links: vec![ChainLink {
+                operator: HorizontalOperator::Add,
+                operand: numeral("4"),
+            }],
         });
-        let expression = new!(MeksoExpr::Horizontal {
-            left: Box::new(new!(MeksoExpr::Group {
+        let expression = new!(MeksoExpr::Chain {
+            first: Box::new(new!(MeksoExpr::Group {
                 kind: GroupKind::Parentheses,
                 body: Box::new(sum),
             })),
-            operator: HorizontalOperator::Multiply,
-            right: Box::new(numeral("5")),
+            links: vec![ChainLink {
+                operator: HorizontalOperator::Multiply,
+                operand: numeral("5"),
+            }],
         });
         assert_eq!(tex(&expression), "(3+4) \\times 5");
         let xml = mathml(&expression);
@@ -1568,10 +1524,12 @@ mod tests {
         assert_eq!(tex(&group(power(identifier("x"), numeral("2")))), "(x^{2})");
         assert_eq!(tex(&group(index(identifier("x"), numeral("2")))), "(x_{2})");
         assert_eq!(
-            tex(&group(new!(MeksoExpr::Horizontal {
-                left: Box::new(power(identifier("x"), numeral("2"))),
-                operator: HorizontalOperator::Add,
-                right: Box::new(index(identifier("y"), numeral("3"))),
+            tex(&group(new!(MeksoExpr::Chain {
+                first: Box::new(power(identifier("x"), numeral("2"))),
+                links: vec![ChainLink {
+                    operator: HorizontalOperator::Add,
+                    operand: index(identifier("y"), numeral("3")),
+                }],
             }))),
             "(x^{2}+y_{3})"
         );
