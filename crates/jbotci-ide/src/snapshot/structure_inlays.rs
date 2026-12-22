@@ -2,6 +2,7 @@ use std::cell::RefCell;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
+use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_output::{
     BracketRenderOptions, BracketSourceConstruct, BracketSourceFragment, BracketSourceRange,
     pretty_bracket_source_fragments_with_options,
@@ -189,12 +190,17 @@ impl DocumentSnapshot {
     }
 }
 
-#[requires(true)]
-#[ensures(true)]
+/// Collect the bracket fragments of `parse`.
+///
+/// The reparse of each skipped statement uses `cancellation`.
+/// The result is `Interrupted` only when that flag is set.
+#[requires(!matches!(parse.as_data(), data!(SyntaxRecoveryParse::Interrupted)))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 pub(super) fn build_decoration_fragments(
     parse: &SyntaxRecoveryParse,
     source: &IndexedSource<'_>,
-) -> Vec<DecorationFragment> {
+    cancellation: &CancellationToken,
+) -> Result<Vec<DecorationFragment>, Interrupted> {
     let options = BracketRenderOptions::default();
     let source_fragments = match parse.as_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
@@ -212,7 +218,7 @@ pub(super) fn build_decoration_fragments(
             )
         }
         data!(SyntaxRecoveryParse::Interrupted) => {
-            return Vec::new();
+            panic!("the precondition excludes an interrupted document parse")
         }
         data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) => {
             panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
@@ -221,9 +227,9 @@ pub(super) fn build_decoration_fragments(
     .expect("a snapshot's recovered bracket fragments must match its source");
     let mut fragments = collect_decoration_fragments(source_fragments);
     if let data!(SyntaxRecoveryParse::Recovered { parse }) = parse.as_data() {
-        augment_skipped_token_fragments(&mut fragments, parse, source, options);
+        augment_skipped_token_fragments(&mut fragments, parse, source, options, cancellation)?;
     }
-    fragments
+    Ok(fragments)
 }
 
 #[invariant(runs.borrow().iter().all(|run| !run.is_empty()), "syntax recovery never records an empty skipped-token run")]
@@ -242,34 +248,37 @@ impl<'tree> generated_model::recovered::TreeWalker<'tree> for SkippedTokenRunCol
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn augment_skipped_token_fragments(
     fragments: &mut Vec<DecorationFragment>,
     parse: &jbotci_syntax::RecoveredSyntaxParse,
     source: &IndexedSource<'_>,
     options: BracketRenderOptions,
-) {
+    cancellation: &CancellationToken,
+) -> Result<(), Interrupted> {
     let mut collector = new!(SkippedTokenRunCollector {
         runs: RefCell::new(Vec::new()),
     });
     generated_model::recovered::TreeWalkable::walk_with(parse.parse_tree.as_ref(), &mut collector);
     let data!(SkippedTokenRunCollector { runs }) = collector.into_data();
     for run in runs.into_inner() {
-        append_skipped_text_unit_fragments(fragments, run, source, options);
+        append_skipped_text_unit_fragments(fragments, run, source, options, cancellation)?;
     }
+    Ok(())
 }
 
 /// Recover independent text units inside a syntax error without interpreting
 /// raw source whitespace. I and NIhO are formal text boundaries, while LU,
 /// TUhE, and TO open nested texts whose internal boundaries stay nested.
 #[requires(!tokens.is_empty())]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn append_skipped_text_unit_fragments(
     fragments: &mut Vec<DecorationFragment>,
     tokens: &[Token],
     source: &IndexedSource<'_>,
     options: BracketRenderOptions,
-) {
+    cancellation: &CancellationToken,
+) -> Result<(), Interrupted> {
     let units = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Statement)
         .expect("tokens from syntax_tokens must have ordered source attribution");
     for unit in units {
@@ -278,23 +287,30 @@ fn append_skipped_text_unit_fragments(
             &tokens[unit.token_start..unit.token_end],
             source,
             options,
-        );
+            cancellation,
+        )?;
     }
+    Ok(())
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn append_text_unit_fragments(
     fragments: &mut Vec<DecorationFragment>,
     tokens: &[Token],
     source: &IndexedSource<'_>,
     options: BracketRenderOptions,
-) {
+    cancellation: &CancellationToken,
+) -> Result<(), Interrupted> {
     if tokens.is_empty() {
-        return;
+        return Ok(());
     }
-    let parse =
-        parse_syntax_tokens_with_recovery_indexed(tokens, source, &ParseOptions::default()).result;
+    let parse = parse_syntax_tokens_with_recovery_indexed(
+        tokens,
+        source,
+        &ParseOptions::default().with_cancellation(cancellation),
+    )
+    .result;
     let source_fragments = match parse.as_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
             pretty_bracket_source_fragments_with_options(
@@ -310,7 +326,8 @@ fn append_text_unit_fragments(
                 options,
             )
         }
-        data!(SyntaxRecoveryParse::Interrupted) => return,
+        // This parse used `cancellation`, so the flag is set.
+        data!(SyntaxRecoveryParse::Interrupted) => return Err(Interrupted),
         data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) => {
             panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
         }
@@ -321,6 +338,7 @@ fn append_text_unit_fragments(
             insert_decoration_fragment(fragments, fragment);
         }
     }
+    Ok(())
 }
 
 #[requires(fragment.range.is_some())]

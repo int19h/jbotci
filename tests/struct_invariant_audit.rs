@@ -902,6 +902,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "kind enablement booleans and the independently validated structure-bracket value form accept every typed combination",
     ),
     (
+        "apps/jbotci/src/lsp.rs:PendingAnalysis",
+        "any task handle and any flag form one pending analysis, and the task reads only that flag",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:ServerInitializationOptions",
         "the optional current and legacy inlay wire shapes are validated for mutual exclusion during initialization",
     ),

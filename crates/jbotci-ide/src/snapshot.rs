@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 #[allow(unused_imports)]
-use bityzba::{ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_diagnostics::{Diagnostic, DiagnosticLabel};
+use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_morphology::{RecoveredMorphologySegmentation, WordLike};
 use jbotci_source::SourceSpan;
-use jbotci_syntax::SyntaxRecoveryParse;
+use jbotci_syntax::{SyntaxRecoveryParse, SyntaxRecoveryParseData};
 use jbotci_web_core::{
     GentufaSourceAnalysis, GentufaWebOptions, analyze_gentufa_morphology_indexed,
     complete_gentufa_indexed_analysis,
@@ -71,39 +72,53 @@ impl DocumentSnapshot {
     pub fn new(text: String, version: i64) -> Self {
         let line_index = LineIndex::new(Arc::from(text));
         let options = GentufaWebOptions::default();
-        let morphology = analyze_gentufa_morphology_indexed(
-            line_index.indexed_source(),
-            &options,
-            &jbotci_interrupt::CancellationToken::never(),
-        )
-        .expect("the built-in default dialect must always compile");
+        let never = CancellationToken::never();
+        let morphology =
+            analyze_gentufa_morphology_indexed(line_index.indexed_source(), &options, &never)
+                .expect("the built-in default dialect compiles and a never token does not stop");
         let analysis = complete_gentufa_indexed_analysis(
             line_index.indexed_source(),
             &options,
             morphology,
-            &jbotci_interrupt::CancellationToken::never(),
+            &never,
         );
-        Self::from_analysis(line_index, version, analysis)
+        Self::from_analysis(line_index, version, analysis, &never)
+            .expect("a never token does not stop the analysis")
     }
 
+    /// Build the snapshot from a completed analysis.
+    ///
+    /// The analysis and the reparses of skipped statements use `cancellation`.
+    /// The result is `Interrupted` only when that flag is set.
     #[requires(true)]
-    #[ensures(ret.version == version)]
-    #[ensures(ret.text.as_ref() == ret.line_index.text())]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.version == version))]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.text.as_ref() == snapshot.line_index.text()))]
     pub(super) fn from_analysis(
         line_index: LineIndex,
         version: i64,
         analysis: GentufaSourceAnalysis,
-    ) -> Self {
+        cancellation: &CancellationToken,
+    ) -> Result<Self, Interrupted> {
         let analysis = analysis.into_data();
+        // The parse used `cancellation`, so an interrupted parse means that the flag is set.
+        if matches!(
+            analysis.parse.as_data(),
+            data!(SyntaxRecoveryParse::Interrupted)
+        ) {
+            return Err(Interrupted);
+        }
         let words = analysis.morphology;
         let parse = analysis.parse;
         let diagnostics = analysis.diagnostics;
         let word_spans = word_spans(&words.words);
         let semantic_tokens = semantic_tokens::build_semantic_tokens(&words.words, &word_spans);
         let text = line_index.shared_text();
-        let structure_fragments = build_decoration_fragments(&parse, line_index.indexed_source());
-        let tree_regions = TreeRegionProjection::build(&parse, &words.words, &line_index);
-        new!(DocumentSnapshot {
+        let structure_fragments =
+            build_decoration_fragments(&parse, line_index.indexed_source(), cancellation)?;
+        let tree_regions =
+            TreeRegionProjection::build(&parse, &words.words, &line_index, cancellation)?;
+        Ok(new!(DocumentSnapshot {
             text,
             version,
             line_index,
@@ -114,7 +129,7 @@ impl DocumentSnapshot {
             semantic_tokens,
             structure_fragments,
             tree_regions,
-        })
+        }))
     }
 
     /// Iterate diagnostics and lazily resolved labels without per-query allocation.
@@ -274,6 +289,68 @@ mod tests {
         assert_eq!(work.table_builds, 1, "{work:?}");
         assert_eq!(work.indexed_scalars, document_scalars, "{work:?}");
         eprintln!("{statements} broken statements: {work:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_set_flag_stops_the_skipped_statement_reparses() {
+        // The leading `ku` makes recovery skip the statements after it.
+        // Each projection then reparses those statements one by one.
+        let line_index = LineIndex::new(Arc::from("ku\n.i mi klama lo\n.i do cadzu lo\n"));
+        let options = GentufaWebOptions::default();
+        let never = CancellationToken::never();
+        let morphology =
+            analyze_gentufa_morphology_indexed(line_index.indexed_source(), &options, &never)
+                .expect("the default dialect compiles and a never token does not stop");
+        let analysis = complete_gentufa_indexed_analysis(
+            line_index.indexed_source(),
+            &options,
+            morphology,
+            &never,
+        );
+        assert!(matches!(
+            analysis.parse.as_data(),
+            data!(SyntaxRecoveryParse::Recovered { .. })
+        ));
+        let cancelled = jbotci_interrupt::CancellationSource::new();
+        cancelled.cancel();
+        let cancelled = cancelled.token();
+
+        assert!(
+            build_decoration_fragments(&analysis.parse, line_index.indexed_source(), &never)
+                .is_ok()
+        );
+        assert_eq!(
+            build_decoration_fragments(&analysis.parse, line_index.indexed_source(), &cancelled)
+                .err(),
+            Some(Interrupted),
+            "the structure reparse must read the flag"
+        );
+        assert!(
+            TreeRegionProjection::build(
+                &analysis.parse,
+                &analysis.morphology.words,
+                &line_index,
+                &never
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            TreeRegionProjection::build(
+                &analysis.parse,
+                &analysis.morphology.words,
+                &line_index,
+                &cancelled
+            )
+            .err(),
+            Some(Interrupted),
+            "the region reparse must read the flag"
+        );
+        assert_eq!(
+            DocumentSnapshot::from_analysis(line_index, 1, analysis, &cancelled).err(),
+            Some(Interrupted)
+        );
     }
 
     #[test]
