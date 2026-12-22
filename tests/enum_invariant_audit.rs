@@ -78,6 +78,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Every morphology error kind can reject a spelling.",
     ),
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Found",
+        "A test record: any joint and any number of extra pieces can be expected.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Missing",
+        "A test record without fields.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Unchecked",
+        "A test record without fields.",
+    ),
+    (
         "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::Found",
         "A context can find a word or none.",
     ),
@@ -92,6 +104,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::Searched",
         "A search can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PiecePosition::Inner",
+        "Any inner piece can have a prescribed bonding hyphen after it or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PiecePosition::Last",
+        "The last position has no fields.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PieceRefusal::Interrupted",
+        "The interruption has no fields.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:CandidateListError::Refused",
