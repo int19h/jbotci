@@ -996,7 +996,7 @@ fn enum_variant_invariant_expression<'a>(
 
         let expr = &variant_arm.expr;
         let (pattern, use_bound_fields) =
-            match enum_variant_invariant_pattern(data_ident, variant, variant_arm, expr) {
+            match enum_variant_invariant_pattern(data_ident, variant, variant_arm) {
                 Ok(pattern) => pattern,
                 Err(error) => {
                     errors.push(error.to_compile_error());
@@ -1054,10 +1054,10 @@ fn enum_variant_invariant_pattern(
     data_ident: &Ident,
     variant: &Variant,
     variant_arm: &EnumVariantInvariant,
-    expr: &Expr,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let variant_ident = &variant.ident;
     let tail = &variant_arm.tail;
+    let expr = &variant_arm.expr;
     if tail.is_empty() {
         return match &variant.fields {
             Fields::Named(_) if matches!(expr, Expr::Lit(_)) => Ok((
