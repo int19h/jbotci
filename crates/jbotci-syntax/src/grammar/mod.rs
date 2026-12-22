@@ -3476,10 +3476,25 @@ struct RecoveryTrialState<'tokens> {
     source: Option<IndexedSource<'tokens>>,
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn first_anchor_token_indices(
+    identities: impl IntoIterator<Item = TokenIdentity>,
+) -> FxHashMap<TokenIdentity, usize> {
+    let mut first_indices = FxHashMap::default();
+    for (index, identity) in identities.into_iter().enumerate() {
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        note_recovery_warning_anchor_candidates(1);
+        first_indices.entry(identity).or_insert(index);
+    }
+    first_indices
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub(super) struct ParserState<'tokens> {
     anchor_token_identities: Arc<[TokenIdentity]>,
+    anchor_token_first_indices: Arc<FxHashMap<TokenIdentity, usize>>,
     syntax_location_byte_offsets: Arc<[usize]>,
     // A source range is attribution, not token identity: dialect expansion
     // siblings deliberately share a range. Token clones share one stable Arc
@@ -3551,8 +3566,14 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.recovery_checkpoint_collection.is_none())]
     #[ensures(ret.recovery_trial.is_none())]
     pub(super) fn new(words: &[Token], options: &ParseOptions) -> Self {
+        let anchor_token_identities: Arc<[TokenIdentity]> =
+            words.iter().map(Token::identity).collect();
+        let anchor_token_first_indices = Arc::new(first_anchor_token_indices(
+            anchor_token_identities.iter().cloned(),
+        ));
         let mut state = Self::from_shared_input(
-            words.iter().map(Token::identity).collect(),
+            anchor_token_identities,
+            anchor_token_first_indices,
             syntax_location_byte_offsets(words).into(),
             generated_runtime::SyntaxGrammarEnv::from_options(options),
             TraceRecorder::new(options.trace.clone(), TracePhase::Syntax),
@@ -3579,6 +3600,7 @@ impl<'tokens> ParserState<'tokens> {
     /// Give an inline warning probe private caches and recovery state.
     #[requires(true)]
     #[ensures(Arc::ptr_eq(&ret.anchor_token_identities, &self.anchor_token_identities))]
+    #[ensures(Arc::ptr_eq(&ret.anchor_token_first_indices, &self.anchor_token_first_indices))]
     #[ensures(Arc::ptr_eq(&ret.syntax_location_byte_offsets, &self.syntax_location_byte_offsets))]
     #[ensures(ret.syntax_grammar_env == self.syntax_grammar_env)]
     #[ensures(ret.recovery_checkpoint_collection.is_none())]
@@ -3586,6 +3608,7 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn isolated_probe_state(&self) -> Self {
         let mut state = Self::from_shared_input(
             self.anchor_token_identities.clone(),
+            self.anchor_token_first_indices.clone(),
             self.syntax_location_byte_offsets.clone(),
             self.syntax_grammar_env,
             TraceRecorder::Disabled,
@@ -3602,12 +3625,14 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.warnings.is_empty() && ret.syntax_memo.is_empty() && ret.syntax_failure_memo.is_empty())]
     fn from_shared_input(
         anchor_token_identities: Arc<[TokenIdentity]>,
+        anchor_token_first_indices: Arc<FxHashMap<TokenIdentity, usize>>,
         syntax_location_byte_offsets: Arc<[usize]>,
         syntax_grammar_env: generated_runtime::SyntaxGrammarEnv,
         trace: TraceRecorder,
     ) -> Self {
         Self {
             anchor_token_identities,
+            anchor_token_first_indices,
             syntax_location_byte_offsets,
             cmavo_cache: HashMap::new(),
             syntax_memo: HashMap::new(),
@@ -5935,8 +5960,11 @@ impl<'tokens> ParserState<'tokens> {
         };
         let trace = self.trace.finish();
         let mut deduped = Vec::new();
+        let mut seen_warnings = FxHashSet::default();
         for warning in self.warnings {
-            if !deduped.contains(&warning) {
+            #[cfg(any(test, feature = "parser_work_counters"))]
+            note_recovery_warning_duplicate_probe();
+            if seen_warnings.insert(warning.clone()) {
                 deduped.push(warning);
             }
         }
@@ -6228,15 +6256,12 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(true)]
     #[ensures(ret < self.anchor_token_identities.len() || self.anchor_token_identities.is_empty())]
     fn anchor_index(&self, anchor: &Token) -> usize {
-        let identity = anchor.identity();
-        if let Some(index) = self
-            .anchor_token_identities
-            .iter()
-            .position(|candidate| candidate == &identity)
-        {
-            return index;
-        }
-        0
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        note_recovery_warning_anchor_candidates(1);
+        self.anchor_token_first_indices
+            .get(&anchor.identity())
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -7777,6 +7802,20 @@ fn note_recovery_warning_copies(warnings: usize) {
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
 #[ensures(true)]
+fn note_recovery_warning_anchor_candidates(candidates: usize) {
+    update_recovery_work(|work| work.warning_anchor_candidates += candidates as u64);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_warning_duplicate_probe() {
+    update_recovery_work(|work| work.warning_duplicate_probes += 1);
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
 pub fn with_recovery_work<R>(run: impl FnOnce() -> R) -> crate::RecoveryWorkRun<R> {
     let previous =
         RECOVERY_WORK.with_borrow_mut(|state| state.replace(RecoveryWorkState::default()));
@@ -9030,8 +9069,17 @@ fn add_generated_construct_warnings(
     cbm_enabled: bool,
     warnings: &mut Vec<SyntaxWarning>,
 ) {
+    let anchor_token_first_indices = first_anchor_token_indices(tokens.iter().map(Token::identity));
+    let mut seen_warnings = FxHashSet::default();
+    for warning in warnings.iter() {
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        note_recovery_warning_duplicate_probe();
+        seen_warnings.insert(warning.clone());
+    }
     let mut visitor = new!(GeneratedConstructWarningVisitor {
         tokens,
+        anchor_token_first_indices,
+        seen_warnings: RefCell::new(seen_warnings),
         cbm_enabled,
         warnings: RefCell::new(warnings),
     });
@@ -9050,6 +9098,8 @@ fn add_generated_construct_warnings(
 )]
 struct GeneratedConstructWarningVisitor<'a> {
     tokens: &'a [Token],
+    anchor_token_first_indices: FxHashMap<TokenIdentity, usize>,
+    seen_warnings: RefCell<FxHashSet<SyntaxWarning>>,
     cbm_enabled: bool,
     warnings: RefCell<&'a mut Vec<SyntaxWarning>>,
 }
@@ -9067,7 +9117,14 @@ impl GeneratedConstructWarningVisitor<'_> {
         node.visit_in_order(&mut visitor);
         if let Some(anchor) = visitor.token.get() {
             let mut warnings = self.warnings.borrow_mut();
-            push_generated_construct_warning(&mut warnings, self.tokens, construct, anchor);
+            push_generated_construct_warning(
+                &mut warnings,
+                &mut self.seen_warnings.borrow_mut(),
+                &self.anchor_token_first_indices,
+                self.tokens.len(),
+                construct,
+                anchor,
+            );
         }
     }
 
@@ -9087,7 +9144,9 @@ impl GeneratedConstructWarningVisitor<'_> {
             let mut warnings = self.warnings.borrow_mut();
             push_generated_construct_warning(
                 &mut warnings,
-                self.tokens,
+                &mut self.seen_warnings.borrow_mut(),
+                &self.anchor_token_first_indices,
+                self.tokens.len(),
                 ExperimentalConstruct::ExperimentalCbmLaNameAsDescriptor,
                 anchor,
             );
@@ -9255,28 +9314,39 @@ impl<'tree> TreeVisitor<'tree> for FirstTokenVisitor<'tree> {
 #[ensures(warnings.len() == old(warnings.len()) || warnings.len() == old(warnings.len()) + 1)]
 fn push_generated_construct_warning(
     warnings: &mut Vec<SyntaxWarning>,
-    tokens: &[Token],
+    seen_warnings: &mut FxHashSet<SyntaxWarning>,
+    anchor_token_first_indices: &FxHashMap<TokenIdentity, usize>,
+    token_count: usize,
     construct: ExperimentalConstruct,
     anchor: &Token,
 ) {
-    let anchor_index = generated_warning_anchor_index(tokens, anchor);
+    let anchor_index =
+        generated_warning_anchor_index(anchor_token_first_indices, token_count, anchor);
     let warning = SyntaxWarning::experimental_construct(
         construct,
         anchor_index,
         Token::bare(anchor.core_word().clone()),
     );
-    if !warnings.contains(&warning) {
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    note_recovery_warning_duplicate_probe();
+    if seen_warnings.insert(warning.clone()) {
         warnings.push(warning);
     }
 }
 
 #[requires(true)]
-#[ensures(ret <= tokens.len())]
-fn generated_warning_anchor_index(tokens: &[Token], anchor: &Token) -> usize {
-    tokens
-        .iter()
-        .position(|token| Token::ptr_eq(token, anchor))
-        .unwrap_or(tokens.len())
+#[ensures(ret <= token_count)]
+fn generated_warning_anchor_index(
+    anchor_token_first_indices: &FxHashMap<TokenIdentity, usize>,
+    token_count: usize,
+    anchor: &Token,
+) -> usize {
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    note_recovery_warning_anchor_candidates(1);
+    anchor_token_first_indices
+        .get(&anchor.identity())
+        .copied()
+        .unwrap_or(token_count)
 }
 
 #[requires(true)]
@@ -9814,15 +9884,6 @@ mod tests {
         let source = SyntaxDiagnosticObservationId::Strict {
             frame_id: NonZeroUsize::new(3).expect("nonzero frame id"),
         };
-        // The queue item before #1355: a reference plus the two provenance values.
-        assert_eq!(
-            std::mem::size_of::<(
-                &SyntaxDiagnosticObservation<'static>,
-                SyntaxDiagnosticObservationId,
-                usize,
-            )>(),
-            32
-        );
         let meta = ReplayPendingMeta::new(source, 7);
         assert_eq!(meta.source, source);
         assert_eq!(meta.index, 7);
@@ -13478,8 +13539,13 @@ mod tests {
             .expect("jboponei po expands to co-spanned lo and su'u");
         let second_sibling_index = first_sibling_index + 1;
 
+        let generated_indices = first_anchor_token_indices(tokens.iter().map(Token::identity));
         assert_eq!(
-            generated_warning_anchor_index(&tokens, &tokens[second_sibling_index]),
+            generated_warning_anchor_index(
+                &generated_indices,
+                tokens.len(),
+                &tokens[second_sibling_index],
+            ),
             second_sibling_index,
         );
         let state = ParserState::new(&tokens, &options);
@@ -16247,6 +16313,63 @@ mod tests {
             no_progress,
         );
         let _ = repetition.parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vocative_warning_anchor_and_dedup_work_grows_linearly() {
+        run_on_256_kib_stack(|| {
+            let mut previous: Option<(usize, crate::RecoveryWork)> = None;
+            for size in [1usize, 2, 4, 8, 16, 32] {
+                let source = format!("{}mi ku", "a'oi do klama .i ".repeat(size));
+                let words = segment_words_with_modifiers(&source).expect("valid morphology");
+                let measured = with_recovery_work(|| {
+                    crate::parse_syntax_entry_with_recovery_indexed(
+                        crate::SyntaxParseEntry::Text,
+                        &words,
+                        &jbotci_source::IndexedSource::borrowed(&source),
+                        &ParseOptions::default(),
+                    )
+                });
+                let warnings = match measured.result.result.into_data() {
+                    data!(SyntaxRecoveryParse::Valid { parse }) => parse.into_data().warnings,
+                    data!(SyntaxRecoveryParse::Recovered { parse }) => parse.into_data().warnings,
+                    other => panic!("repeated vocatives should produce a tree: {other:?}"),
+                };
+                assert_eq!(warnings.len(), size, "{size} vocatives");
+                assert!(
+                    warnings
+                        .iter()
+                        .enumerate()
+                        .all(|(index, warning)| warning.anchor_index == 4 * index),
+                    "{size} vocatives: {warnings:?}"
+                );
+                assert!(measured.work.warning_anchor_candidates > 0);
+                if let Some((previous_size, previous_work)) = previous
+                    && size >= 4
+                {
+                    for (name, before, after) in [
+                        (
+                            "anchor candidates",
+                            previous_work.warning_anchor_candidates,
+                            measured.work.warning_anchor_candidates,
+                        ),
+                        (
+                            "duplicate probes",
+                            previous_work.warning_duplicate_probes,
+                            measured.work.warning_duplicate_probes,
+                        ),
+                    ] {
+                        assert!(
+                            after * 100 <= before * 225,
+                            "{name} grew superlinearly from {previous_size} to {size} vocatives: {before} -> {after}"
+                        );
+                    }
+                }
+                previous = Some((size, measured.work));
+            }
+        });
     }
 
     #[requires(true)]

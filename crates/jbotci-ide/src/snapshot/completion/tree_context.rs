@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::Cmavo;
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
@@ -802,7 +802,10 @@ struct TokenEnds {
 }
 
 #[requires(true)]
-#[ensures(ret.is_none_or(|ends| ends.bounds.byte_start <= ends.bounds.byte_end))]
+#[ensures(ret.is_some())]
+#[expensive_ensures(ret.as_ref().is_some_and(|ends| {
+    ends.core_byte_end == token.core_word().byte_range().map(|range| range.end)
+}))]
 fn token_ends(token: &Token) -> Option<TokenEnds> {
     let range = token.byte_range()?;
     Some(new!(TokenEnds {

@@ -27,7 +27,12 @@ pub use grammar::{RecoveryReachabilityKindTelemetry, RecoveryReachabilityTelemet
 
 extern crate self as jbotci_syntax;
 
-use std::{cmp::Ordering, num::NonZeroUsize, time::Duration};
+use std::{
+    cmp::Ordering,
+    hash::{Hash, Hasher},
+    num::NonZeroUsize,
+    time::Duration,
+};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
@@ -208,6 +213,8 @@ pub struct RecoveryWork {
     pub group_elements_materialized: u64,
     pub context_frames_materialized: u64,
     pub warnings_copied: u64,
+    pub warning_anchor_candidates: u64,
+    pub warning_duplicate_probes: u64,
 }
 
 /// A result and its detailed recovery work.
@@ -3229,6 +3236,19 @@ pub struct SyntaxWarning {
     pub kind: ExperimentalConstruct,
     pub anchor_index: usize,
     pub anchor: Token,
+}
+
+impl Hash for SyntaxWarning {
+    // Word equality ignores dialect origins, so only the current spans join the hash.
+    #[requires(true)]
+    #[ensures(true)]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        self.anchor_index.hash(state);
+        self.anchor
+            .as_indicators()
+            .visit_source_attributions(&mut |span, _| span.hash(state));
+    }
 }
 
 impl SyntaxWarning {
