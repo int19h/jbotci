@@ -1,6 +1,6 @@
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::panic::AssertUnwindSafe;
-use std::process::{ChildStderr, Command, Stdio};
+use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -17,36 +17,12 @@ mod test_process;
 use bityzba::{ensures, invariant, requires};
 use serde_json::{Value, json};
 
-/// The text of a watchdog panic.
-/// The text is not empty.
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn lsp_watchdog_panic(payload: Box<dyn std::any::Any + Send>) -> String {
-    xtask_common::stub_io::prefixed_panic_message(payload.as_ref(), "the lsp watchdog panicked")
-}
-
-/// Finish a shutdown watchdog.
-/// The join result is inspected first.
-/// A watchdog panic or timeout message is reported even when the disarm send fails.
-#[requires(!send_label.is_empty())]
-#[ensures(true)]
-fn finish_lsp_watchdog(
-    join: thread::Result<Option<String>>,
-    send: Result<(), mpsc::SendError<()>>,
-    send_label: &'static str,
-) {
-    match join {
-        Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
-        Ok(Some(timeout_message)) => panic!("{timeout_message}"),
-        Ok(None) => send.expect(send_label),
-    }
-}
-
 const LSP_MESSAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const DIAGNOSTIC_SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
-// Hang detector for process exit after the exit notification.
-// A normal server leaves within a few milliseconds.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+// One hang detector for a whole shutdown: the shutdown answer, the exit write,
+// the process exit, stderr end of file, and the joins of the pipe readers.
+// A normal server leaves within a few milliseconds of its answer.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
 const DOCUMENT_URI: &str = "file:///encoding.jbo";
 const INVALID_TEXT: &str = "zoi gy 𝙰«a gy ku";
@@ -60,8 +36,16 @@ struct LspClient {
     process: Arc<Mutex<test_process::TestProcess>>,
     stdin: Option<lsp_stdin::StdinWriter>,
     messages: mpsc::Receiver<Value>,
-    stderr: ChildStderr,
+    /// The whole stderr text, sent once at end of file.
+    stderr: mpsc::Receiver<io::Result<String>>,
     next_id: u64,
+}
+
+/// The status and the stderr text of a server that exited.
+#[invariant(true)]
+struct ServerExit {
+    status: ExitStatus,
+    stderr: String,
 }
 
 impl LspClient {
@@ -88,12 +72,25 @@ impl LspClient {
         if stdio {
             command.arg("--stdio");
         }
+        Self::spawn_command(command, after_first_reader)
+    }
+
+    /// Start `command` with piped stdio and own its pipes.
+    ///
+    /// The model tests start a stand-in child here.
+    /// The stderr reader starts after `after_first_reader`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn spawn_command(
+        mut command: Command,
+        after_first_reader: impl FnOnce(&test_process::TestProcess),
+    ) -> Self {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn jbotci lsp");
+            .expect("spawn the LSP test child");
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
         let stderr = child.stderr.take().expect("child stderr");
@@ -101,6 +98,8 @@ impl LspClient {
         let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         process.add_reader(stdout_reader);
         after_first_reader(&process);
+        let (stderr, stderr_reader) = spawn_stderr_reader(stderr);
+        process.add_reader(stderr_reader);
         let process = Arc::new(Mutex::new(process));
         let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
         Self {
@@ -169,9 +168,17 @@ impl LspClient {
     #[ensures(ret.is_null() || ret.is_object() || ret.is_array())]
     fn response(&mut self, id: u64, method: &str, deadline: Instant) -> Value {
         let waited_for = format!("a response to {method} (request {id})");
+        self.try_response(id, &waited_for, deadline)
+            .unwrap_or_else(|| panic!("LSP timed out waiting for {waited_for}"))
+    }
+
+    /// The result of request `id`, or none when `deadline` passes first.
+    #[requires(id > 0 && id < self.next_id)]
+    #[requires(!waited_for.is_empty())]
+    #[ensures(ret.as_ref().is_none_or(|result| result.is_null() || result.is_object() || result.is_array()))]
+    fn try_response(&mut self, id: u64, waited_for: &str, deadline: Instant) -> Option<Value> {
         loop {
-            let message = next_message_until(&self.messages, deadline, &waited_for)
-                .unwrap_or_else(|| panic!("LSP timed out waiting for {waited_for}"));
+            let message = next_message_until(&self.messages, deadline, waited_for)?;
             if self.respond_to_server_request(&message, deadline) {
                 continue;
             }
@@ -180,7 +187,7 @@ impl LspClient {
                     message.get("error").is_none(),
                     "LSP error response: {message}"
                 );
-                return message.get("result").cloned().expect("response result");
+                return Some(message.get("result").cloned().expect("response result"));
             }
         }
     }
@@ -260,47 +267,140 @@ impl LspClient {
     #[requires(true)]
     #[ensures(true)]
     fn shutdown(mut self) {
-        assert_eq!(self.request("shutdown", Value::Null), Value::Null);
-        self.exit_after_shutdown();
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        let shutdown_id = self.start_request("shutdown", Value::Null, deadline);
+        self.exit_after_shutdown(shutdown_id, deadline);
     }
 
-    #[requires(true)]
+    /// Finish the shutdown request `shutdown_id` before `deadline`.
+    ///
+    /// The server must answer, exit with success, and write nothing to stderr.
+    #[requires(shutdown_id > 0 && shutdown_id < self.next_id)]
     #[ensures(true)]
-    fn exit_after_shutdown(mut self) {
-        let deadline = Instant::now() + EXIT_TIMEOUT;
-        self.notify_until("exit", Value::Null, deadline);
+    fn exit_after_shutdown(mut self, shutdown_id: u64, deadline: Instant) {
+        let exit = self
+            .finish_shutdown(shutdown_id, deadline)
+            .unwrap_or_else(|miss| panic!("{miss}"));
+        assert!(
+            exit.status.success(),
+            "LSP exit {}: {}",
+            exit.status,
+            exit.stderr
+        );
+        assert!(
+            exit.stderr.is_empty(),
+            "unexpected LSP stderr: {}",
+            exit.stderr
+        );
+    }
+
+    /// Run the rest of a shutdown under one absolute deadline.
+    ///
+    /// The deadline covers the shutdown answer, the exit write, the process exit,
+    /// stderr end of file, and the joins of the pipe readers.
+    /// On a miss, this method stops waiting and stops the child once.
+    /// That stop is the bounded reap of `reap_after_kill`.
+    /// The method then returns the miss with any stop error.
+    /// The server starts no other process, so its death closes the pipes,
+    /// and later cleanup can join the readers.
+    #[requires(shutdown_id > 0 && shutdown_id < self.next_id)]
+    #[ensures(ret.as_ref().err().is_none_or(|miss| !miss.is_empty()))]
+    fn finish_shutdown(
+        &mut self,
+        shutdown_id: u64,
+        deadline: Instant,
+    ) -> Result<ServerExit, String> {
+        let miss = match self.shutdown_steps(shutdown_id, deadline) {
+            Ok(exit) => return Ok(exit),
+            Err(miss) => miss,
+        };
+        let stop_error = self
+            .process
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stop_and_wait();
+        Err(match stop_error {
+            Some(error) => format!("{miss}. The stop failed: {error}"),
+            None => miss,
+        })
+    }
+
+    /// Each step returns its miss instead of a panic, so the caller can stop the child.
+    #[requires(shutdown_id > 0 && shutdown_id < self.next_id)]
+    #[ensures(ret.as_ref().err().is_none_or(|miss| !miss.is_empty()))]
+    fn shutdown_steps(
+        &mut self,
+        shutdown_id: u64,
+        deadline: Instant,
+    ) -> Result<ServerExit, String> {
+        let answer = self
+            .try_response(shutdown_id, "the shutdown response", deadline)
+            .ok_or_else(|| {
+                "LSP shutdown deadline passed before the shutdown response".to_owned()
+            })?;
+        if !answer.is_null() {
+            return Err(format!("LSP shutdown answered {answer}"));
+        }
+        let exit = json!({
+            "jsonrpc": "2.0",
+            "method": "exit",
+            "params": null,
+        });
+        let Some(stdin) = self.stdin.as_ref() else {
+            return Err("LSP stdin writer stopped before the exit notification".to_owned());
+        };
+        // On a miss the writer stays in the client, and the caller stops the child first.
+        stdin.try_write_until(&exit, deadline)?;
         // Close stdin after the exit write.
+        // The writer is idle, so its join ends at once.
         // Do not kill the server on this path.
         self.stdin
             .take()
-            .expect("LSP stdin remains open")
+            .expect("the writer sent the exit notification")
             .close_for_exit();
-        let status = {
-            let mut process = self.process.lock().expect("LSP process lock");
-            // Do not kill a live server on this path.
-            // A non-zero status must still fail the test.
-            let status = process.wait_until(deadline).expect("poll LSP server");
-            let Some(status) = status else {
-                drop(process);
-                panic!(
-                    "LSP server did not exit within {} seconds",
-                    EXIT_TIMEOUT.as_secs()
-                );
-            };
-            // The child has exited, so its stdout is closed.
-            // The reader reaches end of file, and this call joins it.
-            process.join_readers_strict();
-            status
+        let mut process = self.process.lock().expect("LSP process lock");
+        let status = match process.wait_until(deadline) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                return Err("LSP shutdown deadline passed before the server exited".to_owned());
+            }
+            Err(error) => return Err(format!("poll LSP server: {error}")),
         };
-        let mut stderr = String::new();
-        // The child has exited, so the kernel closed its copy of stderr.
-        // This server starts no other process. The read reaches end of file.
-        self.stderr
-            .read_to_string(&mut stderr)
-            .expect("read LSP stderr");
-        assert!(status.success(), "LSP exit {status}: {stderr}");
-        assert!(stderr.is_empty(), "unexpected LSP stderr: {stderr}");
+        let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)
+            .ok_or_else(|| "LSP shutdown deadline passed before stderr end of file".to_owned())?;
+        let stderr = match self.stderr.recv_timeout(remaining) {
+            Ok(Ok(stderr)) => stderr,
+            Ok(Err(error)) => return Err(format!("read LSP stderr: {error}")),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err("LSP shutdown deadline passed before stderr end of file".to_owned());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the LSP stderr reader stopped before end of file".to_owned());
+            }
+        };
+        if !process.join_readers_until(deadline) {
+            return Err("LSP shutdown deadline passed before the pipe readers ended".to_owned());
+        }
+        Ok(ServerExit { status, stderr })
     }
+}
+
+/// Read stderr to end of file on a thread, and send the text once.
+///
+/// The test process owns the thread, so cleanup joins it.
+#[requires(true)]
+#[ensures(true)]
+fn spawn_stderr_reader(
+    mut stderr: ChildStderr,
+) -> (mpsc::Receiver<io::Result<String>>, thread::JoinHandle<()>) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let reader = thread::spawn(move || {
+        let mut text = String::new();
+        let result = stderr.read_to_string(&mut text).map(|_| text);
+        // The test can stop waiting and drop the receiver.
+        let _ = sender.send(result);
+    });
+    (receiver, reader)
 }
 
 /// The reader thread owns stdout. The caller waits on the channel.
@@ -339,42 +439,6 @@ impl Drop for LspClient {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         process.finish_quiet();
     }
-}
-
-/// Hold cleanup until `shutdown` returns, and run it if that wait expires.
-///
-/// The child stays in the client.
-/// A timeout uses one bounded stop and returns that text.
-/// `Drop` does not stop the child again.
-#[requires(true)]
-#[ensures(true)]
-fn spawn_shutdown_watchdog<'scope, 'env>(
-    scope: &'scope thread::Scope<'scope, 'env>,
-    process: Arc<Mutex<test_process::TestProcess>>,
-    timeout: Duration,
-) -> (
-    mpsc::SyncSender<()>,
-    thread::ScopedJoinHandle<'scope, Option<String>>,
-) {
-    let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
-    let watchdog = scope.spawn(move || {
-        if disarm_receiver.recv_timeout(timeout).is_ok() {
-            return None;
-        }
-        let mut process = process
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let detail = process.stop_and_wait();
-        process.join_readers_quiet();
-        Some(match detail {
-            Some(error) => format!(
-                "shutdown timed out after {} seconds. The stop failed: {error}",
-                timeout.as_secs_f64()
-            ),
-            None => format!("shutdown timed out after {} seconds", timeout.as_secs_f64()),
-        })
-    });
-    (disarm_sender, watchdog)
 }
 
 #[requires(matches!(position_encoding, "utf-8" | "utf-16"))]
@@ -1151,48 +1215,6 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn lsp_watchdog_panic_wins_over_a_closed_channel() {
-    let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
-    let watchdog = thread::spawn(move || -> Option<String> {
-        drop(disarm_receiver);
-        panic!("lsp watchdog sentinel");
-    });
-    let join_result = watchdog.join();
-    let send_result = disarm_sender.send(());
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        finish_lsp_watchdog(join_result, send_result, "disarm");
-    }));
-    let payload = caught.expect_err("the watchdog panic reaches the test");
-    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the lsp watchdog panicked");
-    assert!(message.contains("lsp watchdog sentinel"), "{message}");
-    assert!(!message.contains("disarm"), "{message}");
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn lsp_watchdog_timeout_wins_over_a_closed_channel() {
-    let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
-    let watchdog = thread::spawn(move || -> Option<String> {
-        drop(disarm_receiver);
-        Some("shutdown timed out after 5 seconds. The stop failed: stop sentinel".to_owned())
-    });
-    let join_result = watchdog.join();
-    let send_result = disarm_sender.send(());
-    assert!(send_result.is_err(), "the exited watchdog closed disarm");
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        finish_lsp_watchdog(join_result, send_result, "disarm");
-    }));
-    let payload = caught.expect_err("the timeout message reaches the test");
-    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the lsp watchdog panicked");
-    assert!(message.contains("shutdown timed out"), "{message}");
-    assert!(message.contains("stop sentinel"), "{message}");
-    assert!(!message.contains("disarm"), "{message}");
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn hover_uses_utf8_ranges_for_a_spaceless_sequence() {
     assert_hover_ranges("utf-8", 18, 20);
 }
@@ -1416,7 +1438,8 @@ fn zero_completion_limit_returns_an_incomplete_morphology_list() {
 fn shutdown_completes_during_an_in_flight_completion() {
     const URI: &str = "file:///completion-shutdown.jbo";
     const TEXT: &str = ".i la prux. ba'o sruma lo du'u le ckule cipra ku frili ra";
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+    // Tighter than `SHUTDOWN_TIMEOUT`: shutdown must not wait for the completion.
+    const IN_FLIGHT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
     let cursor = TEXT.find("sruma").expect("fixture contains sruma") as u64;
     let mut client = LspClient::spawn();
@@ -1432,38 +1455,19 @@ fn shutdown_completes_during_an_in_flight_completion() {
     );
     assert_eq!(diagnostics["kind"], "full");
 
-    // The response deadline fails the test when shutdown is late.
-    // The same deadline bounds the shutdown write.
-    // The watchdog starts one second after that deadline.
-    // A stuck server then fails in bounded time.
-    let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    thread::scope(|scope| {
-        let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
-            scope,
-            Arc::clone(&client.process),
-            SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-        );
-
-        let _completion_id = client.start_request(
-            "textDocument/completion",
-            json!({
-                "textDocument": { "uri": URI },
-                "position": { "line": 0, "character": cursor }
-            }),
-            shutdown_deadline,
-        );
-        let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
-        assert_eq!(
-            client.response(shutdown_id, "shutdown", shutdown_deadline),
-            Value::Null
-        );
-
-        // The join is inspected first.
-        // A watchdog panic or timeout is reported even when the disarm send fails.
-        let send_result = disarm_sender.send(());
-        finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
-    });
-    client.exit_after_shutdown();
+    // One deadline covers the completion write, the shutdown answer, the exit,
+    // and stderr end of file. A stuck server fails in bounded time.
+    let shutdown_deadline = Instant::now() + IN_FLIGHT_SHUTDOWN_TIMEOUT;
+    let _completion_id = client.start_request(
+        "textDocument/completion",
+        json!({
+            "textDocument": { "uri": URI },
+            "position": { "line": 0, "character": cursor }
+        }),
+        shutdown_deadline,
+    );
+    let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
+    client.exit_after_shutdown(shutdown_id, shutdown_deadline);
 }
 
 #[test]
@@ -1891,6 +1895,69 @@ fn setup_failure_after_the_first_reader_reaps_the_child_and_joins_the_reader() {
         joined.load(Ordering::SeqCst),
         "the registered reader was joined"
     );
+}
+
+/// The deadline of a model shutdown.
+///
+/// The stand-in child starts in a few milliseconds.
+/// The miss comes at this deadline.
+#[cfg(unix)]
+const MODEL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Check a model shutdown that missed its deadline.
+///
+/// The miss names `step`, the stop collected the child, and the whole run
+/// ended within the deadline, one bounded reap, and a margin.
+#[cfg(unix)]
+#[requires(!step.is_empty())]
+#[ensures(true)]
+fn assert_bounded_shutdown_miss(mut client: LspClient, step: &str) {
+    let reaped = client.child_reaped();
+    let started = Instant::now();
+    let deadline = started + MODEL_SHUTDOWN_TIMEOUT;
+    let shutdown_id = client.start_request("shutdown", Value::Null, deadline);
+    assert_eq!(shutdown_id, 1, "the stand-in answers request 1");
+    let miss = match client.finish_shutdown(shutdown_id, deadline) {
+        Ok(exit) => panic!("the stand-in child exited with {}", exit.status),
+        Err(miss) => miss,
+    };
+    let elapsed = started.elapsed();
+    assert!(miss.contains(step), "{miss}");
+    assert!(!miss.contains("The stop failed"), "{miss}");
+    assert!(
+        reaped.load(Ordering::SeqCst),
+        "the stop collected the child"
+    );
+    let bound =
+        MODEL_SHUTDOWN_TIMEOUT + jbotci_interrupt::DRAIN_AFTER_DEADLINE + Duration::from_secs(5);
+    assert!(elapsed < bound, "the shutdown took {elapsed:?}");
+}
+
+/// A child that reads nothing and writes nothing never answers `shutdown`.
+#[cfg(unix)]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn bounded_shutdown_stops_a_child_that_never_answers() {
+    let mut command = Command::new("sleep");
+    command.arg("600");
+    let client = LspClient::spawn_command(command, |_| {});
+    assert_bounded_shutdown_miss(client, "before the shutdown response");
+}
+
+/// A child that answers `shutdown` and then sleeps never exits.
+#[cfg(unix)]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn bounded_shutdown_stops_a_child_that_never_exits() {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "result": null }).to_string();
+    let frame = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+    let mut command = Command::new("sh");
+    // `exec` keeps one process, so the stop of the child ends the sleep.
+    command.args(["-c", "printf '%s' \"$1\"; exec sleep 600", "sh", &frame]);
+    let client = LspClient::spawn_command(command, |_| {});
+    assert_bounded_shutdown_miss(client, "before the server exited");
 }
 
 /// A panic must reap the server and join the reader before the test continues.

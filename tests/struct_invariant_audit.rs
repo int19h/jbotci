@@ -974,6 +974,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "protocol test harness permits stdin to become absent during orderly shutdown while ownership of the remaining child handles stays independent",
     ),
     (
+        "apps/jbotci/tests/lsp.rs:ServerExit",
+        "a test record of any exit status and any stderr text, and the caller checks both",
+    ),
+    (
         "apps/jbotci/tests/support/cli.rs:CapturedCliRun",
         "test helper records CLI process output after run_cli returns a status",
     ),
