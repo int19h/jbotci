@@ -3,7 +3,7 @@
 use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
 use jbotci_output::mekso::{MeksoExpr, MeksoExprData};
-use jbotci_web_core::{GentufaCell, GentufaMeksoRunData};
+use jbotci_web_core::{GentufaCell, GentufaMeksoRun, GentufaMeksoRunData};
 
 #[requires(true)]
 #[ensures(true)]
