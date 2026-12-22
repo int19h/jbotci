@@ -996,7 +996,7 @@ fn enum_variant_invariant_expression<'a>(
 
         let expr = &variant_arm.expr;
         let (pattern, use_bound_fields) =
-            match enum_variant_invariant_pattern(data_ident, variant, &variant_arm.tail, expr) {
+            match enum_variant_invariant_pattern(data_ident, variant, variant_arm, expr) {
                 Ok(pattern) => pattern,
                 Err(error) => {
                     errors.push(error.to_compile_error());
@@ -1025,12 +1025,21 @@ fn enum_variant_invariant_expression<'a>(
     }
 
     for (variant_name, variant) in &variants_by_name {
-        if !matches!(variant.fields, Fields::Unit) && !seen.contains(variant_name) {
+        // The whole arm is missing, so no attribute token exists to point at.
+        // The variant in the declaration is the best location. The suggested
+        // arm must compile as written: a tuple variant needs a tuple pattern.
+        let variant_ident = &variant.ident;
+        let suggested_pattern = match &variant.fields {
+            Fields::Unit => continue,
+            Fields::Named(_) => format!("{variant_ident}"),
+            Fields::Unnamed(_) => format!("{variant_ident}(..)"),
+        };
+        if !seen.contains(variant_name) {
             errors.push(
                 syn::Error::new_spanned(
                     &variant.ident,
                     format!(
-                        "missing invariant for data-carrying enum variant `{variant_name}`; add `#[invariant(::{} => true)]` if the variant data already expresses the invariant", variant.ident
+                        "missing invariant for data-carrying enum variant `{variant_name}`; add `#[invariant(::{suggested_pattern} => true)]` if the variant data already expresses the invariant"
                     ),
                 )
                 .to_compile_error(),
@@ -1044,10 +1053,11 @@ fn enum_variant_invariant_expression<'a>(
 fn enum_variant_invariant_pattern(
     data_ident: &Ident,
     variant: &Variant,
-    tail: &TokenStream,
+    variant_arm: &EnumVariantInvariant,
     expr: &Expr,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let variant_ident = &variant.ident;
+    let tail = &variant_arm.tail;
     if tail.is_empty() {
         return match &variant.fields {
             Fields::Named(_) if matches!(expr, Expr::Lit(_)) => Ok((
@@ -1067,9 +1077,13 @@ fn enum_variant_invariant_pattern(
                     quote! { let _ = (#(&#field_idents,)*); },
                 ))
             }
+            // The pattern is missing from the attribute arm, so point at the
+            // variant name in the arm, not at the valid declaration.
             Fields::Unnamed(_) => Err(syn::Error::new_spanned(
-                variant_ident,
-                "tuple variant invariant requires an explicit tuple pattern",
+                &variant_arm.variant_ident,
+                format!(
+                    "tuple variant invariant requires an explicit tuple pattern, such as `::{variant_ident}(..)`"
+                ),
             )),
             Fields::Unit => Ok((quote! { #data_ident::#variant_ident }, quote! {})),
         };
