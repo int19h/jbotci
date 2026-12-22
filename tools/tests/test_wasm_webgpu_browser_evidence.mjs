@@ -101,3 +101,41 @@ get(\`http://127.0.0.1:\${port}/hold/\${process.pid}\`).on("error", () => proces
   assert.ok(browserPid > 0);
   assert.throws(() => process.kill(browserPid, 0), { code: "ESRCH" });
 });
+
+test("a Chrome that exits at start ends the debugger wait before the deadline", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "webgpu-evidence-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const chromePath = join(directory, "chrome.cjs");
+  await writeFile(chromePath, "#!/usr/bin/env node\nprocess.exit(3);\n", { mode: 0o700 });
+
+  // The debugger endpoint never opens, so only the exit of the stand-in can end the wait.
+  const server = createServer((request, response) => {
+    response.writeHead(503).end();
+  });
+  t.after(async () => {
+    if (server.listening) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening", { signal: AbortSignal.timeout(deadlineMs) });
+
+  // The tool deadline is far past the run limit of this test.
+  // A tool that waits for its deadline is killed, and the test fails on the exit code.
+  await assert.rejects(run(process.execPath, [
+    tool,
+    "--chrome", chromePath,
+    "--url", "about:blank",
+    "--output", join(directory, "evidence.json"),
+    "--chrome-log", join(directory, "chrome.log"),
+    "--profile-dir", join(directory, "profile"),
+    "--debug-port", String(server.address().port),
+    "--timeout-seconds", "600",
+  ], { timeout: deadlineMs, killSignal: "SIGKILL" }), {
+    code: 1,
+    stderr: /Chrome exited before the debugger opened/,
+  });
+});

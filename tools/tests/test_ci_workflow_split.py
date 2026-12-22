@@ -219,6 +219,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("node-version: ${{ env.NODE_VERSION }}", self.test_workflow)
         self.assertIn("node --version", self.test_workflow)
         self.assertIn("npm --version", self.test_workflow)
+        self.assertIn("node --test 'tools/tests/*.mjs'", self.test_workflow)
         self.assertIn("tools.tests.test_vendored_locks", self.test_workflow)
         self.assertIn(
             "hashFiles('Cargo.lock', 'crates/vendor/annotate-snippets/Cargo.lock')",

@@ -483,7 +483,6 @@ fn worker_permit_limit() -> usize {
 async fn run_with_worker_permit<T, F>(
     permits: Arc<Semaphore>,
     job: F,
-    #[cfg(test)] collect_in_test: Option<std::sync::mpsc::Sender<tokio::task::JoinHandle<T>>>,
 ) -> Result<T, tokio::task::JoinError>
 where
     T: Send + 'static,
@@ -493,21 +492,11 @@ where
         .acquire_owned()
         .await
         .expect("LSP worker semaphore stays open");
-    let worker = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
         job()
-    });
-    #[cfg(test)]
-    let worker = if let Some(collector) = collect_in_test {
-        match collector.send(worker) {
-            // The lifecycle test now owns the join. The runtime cancels this waiter at exit.
-            Ok(()) => return std::future::pending().await,
-            Err(error) => error.0,
-        }
-    } else {
-        worker
-    };
-    worker.await
+    })
+    .await
 }
 
 impl DocumentTable {
@@ -760,12 +749,9 @@ impl DocumentStore {
                 identity,
                 armed: true,
             };
-            let prepared = match run_with_worker_permit(
-                Arc::clone(&permits),
-                move || prepare(confirmed.as_deref(), line_index, i64::from(version)),
-                #[cfg(test)]
-                None,
-            )
+            let prepared = match run_with_worker_permit(Arc::clone(&permits), move || {
+                prepare(confirmed.as_deref(), line_index, i64::from(version))
+            })
             .await
             {
                 Ok(prepared) => prepared,
@@ -779,27 +765,19 @@ impl DocumentStore {
                 tokio::time::sleep_until(debounce_deadline).await;
             }
             #[cfg(test)]
-            let (confirmation_hook, collector) = if version == tests::SHUTDOWN_CONFIRMATION_VERSION
-            {
-                (
-                    tests::CONFIRMATION_HOOK.take(),
-                    tests::CONFIRMATION_COLLECTOR.take(),
-                )
+            let confirmation_hook = if version == tests::SHUTDOWN_CONFIRMATION_VERSION {
+                tests::CONFIRMATION_HOOK.take()
             } else {
-                (None, None)
+                None
             };
-            let snapshot = match run_with_worker_permit(
-                permits,
-                move || {
-                    #[cfg(test)]
-                    if let Some(hook) = confirmation_hook {
-                        hook();
-                    }
-                    prepared.confirm()
-                },
+            let snapshot = match run_with_worker_permit(permits, move || {
+                // A lifecycle test holds this worker inside its hook.
                 #[cfg(test)]
-                collector,
-            )
+                if let Some(hook) = confirmation_hook {
+                    return hook(Box::new(move || prepared.confirm()));
+                }
+                prepared.confirm()
+            })
             .await
             {
                 Ok(snapshot) => Arc::new(snapshot),
@@ -1277,21 +1255,30 @@ fn close_and_clear(store: &DocumentStore, client: &ClientSocket, uri: &Url) -> b
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn run() -> Result<()> {
+    run_on_runtime(serve_stdio())
+}
+
+/// Run `serve` on a new current-thread runtime.
+/// After `serve` returns, the runtime waits at most 100 ms for blocking work.
+#[requires(true)]
+#[ensures(true)]
+fn run_on_runtime(serve: impl std::future::Future<Output = Result<()>>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("failed to create the LSP runtime")?;
-    #[cfg(not(test))]
-    let result = runtime.block_on(run_server());
-    #[cfg(test)]
-    let result = runtime.block_on(run_server(tests::SERVER_TRANSPORT.take()));
+    let result = runtime.block_on(serve);
     runtime.shutdown_timeout(Duration::from_millis(100));
     result
 }
 
+/// The LSP main loop with every handler and service layer.
+/// The caller picks the transport.
 #[requires(true)]
 #[ensures(true)]
-async fn run_server(#[cfg(test)] transport: Option<tokio::io::DuplexStream>) -> Result<()> {
+fn lsp_main_loop() -> async_lsp::MainLoop<
+    impl async_lsp::LspService<Response = serde_json::Value, Error = ResponseError>,
+> {
     let (server, _) = async_lsp::MainLoop::new_server(|client| {
         let mut router = Router::new(ServerState::new(client));
         router
@@ -1373,16 +1360,14 @@ async fn run_server(#[cfg(test)] transport: Option<tokio::io::DuplexStream>) -> 
             // A worker permit covers one blocking job.
             .service(lsp_admission::request_admission(router))
     });
+    server
+}
 
-    #[cfg(test)]
-    if let Some(transport) = transport {
-        use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
-        let (input, output) = tokio::io::split(transport);
-        return server
-            .run_buffered(input.compat(), output.compat_write())
-            .await
-            .context("LSP test transport failed");
-    }
+/// Serve the LSP on the standard input and output of the process.
+#[requires(true)]
+#[ensures(true)]
+async fn serve_stdio() -> Result<()> {
+    let server = lsp_main_loop();
 
     // Editors wire server stdio through pipes, but also through socket pairs,
     // ptys, or even regular files; async-lsp's zero-copy PipeStdin/PipeStdout
@@ -1789,22 +1774,17 @@ async fn document_completion(
     let cancel_on_drop = CompletionCancellationGuard {
         cancellation: cancellation.clone(),
     };
-    let completion = run_with_worker_permit(
-        worker_permits,
-        move || {
-            let result = snapshot.completions_with_grammar_time_limit_and_cancellation(
-                char_offset,
-                grammar_time_limit,
-                &cancellation,
-            );
-            if cancellation.is_cancelled() {
-                return None;
-            }
-            Some(completion_result_to_lsp(&snapshot, encoding, result))
-        },
-        #[cfg(test)]
-        None,
-    )
+    let completion = run_with_worker_permit(worker_permits, move || {
+        let result = snapshot.completions_with_grammar_time_limit_and_cancellation(
+            char_offset,
+            grammar_time_limit,
+            &cancellation,
+        );
+        if cancellation.is_cancelled() {
+            return None;
+        }
+        Some(completion_result_to_lsp(&snapshot, encoding, result))
+    })
     .await
     .ok()
     .flatten();
@@ -2217,15 +2197,27 @@ mod tests {
     use tokio::sync::mpsc;
 
     pub(super) const SHUTDOWN_CONFIRMATION_VERSION: i32 = 2;
-    type ConfirmationCollector = std::sync::mpsc::Sender<tokio::task::JoinHandle<DocumentSnapshot>>;
+    /// The confirmation job of one analysis.
+    type ConfirmationJob = Box<dyn FnOnce() -> DocumentSnapshot + Send>;
+    /// A hook that runs the confirmation job on the worker thread.
+    /// The hook can hold the worker before and after the job.
+    type ConfirmationHook = Box<dyn FnOnce(ConfirmationJob) -> DocumentSnapshot + Send>;
 
     thread_local! {
-        pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>> =
+        pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<ConfirmationHook>> =
             const { std::cell::Cell::new(None) };
-        pub(super) static CONFIRMATION_COLLECTOR: std::cell::Cell<Option<ConfirmationCollector>> =
-            const { std::cell::Cell::new(None) };
-        pub(super) static SERVER_TRANSPORT: std::cell::Cell<Option<tokio::io::DuplexStream>> =
-            const { std::cell::Cell::new(None) };
+    }
+
+    /// Serve the LSP on an in-memory test transport.
+    #[requires(true)]
+    #[ensures(true)]
+    async fn serve_transport(transport: tokio::io::DuplexStream) -> Result<()> {
+        use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+        let (input, output) = tokio::io::split(transport);
+        lsp_main_loop()
+            .run_buffered(input.compat(), output.compat_write())
+            .await
+            .context("LSP test transport failed")
     }
 
     #[requires(message.is_object())]
@@ -2361,13 +2353,14 @@ mod tests {
         let (started, running) = tokio::sync::oneshot::channel();
         // Dropping the sender releases the worker if the protocol test fails.
         let (release, hold) = std::sync::mpsc::channel();
-        CONFIRMATION_HOOK.set(Some(Box::new(move || {
+        CONFIRMATION_HOOK.set(Some(Box::new(move |confirm: ConfirmationJob| {
             let _ = started.send(());
             let _ = hold.recv();
+            confirm()
         })));
         let protocol = async {
             tokio::try_join!(
-                run_server(Some(server)),
+                serve_transport(server),
                 shutdown_confirmation_client(&mut client, running)
             )
         };
@@ -2392,16 +2385,19 @@ mod tests {
         let (started, running) = tokio::sync::oneshot::channel();
         let (returned, stopped) = tokio::sync::oneshot::channel();
         let (release, hold) = std::sync::mpsc::channel::<()>();
-        let (collect, worker) = std::sync::mpsc::channel();
+        // The hook sends after the confirmation job returns.
+        // A panic in the job drops the sender instead.
+        let (finished, worker) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let server = scope.spawn(move || {
-                SERVER_TRANSPORT.set(Some(server));
-                CONFIRMATION_COLLECTOR.set(Some(collect));
-                CONFIRMATION_HOOK.set(Some(Box::new(move || {
+                CONFIRMATION_HOOK.set(Some(Box::new(move |confirm: ConfirmationJob| {
                     let _ = started.send(());
                     let _ = hold.recv();
+                    let snapshot = confirm();
+                    let _ = finished.send(());
+                    snapshot
                 })));
-                let result = run();
+                let result = run_on_runtime(serve_transport(server));
                 let _ = returned.send(());
                 result
             });
@@ -2418,13 +2414,12 @@ mod tests {
                 })
             }));
 
-            // Release and join before reporting any protocol failure or panic.
+            // Release and wait for the worker before reporting any protocol failure or panic.
+            // The 60-second limit only stops a hang.
             drop(release);
             drop(client);
             let server_result = server.join();
-            let worker_result = worker
-                .try_recv()
-                .map(|worker| client_runtime.block_on(worker));
+            let worker_result = worker.recv_timeout(Duration::from_secs(60));
             match outcome {
                 Ok(result) => result.expect("LSP exits before the confirmation worker is released"),
                 Err(panic) => std::panic::resume_unwind(panic),
@@ -2432,9 +2427,7 @@ mod tests {
             server_result
                 .expect("the LSP server thread does not panic")
                 .expect("run the LSP server");
-            worker_result
-                .expect("the test owns the confirmation worker")
-                .expect("the confirmation worker completes after release");
+            worker_result.expect("the confirmation worker completes after release");
         });
     }
 
@@ -2892,16 +2885,12 @@ mod tests {
         let permits = Arc::new(Semaphore::new(1));
         let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let worker = tokio::spawn(run_with_worker_permit(
-            Arc::clone(&permits),
-            move || {
-                started_tx
-                    .send(())
-                    .expect("the test waits for worker start");
-                release_rx.recv().expect("the test releases the worker job");
-            },
-            None,
-        ));
+        let worker = tokio::spawn(run_with_worker_permit(Arc::clone(&permits), move || {
+            started_tx
+                .send(())
+                .expect("the test waits for worker start");
+            release_rx.recv().expect("the test releases the worker job");
+        }));
         wait_for_signal(started_rx, "worker did not start").await;
         assert_eq!(permits.available_permits(), 0);
         worker.abort();
@@ -3817,7 +3806,7 @@ mod tests {
                 .subscribe()
         };
         tokio::time::advance(DEBOUNCE_DELAY).await;
-        xtask_common::stub_io::wait_for_worker(async {
+        xtask_common::stub_io::wait_for_worker("the version 2 confirmation", async {
             loop {
                 let confirmed = {
                     let table = store.documents.lock().expect("document store poisoned");
