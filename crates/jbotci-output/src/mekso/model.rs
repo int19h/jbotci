@@ -170,6 +170,49 @@ pub enum MeksoRun {
     },
 }
 
+/// The spaces that plain writes between its leaves, carried across the runs
+/// of a document (spec 1). A space goes before a leaf unless the leaf is the
+/// first one, the previous leaf ends a line, or the leaf starts a line. A
+/// formula stands for plain's words, so it takes the space that its first
+/// word takes, and the next leaf sees its last word.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlainSpacing {
+    written: bool,
+    line_ended: bool,
+}
+
+impl PlainSpacing {
+    /// Whether a space goes before a leaf with `text`. The leaf counts as
+    /// written afterwards.
+    #[requires(!text.is_empty())]
+    #[ensures(ret == (old(self.written) && !old(self.line_ended) && !text.starts_with(['\n', '\r'])))]
+    #[ensures(self.written && self.line_ended == text.ends_with(['\n', '\r']))]
+    pub fn before_leaf(&mut self, text: &str) -> bool {
+        let space = self.written && !self.line_ended && !text.starts_with(['\n', '\r']);
+        self.written = true;
+        self.line_ended = text.ends_with(['\n', '\r']);
+        space
+    }
+
+    /// Whether a space goes before a formula that stands for `original`. The
+    /// formula counts as written afterwards.
+    #[requires(!original.is_empty())]
+    #[ensures(self.written)]
+    pub fn before_formula(&mut self, original: &[PlainOccurrence]) -> bool {
+        let first = &original[0].leaves[0].text;
+        let last = original[original.len() - 1]
+            .leaves
+            .last()
+            .map(|leaf| leaf.text.as_str())
+            .expect("an occurrence has leaves");
+        let space = self.written && !self.line_ended && !first.starts_with(['\n', '\r']);
+        self.written = true;
+        self.line_ended = last.ends_with(['\n', '\r']);
+        space
+    }
+}
+
 /// The runs partition plain's occurrence sequence in source order. Each
 /// occurrence appears exactly once, and the identifiers count up from zero.
 #[invariant(runs.windows(2).all(|pair| !(matches!(pair[0].as_data(), data!(MeksoRun::Plain { .. }))

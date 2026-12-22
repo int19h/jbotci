@@ -1834,6 +1834,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generated bracket rendering uses this as a mutable TreeVisitor accumulator; stack/root balance is controlled by TreeVisitor enter/exit calls and output tests",
     ),
     (
+        "crates/jbotci-output/src/mekso/model.rs:PlainSpacing",
+        "two flags of plain's separator state; every pair is a reachable state",
+    ),
+    (
         "crates/jbotci-output/src/mekso/model.rs:ChainLink",
         "every operator and operand pair is a valid link; the Chain invariant checks the operator levels",
     ),

@@ -2316,6 +2316,7 @@ fn gentufa_mekso_presentation_view(
                     gentufa_bracket_fragments_view(fragments, script, base_path)
                 }
                 data!(GentufaMeksoRun::Formula {
+                    space_before,
                     original,
                     expression,
                     linear,
@@ -2386,7 +2387,14 @@ fn gentufa_mekso_presentation_view(
                             }
                         }
                     });
-                    page_find_seq(vec![formula, disclosure])
+                    // The space before the formula is the one that plain
+                    // writes before its words, so a hit can cross it.
+                    let mut parts = Vec::with_capacity(3);
+                    if *space_before {
+                        parts.push(page_find_text(" "));
+                    }
+                    parts.extend([formula, disclosure]);
+                    page_find_seq(parts)
                 }
             })
             .collect(),

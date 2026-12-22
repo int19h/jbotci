@@ -7,7 +7,7 @@ use super::model::{MeksoExprData, MeksoRunData};
 use super::presentation::{PresentationWriter, Slot, present};
 use super::{
     FractionKind, GroupKind, HorizontalOperator, MathPlacement, MeksoDocument, MeksoExpr,
-    MeksoNumberSign, MeksoPrefix, PlainOccurrence,
+    MeksoNumberSign, MeksoPrefix, PlainSpacing,
 };
 
 #[requires(true)]
@@ -637,59 +637,36 @@ pub fn append_mekso_markdown_with_ascii(
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let mut separated = false;
+    let mut spacing = PlainSpacing::default();
     let mut at_line_start = true;
     let mut previous_has_text = false;
-    let mut previous_line_empty = true;
     for run in &document.runs {
         match run.as_data() {
             data!(MeksoRun::Plain { occurrences }) => {
-                for occurrence in occurrences {
-                    write_plain_occurrence_markdown(
-                        occurrence,
+                for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
+                    if spacing.before_leaf(&leaf.text) {
+                        output.write_all(b" ")?;
+                    }
+                    write_markdown_prose(
+                        &leaf.text,
                         output,
-                        &mut separated,
                         &mut at_line_start,
                         &mut previous_has_text,
-                        &mut previous_line_empty,
                     )?;
                 }
             }
-            data!(MeksoRun::Formula { expression, .. }) => {
-                if separated {
+            data!(MeksoRun::Formula {
+                original,
+                expression
+            }) => {
+                if spacing.before_formula(original) {
                     output.write_all(b" ")?;
                 }
                 write_markdown_math_with_ascii(expression, MathPlacement::Inline, ascii, output)?;
-                separated = true;
                 at_line_start = false;
                 previous_has_text = true;
-                previous_line_empty = false;
             }
         }
-    }
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn write_plain_occurrence_markdown(
-    occurrence: &PlainOccurrence,
-    output: &mut impl Write,
-    separated: &mut bool,
-    at_line_start: &mut bool,
-    previous_has_text: &mut bool,
-    previous_line_empty: &mut bool,
-) -> io::Result<()> {
-    for leaf in &occurrence.leaves {
-        if leaf.text.is_empty() {
-            continue;
-        }
-        if *separated && !*previous_line_empty && !leaf.text.starts_with(['\n', '\r']) {
-            output.write_all(b" ")?;
-        }
-        write_markdown_prose(&leaf.text, output, at_line_start, previous_has_text)?;
-        *separated = true;
-        *previous_line_empty = leaf.text.ends_with(['\n', '\r']);
     }
     Ok(())
 }
@@ -940,33 +917,25 @@ pub fn append_mekso_markdown_prose(text: &str, output: &mut impl Write) -> io::R
 #[requires(true)]
 #[ensures(true)]
 pub fn append_mekso_linear(document: &MeksoDocument, output: &mut impl Write) -> io::Result<()> {
-    let mut separated = false;
-    let mut previous_line_empty = true;
+    let mut spacing = PlainSpacing::default();
     for run in &document.runs {
         match run.as_data() {
             data!(MeksoRun::Plain { occurrences }) => {
-                for occurrence in occurrences {
-                    for leaf in &occurrence.leaves {
-                        if leaf.text.is_empty() {
-                            continue;
-                        }
-                        if separated && !previous_line_empty && !leaf.text.starts_with(['\n', '\r'])
-                        {
-                            output.write_all(b" ")?;
-                        }
-                        output.write_all(leaf.text.as_bytes())?;
-                        separated = true;
-                        previous_line_empty = leaf.text.ends_with(['\n', '\r']);
+                for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
+                    if spacing.before_leaf(&leaf.text) {
+                        output.write_all(b" ")?;
                     }
+                    output.write_all(leaf.text.as_bytes())?;
                 }
             }
-            data!(MeksoRun::Formula { expression, .. }) => {
-                if separated {
+            data!(MeksoRun::Formula {
+                original,
+                expression
+            }) => {
+                if spacing.before_formula(original) {
                     output.write_all(b" ")?;
                 }
                 write_mekso_linear(expression, output)?;
-                separated = true;
-                previous_line_empty = false;
             }
         }
     }
@@ -1165,8 +1134,12 @@ mod tests {
     use roxmltree::Document;
 
     use super::*;
-    use crate::mekso::model::WordSpanData;
-    use crate::mekso::{ChainLink, IndexKind, NotationOrigin, WordSpan};
+    use crate::mekso::model::{
+        MeksoDocumentData, PlainLeafData, PlainOccurrenceData, WordSpanData,
+    };
+    use crate::mekso::{
+        ChainLink, IndexKind, NotationOrigin, PlainLeaf, PlainOccurrence, WordSpan,
+    };
 
     // The writers ignore word spans. Each leaf here takes an explicit word
     // position, and each composite stands for the words from its first child
@@ -1502,5 +1475,59 @@ mod tests {
         );
         let vector = vector(vec![root(identifier("x", 1), None), identifier("y", 2)]);
         assert_eq!(tex(&vector), "\\left[\\sqrt{x},y\\right]");
+    }
+
+    /// One occurrence with one leaf of `text`.
+    #[requires(!text.is_empty())]
+    #[ensures(ret.id == id)]
+    fn occurrence(id: usize, text: &str) -> PlainOccurrence {
+        new!(PlainOccurrence {
+            id,
+            leaves: vec![new!(PlainLeaf {
+                text: text.to_owned(),
+                range: None,
+                role: crate::BracketSourceFragmentRole::Normal,
+            })],
+        })
+    }
+
+    /// The space at the edge of a formula is the one that plain writes
+    /// there: none after a leaf that ends a line, and none before a leaf
+    /// that starts one.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn formula_edges_take_plain_spacing() {
+        let formula = |id: usize, text: &str| {
+            new!(MeksoRun::Formula {
+                original: vec![occurrence(id, "re")],
+                expression: numeral(text, id),
+            })
+        };
+        let document = new!(MeksoDocument {
+            runs: vec![
+                new!(MeksoRun::Plain {
+                    occurrences: vec![occurrence(0, "mi"), occurrence(1, "ni'o\n")],
+                }),
+                formula(2, "2"),
+                new!(MeksoRun::Plain {
+                    occurrences: vec![occurrence(3, "\nmi"), occurrence(4, "du")],
+                }),
+                formula(5, "2"),
+                formula(6, "3"),
+            ],
+        });
+        let mut markdown = Vec::new();
+        append_mekso_markdown(&document, &mut markdown).expect("Markdown");
+        assert_eq!(
+            String::from_utf8(markdown).expect("UTF-8"),
+            "mi ni'o\n$2$\nmi du $2$ $3$"
+        );
+        let mut linear = Vec::new();
+        append_mekso_linear(&document, &mut linear).expect("linear");
+        assert_eq!(
+            String::from_utf8(linear).expect("UTF-8"),
+            "mi ni'o\n2\nmi du 2 3"
+        );
     }
 }

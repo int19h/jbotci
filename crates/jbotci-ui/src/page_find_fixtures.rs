@@ -295,6 +295,7 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
         plain_fragments: Vec::new(),
         mekso_presentation: Some(GentufaMeksoPresentation {
             runs: vec![new!(GentufaMeksoRun::Formula {
+                space_before: false,
                 original: vec![GentufaBracketFragment::Text {
                     text: "re".to_owned(),
                     role: GentufaBlockRole::Normal,

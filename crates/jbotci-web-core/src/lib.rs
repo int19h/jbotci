@@ -331,6 +331,8 @@ pub enum GentufaMeksoRun {
         fragments: Vec<GentufaBracketFragment>,
     },
     Formula {
+        /// Whether plain writes a space before the words of the formula.
+        space_before: bool,
         original: Vec<GentufaBracketFragment>,
         expression: jbotci_output::mekso::MeksoExpr,
         linear: String,
@@ -7371,6 +7373,9 @@ fn gentufa_mekso_presentation_from_document(
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
     limit: jbotci_output::budget::ByteLimit,
 ) -> Result<GentufaMeksoPresentation, OutputError> {
+    // One spacing state crosses the runs, so the space at the edge of a
+    // formula is the space that plain writes there.
+    let mut spacing = jbotci_output::mekso::PlainSpacing::default();
     let runs = document
         .into_data()
         .runs
@@ -7379,6 +7384,7 @@ fn gentufa_mekso_presentation_from_document(
             data!(jbotci_output::mekso::MeksoRun::Plain { occurrences }) => {
                 let fragments = gentufa_mekso_occurrences_from_source(
                     &occurrences,
+                    &mut spacing,
                     blocks_layout,
                     dictionary_annotations,
                 );
@@ -7388,8 +7394,12 @@ fn gentufa_mekso_presentation_from_document(
                 original,
                 expression
             }) => {
+                let space_before = spacing.before_formula(&original);
+                // The disclosure shows the words of the formula alone, so
+                // they start a fresh spacing state.
                 let original = gentufa_mekso_occurrences_from_source(
                     &original,
+                    &mut jbotci_output::mekso::PlainSpacing::default(),
                     blocks_layout,
                     dictionary_annotations,
                 );
@@ -7403,6 +7413,7 @@ fn gentufa_mekso_presentation_from_document(
                 )?;
                 let linear = linear.into_string().expect("linear formula is UTF-8");
                 Ok(new!(GentufaMeksoRun::Formula {
+                    space_before,
                     original,
                     expression,
                     linear,
@@ -7417,31 +7428,24 @@ fn gentufa_mekso_presentation_from_document(
 #[ensures(true)]
 fn gentufa_mekso_occurrences_from_source(
     occurrences: &[jbotci_output::mekso::PlainOccurrence],
+    spacing: &mut jbotci_output::mekso::PlainSpacing,
     blocks_layout: &GentufaBlocksLayout,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
 ) -> Vec<GentufaBracketFragment> {
     let mut fragments = Vec::new();
-    let mut previous_line_empty = true;
-    for occurrence in occurrences {
-        for leaf in &occurrence.leaves {
-            if leaf.text.is_empty() {
-                continue;
-            }
-            if !fragments.is_empty() && !previous_line_empty && !leaf.text.starts_with(['\n', '\r'])
-            {
-                fragments.push(BracketSourceFragment::Text {
-                    text: " ".to_owned(),
-                    range: None,
-                    role: BracketSourceFragmentRole::Normal,
-                });
-            }
+    for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
+        if spacing.before_leaf(&leaf.text) {
             fragments.push(BracketSourceFragment::Text {
-                text: leaf.text.clone(),
-                range: leaf.range,
-                role: leaf.role,
+                text: " ".to_owned(),
+                range: None,
+                role: BracketSourceFragmentRole::Normal,
             });
-            previous_line_empty = leaf.text.ends_with(['\n', '\r']);
         }
+        fragments.push(BracketSourceFragment::Text {
+            text: leaf.text.clone(),
+            range: leaf.range,
+            role: leaf.role,
+        });
     }
     gentufa_bracket_fragments_from_source(&fragments, blocks_layout, dictionary_annotations)
 }
