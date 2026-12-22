@@ -2,10 +2,13 @@
 
 use super::name::NameJointConvention;
 use super::*;
+use bityzba::contract_trait;
 
 #[cfg(test)]
 thread_local! {
     static NAME_PROPOSAL_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The letters that the extended-role test of the proposals copies.
+    static NAME_ROLE_LETTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[invariant(pieces.len() >= 2)]
@@ -205,6 +208,264 @@ impl RafsiSpellingSession<'_> {
     }
 }
 
+/// The source rules of a dictionary-backed name search, one piece at a time.
+///
+/// `RafsiSpellingSession::find_qualified_name_plan` relies on one property
+/// of an implementation: each decision reads only the piece that it receives
+/// and the fixed spelling, never the earlier pieces of the path. A plan is
+/// then accepted exactly when each of its pieces is accepted, and the search
+/// can skip a layout whose continuations it already tried.
+#[contract_trait]
+pub trait NamePiecePolicy {
+    /// What an accepted final piece gives the winner.
+    type Final;
+
+    /// A test of a layout before its recognition. It answers `false` only
+    /// for a layout whose recognized piece the policy refuses, so the search
+    /// can skip the recognition of that layout.
+    #[requires(layout.hyphen_end <= phonemes.len())]
+    #[ensures(true)]
+    fn admits(&mut self, phonemes: &[char], layout: &RafsiLayout) -> bool;
+
+    /// The decision for a recognized piece that another piece follows.
+    #[requires(layout.hyphen_end < phonemes.len())]
+    #[requires(piece.body().len() == layout.body_end - layout.start && piece.kind() == layout.kind)]
+    #[ensures(true)]
+    fn accepts_nonfinal(
+        &mut self,
+        phonemes: &[char],
+        layout: &RafsiLayout,
+        piece: &RecognizedRafsi<'_>,
+    ) -> Result<bool, crate::MorphologyError>;
+
+    /// The decision for the recognized final piece.
+    #[requires(layout.hyphen_end == phonemes.len())]
+    #[requires(matches!(piece.proof(), RafsiProof::NameFinal { .. }))]
+    #[requires(piece.body().len() == layout.body_end - layout.start && piece.kind() == layout.kind)]
+    #[ensures(true)]
+    fn accepts_final(
+        &mut self,
+        phonemes: &[char],
+        layout: &RafsiLayout,
+        piece: &RecognizedRafsi<'_>,
+    ) -> Result<Option<Self::Final>, crate::MorphologyError>;
+}
+
+impl RafsiSpellingSession<'_> {
+    /// The first direct plan of a spelling already parsed as one bare name
+    /// whose pieces `policy` accepts, in the order of `find_name_plan`.
+    ///
+    /// `winner` receives that plan and the decision for its final piece. The
+    /// result is the same plan that `find_name_plan` gives to a callback that
+    /// accepts a plan exactly when `policy` accepts each of its pieces. The
+    /// search builds no plan before it finds the winner, and it never tries
+    /// the continuations of one layout twice, so its work is linear in the
+    /// length of the spelling when each decision of `policy` has a bounded
+    /// cost.
+    #[requires(!text.is_empty())]
+    #[bityzba::expensive_requires(crate::canonicalize_text(text) == text)]
+    #[ensures(true)]
+    pub fn find_qualified_name_plan<P: NamePiecePolicy, T>(
+        &self,
+        text: &str,
+        policy: &mut P,
+        winner: impl FnOnce(&RafsiPlan<'_>, P::Final) -> T,
+    ) -> Result<Option<T>, crate::MorphologyError> {
+        let chars = text_chars(text);
+        let session = self.for_plan(&chars);
+        let search = NamePlanSearch::new(session);
+        find_qualified_name_plan(&search, policy, winner)
+    }
+}
+
+/// A layout of the name search: its start and its index among the proposals
+/// at that start. The proposals at one start never change during a search.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct NameLayoutId {
+    start: usize,
+    index: usize,
+}
+
+/// What the qualified search knows about a nonfinal layout.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameLayoutMark {
+    /// The policy accepts the piece. Its continuations are not yet tried.
+    Accepted,
+    /// The policy refuses the piece, or no continuation after it reaches an
+    /// accepted final piece. Both facts depend on the layout alone.
+    Dead,
+}
+
+/// One state of the qualified search: the proposals at `start` and the
+/// next one to try. `entered_by` is the layout that ends at `start`, or
+/// `None` at the root.
+#[invariant(*cursor <= proposals.len())]
+#[invariant(proposals.iter().all(|proposal| proposal.start == *start))]
+#[invariant(entered_by.is_none() == (*start == 0))]
+struct NameSearchFrame {
+    start: usize,
+    cursor: usize,
+    proposals: Rc<[RafsiLayout]>,
+    entered_by: Option<NameLayoutId>,
+}
+
+#[requires(!search.session.phonemes().is_empty())]
+#[ensures(true)]
+fn find_qualified_name_plan<P: NamePiecePolicy, T>(
+    search: &NamePlanSearch<'_, '_>,
+    policy: &mut P,
+    winner: impl FnOnce(&RafsiPlan<'_>, P::Final) -> T,
+) -> Result<Option<T>, crate::MorphologyError> {
+    let session = &search.session;
+    let chars = session.phonemes();
+    let mut marks = HashMap::<NameLayoutId, NameLayoutMark>::new();
+    // `path[i]` entered `frames[i + 1]`, so `frames.len() == path.len() + 1`
+    // between steps, and the last piece of `path` is the left piece of every
+    // joint that the top frame tries.
+    let mut path = Vec::<RafsiLayout>::new();
+    count_recognition_work!(NameDecomposition, Evaluate);
+    let mut frames = vec![new!(NameSearchFrame {
+        start: 0,
+        cursor: 0,
+        proposals: search.proposals_at(0),
+        entered_by: None,
+    })];
+    while let Some(frame) = frames.pop() {
+        if session.cancellation.is_cancelled() {
+            return Err(crate::MorphologyError::Interrupted);
+        }
+        debug_assert_eq!(frames.len(), path.len());
+        let Some(proposal) = frame.proposals.get(frame.cursor).cloned() else {
+            // Every continuation of this state failed. A later path that
+            // reaches the same layout fails the same way.
+            if let Some(id) = frame.entered_by {
+                path.pop();
+                marks.insert(id, NameLayoutMark::Dead);
+            }
+            continue;
+        };
+        let id = NameLayoutId {
+            start: frame.start,
+            index: frame.cursor,
+        };
+        let next_cursor = frame.cursor + 1;
+        frames.push(frame.with_data(data! { cursor: next_cursor }));
+        count_recognition_work!(NameDecomposition, VisitCandidate);
+        #[cfg(test)]
+        NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
+        let final_piece = proposal.hyphen_end == chars.len();
+        let mark = if final_piece {
+            None
+        } else {
+            marks.get(&id).copied()
+        };
+        if mark == Some(NameLayoutMark::Dead) {
+            continue;
+        }
+        if mark.is_none() && !policy.admits(chars, &proposal) {
+            if !final_piece {
+                marks.insert(id, NameLayoutMark::Dead);
+            }
+            continue;
+        }
+        let Some(evidence) = name_piece_evidence(session, path.last(), &proposal, final_piece)?
+        else {
+            continue;
+        };
+        if !final_piece && mark.is_none() {
+            // The decision reads the piece alone. Any joint that recognizes
+            // the piece gives the same answer, so it is kept for the layout.
+            let accepted = policy.accepts_nonfinal(chars, &proposal, &evidence)?;
+            marks.insert(
+                id,
+                if accepted {
+                    NameLayoutMark::Accepted
+                } else {
+                    NameLayoutMark::Dead
+                },
+            );
+            if !accepted {
+                continue;
+            }
+        }
+        if final_piece {
+            let Some(decision) = policy.accepts_final(chars, &proposal, &evidence)? else {
+                continue;
+            };
+            path.push(proposal);
+            count_recognition_work!(NameDecomposition, Emit, path.len() as u64);
+            let plan = new!(RafsiPlan {
+                phonemes: chars,
+                pieces: path.as_slice(),
+                domain: RafsiDomain::DirectName
+            });
+            return Ok(Some(winner(&plan, decision)));
+        }
+        count_recognition_work!(NameDecomposition, Follow);
+        count_recognition_work!(NameDecomposition, Evaluate);
+        let start = proposal.hyphen_end;
+        path.push(proposal);
+        frames.push(new!(NameSearchFrame {
+            start,
+            cursor: 0,
+            proposals: search.proposals_at(start),
+            entered_by: Some(id),
+        }));
+    }
+    Ok(None)
+}
+
+/// The recognized right piece of one trial of a name search: alone at the
+/// start of the name, or joined to `previous` with the reading convention.
+/// `None` when the piece or the joint fails.
+#[requires(previous.is_none_or(|previous| previous.hyphen_end == proposal.start))]
+#[requires(previous.is_some() == (proposal.start != 0))]
+#[ensures(true)]
+fn name_piece_evidence<'a>(
+    session: &RafsiRecognitionSession<'a, '_>,
+    previous: Option<&RafsiLayout>,
+    proposal: &RafsiLayout,
+    final_piece: bool,
+) -> Result<Option<RecognizedRafsi<'a>>, crate::MorphologyError> {
+    let chars = session.phonemes();
+    let right = new!(RafsiContext {
+        phonemes: chars,
+        start: proposal.start,
+        body_end: proposal.body_end,
+        hyphen_end: proposal.hyphen_end,
+        usage: if final_piece {
+            RafsiUse::NameFinal
+        } else {
+            RafsiUse::NameNonFinal
+        },
+    });
+    let Some(previous) = previous else {
+        return Ok(session.recognize(&right, proposal.kind)?.ok());
+    };
+    let left = new!(RafsiContext {
+        phonemes: chars,
+        start: previous.start,
+        body_end: previous.body_end,
+        hyphen_end: previous.hyphen_end,
+        usage: RafsiUse::NameNonFinal
+    });
+    count_recognition_work!(NameDecomposition, Bond);
+    let decision = session.join_rafsi_in_context(
+        &left,
+        previous.kind,
+        &right,
+        proposal.kind,
+        NameHyphenConstraint::Generated,
+        NameJointConvention::Reading,
+    )?;
+    let data!(JointDecision::Joined { evidence, .. }) = decision.into_data() else {
+        return Ok(None);
+    };
+    Ok(Some(evidence.into_data().right))
+}
+
 #[requires(!text.is_empty())]
 #[ensures(true)]
 fn find_name_plan<T>(
@@ -351,13 +612,8 @@ fn name_proposals(
             && let Some(hyphen) = recognize_indexed_bonding_hyphen_at(nuclei, body_end)
         {
             let hyphen_end = body_end + hyphen.as_str().len();
-            let body = chars[start..body_end].iter().collect::<String>();
             if hyphen_end < chars.len()
-                && super::candidate::permits_candidate_roles(
-                    &body,
-                    &[RafsiFormKind::Extended { kind }],
-                    RafsiOrigin::Kept,
-                )
+                && kept_extended_role_permitted(&chars[start..body_end], kind)
             {
                 proposals.push(new!(RafsiLayout {
                     start,
@@ -370,6 +626,34 @@ fn name_proposals(
         }
     }
     proposals.into()
+}
+
+/// Whether a kept body may take an extended role, as
+/// `permits_candidate_roles` decides for one kept extended role.
+///
+/// Many starts can share the first `y` after them, so a copy of each body
+/// would cost the square of the name length. Only an ordinary short rafsi
+/// shape refuses a kept extended role: a long rafsi or a gismu shape passes
+/// (see `permits_candidate_roles`). `ShortRafsiShape::matches_form` accepts
+/// exactly three or four letters, so a longer body passes without a copy.
+#[requires(!body.is_empty())]
+#[ensures(body.len() > 4 -> ret)]
+#[bityzba::expensive_ensures(ret == super::candidate::permits_candidate_roles(
+    &body.iter().collect::<String>(),
+    &[RafsiFormKind::Extended { kind }],
+    RafsiOrigin::Kept,
+))]
+fn kept_extended_role_permitted(body: &[char], kind: ExtendedRafsiKind) -> bool {
+    if body.len() > 4 {
+        return true;
+    }
+    #[cfg(test)]
+    NAME_ROLE_LETTERS.with(|letters| letters.set(letters.get() + body.len()));
+    super::candidate::permits_candidate_roles(
+        &body.iter().collect::<String>(),
+        &[RafsiFormKind::Extended { kind }],
+        RafsiOrigin::Kept,
+    )
 }
 
 #[invariant(true)]
@@ -512,6 +796,123 @@ mod tests {
                 }
                 previous = Some((proposals, recognitions));
             }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn extended_role_test_copies_only_short_bodies() {
+        for count in [8, 16, 32, 64] {
+            let word = "sel".repeat(count) + "yspageti'yklam";
+            NAME_ROLE_LETTERS.set(0);
+            let _ = find_name_rafsi_plan(&word, &CancellationToken::never(), |_, _| None::<()>)
+                .unwrap();
+            let letters = NAME_ROLE_LETTERS.get();
+            // Each start copies at most one body of at most four letters.
+            assert!(letters <= 4 * word.len(), "{count}: {letters}");
+        }
+        for (body, kind) in [
+            ("sel", ExtendedRafsiKind::FuhivlaOnset),
+            ("co'a", ExtendedRafsiKind::BrivlaHead),
+            ("co'a", ExtendedRafsiKind::FuhivlaOnset),
+            ("klam", ExtendedRafsiKind::FuhivlaOnset),
+            ("klama", ExtendedRafsiKind::BrivlaHead),
+            ("spageti", ExtendedRafsiKind::BrivlaHead),
+        ] {
+            let chars = body.chars().collect::<Vec<_>>();
+            assert_eq!(
+                kept_extended_role_permitted(&chars, kind),
+                super::super::candidate::permits_candidate_roles(
+                    body,
+                    &[RafsiFormKind::Extended { kind }],
+                    RafsiOrigin::Kept,
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    /// A policy that refuses each piece whose body is in `refused`.
+    #[invariant(true)]
+    struct RefuseBodies<'a> {
+        refused: &'a [&'a str],
+    }
+
+    impl RefuseBodies<'_> {
+        #[requires(layout.body_end <= phonemes.len())]
+        #[ensures(true)]
+        fn accepts(&self, phonemes: &[char], layout: &RafsiLayout) -> bool {
+            let body = phonemes[layout.start..layout.body_end]
+                .iter()
+                .collect::<String>();
+            !self.refused.contains(&body.as_str())
+        }
+    }
+
+    #[contract_trait]
+    impl NamePiecePolicy for RefuseBodies<'_> {
+        type Final = usize;
+
+        fn admits(&mut self, _phonemes: &[char], _layout: &RafsiLayout) -> bool {
+            true
+        }
+
+        fn accepts_nonfinal(
+            &mut self,
+            phonemes: &[char],
+            layout: &RafsiLayout,
+            _piece: &RecognizedRafsi<'_>,
+        ) -> Result<bool, crate::MorphologyError> {
+            Ok(self.accepts(phonemes, layout))
+        }
+
+        fn accepts_final(
+            &mut self,
+            phonemes: &[char],
+            layout: &RafsiLayout,
+            _piece: &RecognizedRafsi<'_>,
+        ) -> Result<Option<usize>, crate::MorphologyError> {
+            Ok(self.accepts(phonemes, layout).then_some(layout.start))
+        }
+    }
+
+    /// The qualified search gives the first plan of the callback search
+    /// whose pieces all pass.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn qualified_search_gives_the_first_plan_whose_pieces_pass() {
+        let token = CancellationToken::never();
+        for (word, refused) in [
+            ("ku'arkyku'arkyklam", &[][..]),
+            ("ku'arkyku'arkyklam", &["klam"][..]),
+            ("ku'arkyku'arkyklam", &["ku'arkyklam"][..]),
+            ("selyspageti'yklam", &["spageti"][..]),
+            ("bacybacyklam", &[][..]),
+            ("selsely'enr", &["sel"][..]),
+            ("co'a'y'enr", &[][..]),
+            ("selyklama'ybajr", &["klama"][..]),
+        ] {
+            let session = RafsiSpellingSession::new(&token);
+            let mut policy = RefuseBodies { refused };
+            let actual = session
+                .find_qualified_name_plan(word, &mut policy, |plan, start| {
+                    (plan.pieces.to_vec(), start)
+                })
+                .unwrap();
+            let expected = find_name_rafsi_plan(word, &token, |plan, _| {
+                plan.pieces
+                    .iter()
+                    .all(|piece| policy.accepts(plan.phonemes, piece))
+                    .then(|| {
+                        let pieces = plan.pieces.to_vec();
+                        let start = pieces.last().unwrap().start;
+                        (pieces, start)
+                    })
+            })
+            .unwrap();
+            assert_eq!(actual, expected, "{word} without {refused:?}");
         }
     }
 
