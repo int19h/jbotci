@@ -94,6 +94,9 @@ const activateHost = (activeHost) => {
 const hostForId = (id) => Array.from(root.querySelectorAll(hostSelector)).find(
     (host) => host.dataset.jbotciTooltipId === String(id),
 );
+const isActive = (tooltip) => tooltip.getAttribute("data-dictionary-tooltip-active") === "true";
+const isLabelClickCard = (tooltip) =>
+    tooltip.closest("[data-reference-tooltip-mode='label-click']") !== null;
 // Hover and focus open a card two frames after the event, so the pointer or
 // the focus can leave the word before the card opens. A card that follows
 // hover or focus therefore opens only while its word or the card itself still
@@ -101,39 +104,28 @@ const hostForId = (id) => Array.from(root.querySelectorAll(hostSelector)).find(
 // not hover, so it needs no such check.
 const engagedSelector = ":hover, :focus-within";
 const stillEngaged = (host, tooltip) =>
-    tooltip.closest("[data-reference-tooltip-mode='label-click']") !== null ||
+    isLabelClickCard(tooltip) ||
     host.matches(engagedSelector) ||
     tooltip.matches(engagedSelector);
-// `confirmEngaged` is true for a delayed activation from a pointer, focus or
-// click event. It is false when an open card only moves to follow scrolling,
-// resizing or a new app state.
-const measureHost = (target, confirmEngaged) => {
+// Measure an open card and ask the app for its place. This never opens a
+// card. Every card, a single card or a stack, gets the larger of the spaces
+// above and below its host as its height limit, and its content scrolls when
+// it needs more. A card within this limit fits on one side, so its place never
+// covers the host word and takes its clicks.
+const measureHost = (host, tooltip) => {
     if (!stylesReady()) {
-        return;
-    }
-    const host = hostForTarget(target);
-    if (!host) {
         return;
     }
     if (!host.dataset.jbotciTooltipId) {
         host.dataset.jbotciTooltipId = String(nextTooltipId++);
     }
-    const tooltip = tooltipForHost(host);
-    if (!tooltip) {
-        return;
-    }
-    if (confirmEngaged && !stillEngaged(host, tooltip)) {
-        return;
-    }
-    activateHost(host);
     const referenceStack = tooltip.classList.contains("rich-reference-tooltip-stack");
     const fullHeight = Math.max(1, Number(window.innerHeight || 1) - visibleViewportTop() - 2 * tooltipViewportMargin);
     const hostRect = host.getBoundingClientRect();
     const gap = tooltipHostGap;
     const above = Math.min(fullHeight, Math.max(0, hostRect.top - gap - visibleViewportTop() - tooltipViewportMargin));
     const below = Math.min(fullHeight, Math.max(0, Number(window.innerHeight || 1) - tooltipViewportMargin - hostRect.bottom - gap));
-    const constrainedStack = referenceStack || tooltip.classList.contains("dictionary-tooltip-stack");
-    const heightLimit = constrainedStack ? Math.max(1, above, below) : fullHeight;
+    const heightLimit = Math.max(1, above, below);
     tooltip.style.setProperty("--dictionary-tooltip-max-height", `${heightLimit}px`);
     if (referenceStack) {
         tooltip.style.overflow = tooltip.scrollHeight > tooltip.clientHeight || tooltip.scrollWidth > tooltip.clientWidth
@@ -155,6 +147,23 @@ const measureHost = (target, confirmEngaged) => {
         vertical_preference: host.dataset.dictionaryTooltipPreference === "below" ? "below" : "above",
     });
 };
+// Open the card of the host that a pointer, focus or click event reached,
+// two frames after the event, while the user still engages the host or card.
+const activateFromEvent = (target) => {
+    if (!stylesReady()) {
+        return;
+    }
+    const host = hostForTarget(target);
+    const tooltip = host && tooltipForHost(host);
+    if (!tooltip || !stillEngaged(host, tooltip)) {
+        return;
+    }
+    activateHost(host);
+    measureHost(host, tooltip);
+};
+// An external card stays open while focus or hover stays on its word or on
+// the card. A leaving event closes it only when the other kind of engagement
+// is also gone. Another card that opens closes it through `activateHost`.
 const scheduleDeactivate = (event) => {
     const host = hostForTarget(event.target);
     if (!host || !host.dataset.dictionaryTooltipTarget) return;
@@ -162,6 +171,8 @@ const scheduleDeactivate = (event) => {
     if (!tooltip) return;
     const related = event.relatedTarget;
     if (related instanceof Node && (host.contains(related) || tooltip.contains(related))) return;
+    const remaining = event.type === "focusout" ? ":hover" : ":focus-within";
+    if (host.matches(remaining) || tooltip.matches(remaining)) return;
     tooltip.removeAttribute("data-dictionary-tooltip-active");
 };
 const scheduleMeasure = (event) => {
@@ -177,27 +188,67 @@ const scheduleMeasure = (event) => {
         }
         host.setAttribute("data-reference-tooltip-anchor", "true");
     }
-    frame(() => frame(() => measureHost(target, true)));
+    frame(() => frame(() => activateFromEvent(target)));
+};
+// The words of a text output and their external cards are in separate
+// regions, so the document order of Tab does not lead from a word into its
+// card. Tab on a word with an open card moves into the card. Tab on the
+// last focusable element of the card moves to the next focusable element of
+// the output after the word, and Shift+Tab on the first one moves back to the
+// word. Other keys and other positions keep the default order.
+const focusableSelector = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+const moveFocusBetweenWordAndCard = (event) => {
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const host = target && hostForTarget(target);
+    if (!host || !host.dataset.dictionaryTooltipTarget) return;
+    const tooltip = tooltipForHost(host);
+    if (!tooltip || !isActive(tooltip) || !tooltip.hasAttribute("data-jbotci-position-ready")) return;
+    const inCard = Array.from(tooltip.querySelectorAll(focusableSelector));
+    if (inCard.length === 0) return;
+    let next = null;
+    if (host.contains(target)) {
+        if (!event.shiftKey) next = inCard[0];
+    } else if (event.shiftKey) {
+        if (target === inCard[0]) next = host.querySelector(focusableSelector);
+    } else if (target === inCard[inCard.length - 1]) {
+        const scope = host.closest("[data-dictionary-tooltip-scope]");
+        next = scope && Array.from(scope.querySelectorAll(focusableSelector)).find(
+            (element) => !host.contains(element) &&
+                (host.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        );
+    }
+    if (next) {
+        event.preventDefault();
+        next.focus();
+    }
 };
 listen(document, "mouseover", scheduleMeasure, { capture: true });
 listen(document, "mouseout", scheduleDeactivate, { capture: true });
 listen(document, "focusin", scheduleMeasure, { capture: true });
 listen(document, "focusout", scheduleDeactivate, { capture: true });
 listen(document, "click", scheduleMeasure, { capture: true });
+listen(document, "keydown", moveFocusBetweenWordAndCard);
+// Scroll and resize only move cards that are open. They never open a card.
 const measureActiveHosts = () => {
-    const targets = root.querySelectorAll(`${hostSelector}, .bracket-dictionary-tooltip-external > .rich-dictionary-tooltip[data-dictionary-tooltip-active='true']`);
-    for (const target of targets) {
-        const host = hostForTarget(target);
-        const tooltip = host && tooltipForHost(host);
-        if (tooltip && tooltip.hasAttribute("data-jbotci-position-ready")) {
-            measureHost(host, false);
+    for (const host of Array.from(root.querySelectorAll(hostSelector))) {
+        const tooltip = tooltipForHost(host);
+        if (tooltip && isActive(tooltip) && tooltip.hasAttribute("data-jbotci-position-ready")) {
+            measureHost(host, tooltip);
         }
     }
 };
+// The app places the click-opened reference card when its state changes.
 listen(document, "jbotci-position-reference-tooltip", () => {
     const host = root.querySelector("[data-reference-tooltip-anchor]");
     if (host) {
-        frame(() => measureHost(host, false));
+        frame(() => {
+            const tooltip = tooltipForHost(host);
+            if (tooltip && stylesReady()) {
+                activateHost(host);
+                measureHost(host, tooltip);
+            }
+        });
     }
 });
 listen(window, "resize", measureActiveHosts);
@@ -207,7 +258,9 @@ return (command) => {
     const placement = command.value;
     const host = hostForId(placement.id);
     const tooltip = host && tooltipForHost(host);
-    if (!tooltip) return;
+    // A reply can arrive after the user left the card. It must not make the
+    // closed card eligible to show again.
+    if (!tooltip || !isActive(tooltip)) return;
     const left = `${Number(placement.left).toFixed(2)}px`;
     const top = `${Number(placement.top).toFixed(2)}px`;
     tooltip.style.setProperty("--dictionary-tooltip-left", left);

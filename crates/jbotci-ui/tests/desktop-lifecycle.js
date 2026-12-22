@@ -186,13 +186,19 @@
 
     // A synthetic event moves no real pointer, so the test sets the hover
     // state that the delayed activation reads.
+    // `engaged` stands for hover. `focused` stands for focus inside.
     const engagement = (element) => {
         const matches = element.matches.bind(element);
-        const state = { engaged: false };
-        element.matches = (selector) => selector === ":hover, :focus-within"
-            ? state.engaged : matches(selector);
+        const state = { engaged: false, focused: false };
+        element.matches = (selector) => {
+            if (selector === ":hover, :focus-within") return state.engaged || state.focused;
+            if (selector === ":hover") return state.engaged;
+            if (selector === ":focus-within") return state.focused;
+            return matches(selector);
+        };
         return state;
     };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     const externalHost = original.querySelector("[data-dictionary-tooltip-target]");
     const externalCard = original.querySelector(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip");
     const externalHostHover = engagement(externalHost);
@@ -223,6 +229,56 @@
     externalCardHover.engaged = false;
     externalCard.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
     equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "card exit deactivates the card");
+
+    // Leaving after the placement: scroll and resize must not reopen the card.
+    externalHostHover.engaged = true;
+    externalHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, 2, "hover measures the card");
+    tooltip.send({ type: "placement", value: { id: tooltip.messages[1].value.id, left: 5, top: 7 } });
+    await settle();
+    equal(externalCard.getAttribute("data-jbotci-position-ready"), "true", "placement makes the open card ready");
+    externalHostHover.engaged = false;
+    externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "leaving after placement closes the card");
+    original.querySelector(".watched").dispatchEvent(new Event("scroll", { bubbles: true }));
+    window.dispatchEvent(new Event("resize"));
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, 2, "scroll and resize do not measure a closed card");
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "scroll and resize do not reopen the card");
+
+    // Leaving before the reply: a late reply must not make the card ready.
+    externalHostHover.engaged = true;
+    externalHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, 3, "hover measures the card again");
+    equal(externalCard.hasAttribute("data-jbotci-position-ready"), false, "a new activation waits for its placement");
+    externalHostHover.engaged = false;
+    externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    tooltip.send({ type: "placement", value: { id: tooltip.messages[2].value.id, left: 5, top: 7 } });
+    await settle();
+    equal(externalCard.hasAttribute("data-jbotci-position-ready"), false, "a late reply leaves the closed card not ready");
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "a late reply leaves the card closed");
+
+    // Focus keeps the card open when the pointer leaves, and hover keeps it
+    // open when focus leaves.
+    externalHostHover.focused = true;
+    externalHost.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, 4, "focus measures the card");
+    externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    equal(externalCard.getAttribute("data-dictionary-tooltip-active"), "true", "pointer exit keeps a focused card open");
+    externalHostHover.engaged = true;
+    externalHostHover.focused = false;
+    externalHost.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    equal(externalCard.getAttribute("data-dictionary-tooltip-active"), "true", "focus exit keeps a hovered card open");
+    externalHostHover.engaged = false;
+    externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "the card closes when both are gone");
 
     engagement(tooltipHost).engaged = true;
     const priorTooltip = tooltip.messages.length;

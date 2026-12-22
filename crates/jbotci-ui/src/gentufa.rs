@@ -2274,6 +2274,9 @@ pub(super) fn gentufa_surface_output_view(
                 tabindex: "0",
                 aria_labelledby: "{active_tab_id}",
                 "data-mode": "{mode}",
+                // Keyboard moves between a word and its external card stay
+                // inside this output.
+                "data-dictionary-tooltip-scope": "true",
                 span { class: "brackets-output-markup", {children} }
             }
         }
@@ -2382,16 +2385,19 @@ pub(super) fn gentufa_bracket_fragment_content_view(
             };
             let base_path = base_path.to_owned();
             let link_href = href.clone();
-            let link = page_find_wrap(content, move |children| {
-                render_route_link_with_child(
-                    "bracket-word-link",
-                    &link_href,
-                    route.clone(),
-                    children,
-                )
-            });
             let tooltip_id = format!("gentufa-bracket-tooltip-{next_tooltip_id}");
             *next_tooltip_id += 1;
+            // The card is outside the copied text, so the word link names it
+            // as its description for assistive technology.
+            let described_by = tooltip_id.clone();
+            let link = page_find_wrap(content, move |children| match route.clone() {
+                Some(route) => rsx! {
+                    Link { class: "bracket-word-link", to: route, aria_describedby: "{described_by}", {children} }
+                },
+                None => rsx! {
+                    a { class: "bracket-word-link", href: "{link_href}", aria_describedby: "{described_by}", {children} }
+                },
+            });
             let tooltip_target = tooltip_id.clone();
             let tooltip = page_find_excluded(PageFindExclusion::Tooltip, move || {
                 let trigger = TooltipHeadwordTrigger::for_link(&base_path, &href, &card);

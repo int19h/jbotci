@@ -4115,7 +4115,7 @@ pub(super) fn script_class(script: GentufaScript) -> &'static str {
 #[cfg(target_arch = "wasm32")]
 #[invariant(true)]
 struct ShellDomHandlers {
-    _listeners: [super::browser_dom::DomListener; 11],
+    _listeners: [super::browser_dom::DomListener; 12],
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4147,6 +4147,8 @@ pub(super) fn use_shell_dom_handlers(
             focus_page_find_input();
         }
     });
+    let card_keydown =
+        use_callback(|event: web_sys::Event| move_focus_between_word_and_card(&event));
 
     let update_layout = move || {
         schedule_gentufa_block_reference_layout();
@@ -4234,6 +4236,12 @@ pub(super) fn use_shell_dom_handlers(
                         "keydown",
                         true,
                         keydown.into_closure(),
+                    )?,
+                    DomListener::attach(
+                        document.as_ref(),
+                        "keydown",
+                        false,
+                        card_keydown.into_closure(),
                     )?,
                     DomListener::attach(window.as_ref(), "resize", false, resize.into_closure())?,
                     DomListener::attach(window.as_ref(), "load", false, page_load.into_closure())?,
@@ -5652,6 +5660,114 @@ pub(super) fn position_dictionary_tooltip_from_event(event: &web_sys::Event) {
     position_dictionary_tooltip(&host);
 }
 
+/// Elements that take keyboard focus in the default Tab order.
+#[cfg(target_arch = "wasm32")]
+const FOCUSABLE_SELECTOR: &str = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/// The words of a text output and their external cards are in separate
+/// regions, so the document order of Tab does not lead from a word into its
+/// card. Tab on a word with an open card moves into the card. Tab on the last
+/// focusable element of the card moves to the next focusable element of the
+/// output after the word, and Shift+Tab on the first one moves back to the
+/// word. Other keys and other positions keep the default order.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn move_focus_between_word_and_card(event: &web_sys::Event) {
+    let Some(key_event) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
+        return;
+    };
+    if key_event.key() != "Tab"
+        || key_event.alt_key()
+        || key_event.ctrl_key()
+        || key_event.meta_key()
+    {
+        return;
+    }
+    let Some(target) = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+    else {
+        return;
+    };
+    let Some(host) = dictionary_tooltip_host_for_target(&target) else {
+        return;
+    };
+    if !host.has_attribute("data-dictionary-tooltip-target") {
+        return;
+    }
+    let Some(tooltip) = dictionary_tooltip_element_for_host(&host) else {
+        return;
+    };
+    if tooltip
+        .get_attribute("data-dictionary-tooltip-active")
+        .as_deref()
+        != Some("true")
+        || !tooltip.has_attribute("data-jbotci-position-ready")
+    {
+        return;
+    }
+    let Ok(in_card) = tooltip.query_selector_all(FOCUSABLE_SELECTOR) else {
+        return;
+    };
+    let element_at = |list: &web_sys::NodeList, index: u32| {
+        list.item(index)
+            .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+    };
+    let (Some(first), Some(last)) = (
+        element_at(&in_card, 0),
+        in_card
+            .length()
+            .checked_sub(1)
+            .and_then(|index| element_at(&in_card, index)),
+    ) else {
+        return;
+    };
+    let target_node: &web_sys::Node = target.as_ref();
+    let next = if host.contains(Some(target_node)) {
+        (!key_event.shift_key()).then_some(first)
+    } else if key_event.shift_key() {
+        if target_node.is_same_node(Some(first.as_ref())) {
+            host.query_selector(FOCUSABLE_SELECTOR)
+                .ok()
+                .flatten()
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+        } else {
+            None
+        }
+    } else if target_node.is_same_node(Some(last.as_ref())) {
+        next_focusable_in_scope_after(&host)
+    } else {
+        None
+    };
+    if let Some(next) = next {
+        event.prevent_default();
+        let _ = next.focus();
+    }
+}
+
+/// The first focusable element of the host's output scope that follows the
+/// host in document order and is not inside it.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+fn next_focusable_in_scope_after(host: &web_sys::Element) -> Option<web_sys::HtmlElement> {
+    let scope = host
+        .closest("[data-dictionary-tooltip-scope]")
+        .ok()
+        .flatten()?;
+    let candidates = scope.query_selector_all(FOCUSABLE_SELECTOR).ok()?;
+    (0..candidates.length())
+        .filter_map(|index| candidates.item(index))
+        .find(|candidate| {
+            !host.contains(Some(candidate))
+                && host.compare_document_position(candidate)
+                    & web_sys::Node::DOCUMENT_POSITION_FOLLOWING
+                    != 0
+        })
+        .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+}
+
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
@@ -5686,7 +5802,18 @@ pub(super) fn deactivate_dictionary_tooltip_from_event(event: &web_sys::Event) {
     let stays_active = related_target
         .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
         .is_some_and(|target| host.contains(Some(&target)) || tooltip.contains(Some(&target)));
-    if !stays_active {
+    // The card stays open while focus or hover stays on the word or the card.
+    // A leaving event closes it only when the other kind of engagement is
+    // also gone. Another card that opens closes it through
+    // `activate_dictionary_tooltip_host`.
+    let remaining = if event.type_() == "focusout" {
+        ":hover"
+    } else {
+        ":focus-within"
+    };
+    let still_engaged =
+        host.matches(remaining).unwrap_or(false) || tooltip.matches(remaining).unwrap_or(false);
+    if !stays_active && !still_engaged {
         let _ = tooltip.remove_attribute("data-dictionary-tooltip-active");
     }
 }
@@ -5853,25 +5980,21 @@ pub(super) fn position_dictionary_tooltip(host: &web_sys::Element) {
     let reference_stack = tooltip_html
         .matches(".rich-reference-tooltip-stack")
         .unwrap_or(false);
-    let height_limit = if reference_stack
-        || tooltip_html
-            .matches(".dictionary-tooltip-stack")
-            .unwrap_or(false)
-    {
-        platform::tooltip_height_limit_for_host(
-            platform::Rect {
-                left: host_rect.left(),
-                top: host_rect.top(),
-                width: host_rect.width(),
-                height: host_rect.height(),
-            },
-            viewport,
-            DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
-            DICTIONARY_TOOLTIP_HOST_GAP_PX,
-        )
-    } else {
-        platform::tooltip_height_limit(viewport, DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX)
-    };
+    // Every card, a single card or a stack, gets the larger of the spaces
+    // above and below its host as its height limit. The card content scrolls
+    // when it needs more. A card within this limit fits on one side, so its
+    // placement never covers the host word and takes its clicks.
+    let height_limit = platform::tooltip_height_limit_for_host(
+        platform::Rect {
+            left: host_rect.left(),
+            top: host_rect.top(),
+            width: host_rect.width().max(0.0),
+            height: host_rect.height().max(0.0),
+        },
+        viewport,
+        DICTIONARY_TOOLTIP_VIEWPORT_MARGIN_PX,
+        DICTIONARY_TOOLTIP_HOST_GAP_PX,
+    );
     let style = tooltip_html.style();
     let _ = style.set_property(
         "--dictionary-tooltip-max-height",

@@ -2827,7 +2827,9 @@ fn dictionary_tooltip_position_clamps_oversized_stack_below_visible_top() {
         platform::TooltipVerticalPreference::Above,
     );
 
-    assert_eq!(position.top, 64.0);
+    // The stack fits on neither side. It keeps the side with more room, and
+    // the visible top of the viewport holds it.
+    assert_eq!(position.top, 56.0);
     assert_eq!(position.left, 170.0);
 }
 
