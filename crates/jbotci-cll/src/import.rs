@@ -4945,6 +4945,31 @@ mod tests {
         (inlines.clone(), renders)
     }
 
+    /// The text of `inlines` joined exactly as written. Unlike
+    /// `inline_plain_text`, it adds no space after a wrapper, so it shows
+    /// whether the importer kept or lost a space.
+    #[requires(true)]
+    #[ensures(true)]
+    fn flat_text(inlines: &[CllInline]) -> String {
+        let mut output = String::new();
+        for inline in inlines {
+            match inline {
+                CllInline::Text(text) | CllInline::Code(text) => output.push_str(text),
+                CllInline::Emphasis { inlines, .. }
+                | CllInline::Quote { inlines, .. }
+                | CllInline::LanguageSpan { inlines, .. }
+                | CllInline::CiteTitle { inlines }
+                | CllInline::Subscript { inlines }
+                | CllInline::Superscript { inlines }
+                | CllInline::Link { inlines, .. }
+                | CllInline::Elidable { inlines, .. } => output.push_str(&flat_text(inlines)),
+                CllInline::InlineMath { text, .. } => output.push_str(text),
+                CllInline::Anchor { .. } => {}
+            }
+        }
+        output
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -5012,7 +5037,7 @@ mod tests {
             ),
         ] {
             let (inlines, renders) = imported_paragraph(xml);
-            assert_eq!(inline_plain_text(&inlines), plain, "{xml}: {inlines:?}");
+            assert_eq!(flat_text(&inlines), plain, "{xml}: {inlines:?}");
             let Some((first, second)) = words else {
                 continue;
             };
