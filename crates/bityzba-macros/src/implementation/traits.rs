@@ -227,9 +227,9 @@ fn expand_trait(attrs: TokenStream, mut trait_: ItemTrait) -> syn::Result<TokenS
         fn arg_pat_info(pat: &mut Pat, next_synthetic: &mut usize) -> syn::Result<ArgInfo> {
             match pat {
                 Pat::Ident(ident) => {
-                    if ident.subpat.is_some() {
+                    if let Some((at_token, _)) = &ident.subpat {
                         return Err(syn::Error::new_spanned(
-                            pat,
+                            at_token,
                             "#[contract_trait] does not support `@` parameter patterns",
                         ));
                     }
