@@ -2625,6 +2625,23 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(stats, {"retained": 0, "invalidated": 1})
         self.assertIn(f"unit={unit.key} kind=compile direct=workspace-manifest", diagnostic.getvalue())
 
+    def test_diagnostics_do_not_reject_good_records_that_appear_after_their_parents(self) -> None:
+        target = self.root / "diagnostic-order"
+        layout = c.Layout(self.workspace, target)
+        child_dir = target / "debug/build/child/aaaaaaaaaaaaaaaa/fingerprint"
+        parent_dir = target / "debug/build/parent/bbbbbbbbbbbbbbbb/fingerprint"
+        self.write_record(layout, child_dir, "lib-child")
+        child = c.read_unit(layout, child_dir)
+        self.write_record(layout, parent_dir, "lib-parent",
+                          {child.key: c.record_signature(c.load_record(child, layout))})
+        parent = c.read_unit(layout, parent_dir)
+        units = {parent.key: parent, child.key: child}
+        loaded = {parent.key: c.load_record(parent, layout), child.key: c.load_record(child, layout)}
+        for records in (loaded, dict(reversed(list(loaded.items())))):
+            with self.subTest(order=list(records)):
+                self.assertEqual(c.validate_records(layout, units, records), set())
+                self.assertEqual(c.validation_rejections(layout, units, records), {})
+
     def test_save_diagnostics_report_reused_units_without_selection_guesses(self) -> None:
         self.ensure_git()
         target = self.root / "save-diagnostics"

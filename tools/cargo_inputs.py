@@ -828,10 +828,10 @@ def validation_rejections(layout: Layout, units: dict[str, Unit], records: dict[
     while changed:
         changed = False
         for key, record in records.items():
-            causes = reasons.setdefault(key, {"direct": [], "propagated": []})
-            propagated = sorted(child for child in record["dependencies"]
-                                if child in reasons and child not in causes["propagated"])
+            propagated = sorted(child for child in record["dependencies"] if child in reasons
+                                and (key not in reasons or child not in reasons[key]["propagated"]))
             if propagated:
+                causes = reasons.setdefault(key, {"direct": [], "propagated": []})
                 causes["propagated"].extend(propagated)
                 changed = True
     return {key: causes for key, causes in reasons.items() if causes["direct"] or causes["propagated"]}
