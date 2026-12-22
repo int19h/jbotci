@@ -1,10 +1,11 @@
-//! Shared test-only stub I/O, port-scan, panic-prefix, fault-injection, and
+//! Shared test-only stub I/O, loopback-bind, panic-prefix, fault-injection, and
 //! stop-once child helpers.
 //!
 //! Callers supply their own stop, hang-limit, progress, and error policies.
 //! This module is gated behind the `stub_io` feature of `xtask-common` and is
 //! linked only through `[dev-dependencies]`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::future::Future;
 use std::io;
 use std::ops::ControlFlow;
@@ -193,64 +194,25 @@ pub fn prefixed_panic_message(payload: &(dyn std::any::Any + Send), label: &str)
     }
 }
 
-/// The next port after one failed bind.
-/// An interrupt returns the same port.
-/// An address that is already in use returns the next port.
-/// The next port is never past `end`.
-/// Any other error names the address and the cause.
-#[requires(start <= end)]
-#[ensures(true)]
-pub fn bind_scan_step(port: u16, start: u16, end: u16, error: &io::Error) -> Result<u16, String> {
-    match error.kind() {
-        io::ErrorKind::Interrupted => Ok(port),
-        io::ErrorKind::AddrInUse => match port.checked_add(1) {
-            Some(next) if next <= end => Ok(next),
-            _ => Err(format!("no free port in {start}..={end}")),
-        },
-        _ => Err(format!("cannot bind 127.0.0.1:{port}: {error}")),
-    }
-}
+/// The loopback address with port 0.
+/// The operating system picks a free port when a listener binds it.
+pub const LOOPBACK_ANY_PORT: std::net::SocketAddrV4 =
+    std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
 
-/// Bind one local port synchronously.
-/// An interrupt retries the same port.
-/// An address that is already in use advances to the next port.
+/// Bind a listener to [`LOOPBACK_ANY_PORT`].
+/// `bind` creates the listener, so a test can inject its errors.
+/// An interrupt calls `bind` again.
 /// Any other error names the address and the cause.
-#[requires(start <= end)]
-#[ensures(true)]
-pub fn scan_local_port<T>(
-    start: u16,
-    end: u16,
-    mut bind_port: impl FnMut(u16) -> io::Result<T>,
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok() || ret.as_ref().is_err_and(|error| error.contains("127.0.0.1:0")))]
+pub fn bind_loopback<T>(
+    mut bind: impl FnMut(std::net::SocketAddrV4) -> io::Result<T>,
 ) -> Result<T, String> {
-    let mut port = start;
     loop {
-        match bind_port(port) {
-            Ok(value) => return Ok(value),
-            Err(error) => port = bind_scan_step(port, start, end, &error)?,
-        }
-    }
-}
-
-/// Bind one local port asynchronously.
-/// An interrupt retries the same port.
-/// An address that is already in use advances to the next port.
-/// Any other error names the address and the cause.
-#[requires(start <= end)]
-#[ensures(true)]
-pub async fn scan_local_port_async<T, F, Fut>(
-    start: u16,
-    end: u16,
-    mut bind_port: F,
-) -> Result<T, String>
-where
-    F: FnMut(u16) -> Fut,
-    Fut: Future<Output = io::Result<T>>,
-{
-    let mut port = start;
-    loop {
-        match bind_port(port).await {
-            Ok(value) => return Ok(value),
-            Err(error) => port = bind_scan_step(port, start, end, &error)?,
+        match bind(LOOPBACK_ANY_PORT) {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(format!("cannot bind {LOOPBACK_ANY_PORT}: {error}")),
         }
     }
 }
@@ -829,9 +791,9 @@ mod tests {
     use bityzba::{ensures, invariant, new, requires};
 
     use super::{
-        InterruptBeforeEachByte, ScriptedWrite, StopThenInterrupt, call_until_stop, is_poll_stall,
-        prefixed_panic_message, read_bytes_loop, scan_local_port, step_read_bytes,
-        step_write_offset, write_bytes_loop,
+        InterruptBeforeEachByte, ScriptedWrite, StopThenInterrupt, bind_loopback, call_until_stop,
+        is_poll_stall, prefixed_panic_message, read_bytes_loop, step_read_bytes, step_write_offset,
+        write_bytes_loop,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1181,7 +1143,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn helper_utilities_cover_stop_flag_port_scan_panic_and_doubles() {
+    fn helper_utilities_cover_stop_flag_loopback_bind_panic_and_doubles() {
         let stop = Arc::new(AtomicBool::new(false));
         assert_eq!(
             call_until_stop(&stop, || Ok::<(), io::Error>(())).unwrap(),
@@ -1200,18 +1162,29 @@ mod tests {
         );
 
         let mut attempts = 0;
-        let bound = scan_local_port(18800, 18802, |port| {
+        let bound = bind_loopback(|address| {
             attempts += 1;
+            assert_eq!(address.to_string(), "127.0.0.1:0");
             if attempts == 1 {
                 Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"))
-            } else if port == 18800 {
-                Err(io::Error::new(io::ErrorKind::AddrInUse, "in use"))
             } else {
-                Ok(port)
+                Ok(address)
             }
         })
-        .expect("binds next port");
-        assert_eq!(bound, 18801);
+        .expect("an interrupt binds again");
+        assert_eq!(bound.port(), 0);
+        assert_eq!(attempts, 2);
+        let mut attempts = 0;
+        let error = bind_loopback(|_| {
+            attempts += 1;
+            Err::<(), _>(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected permission",
+            ))
+        })
+        .expect_err("a permission error is the result");
+        assert_eq!(attempts, 1);
+        assert_eq!(error, "cannot bind 127.0.0.1:0: injected permission");
 
         let msg = prefixed_panic_message(&"boom", "worker panicked");
         assert_eq!(msg, "worker panicked: boom");

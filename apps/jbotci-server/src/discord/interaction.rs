@@ -2601,52 +2601,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    #[requires(true)]
-    #[ensures(true)]
-    async fn discord_port_scan_reports_permission_denied() {
-        let mut calls = 0_u32;
-        let error = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
-            calls += 1;
-            async move {
-                assert_eq!(port, 18800);
-                Err::<(), _>(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "injected permission",
-                ))
-            }
-        })
-        .await
-        .expect_err("permission denied is not a missing port");
-        assert_eq!(calls, 1);
-        assert!(error.contains("127.0.0.1:18800"), "{error}");
-        assert!(error.contains("injected permission"), "{error}");
-    }
-
-    #[tokio::test]
-    #[requires(true)]
-    #[ensures(true)]
-    async fn discord_port_scan_retries_the_same_port_after_an_interrupt() {
-        let mut calls = 0_u32;
-        let port = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
-            calls += 1;
-            async move {
-                if calls == 1 {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        "injected interrupt",
-                    ))
-                } else {
-                    Ok(port)
-                }
-            }
-        })
-        .await
-        .expect("an interrupt retries the same port");
-        assert_eq!(port, 18800);
-        assert_eq!(calls, 2);
-    }
-
     const DISCORD_STUB_LABEL: &str = "the discord stub server";
 
     #[tokio::test]
@@ -2807,11 +2761,14 @@ mod tests {
                 .layer(tower_http::catch_panic::CatchPanicLayer::custom(
                     failures.on_panic(),
                 ));
-            let listener = xtask_common::stub_io::scan_local_port_async(0, 0, |port| {
-                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
-            })
-            .await
-            .expect("bind the Discord stub to a free loopback port");
+            let listener = xtask_common::stub_io::bind_loopback(std::net::TcpListener::bind)
+                .expect("bind the Discord stub to a free loopback port");
+            // Tokio needs a nonblocking socket.
+            listener
+                .set_nonblocking(true)
+                .expect("the Discord stub socket accepts nonblocking mode");
+            let listener = tokio::net::TcpListener::from_std(listener)
+                .expect("Tokio accepts the Discord stub listener");
             let address = listener.local_addr().expect("an address");
             *state.base_url.lock().expect("state") = format!("http://{address}{prefix}");
             let server = tokio::spawn(async move {

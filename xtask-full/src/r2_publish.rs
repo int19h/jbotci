@@ -1720,46 +1720,6 @@ mod tests {
         assert!(writer.calls() < 5, "calls={}", writer.calls());
     }
 
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn port_scan_reports_permission_denied_with_the_address() {
-        let mut calls = 0_u32;
-        let error = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
-            calls += 1;
-            assert_eq!(port, 18800);
-            Err::<(), _>(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "injected permission",
-            ))
-        })
-        .expect_err("permission denied is not a missing port");
-        assert_eq!(calls, 1);
-        assert!(error.contains("127.0.0.1:18800"), "{error}");
-        assert!(error.contains("injected permission"), "{error}");
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn port_scan_retries_the_same_port_after_an_interrupt() {
-        let mut calls = 0_u32;
-        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
-            calls += 1;
-            assert_eq!(port, 18800);
-            if calls == 1 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            }
-            Ok(port)
-        })
-        .expect("an interrupt retries the same port");
-        assert_eq!(listener, 18800);
-        assert_eq!(calls, 2);
-    }
-
     #[invariant(true)]
     struct R6Server {
         url: String,
@@ -1772,10 +1732,8 @@ mod tests {
         #[requires(true)]
         #[ensures(ret.worker.is_some())]
         fn start(stored: serde_json::Value, body: Vec<u8>, encoding: Option<&'static str>) -> Self {
-            let listener = xtask_common::stub_io::scan_local_port(0, 0, |port| {
-                std::net::TcpListener::bind(("127.0.0.1", port))
-            })
-            .expect("bind the R2 stub to a free loopback port");
+            let listener = xtask_common::stub_io::bind_loopback(std::net::TcpListener::bind)
+                .expect("bind the R2 stub to a free loopback port");
             listener.set_nonblocking(true).unwrap_or_else(|error| {
                 panic!("the stub server socket accepts nonblocking mode: {error}")
             });
