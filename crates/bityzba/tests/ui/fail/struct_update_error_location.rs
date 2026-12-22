@@ -18,4 +18,10 @@ fn main() {
         // The error must point at the `..` token below.
         ..base
     });
+    // A bare `..` without a base value is also an incomplete field list.
+    let _ = new!(Span {
+        start: 0,
+        // The error must point at the `..` token below.
+        ..
+    });
 }
