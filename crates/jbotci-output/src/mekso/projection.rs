@@ -2965,9 +2965,10 @@ fn decimal_digit(item: &Cmavo) -> Option<char> {
 }
 
 /// A letter string as one identifier. `ga'e` and `to'a` shift every following
-/// letter up or down until another shift. `tau` changes the case of the next
-/// letter only, relative to the active shift (CLL §17.3). Anything else keeps
-/// the words.
+/// letter up or down until another shift. `tau` is a LAU word, so it forms
+/// one lerfu word with the basic letter after it, and it changes the case of
+/// that letter only, relative to the active shift (CLL §17.3). Anything else
+/// keeps the words.
 #[requires(true)]
 #[ensures(true)]
 fn parse_letter_string(
@@ -2977,14 +2978,24 @@ fn parse_letter_string(
     let literal_words = || literal(node_plain_text(node, options));
     let mut output = String::new();
     let mut upper_shift = false;
-    let mut toggle_next = false;
     // A shift word without a following letter has nothing to shift.
     let mut dangling_shift = false;
     let mut letter = |token: &model::LetterTokensSyntax, output: &mut String| -> Option<()> {
-        let model::LetterTokensSyntax::SimpleLerfuWord(simple) = token else {
-            return None;
+        let (simple, toggle) = match token {
+            model::LetterTokensSyntax::SimpleLerfuWord(simple) => (simple, false),
+            model::LetterTokensSyntax::LauLerfuWord(part)
+                if matches!(part.lau.cmavo(), Some(Cmavo::Tau)) =>
+            {
+                let model::LetterTokensSyntax::SimpleLerfuWord(simple) = &*part.letter else {
+                    return None;
+                };
+                (simple, true)
+            }
+            _ => return None,
         };
         match simple.0.cmavo() {
+            // `tau` applies to one basic letter, never to a shift word.
+            Some(Cmavo::Gahe | Cmavo::Toha) if toggle => return None,
             Some(Cmavo::Gahe) => {
                 upper_shift = true;
                 dangling_shift = true;
@@ -2995,19 +3006,10 @@ fn parse_letter_string(
                 dangling_shift = true;
                 return Some(());
             }
-            Some(Cmavo::Tau) => {
-                if toggle_next {
-                    return None;
-                }
-                toggle_next = true;
-                dangling_shift = true;
-                return Some(());
-            }
             _ => {}
         }
         let letter = basic_letter_token(&simple.0)?;
-        let upper = upper_shift != toggle_next;
-        toggle_next = false;
+        let upper = upper_shift != toggle;
         dangling_shift = false;
         output.push(if upper {
             letter.to_ascii_uppercase()
