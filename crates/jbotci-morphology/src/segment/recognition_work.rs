@@ -121,6 +121,31 @@ impl RecognizerKind {
         Self::YLessRafsiUnstressed,
         Self::CvvRafsiUnstressed,
     ];
+
+    /// The plain maps of the recognition cache. These kinds form the tail of
+    /// `ALL`, and the recording test makes sure that the two lists agree.
+    pub(super) const PLAIN_MAP_KINDS: &[Self] = &[
+        Self::LujvoFrom,
+        Self::BrivlaWord,
+        Self::LujvoSlice,
+        Self::FuhivlaShapeY,
+        Self::FuhivlaShape,
+        Self::FuhivlaHeadPolicy,
+        Self::ExperimentalCgv,
+        Self::SlinkuhiMap,
+        Self::RafsiStringFrom,
+        Self::RafsiStringEnding,
+        Self::InitialRafsiEnds,
+        Self::ExtendedRafsiEnds,
+        Self::AnyExtendedRafsiStarts,
+        Self::FuhivlaRafsiBaseEnds,
+        Self::StressedExtendedRafsiEnds,
+        Self::StressedExtendedRafsi,
+        Self::StressTailReachesBoundary,
+        Self::NucleusIsStressed,
+        Self::YLessRafsiUnstressed,
+        Self::CvvRafsiUnstressed,
+    ];
 }
 
 #[invariant(true)]
@@ -687,9 +712,9 @@ impl MatrixCapacity {
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
-            // Plain maps with one point or one span. At most one start
-            // exists for each reached end, so these maps fit the
-            // position bound.
+            // Plain maps with one point or one span. The end of a key is its
+            // lookahead. Each start for that end lies inside its window, so
+            // these maps fit the position bound.
             StressTailReachesBoundary
             | BrivlaWord
             | LujvoSlice

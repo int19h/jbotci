@@ -801,28 +801,7 @@ fn tiny_requests_stay_within_bounds_and_reach_each_plain_map() {
             }
         },
     );
-    for kind in [
-        RecognizerKind::LujvoFrom,
-        RecognizerKind::BrivlaWord,
-        RecognizerKind::LujvoSlice,
-        RecognizerKind::FuhivlaShapeY,
-        RecognizerKind::FuhivlaShape,
-        RecognizerKind::FuhivlaHeadPolicy,
-        RecognizerKind::ExperimentalCgv,
-        RecognizerKind::SlinkuhiMap,
-        RecognizerKind::RafsiStringFrom,
-        RecognizerKind::RafsiStringEnding,
-        RecognizerKind::InitialRafsiEnds,
-        RecognizerKind::ExtendedRafsiEnds,
-        RecognizerKind::AnyExtendedRafsiStarts,
-        RecognizerKind::FuhivlaRafsiBaseEnds,
-        RecognizerKind::StressedExtendedRafsi,
-        RecognizerKind::StressedExtendedRafsiEnds,
-        RecognizerKind::StressTailReachesBoundary,
-        RecognizerKind::NucleusIsStressed,
-        RecognizerKind::YLessRafsiUnstressed,
-        RecognizerKind::CvvRafsiUnstressed,
-    ] {
+    for &kind in RecognizerKind::PLAIN_MAP_KINDS {
         let key = super::super::WorkKey {
             recognizer: kind,
             operation: Operation::Evaluate,

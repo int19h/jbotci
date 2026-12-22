@@ -434,28 +434,13 @@ fn each_plain_map_records_its_own_kind() {
     cache.record_nucleus_is_stressed(0, 3, 5, true);
     cache.record_y_less_rafsi_unstressed(0, 3, 5, true);
     cache.record_cvv_rafsi_unstressed(0, 3, 5, true);
-    for kind in [
-        RecognizerKind::LujvoFrom,
-        RecognizerKind::BrivlaWord,
-        RecognizerKind::LujvoSlice,
-        RecognizerKind::FuhivlaShapeY,
-        RecognizerKind::FuhivlaShape,
-        RecognizerKind::FuhivlaHeadPolicy,
-        RecognizerKind::ExperimentalCgv,
-        RecognizerKind::SlinkuhiMap,
-        RecognizerKind::RafsiStringFrom,
-        RecognizerKind::RafsiStringEnding,
-        RecognizerKind::InitialRafsiEnds,
-        RecognizerKind::ExtendedRafsiEnds,
-        RecognizerKind::AnyExtendedRafsiStarts,
-        RecognizerKind::FuhivlaRafsiBaseEnds,
-        RecognizerKind::StressedExtendedRafsi,
-        RecognizerKind::StressedExtendedRafsiEnds,
-        RecognizerKind::StressTailReachesBoundary,
-        RecognizerKind::NucleusIsStressed,
-        RecognizerKind::YLessRafsiUnstressed,
-        RecognizerKind::CvvRafsiUnstressed,
-    ] {
+    let plain_map_kinds = RecognizerKind::PLAIN_MAP_KINDS;
+    assert_eq!(
+        &RecognizerKind::ALL[RecognizerKind::ALL.len() - plain_map_kinds.len()..],
+        plain_map_kinds,
+        "every plain-map kind must be in the shared list"
+    );
+    for &kind in plain_map_kinds {
         assert_eq!(
             work.count(kind, Operation::Evaluate),
             1,
@@ -471,6 +456,29 @@ fn segment(input: &str) {
         input,
         &crate::MorphologyOptions::default(),
         None,
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn pause_scans_over_a_comma_run_are_linear() {
+    let sizes = [64, 128, 256, 512];
+    let work = sizes.map(|commas| {
+        let input = format!("zoi gy a{} gy", ",".repeat(commas));
+        super::with_recognition_work(
+            "pause scan over a comma run",
+            input.len(),
+            super::NameSearch::Absent,
+            || segment(&input),
+        )
+        .1
+        .linear()
+    });
+    let second = [0, 1, 2].map(|at| work[at + 1] as i128 - 2 * work[at] as i128);
+    assert!(
+        second[0] == second[1] && second[1] == second[2],
+        "work {work:?} at {sizes:?}, second differences {second:?}"
     );
 }
 
