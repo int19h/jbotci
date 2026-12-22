@@ -745,6 +745,7 @@ fn gentufa_marks_follow_the_index_in_document_order() {
         for output in [
             GentufaTextOutput::Groups,
             GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Ipa,
         ] {
             for show_glosses in [false, true] {
@@ -762,6 +763,23 @@ fn gentufa_marks_follow_the_index_in_document_order() {
             }
         }
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_formula_is_searchable_as_one_object() {
+    let values = gentufa_test_values(
+        GentufaWebViewMode::Blocks,
+        GentufaTextOutput::Mekso,
+        false,
+        true,
+    );
+    let result = GentufaWebResult::Success(gentufa_outputs_success());
+    let (html, count) = gentufa_view_case("2", result, values);
+    assert_eq!(count, 1, "{html}");
+    assert!(html.contains("mekso-formula"), "{html}");
+    assert!(html.contains("<math"), "{html}");
 }
 
 /// The view of a CLL block, built inside a component.

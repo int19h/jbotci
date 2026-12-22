@@ -1953,6 +1953,9 @@ fn gentufa_help_lists_formats_and_brackets_flags() {
     assert!(help.contains("--turtai"));
     assert!(help.contains("--format"));
     assert!(help.contains("brackets"));
+    assert!(help.contains("mekso"));
+    assert!(help.contains("Normalized words with TeX math in Markdown"));
+    assert!(help.find("plain").expect("plain help") < help.find("mekso").expect("mekso help"));
     assert!(help.contains("blocks"));
     assert!(help.contains("tree"));
     assert!(help.contains("vipcihe"));
@@ -2083,6 +2086,55 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
         panic!("expected gentufa command");
     };
     assert_eq!(input.format, GentufaFormat::Plain);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
+    let expected = b"li $(3+4) \\times 5$ du li $35$\n";
+    for color in ["never", "always"] {
+        assert_eq!(
+            run_success_bytes(&[
+                "jbotci",
+                "gentufa",
+                "--format",
+                "mekso",
+                "--mark-stress",
+                "none",
+                "--mark-glides",
+                "none",
+                "--color",
+                color,
+                "li ci su'i vo pi'i mu du li cimu",
+            ]),
+            expected
+        );
+    }
+    assert_eq!(
+        run_success_bytes(&[
+            "jbotci", "gentufa", "--format", "mekso", "--ascii", "su'e re"
+        ]),
+        b"$\\le 2$\n"
+    );
+
+    let path = unique_cli_output_path("gentufa-mekso-output", "txt");
+    let _ = fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().into_owned();
+    assert_eq!(
+        run_success_bytes(&[
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso",
+            "--output-file",
+            path_arg.as_str(),
+            "pa re",
+        ]),
+        b""
+    );
+    assert_eq!(fs::read(&path).expect("mekso output file"), b"$12$\n");
+    let _ = fs::remove_file(path);
 }
 
 #[test]
@@ -2544,7 +2596,7 @@ fn gentufa_display_flags_parse_with_expected_defaults() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_image_only_flags_are_rejected_outside_blocks() {
-    for format in ["brackets", "plain", "tree", "json", "raw"] {
+    for format in ["brackets", "plain", "mekso", "tree", "json", "raw"] {
         assert_gentufa_error_contains(
             &[
                 "jbotci",
@@ -2593,7 +2645,7 @@ fn gentufa_image_only_flags_are_rejected_outside_blocks() {
         ],
         "`--show-elided` is not supported with `--turtai raw`",
     );
-    for format in ["brackets", "plain", "tree", "json", "blocks"] {
+    for format in ["brackets", "plain", "mekso", "tree", "json", "blocks"] {
         let output = run_success_bytes(&[
             "jbotci",
             "gentufa",
@@ -5892,7 +5944,7 @@ fn gentufa_cap_inputs_render_every_text_format_and_svg() {
         ];
         for text in texts {
             assert!((3986..=4000).contains(&text.len()));
-            for format in ["json", "tree", "brackets", "plain", "raw"] {
+            for format in ["json", "tree", "brackets", "plain", "mekso", "raw"] {
                 let mut args = vec!["jbotci", "gentufa", "--turtai", format];
                 if matches!(format, "json" | "tree" | "raw") {
                     args.extend(["--indent", "0"]);

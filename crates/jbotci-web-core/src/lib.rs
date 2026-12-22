@@ -128,6 +128,7 @@ pub enum GentufaTextOutput {
     #[default]
     Groups,
     Plain,
+    Mekso,
     Ipa,
 }
 
@@ -138,6 +139,7 @@ impl GentufaTextOutput {
         match self {
             Self::Groups => "groups",
             Self::Plain => "plain",
+            Self::Mekso => "mekso",
             Self::Ipa => "ipa",
         }
     }
@@ -148,6 +150,7 @@ impl GentufaTextOutput {
         match self {
             Self::Groups => "gentufa-text-tab-groups",
             Self::Plain => "gentufa-text-tab-plain",
+            Self::Mekso => "gentufa-text-tab-mekso",
             Self::Ipa => "gentufa-text-tab-ipa",
         }
     }
@@ -158,6 +161,7 @@ impl GentufaTextOutput {
         match self {
             Self::Groups => "Brackets around each grammatical group",
             Self::Plain => "Normalized text without brackets",
+            Self::Mekso => "Normalized text with inline math",
             Self::Ipa => "Pronunciation",
         }
     }
@@ -168,6 +172,7 @@ impl GentufaTextOutput {
         match self {
             Self::Groups => "groups",
             Self::Plain => "plain",
+            Self::Mekso => "mekso",
             Self::Ipa => "IPA",
         }
     }
@@ -300,10 +305,38 @@ pub struct GentufaSuccess {
     pub bracket_fragments: Vec<GentufaBracketFragment>,
     #[serde(default)]
     pub plain_fragments: Vec<GentufaBracketFragment>,
+    #[serde(default)]
+    pub mekso_presentation: Option<GentufaMeksoPresentation>,
+    #[serde(default)]
+    pub mekso_error: Option<String>,
+    #[serde(default)]
+    pub options: GentufaWebOptions,
     pub blocks_layout: GentufaBlocksLayout,
     pub tree_rows: Vec<GentufaTreeRow>,
     pub diagnostics: Vec<Diagnostic>,
     pub features: WebFeatureAvailability,
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct GentufaMeksoPresentation {
+    pub runs: Vec<GentufaMeksoRun>,
+}
+
+#[invariant(::Plain { .. } => true)]
+#[invariant(::Formula { linear, .. } => !linear.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum GentufaMeksoRun {
+    Plain {
+        fragments: Vec<GentufaBracketFragment>,
+    },
+    Formula {
+        original: Vec<GentufaBracketFragment>,
+        expression: jbotci_output::mekso::MeksoExpr,
+        linear: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,7 +514,6 @@ pub struct GentufaTreeRow {
     pub guides: Vec<GentufaTreeGuide>,
     pub has_children: bool,
     pub cells: Vec<GentufaCell>,
-    pub computed_gloss: Option<String>,
     pub ref_markers: Vec<ReferenceMarker>,
     pub glosses: Vec<String>,
     pub definition: Option<String>,
@@ -964,6 +996,30 @@ fn valid_gentufa_result_for_web(
         &projection.bare,
         &projection.annotations,
     );
+    let (mekso_presentation, mekso_error) = match jbotci_output::mekso::project_mekso(
+        &generated_model,
+        source,
+        bracket_options,
+        jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        cancellation,
+    ) {
+        Ok(document) => match gentufa_mekso_presentation_from_document(
+            &document,
+            &projection.bare,
+            &projection.annotations,
+            limits.map(|limits| limits.text).unwrap_or_else(|| {
+                jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
+            }),
+        ) {
+            Ok(presentation) => (Some(presentation), None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        Err(error @ jbotci_output::OutputError::Interrupted) => {
+            return Err(web_compute_error_for_output(&error)
+                .expect("interrupted output converts to a web compute error"));
+        }
+        Err(error) => (None, Some(error.to_string())),
+    };
     let tree_rows = generated_model_tree_rows_from_blocks(&projection.bare);
     let features = web_feature_availability_for_annotations(&projection.annotations);
     let blocks_layout = projection.into_blocks_layout();
@@ -975,6 +1031,9 @@ fn valid_gentufa_result_for_web(
         brackets_text,
         bracket_fragments,
         plain_fragments,
+        mekso_presentation,
+        mekso_error,
+        options: options.clone(),
         blocks_layout,
         tree_rows,
         diagnostics,
@@ -1057,6 +1116,30 @@ fn recovered_gentufa_success_for_web(
                 }));
             }
         };
+    let (mekso_presentation, mekso_error) = match jbotci_output::mekso::project_recovered_mekso(
+        parse,
+        source,
+        bracket_options,
+        jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        cancellation,
+    ) {
+        Ok(document) => match gentufa_mekso_presentation_from_document(
+            &document,
+            &projection.bare,
+            &projection.annotations,
+            limits.map(|limits| limits.text).unwrap_or_else(|| {
+                jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
+            }),
+        ) {
+            Ok(presentation) => (Some(presentation), None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        Err(error @ jbotci_output::OutputError::Interrupted) => {
+            return Err(web_compute_error_for_output(&error)
+                .expect("interrupted output converts to a web compute error"));
+        }
+        Err(error) => (None, Some(error.to_string())),
+    };
     let tree_rows = generated_model_tree_rows_from_blocks(&projection.bare);
     let features = web_feature_availability_for_annotations(&projection.annotations);
     let blocks_layout = projection.into_blocks_layout();
@@ -1068,6 +1151,9 @@ fn recovered_gentufa_success_for_web(
         brackets_text,
         bracket_fragments,
         plain_fragments,
+        mekso_presentation,
+        mekso_error,
+        options: options.clone(),
         blocks_layout,
         tree_rows,
         diagnostics,
@@ -1368,7 +1454,6 @@ fn attach_empty_reference_tooltips_to_block(
                 dictionary_annotation.and_then(|annotation| annotation.definition.clone())
             })
         },
-        computed_gloss: block.computed_gloss,
         tooltip: if block.role.is_error() {
             None
         } else {
@@ -1441,7 +1526,6 @@ fn generated_model_tree_rows_from_blocks(layout: &GentufaBlocksLayout) -> Vec<Ge
                 tooltip: None,
                 role: block.role,
             }],
-            computed_gloss: block.computed_gloss.clone(),
             ref_markers: block.ref_markers.clone(),
             glosses: block.glosses.clone(),
             definition: block.definition.clone(),
@@ -1547,7 +1631,6 @@ fn attach_generated_reference_tooltips_to_block(
         definition: block
             .definition
             .or_else(|| dictionary_annotation.and_then(|annotation| annotation.definition.clone())),
-        computed_gloss: block.computed_gloss,
         tooltip: block
             .tooltip
             .or_else(|| dictionary_annotation.and_then(|annotation| annotation.tooltip.clone())),
@@ -5967,6 +6050,7 @@ fn parse_gentufa_view_mode(value: &str) -> Option<GentufaWebViewMode> {
     ret.is_some()
         == (value.trim().eq_ignore_ascii_case("groups")
             || value.trim().eq_ignore_ascii_case("plain")
+            || value.trim().eq_ignore_ascii_case("mekso")
             || value.trim().eq_ignore_ascii_case("ipa"))
 )]
 fn parse_gentufa_text_output(value: &str) -> Option<GentufaTextOutput> {
@@ -5975,6 +6059,8 @@ fn parse_gentufa_text_output(value: &str) -> Option<GentufaTextOutput> {
         Some(GentufaTextOutput::Groups)
     } else if trimmed.eq_ignore_ascii_case("plain") {
         Some(GentufaTextOutput::Plain)
+    } else if trimmed.eq_ignore_ascii_case("mekso") {
+        Some(GentufaTextOutput::Mekso)
     } else if trimmed.eq_ignore_ascii_case("ipa") {
         Some(GentufaTextOutput::Ipa)
     } else {
@@ -7271,6 +7357,88 @@ fn collect_non_minimal_bracket_spans(
             }
         }
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_presentation_from_document(
+    document: &jbotci_output::mekso::MeksoDocument,
+    blocks_layout: &GentufaBlocksLayout,
+    dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
+    limit: jbotci_output::budget::ByteLimit,
+) -> Result<GentufaMeksoPresentation, OutputError> {
+    let runs = document
+        .runs
+        .iter()
+        .map(|run| match run.as_data() {
+            data!(jbotci_output::mekso::MeksoRun::Plain { occurrences }) => {
+                let fragments = gentufa_mekso_occurrences_from_source(
+                    occurrences,
+                    blocks_layout,
+                    dictionary_annotations,
+                );
+                new!(GentufaMeksoRun::Plain { fragments })
+            }
+            data!(jbotci_output::mekso::MeksoRun::Formula {
+                original,
+                expression
+            }) => {
+                let original = gentufa_mekso_occurrences_from_source(
+                    original,
+                    blocks_layout,
+                    dictionary_annotations,
+                );
+                let mut linear = jbotci_output::budget::OutputBudget::new(limit).writer();
+                jbotci_output::mekso::write_mekso_linear(expression, &mut linear).map_err(
+                    |error| match error.kind() {
+                        std::io::ErrorKind::Interrupted => OutputError::Interrupted,
+                        std::io::ErrorKind::FileTooLarge => OutputError::Limit { limit },
+                        _ => OutputError::Render(error.to_string()),
+                    },
+                )?;
+                let linear = linear.into_string().expect("linear formula is UTF-8");
+                new!(GentufaMeksoRun::Formula {
+                    original,
+                    expression: expression.clone(),
+                    linear,
+                })
+            }
+        })
+        .collect();
+    Ok(GentufaMeksoPresentation { runs })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_occurrences_from_source(
+    occurrences: &[jbotci_output::mekso::PlainOccurrence],
+    blocks_layout: &GentufaBlocksLayout,
+    dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
+) -> Vec<GentufaBracketFragment> {
+    let mut fragments = Vec::new();
+    let mut previous_line_empty = true;
+    for occurrence in occurrences {
+        for leaf in &occurrence.leaves {
+            if leaf.text.is_empty() {
+                continue;
+            }
+            if !fragments.is_empty() && !previous_line_empty && !leaf.text.starts_with(['\n', '\r'])
+            {
+                fragments.push(BracketSourceFragment::Text {
+                    text: " ".to_owned(),
+                    range: None,
+                    role: BracketSourceFragmentRole::Normal,
+                });
+            }
+            fragments.push(BracketSourceFragment::Text {
+                text: leaf.text.clone(),
+                range: leaf.range,
+                role: leaf.role,
+            });
+            previous_line_empty = leaf.text.ends_with(['\n', '\r']);
+        }
+    }
+    gentufa_bracket_fragments_from_source(&fragments, blocks_layout, dictionary_annotations)
 }
 
 #[requires(true)]
@@ -11514,6 +11682,18 @@ mod tests {
         assert_eq!(
             parse_gentufa_web_route("/gentufa", "?output=plain"),
             plain_state
+        );
+        let mekso_state = parse_gentufa_web_route("/gentufa", "?output=mekso");
+        assert_eq!(mekso_state.output, GentufaTextOutput::Mekso);
+        assert_eq!(mekso_state.output.tab_label(), "mekso");
+        assert_eq!(
+            mekso_state.output.tab_title(),
+            "Normalized text with inline math"
+        );
+        assert_eq!(gentufa_web_url("", &mekso_state), "/gentufa?output=mekso");
+        assert_eq!(
+            parse_gentufa_web_route("/gentufa", "?output=mekso"),
+            mekso_state
         );
     }
 

@@ -1,4 +1,6 @@
 use super::*;
+use bityzba::data;
+use jbotci_web_core::GentufaMeksoRunData;
 
 #[derive(Debug, Clone, PartialEq)]
 #[invariant(true)]
@@ -435,6 +437,7 @@ pub(super) fn next_text_output_for_arrow(
     let modes = [
         GentufaTextOutput::Groups,
         GentufaTextOutput::Plain,
+        GentufaTextOutput::Mekso,
         GentufaTextOutput::Ipa,
     ];
     let index = modes.iter().position(|mode| *mode == current)?;
@@ -474,7 +477,7 @@ pub(super) fn render_text_output_tabs(
 ) -> Element {
     rsx! {
         div { class: "text-tabs", role: "tablist", aria_label: "Text output",
-            for mode in [GentufaTextOutput::Groups, GentufaTextOutput::Plain, GentufaTextOutput::Ipa] {
+            for mode in [GentufaTextOutput::Groups, GentufaTextOutput::Plain, GentufaTextOutput::Mekso, GentufaTextOutput::Ipa] {
                 button {
                     id: "{mode.tab_id()}",
                     class: "text-tab",
@@ -509,7 +512,7 @@ pub(super) fn render_text_output_tabs(
 fn render_text_output_tabs_probe(current: GentufaTextOutput) -> Element {
     rsx! {
         div { class: "text-tabs", aria_hidden: "true",
-            for mode in [GentufaTextOutput::Groups, GentufaTextOutput::Plain, GentufaTextOutput::Ipa] {
+            for mode in [GentufaTextOutput::Groups, GentufaTextOutput::Plain, GentufaTextOutput::Mekso, GentufaTextOutput::Ipa] {
                 button {
                     class: "text-tab",
                     r#type: "button",
@@ -2161,7 +2164,7 @@ fn gentufa_success_view(
     let toolbar_layout = signals.toolbar_layout;
     let output_frame = page_find_wrap(
         page_find_seq(vec![
-            gentufa_surface_output_view(success, values.output, values.script, base_path),
+            gentufa_surface_output_view(success, values.output, values.script, base_path, source),
             page_find_excluded(PageFindExclusion::Control, move || {
                 let toolbar_layout_value = *toolbar_layout.read();
                 rsx! {
@@ -2243,6 +2246,7 @@ pub(super) fn gentufa_surface_output_view(
     output: GentufaTextOutput,
     script: GentufaScript,
     base_path: &str,
+    source: &IndexedSource<'_>,
 ) -> PageFindNode {
     let content = match output {
         GentufaTextOutput::Groups => {
@@ -2251,6 +2255,15 @@ pub(super) fn gentufa_surface_output_view(
         GentufaTextOutput::Plain => {
             gentufa_bracket_fragments_view(&success.plain_fragments, script, base_path)
         }
+        GentufaTextOutput::Mekso => match gentufa_mekso_presentation_for_success(success, source) {
+            Some(presentation) => gentufa_mekso_presentation_view(&presentation, script, base_path),
+            None => page_find_text(
+                success
+                    .mekso_error
+                    .as_deref()
+                    .unwrap_or("Mekso output is unavailable for this cached result."),
+            ),
+        },
         GentufaTextOutput::Ipa => page_find_text(success.ipa_text.as_str()),
     };
     let mode = output.query_value();
@@ -2266,12 +2279,258 @@ pub(super) fn gentufa_surface_output_view(
                         tabindex: "0",
                         aria_labelledby: "{active_tab_id}",
                         "data-mode": "{mode}",
+                        oncopy: move |event| {
+                            if mode == "mekso" {
+                                event.prevent_default();
+                                mekso_copy_selection();
+                            }
+                        },
                         span { class: "brackets-output-markup", {children} }
                     }
                 }
             }
         }
     })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_presentation_for_success(
+    success: &GentufaSuccess,
+    source: &IndexedSource<'_>,
+) -> Option<GentufaMeksoPresentation> {
+    if let Some(presentation) = &success.mekso_presentation {
+        return Some(presentation.clone());
+    }
+    if success.mekso_error.is_some() {
+        return None;
+    }
+    let GentufaWebResult::Success(recomputed) =
+        jbotci_web_core::parse_gentufa_indexed_for_web(source, &success.options)
+    else {
+        return None;
+    };
+    recomputed.mekso_presentation
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_presentation_view(
+    presentation: &GentufaMeksoPresentation,
+    script: GentufaScript,
+    base_path: &str,
+) -> PageFindNode {
+    page_find_seq(
+        presentation
+            .runs
+            .iter()
+            .enumerate()
+            .map(|(index, run)| match run.as_data() {
+                data!(GentufaMeksoRun::Plain { fragments }) => {
+                    gentufa_bracket_fragments_view(fragments, script, base_path)
+                }
+                data!(GentufaMeksoRun::Formula {
+                    original,
+                    expression,
+                    linear,
+                }) => {
+                    let mut mathml = Vec::new();
+                    jbotci_output::mekso::write_inline_mathml(expression, &mut mathml)
+                        .expect("writing MathML to a byte vector cannot fail");
+                    let mathml = String::from_utf8(mathml).expect("MathML is UTF-8");
+                    let search = linear.clone();
+                    let accessible = linear.clone();
+                    let linear_data = accessible.clone();
+                    let formula = page_find_searchable_math(search, move || {
+                        rsx! {
+                            span {
+                                class: "mekso-formula",
+                                tabindex: "0",
+                                aria_label: "{accessible}",
+                                "data-mekso-linear": "{linear_data}",
+                                onmounted: move |_| mekso_ensure_mathml_support(),
+                                dangerous_inner_html: "{mathml}",
+                            }
+                        }
+                    });
+                    let words = original.clone();
+                    let copy = gentufa_mekso_fragments_text(&words);
+                    let disclosure_id = format!("mekso-disclosure-{index}");
+                    let disclosure = page_find_excluded(PageFindExclusion::Chrome, move || {
+                        let words = words.clone();
+                        let copy = copy.clone();
+                        let id = disclosure_id.clone();
+                        let hover_open = id.clone();
+                        let hover_close = id.clone();
+                        let escape = id.clone();
+                        let toggle = id.clone();
+                        rsx! {
+                            details {
+                                id: "{id}",
+                                class: "mekso-disclosure",
+                                onmouseenter: move |_| mekso_disclosure_action(&hover_open, "hover-open"),
+                                onmouseleave: move |_| mekso_disclosure_action(&hover_close, "hover-close"),
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Escape {
+                                        event.prevent_default();
+                                        mekso_disclosure_action(&escape, "escape");
+                                    }
+                                },
+                                ontoggle: move |_| mekso_disclosure_action(&toggle, "toggle"),
+                                oncopy: move |event| event.stop_propagation(),
+                                summary { "Show words" }
+                                div { class: "mekso-linear", "{linear}" }
+                                div { class: "mekso-words",
+                                    { gentufa_bracket_fragments_view(&words, script, base_path) }
+                                }
+                                button {
+                                    class: "mekso-copy-words",
+                                    r#type: "button",
+                                    onclick: move |_| copy_text_to_clipboard(&copy),
+                                    "Copy words"
+                                }
+                            }
+                        }
+                    });
+                    page_find_seq(vec![formula, disclosure])
+                }
+            })
+            .collect(),
+    )
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[requires(matches!(action, "hover-open" | "hover-close" | "escape" | "toggle"))]
+#[ensures(true)]
+fn mekso_disclosure_action(id: &str, action: &str) {
+    let statement = match action {
+        "hover-open" => "details.open = true;",
+        "hover-close" => "if (!details.dataset.pinned) { details.open = false; }",
+        "escape" => {
+            "details.open = false; details.dataset.pinned = ''; details.querySelector('summary').focus();"
+        }
+        "toggle" => "details.dataset.pinned = details.open ? 'true' : '';",
+        _ => unreachable!("the action contract names every supported action"),
+    };
+    let id = id.to_owned();
+    let statement = statement.to_owned();
+    spawn(async move {
+        let _ = eval_in_app_shell(&format!(
+            "(() => {{ const details = jbotciShell.querySelector('#{id}'); if (details) {{ {statement} }} }})();"
+        ))
+        .await;
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+#[requires(matches!(action, "hover-open" | "hover-close" | "escape" | "toggle"))]
+#[ensures(true)]
+fn mekso_disclosure_action(_id: &str, _action: &str) {}
+
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+fn mekso_ensure_mathml_support() {
+    spawn(async move {
+        let _ = eval_in_app_shell(
+            r#"(() => {
+                if (window.__jbotciMathmlSupport === true) { return; }
+                const namespace = 'http://www.w3.org/1998/Math/MathML';
+                const math = document.createElementNS(namespace, 'math');
+                const parts = ['mfrac', 'mroot', 'msup', 'msub'];
+                for (const name of parts) {
+                    const construct = document.createElementNS(namespace, name);
+                    const number = document.createElementNS(namespace, 'mn');
+                    number.textContent = '1';
+                    construct.appendChild(number);
+                    math.appendChild(construct);
+                }
+                math.style.position = 'absolute';
+                math.style.visibility = 'hidden';
+                math.style.pointerEvents = 'none';
+                jbotciShell.appendChild(math);
+                const supported = parts.every(name => math.querySelector(name).getBoundingClientRect().height > 0);
+                math.remove();
+                window.__jbotciMathmlSupport = supported;
+                if (!supported) {
+                    document.querySelectorAll('.mekso-formula').forEach(formula => {
+                        formula.textContent = formula.dataset.meksoLinear;
+                    });
+                }
+            })();"#,
+        )
+        .await;
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+#[requires(true)]
+#[ensures(true)]
+fn mekso_ensure_mathml_support() {}
+
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+fn mekso_copy_selection() {
+    spawn(async move {
+        let _ = eval_in_app_shell(
+            r#"(() => {
+                const selection = window.getSelection();
+                if (!selection || selection.isCollapsed || selection.rangeCount === 0) { return; }
+                const range = selection.getRangeAt(0);
+                const container = range.commonAncestorContainer;
+                const element = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+                if (element && element.closest('.mekso-disclosure')) { return; }
+                const contents = range.cloneContents();
+                contents.querySelectorAll('.mekso-disclosure, .dictionary-tooltip-card, .reference-tooltip-card').forEach(node => node.remove());
+                contents.querySelectorAll('.mekso-formula').forEach(formula => {
+                    formula.replaceWith(document.createTextNode(formula.dataset.meksoLinear));
+                });
+                const value = String(contents.textContent ?? '');
+                const fallback = () => {
+                    const textarea = document.createElement('textarea');
+                    textarea.value = value;
+                    textarea.setAttribute('readonly', '');
+                    textarea.style.position = 'fixed';
+                    textarea.style.left = '-10000px';
+                    textarea.style.top = '0';
+                    document.body.appendChild(textarea);
+                    textarea.select();
+                    try { document.execCommand('copy'); } finally { textarea.remove(); }
+                };
+                if (navigator.clipboard?.writeText) {
+                    navigator.clipboard.writeText(value).catch(fallback);
+                } else {
+                    fallback();
+                }
+            })();"#,
+        )
+        .await;
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+#[requires(true)]
+#[ensures(true)]
+fn mekso_copy_selection() {}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_fragments_text(fragments: &[GentufaBracketFragment]) -> String {
+    fragments
+        .iter()
+        .map(gentufa_mekso_fragment_text)
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_fragment_text(fragment: &GentufaBracketFragment) -> String {
+    match fragment {
+        GentufaBracketFragment::Text { text, .. } => text.clone(),
+        GentufaBracketFragment::Span { children, .. } => gentufa_mekso_fragments_text(children),
+    }
 }
 
 #[requires(true)]
@@ -2605,11 +2864,7 @@ pub(super) fn gentufa_block_view(
 #[ensures(true)]
 pub(super) fn gentufa_gloss_block_view(block: &GentufaBlock, gloss_row: usize) -> PageFindNode {
     let col = block.col + 1;
-    let text = block
-        .computed_gloss
-        .as_deref()
-        .or_else(|| block.glosses.first().map(String::as_str))
-        .unwrap_or("");
+    let text = block.glosses.first().map(String::as_str).unwrap_or("");
     let style = format!(
         "grid-row: {gloss_row}; grid-column: {col} / span {};",
         block.col_span

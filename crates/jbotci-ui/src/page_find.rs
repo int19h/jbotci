@@ -724,12 +724,12 @@ enum PageFindNode {
 #[invariant(match &form {
     PageFindLeafForm::Composite(fragments) => fragments.last().is_some_and(|last| last.byte_end == text.len())
         && fragments.first().is_some_and(|first| first.byte_end > 0),
-    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) => true,
+    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) | PageFindLeafForm::SearchableMath(_) => true,
 })]
 #[expensive_invariant(match &form {
     PageFindLeafForm::Composite(fragments) => fragments.windows(2).all(|pair| pair[0].byte_end < pair[1].byte_end)
         && fragments.iter().all(|fragment| text.is_char_boundary(fragment.byte_end)),
-    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) => true,
+    PageFindLeafForm::Plain | PageFindLeafForm::Math(_) | PageFindLeafForm::SearchableMath(_) => true,
 })]
 #[derive(Clone)]
 struct PageFindLeaf {
@@ -743,11 +743,13 @@ struct PageFindLeaf {
 #[invariant(::Plain => true)]
 #[invariant(::Composite(_) => true)]
 #[invariant(::Math(_) => true)]
+#[invariant(::SearchableMath(_) => true)]
 #[derive(Clone)]
 enum PageFindLeafForm {
     Plain,
     Composite(Vec<PageFindFragment>),
     Math(PageFindDraw),
+    SearchableMath(PageFindDraw),
 }
 
 /// One fragment of a composite leaf. It covers the bytes from the end of
@@ -805,6 +807,20 @@ fn page_find_math(search: impl Into<Rc<str>>, draw: impl Fn() -> Element + 'stat
         id: None,
         text: search.into(),
         form: PageFindLeafForm::Math(Rc::new(draw)),
+    }))
+}
+
+/// A drawn formula whose own text and crossing matches are searchable.
+#[requires(true)]
+#[ensures(true)]
+fn page_find_searchable_math(
+    search: impl Into<Rc<str>>,
+    draw: impl Fn() -> Element + 'static,
+) -> PageFindNode {
+    PageFindNode::Leaf(new!(PageFindLeaf {
+        id: None,
+        text: search.into(),
+        form: PageFindLeafForm::SearchableMath(Rc::new(draw)),
     }))
 }
 
@@ -1348,7 +1364,7 @@ fn render_page_find_leaf(leaf: &PageFindLeaf, paint: &PageFindPaint) -> Element 
                 }
             }
         }
-        PageFindLeafForm::Math(draw) => {
+        PageFindLeafForm::Math(draw) | PageFindLeafForm::SearchableMath(draw) => {
             // A formula is one drawn object, so a result that reaches into
             // it marks all of it. Each result that does so gets a mark.
             pieces.iter().rev().fold(draw(), |child, piece| {

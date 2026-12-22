@@ -4690,7 +4690,6 @@ fn test_gentufa_block(
         display_text: "test".to_owned(),
         glosses: Vec::new(),
         definition: None,
-        computed_gloss: None,
         tooltip: None,
     })
 }
@@ -5545,13 +5544,18 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
         ),
         (
             GentufaTextOutput::Plain,
-            GentufaTextOutput::Ipa,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Groups,
+        ),
+        (
+            GentufaTextOutput::Mekso,
+            GentufaTextOutput::Ipa,
+            GentufaTextOutput::Plain,
         ),
         (
             GentufaTextOutput::Ipa,
             GentufaTextOutput::Groups,
-            GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
         ),
     ] {
         assert_eq!(
@@ -5575,6 +5579,7 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
         for mode in [
             GentufaTextOutput::Groups,
             GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Ipa,
         ] {
             let id = mode.tab_id();

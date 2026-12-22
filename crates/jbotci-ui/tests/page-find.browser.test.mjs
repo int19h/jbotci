@@ -903,6 +903,7 @@ const HOST_CASES = [
       const views = [
         ["blocks", "groups", true],
         ["blocks", "plain", true],
+        ["blocks", "mekso", false],
         ["blocks", "ipa", true],
         ["blocks", "groups", false],
         ["tree", "groups", true],
@@ -915,12 +916,122 @@ const HOST_CASES = [
           "ipa-visible": output === "ipa" ? 1 : 0,
           "block gloss": mode === "blocks" && glosses ? 1 : 0,
           "tree token": mode === "tree" ? 1 : 0,
+          "2": output === "mekso" ? 1 : 0,
           edgeonly: 0,
         };
         for (const [query, count] of Object.entries(expect)) {
           checkFound(await host.find(query), `${mode} ${output} ${glosses} ${query}`, { count });
         }
+        if (output === "mekso") {
+          assert.equal(await host.page.locator(".mekso-formula math").count(), 1);
+          await host.page.locator(".mekso-disclosure summary").click();
+          assert.equal(await host.page.locator(".mekso-disclosure[open] .mekso-words").count(), 1);
+        }
       }
+    },
+  },
+  {
+    case: "gentufa-mekso-quadratic",
+    run: async (host) => {
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.settle();
+      const formulas = host.page.locator(".mekso-formula");
+      assert.equal(await formulas.count(), 4);
+      const math = host.page.locator(".mekso-formula math");
+      assert.equal(await math.count(), 4);
+      for (let index = 0; index < 4; index += 1) {
+        assert.equal(await math.nth(index).evaluate((node) => node.namespaceURI), "http://www.w3.org/1998/Math/MathML");
+        const formula = formulas.nth(index);
+        assert.equal(await formula.getAttribute("aria-label"), await formula.getAttribute("data-mekso-linear"));
+        assert.equal(await formula.locator("math math").count(), 0);
+      }
+      checkFound(await host.find("x"), "repeated formula hits", { count: 3, wholeMarks: true });
+      checkFound(await host.find("li x"), "hit crossing plain text and a formula", { count: 1, wholeMarks: true });
+      await host.clear();
+
+      const disclosure = host.page.locator(".mekso-disclosure").first();
+      await disclosure.locator("summary").focus();
+      await disclosure.locator("summary").press("Enter");
+      assert.equal(await disclosure.evaluate((node) => node.open), true);
+      assert.equal(await disclosure.locator(".mekso-linear").count(), 1);
+      await disclosure.locator("summary").press("Escape");
+      assert.equal(await disclosure.evaluate((node) => node.open), false);
+
+      await host.page.evaluate(() => {
+        window.__copied = undefined;
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async (value) => { window.__copied = value; } },
+        });
+        const output = document.querySelector("#gentufa-text-output");
+        const formula = output.querySelector(".mekso-formula");
+        const exponent = formula.querySelector("msup mn:last-child").firstChild;
+        const range = document.createRange();
+        range.setStart(exponent, 0);
+        range.setEndAfter(formula);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        output.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true }));
+      });
+      await host.until(() => window.__copied !== undefined, null, "partial formula copy");
+      assert.equal(await host.page.evaluate(() => window.__copied), await formulas.first().getAttribute("data-mekso-linear"));
+
+      await host.page.evaluate(() => {
+        window.__copied = undefined;
+        const output = document.querySelector("#gentufa-text-output");
+        const range = document.createRange();
+        range.selectNodeContents(output);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        output.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true }));
+      });
+      await host.until(() => window.__copied !== undefined, null, "whole-result copy");
+      const expectedCopy = await host.page.locator("#gentufa-text-output").evaluate((output) => {
+        const contents = output.cloneNode(true);
+        contents.querySelectorAll(".mekso-disclosure, .dictionary-tooltip-card, .reference-tooltip-card").forEach((node) => node.remove());
+        contents.querySelectorAll(".mekso-formula").forEach((formula) => formula.replaceWith(document.createTextNode(formula.dataset.meksoLinear)));
+        return contents.textContent;
+      });
+      assert.equal(await host.page.evaluate(() => window.__copied), expectedCopy);
+
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "plain", false));
+      await host.settle();
+      await host.page.evaluate(() => {
+        window.__jbotciMathmlSupport = false;
+        window.__originalBoundingClientRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+          const rect = window.__originalBoundingClientRect.call(this);
+          if (this.namespaceURI !== "http://www.w3.org/1998/Math/MathML") return rect;
+          return { ...rect, height: 0 };
+        };
+      });
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.until(() => {
+        const formulas = Array.from(document.querySelectorAll(".mekso-formula"));
+        return formulas.length === 4 && formulas.every((formula) => !formula.querySelector("math") && formula.textContent === formula.dataset.meksoLinear);
+      }, null, "forced linear MathML fallback");
+      await host.page.evaluate(() => {
+        Element.prototype.getBoundingClientRect = window.__originalBoundingClientRect;
+      });
+    },
+  },
+  {
+    case: "gentufa-mekso-long",
+    run: async (host) => {
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.settle();
+      assert.equal(await host.page.locator(".mekso-formula math").count(), 1);
+      checkFound(await host.find("1+1"), "long-chain repeated hits", { count: 63, wholeMarks: true });
+      await host.clear();
+      const dimensions = await host.page.evaluate(() => ({
+        viewport: window.innerWidth,
+        page: document.documentElement.scrollWidth,
+        formula: document.querySelector(".mekso-formula").scrollWidth,
+      }));
+      assert.ok(dimensions.page <= dimensions.viewport, JSON.stringify(dimensions));
+      assert.ok(dimensions.formula > 0);
     },
   },
   {

@@ -1834,6 +1834,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generated bracket rendering uses this as a mutable TreeVisitor accumulator; stack/root balance is controlled by TreeVisitor enter/exit calls and output tests",
     ),
     (
+        "crates/jbotci-output/src/mekso/projection.rs:ExpressionBuilder",
+        "mutable reduction state is governed by generated walker order and tested formulas",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:MeksoShape",
+        "shape analysis accumulates independent operation and modifier flags",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RecoveredProjection",
+        "recovered projection state is governed by occurrence order and recovery barriers",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:ValidProjection",
+        "valid projection state is governed by occurrence order and candidate replacement",
+    ),
+    (
         "crates/jbotci-output/src/indentation.rs:InvalidIndentation",
         "The unit error marker carries no data and has no invalid state.",
     ),
@@ -3592,6 +3608,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaError",
         "web error payload preserves structured parser diagnostics for transport",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaMeksoPresentation",
+        "mekso presentation is assembled from the shared projection and checked by host tests",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSuccess",

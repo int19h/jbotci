@@ -538,6 +538,106 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "value writer frames borrow valid JSON containers and checked indentation state",
     ),
     (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoRun::Plain",
+        "plain runs carry independently validated occurrences without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Group",
+        "group children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Signed",
+        "signed children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Prefix",
+        "prefix children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Horizontal",
+        "horizontal operands are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Fraction",
+        "fraction slots are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Power",
+        "power children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Root",
+        "root children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Index",
+        "index children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Overline",
+        "overline children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Postfix",
+        "postfix children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::NamedGroup",
+        "named-group children are validated expressions without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Space",
+        "the spacing variant carries no data",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaMeksoRun::Plain",
+        "plain web runs carry annotated fragments without extra state rules",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathAction::Expr",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathAction::Identifier",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathAction::Static",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathAction::Text",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::Base",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::Expr",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::Identifier",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::Literal",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::Numeral",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::RootIndex",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexAction::Static",
+        "writer actions borrow a validated formula or hold fixed writer text",
+    ),
+    (
         "crates/jbotci-phonetic/src/lib.rs:PhoneticError::OutputLimit",
         "The error carries an already validated byte limit.",
     ),
@@ -1327,6 +1427,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "apps/jbotci/src/tool.rs:ToolGentufaFormat::Json",
+        "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
+    ),
+    (
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::Mekso",
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
@@ -3731,6 +3835,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Math",
+        "every draw closure is valid; the holding leaf owns the search spelling",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::SearchableMath",
         "every draw closure is valid; the holding leaf owns the search spelling",
     ),
     (
