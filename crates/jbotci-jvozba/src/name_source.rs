@@ -35,23 +35,36 @@ pub(super) fn take_name_source_letters() -> u64 {
 /// Each decision is the decision of `decomposition_piece` for one piece, so
 /// the name search accepts a plan exactly when the plan's decomposition
 /// gives pieces. The policy only adds a cheap test before that decision.
-/// When the spelling is plain lookup-key text, the lookup key of each body
-/// is the body itself. A body of more than four letters then needs a row
-/// in the word index or the rafsi index: every source lookup of
-/// `segment_with_sources` and `resolve_name_final_source` reads one of
-/// these rows, and the only pieces with no source are a long gismu stem
-/// before `y` and the `UnlistedGismuStem` final, which both have four
-/// letters (`is_long_gismu_stem`, `RafsiFormKind::Long`). The test borrows
-/// the body, so a name with a long unlisted suffix copies no suffix.
-#[expensive_invariant(*plain_keys == is_plain_lookup_key(spelling))]
+///
+/// The spelling of a name that reaches the search is plain lookup-key text,
+/// so the lookup key of each body is the body itself. The spelling is
+/// canonical text (`canonicalize_text`) of one cmevla. The input
+/// normalization writes the letters of every supported script in Latin,
+/// and the canonical form removes commas, stress marks and breves, writes
+/// lowercase and spells each apostrophe `'`. A cmevla then has only Lojban
+/// letters and apostrophes. When the normalization fails, the text keeps a
+/// character that the morphology cannot read, so it is no cmevla and never
+/// reaches the search.
+///
+/// A body of more than four letters needs a row in the word index or the
+/// rafsi index: every source lookup of `segment_with_sources` and
+/// `resolve_name_final_source` reads one of these rows, and the only pieces
+/// with no source are a long gismu stem before `y` and the
+/// `UnlistedGismuStem` final, which both have four letters
+/// (`is_long_gismu_stem`, `RafsiFormKind::Long`). The test borrows the body,
+/// so a name with a long unlisted suffix copies no suffix.
+#[invariant(
+    is_plain_lookup_key(spelling),
+    "the canonical spelling of a cmevla has only Lojban letters and apostrophes"
+)]
 pub(super) struct NameSourcePolicy<'request, 'dictionary> {
     dictionary: &'request Dictionary<'dictionary>,
     spelling: &'request str,
-    plain_keys: bool,
     cancellation: &'request CancellationToken,
 }
 
 impl<'request, 'dictionary> NameSourcePolicy<'request, 'dictionary> {
+    /// The policy for the canonical spelling of one cmevla.
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn new(
@@ -62,7 +75,6 @@ impl<'request, 'dictionary> NameSourcePolicy<'request, 'dictionary> {
         new!(NameSourcePolicy {
             dictionary,
             spelling,
-            plain_keys: is_plain_lookup_key(spelling),
             cancellation,
         })
     }
@@ -71,11 +83,11 @@ impl<'request, 'dictionary> NameSourcePolicy<'request, 'dictionary> {
     /// four-letter piece with none. `false` proves that the decision of the
     /// piece fails.
     #[requires(layout.body_end <= phonemes.len())]
-    #[requires(!self.plain_keys || phonemes.len() == self.spelling.len())]
+    #[requires(phonemes.len() == self.spelling.len())]
     #[expensive_requires(phonemes.iter().copied().eq(self.spelling.chars()))]
     #[ensures(true)]
     fn may_have_source(&self, phonemes: &[char], layout: &RafsiLayout) -> bool {
-        if !self.plain_keys || layout.body_end - layout.start <= 4 {
+        if layout.body_end - layout.start <= 4 {
             return true;
         }
         // A plain spelling is ASCII, so its letter offsets are byte offsets.
@@ -383,6 +395,90 @@ mod tests {
         }
         eprintln!("compared {compared} names, {found} with a decomposition");
         assert!(compared > 1000 && found > 100, "{compared} {found}");
+    }
+
+    /// Every character that the input normalization keeps in a word becomes a
+    /// plain lookup-key letter in the canonical spelling. So the canonical
+    /// spelling of a cmevla, which the name search reads, is plain lookup-key
+    /// text (the invariant of `NameSourcePolicy`). The test reads each
+    /// character of the Basic Multilingual Plane, which holds every script
+    /// and mark that the converter reads, alone and next to a vowel, so a
+    /// combining mark and a shorthand mark meet their vowel.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn canonical_spellings_have_only_plain_key_letters() {
+        let mut read = 0;
+        for character in ('\0'..='\u{ffff}').filter(|value| !value.is_control()) {
+            for text in [
+                character.to_string(),
+                format!("a{character}"),
+                format!("{character}a"),
+            ] {
+                let Some(normalized) = jbotci_morphology::normalize_lojban_input_text(&text) else {
+                    continue;
+                };
+                read += 1;
+                for letter in normalized
+                    .chars()
+                    .filter(|value| !jbotci_morphology::is_separator_character(*value))
+                {
+                    assert!(
+                        is_plain_lookup_key(letter.encode_utf8(&mut [0; 4])),
+                        "{text:?} gives {normalized:?}"
+                    );
+                }
+            }
+        }
+        assert!(read > 100, "{read}");
+    }
+
+    /// Names with stress marks, commas, breves, Cyrillic letters, `h` and
+    /// other apostrophe spellings decompose exactly as their canonical
+    /// spelling does, and the reference search agrees.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn decorated_names_decompose_like_their_canonical_spelling() {
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let mut names = [
+            ("kú'ar,kyklám", "ku'arkyklam"),
+            ("kŭ'arkyklam", "ku'arkyklam"),
+            ("куһаркыклам", "ku'arkyklam"),
+            ("KUHARKYKLAM", "ku'arkyklam"),
+            ("ku\u{2019}arkyku\u{a78c}arkyklam", "ku'arkyku'arkyklam"),
+            ("sel,klam", "selklam"),
+            ("sél,klam", "selklam"),
+            ("сел,клам", "selklam"),
+            ("bácy,bácy,klam", "bacybacyklam"),
+            ("sél,sél,yspagéti'yklam", "selselyspageti'yklam"),
+            ("sél,sél,spagéti'yklam", "selselspageti'yklam"),
+            ("kuĭarkyklam", "kuiarkyklam"),
+            ("sely'énr", "sely'enr"),
+            ("có'a'y'enr", "co'a'y'enr"),
+        ]
+        .map(|(raw, canonical)| (raw.to_owned(), canonical.to_owned()))
+        .to_vec();
+        let long = "kú'ar,ky".repeat(40) + "klám";
+        names.push((long, "ku'arky".repeat(40) + "klam"));
+        let mut found = 0;
+        for (raw, canonical) in names {
+            assert_eq!(normalize_lujvo_like_input(&raw), canonical, "{raw}");
+            let actual = decompose_lujvo_like(dictionary, &raw, &token).unwrap();
+            assert_eq!(
+                actual,
+                decompose_lujvo_like(dictionary, &canonical, &token).unwrap(),
+                "{raw}"
+            );
+            assert_eq!(
+                actual,
+                reference_name_decomposition(dictionary, &canonical),
+                "{raw}"
+            );
+            found += usize::from(actual.is_some());
+        }
+        assert!(found >= 10, "{found}");
     }
 
     /// The borrowed index probe agrees with the lookups that read sources.

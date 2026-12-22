@@ -495,7 +495,9 @@ mod tests {
         // letters that its source decisions read are part of the counted
         // work. Many starts of a `sel` row share the first `y`, so a copy
         // of the body before that `y` at each start would grow as the
-        // square of the length.
+        // square of the length. The rows with stress marks, commas, a
+        // breve, Cyrillic letters or `h` spell the same names as the plain
+        // rows: the request reads their canonical spelling.
         for (body, ending, build_mode, names, outcome) in [
             (
                 "ku'arky",
@@ -536,6 +538,67 @@ mod tests {
                 Outcome::Missing,
             ),
             (
+                "kú'ar,ky",
+                "klám",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found {
+                    joint: "y",
+                    more: 1,
+                },
+            ),
+            (
+                "kŭ'arky",
+                "klam",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found {
+                    joint: "y",
+                    more: 1,
+                },
+            ),
+            (
+                "куһаркы",
+                "клам",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found {
+                    joint: "y",
+                    more: 1,
+                },
+            ),
+            (
+                "KUHARKY",
+                "KLAM",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found {
+                    joint: "y",
+                    more: 1,
+                },
+            ),
+            (
+                "bácy,",
+                "klam",
+                JvozbaMode::Cmevla,
+                NameSearch::PresentWithStateControl,
+                Outcome::Missing,
+            ),
+            (
+                "sél,",
+                "yspagéti'yklam",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found { joint: "", more: 2 },
+            ),
+            (
+                "sél,",
+                "spagéti'yklam",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Missing,
+            ),
+            (
                 "klamy",
                 "klama",
                 JvozbaMode::Lujvo,
@@ -554,9 +617,10 @@ mod tests {
             let largest = (3999 - fixed) / (8 * stride) / 4 * 4;
             let observe = |k: usize, build: bool| {
                 let supplied = format!("{}{ending}", body.repeat(k));
+                let spelling = normalized_spelling(&supplied);
                 let mut inputs = lead.clone();
                 inputs.push(JvozbaInput::Word(supplied.clone()));
-                let n = supplied.encode_utf16().count() + if build { 3 * lead.len() } else { 0 };
+                let n = spelling.encode_utf16().count() + if build { 3 * lead.len() } else { 0 };
                 let description =
                     format!("body={body} suffix={ending} k={k} utf16={n} build={build}");
                 let _ = name_source::take_name_source_letters();
@@ -573,17 +637,17 @@ mod tests {
                                 Outcome::Found { joint, .. } => {
                                     assert_eq!(
                                         result.unwrap().word,
-                                        format!("sel{joint}{supplied}")
+                                        format!("sel{joint}{spelling}")
                                     )
                                 }
                                 Outcome::Missing => assert_eq!(
                                     result.unwrap_err(),
                                     JvozbaError::NoDictionaryEntry {
-                                        offending: supplied.clone()
+                                        offending: spelling.clone()
                                     }
                                 ),
                                 Outcome::Unchecked if build_mode == JvozbaMode::Lujvo => {
-                                    assert_eq!(result.unwrap().word, supplied)
+                                    assert_eq!(result.unwrap().word, spelling)
                                 }
                                 Outcome::Unchecked => {}
                             }
@@ -608,7 +672,7 @@ mod tests {
                     owners
                 });
                 let letters = name_source::take_name_source_letters();
-                let spelling = supplied.chars().collect::<Vec<_>>();
+                let spelling = spelling.chars().collect::<Vec<_>>();
                 assert_eq!(owners.iter().filter(|owner| *owner == &spelling).count(), 1);
                 eprintln!(
                     "{description} owners={:?} source letters={letters}",
