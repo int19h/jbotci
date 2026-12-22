@@ -1172,7 +1172,7 @@ pub fn write_mekso_linear(expression: &MeksoExpr, output: &mut impl Write) -> io
             numerator,
             denominator,
         }) => {
-            write_linear_fraction_slot(numerator, false, output)?;
+            write_linear_fraction_slot(numerator, *kind, false, output)?;
             output.write_all(
                 match kind {
                     FractionKind::Literal => "/",
@@ -1180,7 +1180,7 @@ pub fn write_mekso_linear(expression: &MeksoExpr, output: &mut impl Write) -> io
                 }
                 .as_bytes(),
             )?;
-            write_linear_fraction_slot(denominator, true, output)
+            write_linear_fraction_slot(denominator, *kind, true, output)
         }
         data!(MeksoExpr::Power { base, exponent }) => {
             write_mekso_linear(base, output)?;
@@ -1240,15 +1240,27 @@ pub fn write_mekso_linear(expression: &MeksoExpr, output: &mut impl Write) -> io
     }
 }
 
+/// One side of a linear fraction. Linear text reads left to right, so a
+/// product before `÷` needs no parentheses: `2 × 3 ÷ 4` is `(2 × 3) ÷ 4`. A
+/// sum, any chain after the operator, and any chain around a literal `/`
+/// keep them.
 #[requires(true)]
 #[ensures(true)]
 fn write_linear_fraction_slot(
     expression: &MeksoExpr,
+    kind: FractionKind,
     right: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let fence = matches!(expression.as_data(), data!(MeksoExpr::Chain { .. }))
-        || (right && matches!(expression.as_data(), data!(MeksoExpr::Fraction { .. })));
+    let fence = match expression.as_data() {
+        data!(MeksoExpr::Chain { links, .. }) => {
+            right
+                || kind == FractionKind::Literal
+                || links[0].operator != HorizontalOperator::Multiply
+        }
+        data!(MeksoExpr::Fraction { .. }) => right,
+        _ => false,
+    };
     if fence {
         output.write_all(b"(")?;
     }

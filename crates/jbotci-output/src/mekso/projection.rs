@@ -3705,6 +3705,8 @@ mod tests {
             render_linear("li re pi'i ci bi'e fe'i vo"),
             "li 2 × (3 ÷ 4)"
         );
+        // A product before `÷` already reads left to right.
+        assert_eq!(render_linear("li re pi'i ci fe'i vo"), "li 2 × 3 ÷ 4");
         // C9: a negated fraction needs no parentheses.
         assert_eq!(render("li va'a pa fi'u re"), "li $-\\frac{1}{2}$");
         // Embedded prose keeps its own numbers as nested formulas.
