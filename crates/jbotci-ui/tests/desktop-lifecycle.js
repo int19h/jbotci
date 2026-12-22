@@ -112,13 +112,17 @@
               </div>
               <div id="vlacku-filter-panel"></div>
               <div class="dictionary-tooltip-host" tabindex="0">
-                <div class="rich-dictionary-tooltip">Tooltip</div>
+                <div class="rich-dictionary-tooltip">Tooltip <a class="inline-card-link" href="#c">c</a></div>
               </div>
-              <div class="dictionary-tooltip-host bracket-word" tabindex="0"
-                data-dictionary-tooltip-target="external-card-${id}"
-                data-dictionary-tooltip-preference="below">word</div>
+              <div data-dictionary-tooltip-scope="true">
+                <div class="dictionary-tooltip-host bracket-word" tabindex="0"
+                  data-dictionary-tooltip-target="external-card-${id}"
+                  data-dictionary-tooltip-preference="below">word</div>
+                <a class="next-word" href="#next">next</a>
+              </div>
               <span id="external-card-${id}" class="bracket-dictionary-tooltip-external">
-                <div class="rich-dictionary-tooltip">External card</div>
+                <div class="rich-dictionary-tooltip">External card
+                  <a class="card-link" href="#a">a</a> <a class="card-link" href="#b">b</a></div>
               </span>
               <div class="watched"></div>
             </main>`;
@@ -199,6 +203,7 @@
         return state;
     };
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const isActiveCard = (card) => card.getAttribute("data-dictionary-tooltip-active") === "true";
     const externalHost = original.querySelector("[data-dictionary-tooltip-target]");
     const externalCard = original.querySelector(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip");
     const externalHostHover = engagement(externalHost);
@@ -279,6 +284,107 @@
     externalHostHover.engaged = false;
     externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
     equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "the card closes when both are gone");
+
+    // Keyboard routing stays live while focus is inside an open card, and a
+    // card that is already placed stays ready when focus or hover moves
+    // inside it.
+    const inlineHover = engagement(tooltipHost);
+    const cardLinks = externalCard.querySelectorAll(".card-link");
+    const tab = (target, shiftKey = false) => {
+        const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    externalHostHover.focused = true;
+    externalHost.focus();
+    advanceFrame();
+    advanceFrame();
+    const focusMeasure = tooltip.messages.at(-1);
+    tooltip.send({ type: "placement", value: { id: focusMeasure.value.id, left: 5, top: 7 } });
+    await settle();
+    equal(externalCard.getAttribute("data-jbotci-position-ready"), "true", "focus opens and places the card");
+    equal(tab(externalHost), true, "Tab on the word is routed");
+    equal(document.activeElement, cardLinks[0], "Tab on the word enters the card");
+    externalHostHover.focused = false;
+    externalCardHover.focused = true;
+    const beforeInside = tooltip.messages.length;
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, beforeInside + 1, "focus inside the card measures it again");
+    equal(externalCard.getAttribute("data-jbotci-position-ready"), "true", "focus inside a placed card keeps it ready");
+    externalCard.firstElementChild.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    advanceFrame();
+    equal(externalCard.getAttribute("data-jbotci-position-ready"), "true", "hover inside a placed card keeps it ready");
+    externalCard.removeAttribute("data-jbotci-position-ready");
+    equal(tab(cardLinks[0], true), true, "Shift+Tab in the card is routed while a placement is pending");
+    equal(document.activeElement, externalHost, "Shift+Tab on the first card link returns to the word");
+    externalCard.setAttribute("data-jbotci-position-ready", "true");
+    cardLinks[1].focus();
+    externalCard.removeAttribute("data-jbotci-position-ready");
+    equal(tab(cardLinks[1]), true, "Tab in the card is routed while a placement is pending");
+    equal(document.activeElement.className, "next-word", "Tab on the last card link moves to the next word");
+
+    // Another card that takes over while focus is inside this card moves
+    // focus back to this card's word, without opening this card again.
+    externalCard.setAttribute("data-jbotci-position-ready", "true");
+    cardLinks[0].focus();
+    advanceFrame();
+    advanceFrame();
+    equal(isActiveCard(externalCard), true, "focus in the card keeps it open");
+    inlineHover.engaged = true;
+    tooltipHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    const beforeTakeover = tooltip.messages.length;
+    advanceFrame();
+    advanceFrame();
+    equal(document.activeElement, externalHost, "takeover moves focus from the hidden card to its word");
+    externalCardHover.focused = false;
+    externalHostHover.focused = true;
+    equal(isActiveCard(externalCard), false, "takeover closes the external card");
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, beforeTakeover + 1, "the focus move does not open the word's card");
+    externalHostHover.focused = false;
+
+    // The same holds for an inline card.
+    const inlineCard = tooltipHost.querySelector(".rich-dictionary-tooltip");
+    tooltip.send({ type: "placement", value: { id: tooltip.messages.at(-1).value.id, left: 5, top: 7 } });
+    await settle();
+    inlineHover.focused = true;
+    tooltipHost.querySelector(".inline-card-link").focus();
+    advanceFrame();
+    advanceFrame();
+    inlineHover.engaged = false;
+    externalHostHover.engaged = true;
+    externalHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    const beforeInlineTakeover = tooltip.messages.length;
+    advanceFrame();
+    advanceFrame();
+    equal(document.activeElement, tooltipHost, "takeover moves focus from a hidden inline card to its word");
+    equal(isActiveCard(inlineCard), false, "takeover closes the inline card");
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, beforeInlineTakeover + 1, "the focus move does not open the inline card");
+    externalHostHover.engaged = false;
+    externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+
+    // An inline card that the user leaves stops following scroll and resize.
+    inlineHover.focused = false;
+    tooltipHost.blur();
+    inlineHover.engaged = true;
+    tooltipHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    advanceFrame();
+    tooltip.send({ type: "placement", value: { id: tooltip.messages.at(-1).value.id, left: 5, top: 7 } });
+    await settle();
+    equal(isActiveCard(inlineCard), true, "hover opens the inline card");
+    inlineHover.engaged = false;
+    tooltipHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    equal(isActiveCard(inlineCard), false, "leaving closes the inline card");
+    const beforeInlineScroll = tooltip.messages.length;
+    original.querySelector(".watched").dispatchEvent(new Event("scroll", { bubbles: true }));
+    window.dispatchEvent(new Event("resize"));
+    equal(tooltip.messages.length, beforeInlineScroll, "scroll and resize do not measure a closed inline card");
 
     engagement(tooltipHost).engaged = true;
     const priorTooltip = tooltip.messages.length;

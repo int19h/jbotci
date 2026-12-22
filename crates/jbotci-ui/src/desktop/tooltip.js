@@ -58,6 +58,18 @@ const visibleViewportTop = () => Math.max(
     rectBottom(".app-topbar"),
     rectTop("[data-app-scroll='main']"),
 );
+const isActive = (tooltip) => tooltip.getAttribute("data-dictionary-tooltip-active") === "true";
+const isLabelClickCard = (tooltip) =>
+    tooltip.closest("[data-reference-tooltip-mode='label-click']") !== null;
+const focusableSelector = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+// The element of a host that takes focus for its word: the host itself or
+// its first focusable element outside the card.
+const triggerOf = (host, tooltip) => host.matches(focusableSelector)
+    ? host
+    : Array.from(host.querySelectorAll(focusableSelector)).find((element) => !tooltip.contains(element)) || null;
+// True while `hideInactiveTooltip` moves focus back to a word. That focus
+// change must not open the word's card again.
+let restoringFocus = false;
 const hideInactiveTooltip = (host) => {
     const tooltip = tooltipForHost(host);
     if (!tooltip) {
@@ -65,6 +77,20 @@ const hideInactiveTooltip = (host) => {
     }
     if (tooltip.closest("[data-reference-tooltip-mode='label-click']")) {
         return;
+    }
+    // A hidden element cannot keep focus, so the browser would move focus to
+    // the body and Tab would leave the output order. Focus goes back to the
+    // card's word first.
+    if (tooltip.contains(document.activeElement)) {
+        const trigger = triggerOf(host, tooltip);
+        if (trigger) {
+            restoringFocus = true;
+            try {
+                trigger.focus({ preventScroll: true });
+            } finally {
+                restoringFocus = false;
+            }
+        }
     }
     tooltip.removeAttribute("data-dictionary-tooltip-active");
     tooltip.removeAttribute("data-jbotci-position-ready");
@@ -80,8 +106,14 @@ const activateHost = (activeHost) => {
             continue;
         }
         if (host === activeHost) {
+            // A card that is already open and placed stays ready while the
+            // app places it again, so it does not flicker and Tab keeps
+            // working. The shared click-opened reference card changes its
+            // anchor, so it always waits for a new placement.
+            const keepReady = isActive(tooltip) && !isLabelClickCard(tooltip) &&
+                tooltip.hasAttribute("data-jbotci-position-ready");
             tooltip.setAttribute("data-dictionary-tooltip-active", "true");
-            tooltip.removeAttribute("data-jbotci-position-ready");
+            if (!keepReady) tooltip.removeAttribute("data-jbotci-position-ready");
             tooltip.style.removeProperty("visibility");
             tooltip.style.removeProperty("pointer-events");
             tooltip.style.removeProperty("transform");
@@ -94,9 +126,6 @@ const activateHost = (activeHost) => {
 const hostForId = (id) => Array.from(root.querySelectorAll(hostSelector)).find(
     (host) => host.dataset.jbotciTooltipId === String(id),
 );
-const isActive = (tooltip) => tooltip.getAttribute("data-dictionary-tooltip-active") === "true";
-const isLabelClickCard = (tooltip) =>
-    tooltip.closest("[data-reference-tooltip-mode='label-click']") !== null;
 // Hover and focus open a card two frames after the event, so the pointer or
 // the focus can leave the word before the card opens. A card that follows
 // hover or focus therefore opens only while its word or the card itself still
@@ -161,14 +190,17 @@ const activateFromEvent = (target) => {
     activateHost(host);
     measureHost(host, tooltip);
 };
-// An external card stays open while focus or hover stays on its word or on
-// the card. A leaving event closes it only when the other kind of engagement
-// is also gone. Another card that opens closes it through `activateHost`.
+// A card stays open while focus or hover stays on its word or on the card. A
+// leaving event closes it only when the other kind of engagement is also
+// gone. Another card that opens closes it through `activateHost`. An inline
+// card shows through CSS, but it also loses its active state here, so scroll
+// and resize stop moving it. The click-opened reference card follows the app
+// state.
 const scheduleDeactivate = (event) => {
     const host = hostForTarget(event.target);
-    if (!host || !host.dataset.dictionaryTooltipTarget) return;
+    if (!host) return;
     const tooltip = tooltipForHost(host);
-    if (!tooltip) return;
+    if (!tooltip || isLabelClickCard(tooltip)) return;
     const related = event.relatedTarget;
     if (related instanceof Node && (host.contains(related) || tooltip.contains(related))) return;
     const remaining = event.type === "focusout" ? ":hover" : ":focus-within";
@@ -180,6 +212,7 @@ const scheduleMeasure = (event) => {
     // that opened under the pointer would enter the selection and the copied
     // text.
     if (event.type === "mouseover" && event.buttons !== 0) return;
+    if (event.type === "focusin" && restoringFocus) return;
     const target = event.target;
     const host = target instanceof Element ? target.closest(".reference-tooltip-host") : null;
     if (host && root.contains(host) && event.type === "click") {
@@ -196,21 +229,25 @@ const scheduleMeasure = (event) => {
 // last focusable element of the card moves to the next focusable element of
 // the output after the word, and Shift+Tab on the first one moves back to the
 // word. Other keys and other positions keep the default order.
-const focusableSelector = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 const moveFocusBetweenWordAndCard = (event) => {
     if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target instanceof Element ? event.target : null;
     const host = target && hostForTarget(target);
     if (!host || !host.dataset.dictionaryTooltipTarget) return;
     const tooltip = tooltipForHost(host);
-    if (!tooltip || !isActive(tooltip) || !tooltip.hasAttribute("data-jbotci-position-ready")) return;
+    if (!tooltip) return;
+    const onWord = host.contains(target);
+    // From the word, Tab enters only a card that shows. Focus inside a card
+    // means that the card shows, so routing out of it never waits for a
+    // placement.
+    if (onWord && (!isActive(tooltip) || !tooltip.hasAttribute("data-jbotci-position-ready"))) return;
     const inCard = Array.from(tooltip.querySelectorAll(focusableSelector));
     if (inCard.length === 0) return;
     let next = null;
-    if (host.contains(target)) {
+    if (onWord) {
         if (!event.shiftKey) next = inCard[0];
     } else if (event.shiftKey) {
-        if (target === inCard[0]) next = host.querySelector(focusableSelector);
+        if (target === inCard[0]) next = triggerOf(host, tooltip);
     } else if (target === inCard[inCard.length - 1]) {
         const scope = host.closest("[data-dictionary-tooltip-scope]");
         next = scope && Array.from(scope.querySelectorAll(focusableSelector)).find(

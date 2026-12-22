@@ -5641,6 +5641,9 @@ pub(super) fn position_dictionary_tooltip_from_event(event: &web_sys::Event) {
     {
         return;
     }
+    if event.type_() == "focusin" && RESTORING_TOOLTIP_FOCUS.get() {
+        return;
+    }
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -5663,6 +5666,32 @@ pub(super) fn position_dictionary_tooltip_from_event(event: &web_sys::Event) {
 /// Elements that take keyboard focus in the default Tab order.
 #[cfg(target_arch = "wasm32")]
 const FOCUSABLE_SELECTOR: &str = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// True while `hide_dictionary_tooltip_immediately` moves focus back to a
+    /// word. That focus change must not open the word's card again.
+    static RESTORING_TOOLTIP_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The element of a host that takes focus for its word: the host itself or
+/// its first focusable element outside the card.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|trigger| !tooltip.contains(Some(trigger.as_ref()))))]
+fn dictionary_tooltip_trigger(
+    host: &web_sys::Element,
+    tooltip: &web_sys::HtmlElement,
+) -> Option<web_sys::HtmlElement> {
+    if host.matches(FOCUSABLE_SELECTOR).unwrap_or(false) {
+        return host.clone().dyn_into::<web_sys::HtmlElement>().ok();
+    }
+    let candidates = host.query_selector_all(FOCUSABLE_SELECTOR).ok()?;
+    (0..candidates.length())
+        .filter_map(|index| candidates.item(index))
+        .find(|candidate| !tooltip.contains(Some(candidate)))
+        .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+}
 
 /// The words of a text output and their external cards are in separate
 /// regions, so the document order of Tab does not lead from a word into its
@@ -5699,11 +5728,17 @@ pub(super) fn move_focus_between_word_and_card(event: &web_sys::Event) {
     let Some(tooltip) = dictionary_tooltip_element_for_host(&host) else {
         return;
     };
-    if tooltip
-        .get_attribute("data-dictionary-tooltip-active")
-        .as_deref()
-        != Some("true")
-        || !tooltip.has_attribute("data-jbotci-position-ready")
+    let target_node: &web_sys::Node = target.as_ref();
+    let on_word = host.contains(Some(target_node));
+    // From the word, Tab enters only a card that shows. Focus inside a card
+    // means that the card shows, so routing out of it never waits for a
+    // placement.
+    if on_word
+        && (tooltip
+            .get_attribute("data-dictionary-tooltip-active")
+            .as_deref()
+            != Some("true")
+            || !tooltip.has_attribute("data-jbotci-position-ready"))
     {
         return;
     }
@@ -5723,15 +5758,11 @@ pub(super) fn move_focus_between_word_and_card(event: &web_sys::Event) {
     ) else {
         return;
     };
-    let target_node: &web_sys::Node = target.as_ref();
-    let next = if host.contains(Some(target_node)) {
+    let next = if on_word {
         (!key_event.shift_key()).then_some(first)
     } else if key_event.shift_key() {
         if target_node.is_same_node(Some(first.as_ref())) {
-            host.query_selector(FOCUSABLE_SELECTOR)
-                .ok()
-                .flatten()
-                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+            dictionary_tooltip_trigger(&host, &tooltip)
         } else {
             None
         }
@@ -5860,6 +5891,22 @@ pub(super) fn hide_dictionary_tooltip_immediately(host: &web_sys::Element) {
     {
         return;
     }
+    // A hidden element cannot keep focus, so the browser would move focus to
+    // the body and Tab would leave the output order. Focus goes back to the
+    // card's word first, and that focus change does not open the card again.
+    let active_element = host
+        .owner_document()
+        .and_then(|document| document.active_element());
+    if let Some(active_element) = active_element
+        && tooltip.contains(Some(active_element.as_ref()))
+        && let Some(trigger) = dictionary_tooltip_trigger(host, &tooltip)
+    {
+        RESTORING_TOOLTIP_FOCUS.set(true);
+        let options = web_sys::FocusOptions::new();
+        options.set_prevent_scroll(true);
+        let _ = trigger.focus_with_options(&options);
+        RESTORING_TOOLTIP_FOCUS.set(false);
+    }
     let style = tooltip.style();
     let _ = tooltip.remove_attribute("data-dictionary-tooltip-active");
     let _ = tooltip.remove_attribute("data-jbotci-position-ready");
@@ -5876,9 +5923,24 @@ pub(super) fn clear_dictionary_tooltip_immediate_hide(host: &web_sys::Element) {
     let Some(tooltip) = dictionary_tooltip_element_for_host(host) else {
         return;
     };
+    // A card that is already open and placed stays ready while it is placed
+    // again, so Tab keeps working. The shared click-opened reference card
+    // changes its anchor, so it always waits for a new placement.
+    let keep_ready = tooltip
+        .get_attribute("data-dictionary-tooltip-active")
+        .as_deref()
+        == Some("true")
+        && tooltip.has_attribute("data-jbotci-position-ready")
+        && tooltip
+            .closest("[data-reference-tooltip-mode='label-click']")
+            .ok()
+            .flatten()
+            .is_none();
     let style = tooltip.style();
     let _ = tooltip.set_attribute("data-dictionary-tooltip-active", "true");
-    let _ = tooltip.remove_attribute("data-jbotci-position-ready");
+    if !keep_ready {
+        let _ = tooltip.remove_attribute("data-jbotci-position-ready");
+    }
     let _ = style.remove_property("visibility");
     let _ = style.remove_property("pointer-events");
     let _ = style.remove_property("transform");

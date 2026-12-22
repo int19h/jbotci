@@ -355,3 +355,62 @@ test("a focused word keeps its card until another card takes over", { skip: !bas
     });
   }
 });
+
+test("a card that another card replaces gives focus back to its word", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    for (const [hovered, key, expected] of [[0, "Tab", 2], [3, "Shift+Tab", 0]]) {
+      await t.test(`${mode} hover ${hovered} then ${key}`, async () => {
+        const { context, page } = await openOutput(browser, { text: "mi klaklama le zarci", output: mode });
+        try {
+          const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(1)
+            .getAttribute("data-dictionary-tooltip-target");
+          const words = page.locator("#gentufa-text-output .bracket-word-link");
+          await words.nth(1).focus();
+          await wordCard(page, 1);
+          await page.keyboard.press("Tab");
+          assert.deepEqual(await focusOwner(page), { card: cardId });
+          await words.nth(hovered).hover();
+          await wordCard(page, hovered);
+          assert.deepEqual(await focusOwner(page), { word: 1 });
+          assert.equal(await cardVisible(page, 1), false);
+          await page.keyboard.press(key);
+          assert.deepEqual(await focusOwner(page), { word: expected });
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
+});
+
+test("an inline block card that another card replaces gives focus back to its label", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "mi klaklama le zarci", view: "blocks" });
+  t.after(() => context.close());
+  const hosts = page.locator(".block-label-tooltip.dictionary-tooltip-host");
+  const withLinks = await hosts.evaluateAll((elements) => elements.findIndex(
+    (host) => host.querySelector(":scope > .rich-dictionary-tooltip a[href]"),
+  ));
+  assert.ok(withLinks >= 0);
+  const other = withLinks === 0 ? 1 : 0;
+  await hosts.nth(withLinks).locator(".block-label-link").focus();
+  await page.waitForFunction((index) => {
+    const card = document.querySelectorAll(".block-label-tooltip.dictionary-tooltip-host")[index]
+      .querySelector(":scope > .rich-dictionary-tooltip");
+    return getComputedStyle(card).visibility === "visible";
+  }, withLinks);
+  await page.keyboard.press("Tab");
+  const insideCard = () => page.evaluate((index) => {
+    const host = document.querySelectorAll(".block-label-tooltip.dictionary-tooltip-host")[index];
+    const card = host.querySelector(":scope > .rich-dictionary-tooltip");
+    const active = document.activeElement;
+    return { inCard: card.contains(active), onLabel: host.contains(active) && !card.contains(active) };
+  }, withLinks);
+  assert.deepEqual(await insideCard(), { inCard: true, onLabel: false });
+  await hosts.nth(other).hover();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await insideCard(), { inCard: false, onLabel: true });
+});
