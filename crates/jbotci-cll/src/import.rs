@@ -1888,6 +1888,10 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
             if is_display_none_element(*child) || child.has_tag_name("indexterm") {
                 continue;
             }
+            if has_only_whitespace_text(*child) {
+                push_text_inline(&mut inlines, " ");
+                continue;
+            }
             match child.tag_name().name() {
                 "anchor" => {
                     if let Some(id) = xml_id(*child) {
@@ -2076,6 +2080,31 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
         }
     }
     merge_adjacent_text_inlines(inlines)
+}
+
+#[requires(node.is_element())]
+#[expensive_ensures(ret == {
+    let text = raw_text(node);
+    !text.is_empty() && text.chars().all(char::is_whitespace)
+})]
+fn has_only_whitespace_text(node: Node<'_, '_>) -> bool {
+    let mut saw_whitespace = false;
+    for descendant in node.descendants() {
+        if descendant
+            .ancestors()
+            .any(|ancestor| ancestor.is_element() && is_display_none_element(ancestor))
+        {
+            continue;
+        }
+        if descendant.is_text() {
+            let text = descendant.text().unwrap_or_default();
+            if !text.chars().all(char::is_whitespace) {
+                return false;
+            }
+            saw_whitespace |= !text.is_empty();
+        }
+    }
+    saw_whitespace
 }
 
 #[requires(true)]
@@ -4689,6 +4718,48 @@ mod tests {
     fn probe_inlines(xml: &str) -> Vec<CllInline> {
         let document = Document::parse(xml).unwrap_or_else(|error| panic!("{xml}: {error}"));
         parse_inlines(document.root_element())
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn whitespace_only_inline_elements_keep_one_space() {
+        for (tag, attributes) in [
+            ("anchor", " xml:id=\"probe\""),
+            ("xref", " linkend=\"probe\""),
+            ("ulink", " url=\"https://example.invalid/\""),
+            ("link", " linkend=\"probe\""),
+            ("quote", ""),
+            ("emphasis", ""),
+            ("citetitle", ""),
+            ("foreignphrase", ""),
+            ("phrase", " role=\"IPA\""),
+            ("jbophrase", ""),
+            ("subscript", ""),
+            ("superscript", ""),
+            ("valsi", ""),
+            ("cmavo", ""),
+            ("gismu", ""),
+            ("cmevla", ""),
+            ("rafsi", ""),
+            ("code", ""),
+            ("filename", ""),
+            ("literal", ""),
+            ("elidable", ""),
+            ("dbmath", ""),
+            ("dbinlinemath", ""),
+            ("mmlmath", ""),
+            ("mmlinlinemath", ""),
+            ("math", ""),
+        ] {
+            let xml = format!("<para>a<{tag}{attributes}> \t\n</{tag}>b</para>");
+            let inlines = probe_inlines(&xml);
+            assert_eq!(inline_plain_text(&inlines), "a b", "{xml}");
+        }
+        assert_eq!(
+            inline_plain_text(&probe_inlines("<para>a<emphasis></emphasis>b</para>")),
+            "ab"
+        );
     }
 
     #[test]
