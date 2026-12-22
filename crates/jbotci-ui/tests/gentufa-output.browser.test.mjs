@@ -293,6 +293,8 @@ test("keyboard moves from a word into its card and back out", { skip: !baseUrl }
           .getAttribute("data-dictionary-tooltip-target");
         const word = page.locator("#gentufa-text-output .bracket-word-link").nth(1);
         assert.equal(await word.getAttribute("aria-describedby"), cardId);
+        await word.focus();
+        await wordCard(page, 1);
         if (engine === "chromium") {
           const cdp = await context.newCDPSession(page);
           const { root } = await cdp.send("DOM.getDocument");
@@ -305,8 +307,6 @@ test("keyboard moves from a word into its card and back out", { skip: !baseUrl }
           assert.ok(description.includes("klama"), description);
         }
 
-        await word.focus();
-        await wordCard(page, 1);
         await page.keyboard.press("Tab");
         assert.deepEqual(await focusOwner(page), { card: cardId });
         const firstInCard = await page.evaluate(() => document.activeElement.getAttribute("href"));
