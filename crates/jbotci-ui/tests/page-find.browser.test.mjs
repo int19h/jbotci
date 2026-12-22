@@ -945,8 +945,10 @@ const HOST_CASES = [
         assert.equal(await formula.getAttribute("aria-label"), await formula.getAttribute("data-mekso-linear"));
         assert.equal(await formula.locator("math math").count(), 0);
       }
-      checkFound(await host.find("x"), "repeated formula hits", { count: 3, wholeMarks: true });
-      checkFound(await host.find("li x"), "hit crossing plain text and a formula", { count: 1, wholeMarks: true });
+      // Find searches the linear spelling, which writes a single variable in
+      // mathematical italic. An ASCII x finds only the block labels beside it.
+      checkFound(await host.find("𝑥"), "repeated formula hits", { count: 3, wholeMarks: true });
+      checkFound(await host.find("li 𝑥"), "hit crossing plain text and a formula", { count: 1, wholeMarks: true });
       await host.clear();
 
       const disclosure = host.page.locator(".mekso-disclosure").first();
@@ -1023,7 +1025,9 @@ const HOST_CASES = [
       await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
       await host.settle();
       assert.equal(await host.page.locator(".mekso-formula math").count(), 1);
-      checkFound(await host.find("1+1"), "long-chain repeated hits", { count: 63, wholeMarks: true });
+      // The linear spelling has spaces around binary operators. Hits do not
+      // overlap, so the 64 ones give 32 hits.
+      checkFound(await host.find("1 + 1"), "long-chain repeated hits", { count: 32, wholeMarks: true });
       await host.clear();
       const dimensions = await host.page.evaluate(() => ({
         viewport: window.innerWidth,

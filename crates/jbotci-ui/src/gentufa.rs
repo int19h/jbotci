@@ -2302,7 +2302,9 @@ fn gentufa_mekso_presentation_view(
     script: GentufaScript,
     base_path: &str,
 ) -> PageFindNode {
-    page_find_seq(
+    // One search run holds the words and the formulas, so a hit can cross
+    // the edge of a formula into the words beside it.
+    page_find_run(
         presentation
             .runs
             .iter()
