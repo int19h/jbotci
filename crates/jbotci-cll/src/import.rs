@@ -2057,7 +2057,10 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
                 }
                 "dbmath" | "dbinlinemath" | "mmlmath" | "mmlinlinemath" | "math" => {
                     let rendered = render_math_node(*child, CllMathDisplay::Inline).into_data();
-                    if !rendered.text.is_empty() || !rendered.markup.is_empty() {
+                    // The markup is never empty: an empty source still gives
+                    // `<math><mtext></mtext></math>`. Math with no text and no
+                    // TeX shows nothing, so it emits no inline.
+                    if !rendered.text.is_empty() || !rendered.latex.is_empty() {
                         inlines.push(CllInline::InlineMath {
                             text: rendered.text,
                             latex: rendered.latex,
