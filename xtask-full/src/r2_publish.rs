@@ -1993,7 +1993,6 @@ mod tests {
                         .arg(&server.url).arg(&object.object_key).arg(object.content_encoding.unwrap_or("identity")).arg(downloaded).arg(metadata);
                     // This limit only stops a hang.
                     run_readback(&mut command, Duration::from_secs(60))
-                        .context("this limit only stops a hang")
                 }, |facts| *report.borrow_mut() = Some(serde_json::to_value(facts).unwrap()));
                 let stopped = server.shutdown();
                 assert!(

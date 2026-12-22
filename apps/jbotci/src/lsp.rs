@@ -3806,7 +3806,7 @@ mod tests {
                 .subscribe()
         };
         tokio::time::advance(DEBOUNCE_DELAY).await;
-        xtask_common::stub_io::wait_for_worker(async {
+        xtask_common::stub_io::wait_for_worker("the version 2 confirmation", async {
             loop {
                 let confirmed = {
                     let table = store.documents.lock().expect("document store poisoned");

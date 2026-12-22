@@ -20,6 +20,7 @@ use std::net::TcpListener;
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::thread::JoinHandle;
+use xtask_common::stub_io::hang_failure_text;
 
 #[requires(true)]
 #[ensures(true)]
@@ -32,6 +33,17 @@ fn setup_test_dir() -> tempfile::TempDir {
 
 const PACK_SOCKET_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 const PACK_HANG_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+// Each hang failure names its wait with one of these texts.
+// `hang_failure_text` adds the statement that the limit only stops a hang.
+const PACK_LINE_WAIT: &str = "a request line from the pack client";
+const PACK_WRITE_WAIT: &str = "the pack client to take the response bytes";
+const PACK_HEADER_WAIT: &str = "the pack response header";
+const PACK_CLOSE_WAIT: &str = "the pack server to close the socket";
+const PACK_ACCEPT_WAIT: &str = "the pack accept loop to start";
+const PACK_REQUEST_WAIT: &str = "the pack server to record a request";
+const PACK_RESPONSE_WAIT: &str = "the pack server to start the response";
+const PACK_STALL_WAIT: &str = "a pack response write to stall";
 
 std::thread_local! {
     static PACK_WAIT_ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -100,7 +112,7 @@ fn socket_error_text(error: &std::io::Error) -> String {
 /// A byte or end of file at the hang limit or later is a hang.
 /// A stall is tried again while the stop flag is false.
 /// A stall of 60 seconds with a false stop flag fails the hang limit.
-/// The failure text says that this limit only stops a hang.
+/// The failure text names the wait and says that this limit only stops a hang.
 /// A true stop flag ends the read.
 #[requires(true)]
 #[ensures(true)]
@@ -128,13 +140,13 @@ fn read_pack_line_for(
                 return ControlFlow::Break(new!(PackRead::Stopped));
             }
             if progressed.get().elapsed() >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_LINE_WAIT));
             }
             ControlFlow::Continue(())
         },
         |line| {
             if progressed.get().elapsed() >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_LINE_WAIT));
             }
             progressed.set(std::time::Instant::now());
             if line.last() == Some(&b'\n') {
@@ -147,7 +159,7 @@ fn read_pack_line_for(
         },
         |line| {
             if progressed.get().elapsed() >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_LINE_WAIT));
             }
             if line.is_empty() {
                 new!(PackRead::End)
@@ -174,6 +186,69 @@ struct PackProgress {
     response_started: bool,
     write_stalled: bool,
     worker_result: Option<Result<(), String>>,
+}
+
+/// A milestone that the pack server worker signals once.
+/// Each signal is one flag in `PackProgress`.
+/// The worker sets the flag and wakes every waiter.
+#[invariant(true)]
+#[derive(Clone, Copy, Debug)]
+enum PackSignal {
+    /// The accept loop polled the listener for the first time.
+    AcceptReady,
+    /// The worker is about to write the response header.
+    ResponseStarted,
+    /// A write stalled before the stop flag.
+    WriteStalled,
+}
+
+impl PackSignal {
+    /// The flag of this signal in `progress`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn flag(self, progress: &mut PackProgress) -> &mut bool {
+        match self {
+            PackSignal::AcceptReady => &mut progress.accept_ready,
+            PackSignal::ResponseStarted => &mut progress.response_started,
+            PackSignal::WriteStalled => &mut progress.write_stalled,
+        }
+    }
+
+    /// True when the worker has set this signal in `progress`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_set(self, progress: &PackProgress) -> bool {
+        match self {
+            PackSignal::AcceptReady => progress.accept_ready,
+            PackSignal::ResponseStarted => progress.response_started,
+            PackSignal::WriteStalled => progress.write_stalled,
+        }
+    }
+
+    /// The text that names a wait for this signal.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn wait_text(self) -> &'static str {
+        match self {
+            PackSignal::AcceptReady => PACK_ACCEPT_WAIT,
+            PackSignal::ResponseStarted => PACK_RESPONSE_WAIT,
+            PackSignal::WriteStalled => PACK_STALL_WAIT,
+        }
+    }
+}
+
+/// Set one signal.
+/// The first set wakes every waiter.
+/// A later set of the same signal changes nothing.
+#[requires(true)]
+#[ensures(true)]
+fn raise_pack_signal(progress: &Mutex<PackProgress>, wake: &Condvar, signal: PackSignal) {
+    let mut guard = progress.lock().expect("the pack server progress is open");
+    let flag = signal.flag(&mut guard);
+    if !*flag {
+        *flag = true;
+        wake.notify_all();
+    }
 }
 
 /// A progress record with no milestones and no worker result.
@@ -204,7 +279,7 @@ fn fresh_pack_progress() -> PackProgress {
 /// A stall is tried again while the stop flag is false.
 /// The first stall before the stop flag records that the write blocked.
 /// A stall of 60 seconds with a false stop flag fails the hang limit.
-/// The failure text says that this limit only stops a hang.
+/// The failure text names the wait and says that this limit only stops a hang.
 /// A true stop flag ends the write.
 #[requires(true)]
 #[ensures(true)]
@@ -242,13 +317,13 @@ fn write_pack_bytes_for(
                 return ControlFlow::Break(new!(PackWrite::Stopped));
             }
             if progressed.get().elapsed() >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_WRITE_WAIT));
             }
             ControlFlow::Continue(())
         },
         |_| {
             if progressed.get().elapsed() >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_WRITE_WAIT));
             }
             progressed.set(std::time::Instant::now());
             ControlFlow::Continue(())
@@ -261,7 +336,7 @@ fn write_pack_bytes_for(
         |error| {
             if xtask_common::stub_io::is_poll_stall(&error) {
                 if !stop.load(AtomicOrdering::Acquire) {
-                    record_pack_write_stall(progress, wake);
+                    raise_pack_signal(progress, wake, PackSignal::WriteStalled);
                 }
                 ControlFlow::Continue(())
             } else {
@@ -272,39 +347,13 @@ fn write_pack_bytes_for(
     )
 }
 
-/// Record that a write stalled before the stop flag.
-/// The first record wakes a test that waits for it.
-#[requires(true)]
-#[ensures(true)]
-fn record_pack_write_stall(progress: &Mutex<PackProgress>, wake: &Condvar) {
-    let mut guard = progress.lock().expect("the pack server stall flag is open");
-    if !guard.write_stalled {
-        guard.write_stalled = true;
-        wake.notify_all();
-    }
-}
-
-/// Record that the response header write is about to start.
-/// The first record wakes a test that waits for it.
-#[requires(true)]
-#[ensures(true)]
-fn record_pack_response_start(progress: &Mutex<PackProgress>, wake: &Condvar) {
-    let mut guard = progress
-        .lock()
-        .expect("the pack server response flag is open");
-    if !guard.response_started {
-        guard.response_started = true;
-        wake.notify_all();
-    }
-}
-
 /// Read bytes until the response header ends.
 /// The header ends at a blank line.
 /// The socket timeout is 100 milliseconds.
 /// An interrupt returns to this loop.
 /// The hang limit is checked on every pass.
 /// A stall is tried again for the same limit.
-/// The failure text says that this limit only stops a hang.
+/// The failure text names the wait and says that this limit only stops a hang.
 /// End of file returns the bytes read so far.
 #[requires(!limit.is_zero())]
 #[ensures(true)]
@@ -319,13 +368,13 @@ fn read_pack_response_header_for(
         stream,
         |_| {
             if now().saturating_duration_since(started) >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_HEADER_WAIT));
             }
             ControlFlow::Continue(())
         },
         |bytes| {
             if now().saturating_duration_since(started) >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_HEADER_WAIT));
             }
             if bytes.ends_with(b"\r\n\r\n") {
                 ControlFlow::Break(String::from_utf8_lossy(bytes).into_owned())
@@ -335,7 +384,7 @@ fn read_pack_response_header_for(
         },
         |bytes| {
             if now().saturating_duration_since(started) >= limit {
-                panic!("this limit only stops a hang");
+                panic!("{}", hang_failure_text(PACK_HEADER_WAIT));
             }
             String::from_utf8_lossy(&bytes).into_owned()
         },
@@ -356,19 +405,19 @@ fn read_pack_response_header_for(
 fn read_pack_response_header(stream: &mut std::net::TcpStream) -> String {
     let started = std::time::Instant::now();
     if started.elapsed() >= PACK_HANG_LIMIT {
-        panic!("this limit only stops a hang");
+        panic!("{}", hang_failure_text(PACK_HEADER_WAIT));
     }
     let remaining = PACK_HANG_LIMIT.saturating_sub(started.elapsed());
     let poll = PACK_SOCKET_POLL.min(remaining);
     if poll.is_zero() {
-        panic!("this limit only stops a hang");
+        panic!("{}", hang_failure_text(PACK_HEADER_WAIT));
     }
     stream
         .set_read_timeout(Some(poll))
         .unwrap_or_else(|error| panic!("the pack client accepts a read timeout: {error}"));
     let remaining = PACK_HANG_LIMIT.saturating_sub(started.elapsed());
     if remaining.is_zero() {
-        panic!("this limit only stops a hang");
+        panic!("{}", hang_failure_text(PACK_HEADER_WAIT));
     }
     read_pack_response_header_for(stream, remaining, &std::time::Instant::now)
 }
@@ -468,10 +517,7 @@ fn read_pack_response_header_reaches_a_100_ms_limit_on_persistent_interrupts() {
         read_pack_response_header_for(&mut reader, std::time::Duration::from_millis(100), &now);
     }));
     let message = panic_payload_text(result.expect_err("the hang limit fires"));
-    assert!(
-        message.contains("this limit only stops a hang"),
-        "{message}"
-    );
+    assert_eq!(message, hang_failure_text(PACK_HEADER_WAIT));
     assert!(reader.calls > 0, "the reader must be polled");
     assert!(
         reader.calls <= 400,
@@ -520,10 +566,7 @@ fn write_pack_bytes_rejects_a_write_after_the_deadline() {
         let _ = write_pack_bytes_for(&mut writer, b"abcd", &stop, &progress, &wake, limit);
     }));
     let message = panic_payload_text(caught.expect_err("a late write is a hang"));
-    assert!(
-        message.contains("this limit only stops a hang"),
-        "{message}"
-    );
+    assert_eq!(message, hang_failure_text(PACK_WRITE_WAIT));
 }
 
 #[test]
@@ -657,10 +700,7 @@ fn read_pack_line_rejects_a_byte_after_the_deadline() {
         let _ = read_pack_line_for(&mut reader, &stop, limit);
     }));
     let message = panic_payload_text(caught.expect_err("a late byte is a hang"));
-    assert!(
-        message.contains("this limit only stops a hang"),
-        "{message}"
-    );
+    assert_eq!(message, hang_failure_text(PACK_LINE_WAIT));
 
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut reader = LatePackBytes {
@@ -671,10 +711,7 @@ fn read_pack_line_rejects_a_byte_after_the_deadline() {
         let _ = read_pack_line_for(&mut reader, &stop, limit);
     }));
     let message = panic_payload_text(caught.expect_err("late end of file is a hang"));
-    assert!(
-        message.contains("this limit only stops a hang"),
-        "{message}"
-    );
+    assert_eq!(message, hang_failure_text(PACK_LINE_WAIT));
 }
 
 #[test]
@@ -732,15 +769,11 @@ impl PackServer {
                         let (mut stream, _) = match listener.accept() {
                             Ok(connection) => connection,
                             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                                {
-                                    let mut progress = worker_progress
-                                        .lock()
-                                        .expect("the pack server accept flag is open");
-                                    if !progress.accept_ready {
-                                        progress.accept_ready = true;
-                                        worker_wake.notify_all();
-                                    }
-                                }
+                                raise_pack_signal(
+                                    &worker_progress,
+                                    &worker_wake,
+                                    PackSignal::AcceptReady,
+                                );
                                 std::thread::sleep(std::time::Duration::from_millis(2));
                                 continue;
                             }
@@ -862,7 +895,11 @@ impl PackServer {
                         // sendfile ignores the write timeout.
                         // Each chunk uses the 100 millisecond timeout.
                         // The record is set immediately before the first header write.
-                        record_pack_response_start(&worker_progress, &worker_wake);
+                        raise_pack_signal(
+                            &worker_progress,
+                            &worker_wake,
+                            PackSignal::ResponseStarted,
+                        );
                         match write_pack_bytes(
                             &mut stream,
                             header.as_bytes(),
@@ -961,14 +998,14 @@ fn publish_pack_worker_result(
 
 /// The text for a worker result that ends a wait.
 /// An error uses the worker text.
-/// A clean finish uses the hang text.
+/// A clean finish uses the hang text, which names `what`.
 /// The text is not empty.
-#[requires(true)]
+#[requires(!what.is_empty())]
 #[ensures(!ret.is_empty())]
-fn pack_wait_failure_text(result: &Result<(), String>) -> String {
+fn pack_wait_failure_text(result: &Result<(), String>, what: &str) -> String {
     match result {
         Err(error) if !error.is_empty() => error.clone(),
-        Err(_) | Ok(()) => "this limit only stops a hang".to_owned(),
+        Err(_) | Ok(()) => hang_failure_text(what),
     }
 }
 
@@ -982,12 +1019,15 @@ fn pack_wait_failure_text(result: &Result<(), String>) -> String {
 /// The wait reads the clock and both values again before it sleeps.
 /// A worker error fails this wait only while the milestone is unset.
 /// The sleep stops at the remaining time.
+/// `what` names the milestone in a failure text.
 #[requires(!limit.is_zero())]
+#[requires(!what.is_empty())]
 #[ensures(true)]
 fn wait_for_pack_milestone(
     progress: &Mutex<PackProgress>,
     wake: &Condvar,
     limit: std::time::Duration,
+    what: &str,
     still_waiting: impl Fn(&PackProgress) -> bool,
     mut before_sleep: impl FnMut(&mut PackProgress),
 ) {
@@ -997,35 +1037,35 @@ fn wait_for_pack_milestone(
         if started.elapsed() >= limit {
             if still_waiting(&guard) {
                 if let Some(result) = guard.worker_result.clone() {
-                    break pack_wait_failure_text(&result);
+                    break pack_wait_failure_text(&result, what);
                 }
             }
-            break "this limit only stops a hang".to_owned();
+            break hang_failure_text(what);
         }
         if !still_waiting(&guard) {
             return;
         }
         if let Some(result) = guard.worker_result.clone() {
-            break pack_wait_failure_text(&result);
+            break pack_wait_failure_text(&result, what);
         }
         before_sleep(&mut guard);
         if started.elapsed() >= limit {
             if still_waiting(&guard) {
                 if let Some(result) = guard.worker_result.clone() {
-                    break pack_wait_failure_text(&result);
+                    break pack_wait_failure_text(&result, what);
                 }
             }
-            break "this limit only stops a hang".to_owned();
+            break hang_failure_text(what);
         }
         if !still_waiting(&guard) {
             return;
         }
         if let Some(result) = guard.worker_result.clone() {
-            break pack_wait_failure_text(&result);
+            break pack_wait_failure_text(&result, what);
         }
         let remaining = limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            break "this limit only stops a hang".to_owned();
+            break hang_failure_text(what);
         }
         PACK_WAIT_ENTRIES.with(|count| count.set(count.get().saturating_add(1)));
         let (next, waited) = wake
@@ -1060,7 +1100,7 @@ fn pack_server_shutdown_joins_without_a_client() {
     // Shutdown returns without a wakeup connection.
     let root = setup_test_dir();
     let mut server = PackServer::start(root.path().to_owned());
-    wait_until_pack_accept_is_ready(&server);
+    wait_for_pack_signal(&server, PackSignal::AcceptReady);
     server
         .shutdown()
         .expect("the pack server thread finishes cleanly");
@@ -1072,7 +1112,7 @@ fn pack_server_shutdown_joins_without_a_client() {
 fn pack_server_joins_during_milestone_timeout() {
     let root = setup_test_dir();
     let server = PackServer::start(root.path().to_owned());
-    wait_until_pack_accept_is_ready(&server);
+    wait_for_pack_signal(&server, PackSignal::AcceptReady);
     let progress = Arc::clone(&server.progress);
 
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1081,13 +1121,14 @@ fn pack_server_joins_during_milestone_timeout() {
             &server.progress,
             &server.wake,
             std::time::Duration::from_millis(1),
+            PACK_REQUEST_WAIT,
             |state| state.requests.is_empty(),
             |_| {},
         );
     }));
 
     let message = panic_payload_text(caught.expect_err("the request wait expires"));
-    assert_eq!(message, "this limit only stops a hang");
+    assert_eq!(message, hang_failure_text(PACK_REQUEST_WAIT));
     assert_eq!(progress.lock().unwrap().worker_result, Some(Ok(())));
 }
 
@@ -1124,6 +1165,7 @@ fn pack_worker_panic_wakes_a_milestone_wait() {
             &progress,
             &wake,
             std::time::Duration::from_secs(30),
+            PACK_ACCEPT_WAIT,
             |state| !state.accept_ready,
             |_| {
                 entered.store(true, AtomicOrdering::Release);
@@ -1159,6 +1201,7 @@ fn pack_wait_sees_a_result_published_before_sleep() {
             &progress,
             &wake,
             std::time::Duration::from_secs(5),
+            PACK_ACCEPT_WAIT,
             |state| !state.accept_ready,
             |state| {
                 state.worker_result = Some(Err("connection reset".to_owned()));
@@ -1194,6 +1237,7 @@ fn pack_wait_rejects_a_milestone_after_the_deadline() {
             &progress,
             &wake,
             limit,
+            PACK_ACCEPT_WAIT,
             |state| !state.accept_ready,
             |state| {
                 std::thread::sleep(limit + std::time::Duration::from_millis(80));
@@ -1202,10 +1246,7 @@ fn pack_wait_rejects_a_milestone_after_the_deadline() {
         );
     }));
     let message = panic_payload_text(caught.expect_err("a late milestone is a hang"));
-    assert!(
-        message.contains("this limit only stops a hang"),
-        "{message}"
-    );
+    assert_eq!(message, hang_failure_text(PACK_ACCEPT_WAIT));
 }
 
 #[test]
@@ -1223,6 +1264,7 @@ fn pack_wait_keeps_a_worker_error_at_the_deadline() {
             &progress,
             &wake,
             limit,
+            PACK_ACCEPT_WAIT,
             |state| !state.accept_ready,
             |state| {
                 std::thread::sleep(limit + std::time::Duration::from_millis(80));
@@ -1268,7 +1310,7 @@ fn close_with_reset(stream: &std::net::TcpStream) {
 fn pack_server_read_error_wakes_the_request_wait() {
     let root = setup_test_dir();
     let server = PackServer::start(root.path().to_owned());
-    wait_until_pack_accept_is_ready(&server);
+    wait_for_pack_signal(&server, PackSignal::AcceptReady);
     let client = std::net::TcpStream::connect(server.address).expect("the pack client connects");
     std::thread::sleep(std::time::Duration::from_millis(50));
     close_with_reset(&client);
@@ -1393,7 +1435,7 @@ fn pack_client_rejects_a_read_after_the_deadline() {
     }));
     let message = panic_payload_text(caught.expect_err("late bytes are a hang"));
     assert!(
-        message.contains("the pack server did not close the socket"),
+        message.contains(&hang_failure_text(PACK_CLOSE_WAIT)),
         "{message}"
     );
 
@@ -1408,7 +1450,7 @@ fn pack_client_rejects_a_read_after_the_deadline() {
     }));
     let message = panic_payload_text(caught.expect_err("late end of file is a hang"));
     assert!(
-        message.contains("the pack server did not close the socket"),
+        message.contains(&hang_failure_text(PACK_CLOSE_WAIT)),
         "{message}"
     );
 }
@@ -1433,11 +1475,11 @@ where
     loop {
         let now = std::time::Instant::now();
         if now >= deadline {
-            panic!("the pack server did not close the socket");
+            panic!("{}", hang_failure_text(PACK_CLOSE_WAIT));
         }
         let remaining = deadline.saturating_duration_since(now);
         if remaining.is_zero() {
-            panic!("the pack server did not close the socket");
+            panic!("{}", hang_failure_text(PACK_CLOSE_WAIT));
         }
         match set_timeout(stream, remaining) {
             Ok(()) => {}
@@ -1450,13 +1492,13 @@ where
         match pack_receive_step(std::io::Read::read(stream, &mut buf)).into_data() {
             data!(PackReceiveStep::Closed) => {
                 if std::time::Instant::now() >= deadline {
-                    panic!("the pack server did not close the socket");
+                    panic!("{}", hang_failure_text(PACK_CLOSE_WAIT));
                 }
                 return Vec::new();
             }
             data!(PackReceiveStep::Bytes(count)) => {
                 if std::time::Instant::now() >= deadline {
-                    panic!("the pack server did not close the socket");
+                    panic!("{}", hang_failure_text(PACK_CLOSE_WAIT));
                 }
                 return buf[..count].to_vec();
             }
@@ -1490,7 +1532,7 @@ fn pack_server_reports_an_unreadable_file() {
         (b"GET /big HTTP/1.1\r\n\r\n", "permission")
     };
     let mut server = PackServer::start(root.path().to_owned());
-    wait_until_pack_accept_is_ready(&server);
+    wait_for_pack_signal(&server, PackSignal::AcceptReady);
     let mut client =
         std::net::TcpStream::connect(server.address).expect("the pack client connects");
     client.write_all(request).expect("the pack client writes");
@@ -1504,7 +1546,7 @@ fn pack_server_reports_an_unreadable_file() {
     // A wall clock of 60 seconds waits for that close.
     // When the close arrives, a correct run returns.
     // When the close does not come, the clock fires.
-    // The failure text says that this limit only stops a hang.
+    // The failure text names the wait and says that this limit only stops a hang.
     let deadline = std::time::Instant::now() + PACK_HANG_LIMIT;
     let bytes = read_pack_client_until_close(&mut client, deadline, |stream, remaining| {
         stream.set_read_timeout(Some(remaining))
@@ -1526,7 +1568,7 @@ fn pack_server_reports_an_unreadable_file() {
 fn pack_server_returns_404_for_a_missing_file() {
     let root = setup_test_dir();
     let mut server = PackServer::start(root.path().to_owned());
-    wait_until_pack_accept_is_ready(&server);
+    wait_for_pack_signal(&server, PackSignal::AcceptReady);
     let mut client =
         std::net::TcpStream::connect(server.address).expect("the pack client connects");
     client
@@ -1539,19 +1581,20 @@ fn pack_server_returns_404_for_a_missing_file() {
         .expect("the pack server thread finishes cleanly");
 }
 
-/// Wait until the accept loop records its first poll.
-/// A wall clock of 60 seconds waits with the ready flag.
+/// Wait until the worker sets `signal`.
+/// A wall clock of 60 seconds waits with the signal flag.
 /// When the flag is true, a correct run returns.
 /// When the flag stays false, the clock fires.
-/// The failure text says that this limit only stops a hang.
+/// The failure text names the signal and says that this limit only stops a hang.
 #[requires(true)]
 #[ensures(true)]
-fn wait_until_pack_accept_is_ready(server: &PackServer) {
+fn wait_for_pack_signal(server: &PackServer, signal: PackSignal) {
     wait_for_pack_milestone(
         &server.progress,
         &server.wake,
         PACK_HANG_LIMIT,
-        |progress| !progress.accept_ready,
+        signal.wait_text(),
+        |progress| !signal.is_set(progress),
         |_| {},
     );
 }
@@ -1560,7 +1603,7 @@ fn wait_until_pack_accept_is_ready(server: &PackServer) {
 /// A wall clock of 60 seconds waits with the request list.
 /// When the record is present, a correct run returns.
 /// When the record does not come, the clock fires.
-/// The failure text says that this limit only stops a hang.
+/// The failure text names the wait and says that this limit only stops a hang.
 #[requires(true)]
 #[ensures(true)]
 fn wait_for_pack_request(server: &PackServer) {
@@ -1568,41 +1611,8 @@ fn wait_for_pack_request(server: &PackServer) {
         &server.progress,
         &server.wake,
         PACK_HANG_LIMIT,
+        PACK_REQUEST_WAIT,
         |progress| progress.requests.is_empty(),
-        |_| {},
-    );
-}
-
-/// Wait until the worker is about to write the response header.
-/// A wall clock of 60 seconds waits with the response flag.
-/// If the flag is true, a correct run returns.
-/// If the flag stays false, the clock fires.
-/// The failure text says that this limit only stops a hang.
-#[requires(true)]
-#[ensures(true)]
-fn wait_until_pack_response_starts(server: &PackServer) {
-    wait_for_pack_milestone(
-        &server.progress,
-        &server.wake,
-        PACK_HANG_LIMIT,
-        |progress| !progress.response_started,
-        |_| {},
-    );
-}
-
-/// Wait until a write stalls before the stop flag.
-/// A wall clock of 60 seconds waits with the stall flag.
-/// If the flag is true, a correct run returns.
-/// If the flag stays false, the clock fires.
-/// The failure text says that this limit only stops a hang.
-#[requires(true)]
-#[ensures(true)]
-fn wait_until_pack_write_stalls(server: &PackServer) {
-    wait_for_pack_milestone(
-        &server.progress,
-        &server.wake,
-        PACK_HANG_LIMIT,
-        |progress| !progress.write_stalled,
         |_| {},
     );
 }
@@ -1615,7 +1625,7 @@ fn pack_server_shutdown_returns_during_a_blocked_write() {
     // The client sends the request and reads only the response header.
     // The test waits until a write stalls.
     // A missing stall fails after 60 seconds.
-    // The failure text says that this limit only stops a hang.
+    // The failure text names the wait and says that this limit only stops a hang.
     // The client must receive the response header.
     // The short timeout returns.
     // The worker sees the stop flag.
@@ -1634,26 +1644,15 @@ fn pack_server_shutdown_returns_during_a_blocked_write() {
     };
     client.write_all(b"GET /big HTTP/1.1\r\n\r\n").unwrap();
     wait_for_pack_request(&server);
-    wait_until_pack_response_starts(&server);
+    wait_for_pack_signal(&server, PackSignal::ResponseStarted);
     let header = read_pack_response_header(&mut client);
     assert!(
         header.starts_with("HTTP/1.1 200 OK\r\n") && header.ends_with("\r\n\r\n"),
         "the client received the response header"
     );
-    eprintln!(
-        "PACK_RESPONSE_HEADER={}",
-        header.split("\r\n").next().unwrap_or("")
-    );
-    wait_until_pack_write_stalls(&server);
-    let started = std::time::Instant::now();
+    wait_for_pack_signal(&server, PackSignal::WriteStalled);
     let result = server.shutdown();
-    let elapsed = started.elapsed();
     drop(client);
-    eprintln!(
-        "PACK_SHUTDOWN_OK={} PACK_SHUTDOWN_MS={}",
-        result.is_ok(),
-        elapsed.as_millis()
-    );
     result.expect("the pack server thread finishes cleanly");
 }
 

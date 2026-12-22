@@ -656,15 +656,29 @@ impl Drop for HangWatch {
     }
 }
 
+/// The failure text of a hang limit.
+/// The text names the wait and says that the limit only stops a hang.
+/// `what` names the thing that the caller waits for.
+#[requires(!what.is_empty())]
+#[ensures(ret.contains(what) && ret.ends_with("this limit only stops a hang"))]
+pub fn hang_failure_text(what: &str) -> String {
+    format!("waiting for {what}: this limit only stops a hang")
+}
+
 /// Wait until `future` is ready, returning an error text if the 60-second
 /// wall-clock hang guard fires first.
+/// `what` names the thing that the caller waits for.
+/// The error text names it, too.
 ///
 /// Under a paused clock, this is a hang guard, not a promptness check.
 /// The wall clock runs on its own OS thread outside the Tokio runtime.
 #[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-pub async fn try_wait_for_worker<T>(future: impl Future<Output = T>) -> Result<T, &'static str> {
+#[requires(!what.is_empty())]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.contains(what)))]
+pub async fn try_wait_for_worker<T>(
+    what: &str,
+    future: impl Future<Output = T>,
+) -> Result<T, String> {
     let (timeout_tx, timeout_rx) = tokio::sync::oneshot::channel();
     let flag = Arc::new(HangFlag {
         stop: std::sync::Mutex::new(false),
@@ -702,8 +716,8 @@ pub async fn try_wait_for_worker<T>(future: impl Future<Output = T>) -> Result<T
         value = &mut future => Ok(value),
         result = timeout_rx => {
             match result {
-                Ok(()) => Err("this limit only stops a hang"),
-                Err(_) => Err("the hang limit thread stopped"),
+                Ok(()) => Err(hang_failure_text(what)),
+                Err(_) => Err(format!("waiting for {what}: the hang limit thread stopped")),
             }
         }
     }
@@ -715,13 +729,13 @@ pub async fn try_wait_for_worker<T>(future: impl Future<Output = T>) -> Result<T
 /// runtime. Under a paused clock, this is a hang guard, not a promptness
 /// check: a live blocking task keeps the paused clock still, whereas an idle
 /// paused runtime jumps straight to its next timer. When `future` is still
-/// pending after 60 seconds, panic with a message stating that this limit
-/// only stops a hang.
+/// pending after 60 seconds, panic with a message that names `what` and
+/// states that this limit only stops a hang.
 #[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
+#[requires(!what.is_empty())]
 #[ensures(true)]
-pub async fn wait_for_worker<T>(future: impl Future<Output = T>) -> T {
-    try_wait_for_worker(future)
+pub async fn wait_for_worker<T>(what: &str, future: impl Future<Output = T>) -> T {
+    try_wait_for_worker(what, future)
         .await
         .unwrap_or_else(|message| panic!("{message}"))
 }
@@ -756,7 +770,7 @@ impl PausedClockHold {
             release: Some(release_tx),
             task: Some(task),
         });
-        wait_for_worker(started_rx)
+        wait_for_worker("the clock hold task to start", started_rx)
             .await
             .expect("clock hold blocking task started");
         hold
@@ -771,7 +785,7 @@ impl PausedClockHold {
             let _ = release.send(());
         }
         if let Some(task) = task {
-            let _ = wait_for_worker(task).await;
+            let _ = wait_for_worker("the clock hold task to end", task).await;
         }
     }
 }
