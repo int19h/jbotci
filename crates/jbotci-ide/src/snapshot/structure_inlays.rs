@@ -5,8 +5,8 @@ use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_output::{
     BracketRenderOptions, BracketSourceConstruct, BracketSourceFragment, BracketSourceRange,
-    pretty_bracket_source_fragments_with_options,
-    pretty_recovered_syntax_bracket_source_fragments_with_options,
+    OutputError, pretty_bracket_source_fragments_with_cancellation,
+    pretty_recovered_syntax_bracket_source_fragments_with_cancellation,
 };
 use jbotci_source::{IndexedSource, SourceSpan};
 use jbotci_syntax::{
@@ -202,34 +202,56 @@ pub(super) fn build_decoration_fragments(
     cancellation: &CancellationToken,
 ) -> Result<Vec<DecorationFragment>, Interrupted> {
     let options = BracketRenderOptions::default();
-    let source_fragments = match parse.as_data() {
-        data!(SyntaxRecoveryParse::Valid { parse }) => {
-            pretty_bracket_source_fragments_with_options(
-                parse.parse_tree.as_ref(),
-                source.text(),
-                options,
-            )
-        }
-        data!(SyntaxRecoveryParse::Recovered { parse }) => {
-            pretty_recovered_syntax_bracket_source_fragments_with_options(
-                parse,
-                source.text(),
-                options,
-            )
-        }
-        data!(SyntaxRecoveryParse::Interrupted) => {
-            panic!("the precondition excludes an interrupted document parse")
-        }
-        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) => {
-            panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
-        }
-    }
-    .expect("a snapshot's recovered bracket fragments must match its source");
-    let mut fragments = collect_decoration_fragments(source_fragments);
+    let source_fragments = parse_source_fragments(parse, source, options, cancellation)?;
+    let mut fragments = collect_decoration_fragments(source_fragments, cancellation)?;
     if let data!(SyntaxRecoveryParse::Recovered { parse }) = parse.as_data() {
         augment_skipped_token_fragments(&mut fragments, parse, source, options, cancellation)?;
     }
     Ok(fragments)
+}
+
+/// The bracket fragments of a parse that the flag did not stop.
+///
+/// The tree walk reads `cancellation`.
+/// The result is `Interrupted` only when that flag is set.
+#[requires(!matches!(parse.as_data(), data!(SyntaxRecoveryParse::Interrupted)))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn parse_source_fragments(
+    parse: &SyntaxRecoveryParse,
+    source: &IndexedSource<'_>,
+    options: BracketRenderOptions,
+    cancellation: &CancellationToken,
+) -> Result<Vec<BracketSourceFragment>, Interrupted> {
+    let fragments = match parse.as_data() {
+        data!(SyntaxRecoveryParse::Valid { parse }) => {
+            pretty_bracket_source_fragments_with_cancellation(
+                parse.parse_tree.as_ref(),
+                source.text(),
+                options,
+                cancellation,
+            )
+        }
+        data!(SyntaxRecoveryParse::Recovered { parse }) => {
+            pretty_recovered_syntax_bracket_source_fragments_with_cancellation(
+                parse,
+                source.text(),
+                options,
+                cancellation,
+            )
+        }
+        data!(SyntaxRecoveryParse::Interrupted) => {
+            panic!("the precondition excludes an interrupted parse")
+        }
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) => {
+            panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
+        }
+    };
+    match fragments {
+        Ok(fragments) => Ok(fragments),
+        // The walk used `cancellation`, so the flag is set.
+        Err(OutputError::Interrupted) => Err(Interrupted),
+        Err(error) => panic!("a snapshot's bracket fragments must match its source: {error}"),
+    }
 }
 
 #[invariant(runs.borrow().iter().all(|run| !run.is_empty()), "syntax recovery never records an empty skipped-token run")]
@@ -311,29 +333,12 @@ fn append_text_unit_fragments(
         &ParseOptions::default().with_cancellation(cancellation),
     )
     .result;
-    let source_fragments = match parse.as_data() {
-        data!(SyntaxRecoveryParse::Valid { parse }) => {
-            pretty_bracket_source_fragments_with_options(
-                parse.parse_tree.as_ref(),
-                source.text(),
-                options,
-            )
-        }
-        data!(SyntaxRecoveryParse::Recovered { parse }) => {
-            pretty_recovered_syntax_bracket_source_fragments_with_options(
-                parse,
-                source.text(),
-                options,
-            )
-        }
-        // This parse used `cancellation`, so the flag is set.
-        data!(SyntaxRecoveryParse::Interrupted) => return Err(Interrupted),
-        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) => {
-            panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
-        }
+    // This parse used `cancellation`, so an interrupted parse means that the flag is set.
+    if matches!(parse.as_data(), data!(SyntaxRecoveryParse::Interrupted)) {
+        return Err(Interrupted);
     }
-    .expect("reparsed decoration fragments must match their original source");
-    for fragment in collect_decoration_fragments(source_fragments) {
+    let source_fragments = parse_source_fragments(&parse, source, options, cancellation)?;
+    for fragment in collect_decoration_fragments(source_fragments, cancellation)? {
         if fragment.range.is_some() {
             insert_decoration_fragment(fragments, fragment);
         }
@@ -390,24 +395,35 @@ fn sort_decoration_fragments(fragments: &mut [DecorationFragment]) {
     });
 }
 
+/// Keep the span fragments and drop the text fragments.
+///
+/// The loop reads `cancellation` once per fragment.
+/// The result is `Interrupted` only when that flag is set.
 #[requires(true)]
-#[ensures(true)]
-fn collect_decoration_fragments(fragments: Vec<BracketSourceFragment>) -> Vec<DecorationFragment> {
-    fragments
-        .into_iter()
-        .filter_map(|fragment| match fragment {
-            BracketSourceFragment::Text { .. } => None,
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn collect_decoration_fragments(
+    fragments: Vec<BracketSourceFragment>,
+    cancellation: &CancellationToken,
+) -> Result<Vec<DecorationFragment>, Interrupted> {
+    let mut collected = Vec::with_capacity(fragments.len());
+    for fragment in fragments {
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
+        match fragment {
+            BracketSourceFragment::Text { .. } => {}
             BracketSourceFragment::Span {
                 range,
                 constructs,
                 children,
-            } => Some(new!(DecorationFragment {
+            } => collected.push(new!(DecorationFragment {
                 range,
                 constructs,
-                children: collect_decoration_fragments(children),
+                children: collect_decoration_fragments(children, cancellation)?,
             })),
-        })
-        .collect()
+        }
+    }
+    Ok(collected)
 }
 
 #[requires(true)]

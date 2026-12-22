@@ -111,8 +111,9 @@ impl DocumentSnapshot {
         let words = analysis.morphology;
         let parse = analysis.parse;
         let diagnostics = analysis.diagnostics;
-        let word_spans = word_spans(&words.words);
-        let semantic_tokens = semantic_tokens::build_semantic_tokens(&words.words, &word_spans);
+        let word_spans = word_spans(&words.words, cancellation)?;
+        let semantic_tokens =
+            semantic_tokens::build_semantic_tokens(&words.words, &word_spans, cancellation)?;
         let text = line_index.shared_text();
         let structure_fragments =
             build_decoration_fragments(&parse, line_index.indexed_source(), cancellation)?;
@@ -220,12 +221,23 @@ pub struct WordAt<'snapshot> {
     index: usize,
 }
 
+/// The full source span of each word.
+///
+/// The loop reads `cancellation` once per word.
+/// The result is `Interrupted` only when that flag is set.
 #[requires(true)]
-#[ensures(ret.len() == words.len())]
-fn word_spans(words: &[WordLike]) -> Vec<SourceSpan> {
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|spans| spans.len() == words.len()))]
+fn word_spans(
+    words: &[WordLike],
+    cancellation: &CancellationToken,
+) -> Result<Vec<SourceSpan>, Interrupted> {
     let mut result = Vec::with_capacity(words.len());
     let mut component_spans = Vec::new();
     for word in words {
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
         component_spans.clear();
         word.source_spans_into(&mut component_spans);
         let first = component_spans
@@ -245,7 +257,7 @@ fn word_spans(words: &[WordLike]) -> Vec<SourceSpan> {
             .expect("ordered word components must produce an ordered full span"),
         );
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -289,6 +301,50 @@ mod tests {
         assert_eq!(work.table_builds, 1, "{work:?}");
         assert_eq!(work.indexed_scalars, document_scalars, "{work:?}");
         eprintln!("{statements} broken statements: {work:?}");
+    }
+
+    /// A flag that the owner sets during the bracket walk of a parsed document
+    /// stops the snapshot. The walk reads the same flag, and the result is `Interrupted`.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_flag_set_inside_the_bracket_walk_stops_the_snapshot() {
+        let stage = jbotci_interrupt::CancellationStage::new("output.sexpr-build");
+        for (source_text, recovered) in [
+            ("lo prenu cu broda .i ".repeat(24), false),
+            ("ku\n.i mi klama lo\n.i do cadzu lo\n".to_owned(), true),
+        ] {
+            let line_index = LineIndex::new(Arc::from(source_text));
+            let options = GentufaWebOptions::default();
+            let never = CancellationToken::never();
+            let morphology =
+                analyze_gentufa_morphology_indexed(line_index.indexed_source(), &options, &never)
+                    .expect("the default dialect compiles and a never token does not stop");
+            let analysis = complete_gentufa_indexed_analysis(
+                line_index.indexed_source(),
+                &options,
+                morphology,
+                &never,
+            );
+            assert_eq!(
+                matches!(
+                    analysis.parse.as_data(),
+                    data!(SyntaxRecoveryParse::Recovered { .. })
+                ),
+                recovered
+            );
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let snapshot = DocumentSnapshot::from_analysis(line_index, 1, analysis, &token);
+            assert!(observer.trigger_fired(), "recovered={recovered}");
+            assert!(
+                observer.work_saw(stage, &token),
+                "recovered={recovered}: the walk must read the generation flag"
+            );
+            assert_eq!(snapshot.err(), Some(Interrupted), "recovered={recovered}");
+        }
     }
 
     #[test]

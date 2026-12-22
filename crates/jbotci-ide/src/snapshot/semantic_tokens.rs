@@ -1,5 +1,6 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
+use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_morphology::{Selmaho, Word, WordKind, WordLike, WordLikeData};
 use jbotci_source::SourceSpan;
 
@@ -81,17 +82,25 @@ pub struct SemanticToken {
     pub span: SourceSpan,
 }
 
+/// The semantic tokens of each word.
+///
+/// The loop reads `cancellation` once per word.
+/// The result is `Interrupted` only when that flag is set.
 #[requires(words.len() == word_spans.len())]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 pub(super) fn build_semantic_tokens(
     words: &[WordLike],
     word_spans: &[SourceSpan],
-) -> Vec<SemanticToken> {
+    cancellation: &CancellationToken,
+) -> Result<Vec<SemanticToken>, Interrupted> {
     let mut tokens = Vec::new();
     for (word, span) in words.iter().zip(word_spans) {
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
         push_word_like_tokens(&mut tokens, word, span);
     }
-    tokens
+    Ok(tokens)
 }
 
 #[requires(true)]

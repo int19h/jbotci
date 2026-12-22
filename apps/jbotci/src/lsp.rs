@@ -3927,6 +3927,54 @@ mod tests {
         }
     }
 
+    /// A flag set during the bracket walk of a parsed document ends the
+    /// confirmation job, and the job releases its worker permit.
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_flag_set_inside_the_bracket_walk_releases_the_permit() {
+        for (text, recovered) in [
+            ("lo prenu cu broda .i ".repeat(24), false),
+            ("ku\n.i mi klama lo\n.i do cadzu lo\n".to_owned(), true),
+        ] {
+            let permits = Arc::new(Semaphore::new(1));
+            let source = CancellationSource::new();
+            let token = source.token();
+            let prepared = PreparedDocumentAnalysis::prepare_indexed(
+                None,
+                LineIndex::new(Arc::from(text)),
+                1,
+                &token,
+            )
+            .expect("the flag is clear during preparation");
+            let confirmed = run_with_worker_permit(
+                Arc::clone(&permits),
+                move || {
+                    // The observer is thread-local, so it starts on the worker thread.
+                    let stage = jbotci_interrupt::CancellationStage::new("output.sexpr-build");
+                    let observer = jbotci_interrupt::StageObserver::begin();
+                    observer.arm_at_first_work(&source, stage);
+                    let confirmed = prepared.confirm(&token);
+                    assert!(observer.trigger_fired(), "recovered={recovered}");
+                    assert!(
+                        observer.work_saw(stage, &token),
+                        "recovered={recovered}: the walk must read the generation flag"
+                    );
+                    confirmed
+                },
+                None,
+            )
+            .await
+            .expect("the confirmation worker does not panic");
+            assert_eq!(confirmed.err(), Some(Interrupted), "recovered={recovered}");
+            assert_eq!(
+                permits.available_permits(),
+                1,
+                "recovered={recovered}: the stopped job released its permit"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     #[requires(true)]
     #[ensures(true)]

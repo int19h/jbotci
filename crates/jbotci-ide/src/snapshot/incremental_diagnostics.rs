@@ -256,6 +256,9 @@ fn provisional_diagnostics(
     morphology: &GentufaMorphologyAnalysis,
     cancellation: &CancellationToken,
 ) -> Result<(IncrementalDiagnosticGate, Option<Arc<DiagnosticSnapshot>>), Interrupted> {
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let edit = document_edit(&confirmed.line_index, line_index);
     // Recovery can store skipped tokens before earlier source tokens in a field.
     // Partition the same token stream that the confirmed parse read.
@@ -267,6 +270,9 @@ fn provisional_diagnostics(
     }
     let old_tokens = syntax_tokens(&confirmed.words.words)
         .expect("RecoveredMorphologySegmentation words must have ordered source attribution");
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let Some(paragraph) = confirmed_paragraph_covering_edit(&old_tokens, edit) else {
         return Ok((IncrementalDiagnosticGate::NoConfirmedParagraph, None));
     };
@@ -285,6 +291,9 @@ fn provisional_diagnostics(
     ) else {
         return Ok((IncrementalDiagnosticGate::FlankMismatch, None));
     };
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let old_paragraph_tokens = &old_tokens[paragraph.token_start..paragraph.token_end];
     let new_paragraph_tokens =
         syntax_tokens(&morphology.morphology().words[new_word_range.clone()])
@@ -295,6 +304,9 @@ fn provisional_diagnostics(
         .expect("tokens from syntax_tokens must have ordered source attribution");
     if old_structure != new_structure {
         return Ok((IncrementalDiagnosticGate::BoundaryStructureChanged, None));
+    }
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
     }
 
     // The paragraph parse starts from the grammar rule through which the document parse reaches
@@ -329,6 +341,9 @@ fn provisional_diagnostics(
         .iter()
         .filter(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax)
     {
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
         let side = diagnostic_side(diagnostic, paragraph.byte_start, paragraph.byte_end);
         // Multi-error recovery is a document-wide directive chain. A local
         // parse starts with an empty chain, so it cannot soundly reproduce a
@@ -416,6 +431,9 @@ fn provisional_diagnostics(
         }));
     }
 
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let diagnostics = if morphology.morphology().errors.is_empty() {
         splice_diagnostics(
             retained_syntax,
