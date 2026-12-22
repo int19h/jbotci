@@ -18,11 +18,12 @@ async function launch() {
 }
 
 async function openOutput(browser, options) {
-  const context = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
+  const { text = "mi klama", viewport = { width: 1200, height: 1000 }, ...routeOptions } = options;
+  const context = await browser.newContext({ viewport });
   if (engine === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const page = await context.newPage();
   const url = new URL("/gentufa", baseUrl);
-  url.search = new URLSearchParams({ text: "mi klama", dialect: "()", ...options });
+  url.search = new URLSearchParams({ text, dialect: "()", ...routeOptions });
   await page.goto(url.href);
   await page.waitForSelector("#gentufa-text-output", { timeout: 120000 });
   await page.evaluate(() => document.fonts.ready);
@@ -150,4 +151,65 @@ test("gentufa page find covers words and skips external cards", { skip: !baseUrl
       }
     });
   }
+});
+
+const DRAG_TEXT = "zgadi fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo ka ce'u xendo je cnikansa ro lo jmive kei ta'i lo racli";
+
+test("drag selection never opens or copies a card", { skip: !baseUrl || engine !== "chromium" }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, {
+        text: DRAG_TEXT,
+        output: mode,
+        viewport: { width: 620, height: 900 },
+      });
+      try {
+        const output = page.locator("#gentufa-text-output");
+        const box = await output.boundingBox();
+        assert.ok(box);
+        const visible = await output.evaluate((element) => element.innerText);
+        await page.mouse.move(box.x + 2, box.y + 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 20, box.y + box.height + 4, { steps: 16 });
+        const openDuringDrag = await page.locator(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip:visible").count();
+        await page.mouse.up();
+        await page.keyboard.press("Control+c");
+        await page.waitForTimeout(100);
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        assert.equal(copied, `${visible}\n`);
+        assert.equal(openDuringDrag, 0);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("an open block label card never enters the selection or the clipboard", { skip: !baseUrl || engine !== "chromium" }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { view: "blocks" });
+  t.after(() => context.close());
+  const host = page.locator(".block-label-tooltip.dictionary-tooltip-host").first();
+  await host.hover();
+  await page.waitForFunction(() => {
+    const card = document.querySelector(".block-label-tooltip.dictionary-tooltip-host > .rich-dictionary-tooltip");
+    return card?.hasAttribute("data-jbotci-position-ready") && getComputedStyle(card).visibility === "visible";
+  });
+  const definition = await page.evaluate(() => document
+    .querySelector(".block-label-tooltip.dictionary-tooltip-host > .rich-dictionary-tooltip .tooltip-copy")
+    ?.textContent.trim());
+  const label = await host.locator(".block-label-link").innerText();
+  assert.ok(definition);
+  assert.ok(label);
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(100);
+  const selected = await page.evaluate(() => window.getSelection().toString());
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.ok(copied.includes(label));
+  assert.equal(selected.includes(definition), false);
+  assert.equal(copied.includes(definition), false);
 });

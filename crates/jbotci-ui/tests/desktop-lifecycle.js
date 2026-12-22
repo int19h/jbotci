@@ -114,6 +114,12 @@
               <div class="dictionary-tooltip-host" tabindex="0">
                 <div class="rich-dictionary-tooltip">Tooltip</div>
               </div>
+              <div class="dictionary-tooltip-host bracket-word" tabindex="0"
+                data-dictionary-tooltip-target="external-card-${id}"
+                data-dictionary-tooltip-preference="below">word</div>
+              <span id="external-card-${id}" class="bracket-dictionary-tooltip-external">
+                <div class="rich-dictionary-tooltip">External card</div>
+              </span>
               <div class="watched"></div>
             </main>`;
         document.getElementById("host").append(root);
@@ -177,6 +183,48 @@
     equal(document.activeElement.id, "app-page-find-input", "Ctrl-F focused input");
     advanceFrame();
     advanceFrame();
+
+    // A synthetic event moves no real pointer, so the test sets the hover
+    // state that the delayed activation reads.
+    const engagement = (element) => {
+        const matches = element.matches.bind(element);
+        const state = { engaged: false };
+        element.matches = (selector) => selector === ":hover, :focus-within"
+            ? state.engaged : matches(selector);
+        return state;
+    };
+    const externalHost = original.querySelector("[data-dictionary-tooltip-target]");
+    const externalCard = original.querySelector(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip");
+    const externalHostHover = engagement(externalHost);
+    const externalCardHover = engagement(externalCard);
+    externalHostHover.engaged = true;
+    externalHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    externalHostHover.engaged = false;
+    externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    advanceFrame();
+    equal(tooltip.messages.length, 0, "pointer exit before the second frame does not activate");
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "pointer exit leaves no active card");
+
+    externalHostHover.engaged = true;
+    externalHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, buttons: 1 }));
+    advanceFrame();
+    advanceFrame();
+    equal(tooltip.messages.length, 0, "pointer drag does not activate");
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "pointer drag leaves no active card");
+
+    externalHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    advanceFrame();
+    externalHostHover.engaged = false;
+    externalCardHover.engaged = true;
+    advanceFrame();
+    equal(tooltip.messages.length, 1, "card hover allows the delayed activation");
+    equal(externalCard.getAttribute("data-dictionary-tooltip-active"), "true", "card hover keeps the card active");
+    externalCardHover.engaged = false;
+    externalCard.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "card exit deactivates the card");
+
+    engagement(tooltipHost).engaged = true;
     const priorTooltip = tooltip.messages.length;
     tooltipHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     advanceFrame();
@@ -187,6 +235,7 @@
     const successor = mount(3);
     const newTooltip = start("shell-tooltip", 3, tooltipSource);
     const liveHost = successor.querySelector(".dictionary-tooltip-host");
+    engagement(liveHost).engaged = true;
     liveHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     advanceFrame();
     advanceFrame();

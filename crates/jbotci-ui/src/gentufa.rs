@@ -2291,7 +2291,11 @@ pub(super) fn gentufa_surface_output_view(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(*next_tooltip_id >= old(*next_tooltip_id))]
+#[ensures(
+    *next_tooltip_id + old(tooltips.len()) == old(*next_tooltip_id) + tooltips.len(),
+    "each new card takes the next identifier"
+)]
 pub(super) fn gentufa_bracket_fragments_content_view(
     fragments: &[GentufaBracketFragment],
     script: GentufaScript,
@@ -2318,7 +2322,11 @@ pub(super) fn gentufa_bracket_fragments_content_view(
 /// One bracket fragment. A word links to its dictionary entry. Its card
 /// lives outside the selectable text and is not searched.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(*next_tooltip_id >= old(*next_tooltip_id))]
+#[ensures(
+    *next_tooltip_id + old(tooltips.len()) == old(*next_tooltip_id) + tooltips.len(),
+    "each new card takes the next identifier"
+)]
 pub(super) fn gentufa_bracket_fragment_content_view(
     fragment: &GentufaBracketFragment,
     script: GentufaScript,

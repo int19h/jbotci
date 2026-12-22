@@ -5623,6 +5623,16 @@ pub(super) fn reposition_active_dictionary_tooltip() {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn position_dictionary_tooltip_from_event(event: &web_sys::Event) {
+    // While a mouse button is down, the user drags a text selection. A card
+    // that opened under the pointer would enter the selection and the copied
+    // text.
+    if event.type_() == "mouseover"
+        && event
+            .dyn_ref::<web_sys::MouseEvent>()
+            .is_some_and(|event| event.buttons() != 0)
+    {
+        return;
+    }
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };

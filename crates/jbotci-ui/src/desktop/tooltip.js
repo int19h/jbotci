@@ -7,7 +7,7 @@ const stylesReady = () => {
 const tooltipForHost = (host) => {
     const target = host.dataset.dictionaryTooltipTarget;
     if (target) {
-        const external = root.getElementById(target);
+        const external = document.getElementById(target);
         return external ? external.querySelector(".rich-dictionary-tooltip") : null;
     }
     if (host.classList.contains("reference-tooltip-host")) {
@@ -94,7 +94,20 @@ const activateHost = (activeHost) => {
 const hostForId = (id) => Array.from(root.querySelectorAll(hostSelector)).find(
     (host) => host.dataset.jbotciTooltipId === String(id),
 );
-const measureHost = (target) => {
+// Hover and focus open a card two frames after the event, so the pointer or
+// the focus can leave the word before the card opens. A card that follows
+// hover or focus therefore opens only while its word or the card itself still
+// has hover or focus. The click-opened reference card follows the app state,
+// not hover, so it needs no such check.
+const engagedSelector = ":hover, :focus-within";
+const stillEngaged = (host, tooltip) =>
+    tooltip.closest("[data-reference-tooltip-mode='label-click']") !== null ||
+    host.matches(engagedSelector) ||
+    tooltip.matches(engagedSelector);
+// `confirmEngaged` is true for a delayed activation from a pointer, focus or
+// click event. It is false when an open card only moves to follow scrolling,
+// resizing or a new app state.
+const measureHost = (target, confirmEngaged) => {
     if (!stylesReady()) {
         return;
     }
@@ -107,6 +120,9 @@ const measureHost = (target) => {
     }
     const tooltip = tooltipForHost(host);
     if (!tooltip) {
+        return;
+    }
+    if (confirmEngaged && !stillEngaged(host, tooltip)) {
         return;
     }
     activateHost(host);
@@ -149,6 +165,10 @@ const scheduleDeactivate = (event) => {
     tooltip.removeAttribute("data-dictionary-tooltip-active");
 };
 const scheduleMeasure = (event) => {
+    // While a mouse button is down, the user drags a text selection. A card
+    // that opened under the pointer would enter the selection and the copied
+    // text.
+    if (event.type === "mouseover" && event.buttons !== 0) return;
     const target = event.target;
     const host = target instanceof Element ? target.closest(".reference-tooltip-host") : null;
     if (host && root.contains(host) && event.type === "click") {
@@ -157,7 +177,7 @@ const scheduleMeasure = (event) => {
         }
         host.setAttribute("data-reference-tooltip-anchor", "true");
     }
-    frame(() => frame(() => measureHost(target)));
+    frame(() => frame(() => measureHost(target, true)));
 };
 listen(document, "mouseover", scheduleMeasure, { capture: true });
 listen(document, "mouseout", scheduleDeactivate, { capture: true });
@@ -170,14 +190,14 @@ const measureActiveHosts = () => {
         const host = hostForTarget(target);
         const tooltip = host && tooltipForHost(host);
         if (tooltip && tooltip.hasAttribute("data-jbotci-position-ready")) {
-            measureHost(host);
+            measureHost(host, false);
         }
     }
 };
 listen(document, "jbotci-position-reference-tooltip", () => {
     const host = root.querySelector("[data-reference-tooltip-anchor]");
     if (host) {
-        frame(() => measureHost(host));
+        frame(() => measureHost(host, false));
     }
 });
 listen(window, "resize", measureActiveHosts);

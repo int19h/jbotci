@@ -352,15 +352,32 @@ pub fn tooltip_height_limit_for_host(host: Rect, viewport: Viewport, margin: f64
     above.max(below).max(1.0)
 }
 
-#[requires(host.width >= 0.0)]
-#[requires(host.height >= 0.0)]
-#[requires(tooltip.width >= 0.0)]
-#[requires(tooltip.height >= 0.0)]
-#[requires(viewport.top >= 0.0)]
-#[requires(viewport.width >= 0.0)]
-#[requires(viewport.height >= 0.0)]
+#[requires(host.left.is_finite() && host.top.is_finite())]
+#[requires(host.width.is_finite() && host.width >= 0.0)]
+#[requires(host.height.is_finite() && host.height >= 0.0)]
+#[requires(tooltip.width.is_finite() && tooltip.width >= 0.0)]
+#[requires(tooltip.height.is_finite() && tooltip.height >= 0.0)]
+#[requires(viewport.top.is_finite() && viewport.top >= 0.0)]
+#[requires(viewport.width.is_finite() && viewport.width >= 0.0)]
+#[requires(viewport.height.is_finite() && viewport.height >= 0.0)]
+#[requires(margin.is_finite() && gap.is_finite())]
+#[ensures(ret.left.is_finite() && ret.top.is_finite())]
 #[ensures(ret.left >= margin.max(0.0))]
+#[ensures(ret.left <= (viewport.width - tooltip.width.max(1.0) - margin.max(0.0)).max(margin.max(0.0)))]
 #[ensures(ret.top >= viewport.top + margin.max(0.0))]
+#[ensures(ret.top <= (viewport.height - tooltip.height.max(1.0) - margin.max(0.0)).max(viewport.top + margin.max(0.0)))]
+#[ensures({
+    let min_top = viewport.top + margin.max(0.0);
+    let max_top = (viewport.height - tooltip.height.max(1.0) - margin.max(0.0)).max(min_top);
+    let above_top = host.top - tooltip.height.max(1.0) - gap.max(0.0);
+    let below_top = host.bottom() + gap.max(0.0);
+    match vertical_preference {
+        TooltipVerticalPreference::Above if above_top >= min_top => ret.top == above_top.min(max_top),
+        TooltipVerticalPreference::Below if below_top <= max_top => ret.top == below_top.max(min_top),
+        TooltipVerticalPreference::Above => ret.top == below_top.clamp(min_top, max_top),
+        TooltipVerticalPreference::Below => ret.top == above_top.clamp(min_top, max_top),
+    }
+}, "the card takes the preferred side when it fits there, and the other side otherwise")]
 pub fn place_tooltip(
     host: Rect,
     tooltip: Size,

@@ -1422,6 +1422,16 @@ body::-webkit-scrollbar-thumb:hover,
   position: absolute;
 }
 
+/* A hover card shows while the pointer is over its word, and a drag selection
+   moves the pointer over words. The cards on this page therefore take no part
+   in a text selection, so their text never enters the copied output. This
+   covers the brackets and plain card layer and the block label cards. */
+.parse-page .bracket-tooltip-layer,
+.parse-page .rich-dictionary-tooltip {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .parse-page .brackets-output {
   display: block;
   width: 100%;
