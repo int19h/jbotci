@@ -465,6 +465,21 @@ mod tests {
         );
     }
 
+    /// The expected result of one request of the growth families.
+    #[invariant(::Found => true)]
+    #[invariant(::Missing => true)]
+    #[invariant(::Unchecked => true)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outcome {
+        /// The decomposition has `k + more` rafsi, and the build gives the
+        /// lead rafsi, then `joint`, then the supplied word.
+        Found { joint: &'static str, more: usize },
+        /// No decomposition exists, so the build names the word as missing.
+        Missing,
+        /// A lujvo row whose decomposition this test does not check.
+        Unchecked,
+    }
+
     #[test]
     #[ignore = "complete compound request work-count gate"]
     #[requires(true)]
@@ -476,19 +491,57 @@ mod tests {
 
         let dictionary = jbotci_dictionary_data::english();
         let cancellation = CancellationToken::never();
-        // A `klam` row decomposes a name. Its name joints grow as the
-        // square of the length until #1268, so the growth check leaves
-        // them out.
-        for (body, ending, build_mode, names) in [
-            ("ku'arky", "klama", JvozbaMode::Cmevla, NameSearch::Absent),
-            ("ku'arky", "klam", JvozbaMode::Cmevla, NameSearch::Quadratic),
+        // A `klam` row decomposes a name (#1268). Its name search and the
+        // letters that its source decisions read are part of the counted
+        // work. Many starts of a `sel` row share the first `y`, so a copy
+        // of the body before that `y` at each start would grow as the
+        // square of the length.
+        for (body, ending, build_mode, names, outcome) in [
+            (
+                "ku'arky",
+                "klama",
+                JvozbaMode::Cmevla,
+                NameSearch::Absent,
+                Outcome::Unchecked,
+            ),
+            (
+                "ku'arky",
+                "klam",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found {
+                    joint: "y",
+                    more: 1,
+                },
+            ),
             (
                 "bacy",
                 "klam",
                 JvozbaMode::Cmevla,
-                NameSearch::QuadraticWithStateControl,
+                NameSearch::PresentWithStateControl,
+                Outcome::Missing,
             ),
-            ("klamy", "klama", JvozbaMode::Lujvo, NameSearch::Absent),
+            (
+                "sel",
+                "yspageti'yklam",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Found { joint: "", more: 2 },
+            ),
+            (
+                "sel",
+                "spageti'yklam",
+                JvozbaMode::Cmevla,
+                NameSearch::Present,
+                Outcome::Missing,
+            ),
+            (
+                "klamy",
+                "klama",
+                JvozbaMode::Lujvo,
+                NameSearch::Absent,
+                Outcome::Unchecked,
+            ),
         ] {
             let lead = match build_mode {
                 JvozbaMode::Cmevla => vec![JvozbaInput::Word("se".to_owned())],
@@ -506,6 +559,7 @@ mod tests {
                 let n = supplied.encode_utf16().count() + if build { 3 * lead.len() } else { 0 };
                 let description =
                     format!("body={body} suffix={ending} k={k} utf16={n} build={build}");
+                let _ = name_source::take_name_source_letters();
                 let (owners, work) = with_recognition_work(&description, n, names, || {
                     let (_, owners) = with_recognition_cache_constructions(|| {
                         if build {
@@ -515,22 +569,52 @@ mod tests {
                                 &inputs,
                                 &cancellation,
                             );
-                            if build_mode == JvozbaMode::Lujvo {
-                                assert_eq!(result.unwrap().word, supplied);
+                            match outcome {
+                                Outcome::Found { joint, .. } => {
+                                    assert_eq!(
+                                        result.unwrap().word,
+                                        format!("sel{joint}{supplied}")
+                                    )
+                                }
+                                Outcome::Missing => assert_eq!(
+                                    result.unwrap_err(),
+                                    JvozbaError::NoDictionaryEntry {
+                                        offending: supplied.clone()
+                                    }
+                                ),
+                                Outcome::Unchecked if build_mode == JvozbaMode::Lujvo => {
+                                    assert_eq!(result.unwrap().word, supplied)
+                                }
+                                Outcome::Unchecked => {}
                             }
                         } else {
-                            let _ = decompose_lujvo_like(dictionary, &supplied, &cancellation);
+                            let decomposition =
+                                decompose_lujvo_like(dictionary, &supplied, &cancellation).unwrap();
+                            match outcome {
+                                Outcome::Found { more, .. } => assert_eq!(
+                                    decomposition
+                                        .unwrap()
+                                        .segments
+                                        .iter()
+                                        .filter(|segment| segment.kind.is_rafsi())
+                                        .count(),
+                                    k + more
+                                ),
+                                Outcome::Missing => assert_eq!(decomposition, None),
+                                Outcome::Unchecked => {}
+                            }
                         }
                     });
                     owners
                 });
+                let letters = name_source::take_name_source_letters();
                 let spelling = supplied.chars().collect::<Vec<_>>();
                 assert_eq!(owners.iter().filter(|owner| *owner == &spelling).count(), 1);
                 eprintln!(
-                    "{description} owners={:?}",
+                    "{description} owners={:?} source letters={letters}",
                     owners.iter().map(Vec::len).collect::<Vec<_>>()
                 );
-                work.linear()
+                work.total + letters
             };
             for build in [false, true] {
                 let label = format!("body={body} suffix={ending} build={build}");
@@ -615,7 +699,7 @@ mod tests {
             );
             let decomposition = decomposition.unwrap().unwrap();
             assert_eq!(decomposition.source_words.len(), k + 1);
-            work.linear()
+            work.total
         });
     }
 
