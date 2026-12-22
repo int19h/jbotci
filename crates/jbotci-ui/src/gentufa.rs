@@ -2254,9 +2254,11 @@ pub(super) fn gentufa_surface_output_view(
         GentufaTextOutput::Plain => {
             gentufa_bracket_fragments_view(&success.plain_fragments, script, base_path)
         }
-        // The worker of this build always sends a presentation or an error.
-        // A result without both comes from a worker of an older build, and the
-        // view does not recompute it on the UI thread.
+        // Every result holds a presentation or an error. The compute worker
+        // imports the app module of its own page, and no result outlives the
+        // page load, so the result and this view always come from one build.
+        // The text below covers a result without either, which the type does
+        // not exclude but no normal use produces.
         GentufaTextOutput::Mekso => match &success.mekso_presentation {
             Some(presentation) => gentufa_mekso_presentation_view(presentation, script, base_path),
             None => page_find_text(
