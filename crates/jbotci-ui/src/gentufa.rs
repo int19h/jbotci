@@ -2338,8 +2338,12 @@ fn gentufa_mekso_presentation_view(
                     let words = original.clone();
                     let copy = gentufa_mekso_fragments_text(&words);
                     let disclosure_id = format!("mekso-disclosure-{index}");
+                    let linear = linear.clone();
+                    let base_path = base_path.to_owned();
+                    // The words repeat the formula, so find skips them: the
+                    // formula itself is searchable by its linear text.
                     let disclosure = page_find_excluded(PageFindExclusion::Chrome, move || {
-                        let words = words.clone();
+                        let words = gentufa_bracket_fragments_view(&words, script, &base_path);
                         let copy = copy.clone();
                         let id = disclosure_id.clone();
                         let hover_open = id.clone();
@@ -2350,20 +2354,24 @@ fn gentufa_mekso_presentation_view(
                             details {
                                 id: "{id}",
                                 class: "mekso-disclosure",
-                                onmouseenter: move |_| mekso_disclosure_action(&hover_open, "hover-open"),
-                                onmouseleave: move |_| mekso_disclosure_action(&hover_close, "hover-close"),
+                                onmouseenter: move |_| {
+                                    mekso_disclosure_action(&hover_open, MeksoDisclosureAction::HoverOpen)
+                                },
+                                onmouseleave: move |_| {
+                                    mekso_disclosure_action(&hover_close, MeksoDisclosureAction::HoverClose)
+                                },
                                 onkeydown: move |event| {
                                     if event.key() == Key::Escape {
                                         event.prevent_default();
-                                        mekso_disclosure_action(&escape, "escape");
+                                        mekso_disclosure_action(&escape, MeksoDisclosureAction::Escape);
                                     }
                                 },
-                                ontoggle: move |_| mekso_disclosure_action(&toggle, "toggle"),
+                                ontoggle: move |_| mekso_disclosure_action(&toggle, MeksoDisclosureAction::Toggle),
                                 oncopy: move |event| event.stop_propagation(),
                                 summary { "Show words" }
                                 div { class: "mekso-linear", "{linear}" }
                                 div { class: "mekso-words",
-                                    { gentufa_bracket_fragments_view(&words, script, base_path) }
+                                    { render_page_find_node(&words, &PageFindPaint::default()) }
                                 }
                                 button {
                                     class: "mekso-copy-words",
@@ -2381,18 +2389,30 @@ fn gentufa_mekso_presentation_view(
     )
 }
 
+/// What the reader did to the word disclosure of a formula. Hover opens it
+/// for a moment, a toggle pins it open, and Escape closes it.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MeksoDisclosureAction {
+    HoverOpen,
+    HoverClose,
+    Escape,
+    Toggle,
+}
+
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
-#[requires(matches!(action, "hover-open" | "hover-close" | "escape" | "toggle"))]
+#[requires(!id.is_empty())]
 #[ensures(true)]
-fn mekso_disclosure_action(id: &str, action: &str) {
+fn mekso_disclosure_action(id: &str, action: MeksoDisclosureAction) {
     let statement = match action {
-        "hover-open" => "details.open = true;",
-        "hover-close" => "if (!details.dataset.pinned) { details.open = false; }",
-        "escape" => {
+        MeksoDisclosureAction::HoverOpen => "details.open = true;",
+        MeksoDisclosureAction::HoverClose => {
+            "if (!details.dataset.pinned) { details.open = false; }"
+        }
+        MeksoDisclosureAction::Escape => {
             "details.open = false; details.dataset.pinned = ''; details.querySelector('summary').focus();"
         }
-        "toggle" => "details.dataset.pinned = details.open ? 'true' : '';",
-        _ => unreachable!("the action contract names every supported action"),
+        MeksoDisclosureAction::Toggle => "details.dataset.pinned = details.open ? 'true' : '';",
     };
     let id = id.to_owned();
     let statement = statement.to_owned();
@@ -2405,9 +2425,12 @@ fn mekso_disclosure_action(id: &str, action: &str) {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(matches!(action, "hover-open" | "hover-close" | "escape" | "toggle"))]
+#[requires(!id.is_empty())]
 #[ensures(true)]
-fn mekso_disclosure_action(_id: &str, _action: &str) {}
+fn mekso_disclosure_action(id: &str, action: MeksoDisclosureAction) {
+    // Hosts without a DOM have no disclosure to change.
+    let _ = (id, action);
+}
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
