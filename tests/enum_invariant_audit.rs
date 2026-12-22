@@ -538,10 +538,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "value writer frames borrow valid JSON containers and checked indentation state",
     ),
     (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoRun::Plain",
-        "plain runs carry independently validated occurrences without extra state rules",
-    ),
-    (
         "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Group",
         "group children are validated expressions without extra state rules",
     ),
@@ -552,10 +548,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Prefix",
         "prefix children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Horizontal",
-        "horizontal operands are validated expressions without extra state rules",
     ),
     (
         "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Fraction",

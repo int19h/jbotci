@@ -1834,8 +1834,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generated bracket rendering uses this as a mutable TreeVisitor accumulator; stack/root balance is controlled by TreeVisitor enter/exit calls and output tests",
     ),
     (
-        "crates/jbotci-output/src/mekso/projection.rs:ExpressionBuilder",
-        "mutable reduction state is governed by generated walker order and tested formulas",
+        "crates/jbotci-output/src/mekso/model.rs:ChainLink",
+        "every operator and operand pair is a valid link; the Chain invariant checks the operator levels",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Children",
+        "an iterator over the values that one node's children pushed, checked by each reduction as it takes them",
     ),
     (
         "crates/jbotci-output/src/mekso/projection.rs:MeksoShape",
@@ -1846,8 +1850,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "recovered projection state is governed by occurrence order and recovery barriers",
     ),
     (
-        "crates/jbotci-output/src/mekso/projection.rs:ValidProjection",
-        "valid projection state is governed by occurrence order and candidate replacement",
+        "crates/jbotci-output/src/mekso/projection.rs:Projection",
+        "walker state changes on every event; the methods that change it state the stack, mode and cursor rules",
     ),
     (
         "crates/jbotci-output/src/indentation.rs:InvalidIndentation",
