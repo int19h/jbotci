@@ -416,11 +416,14 @@ fn collect_decoration_fragments(
                 range,
                 constructs,
                 children,
-            } => collected.push(new!(DecorationFragment {
-                range,
-                constructs,
-                children: collect_decoration_fragments(children, cancellation)?,
-            })),
+            } => {
+                let children = collect_decoration_fragments(children, cancellation)?;
+                collected.push(new!(DecorationFragment {
+                    range,
+                    constructs,
+                    children,
+                }));
+            }
         }
     }
     Ok(collected)
