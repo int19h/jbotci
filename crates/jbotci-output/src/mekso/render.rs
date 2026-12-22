@@ -1,33 +1,14 @@
 use std::io::{self, Write};
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, requires};
+use bityzba::{contract_trait, data, ensures, invariant, requires};
 
 use super::model::{MeksoExprData, MeksoRunData};
+use super::presentation::{PresentationWriter, Slot, present};
 use super::{
     FractionKind, GroupKind, HorizontalOperator, MathPlacement, MeksoDocument, MeksoExpr,
     MeksoNumberSign, MeksoPrefix, PlainOccurrence,
 };
-
-#[invariant(::Expr(..) => true)]
-#[invariant(::Base(..) => true)]
-#[invariant(::RootIndex(..) => true)]
-#[invariant(::Static(..) => true)]
-#[invariant(::Numeral(..) => true)]
-#[invariant(::Identifier(..) => true)]
-#[invariant(::Literal(..) => true)]
-#[derive(Clone, Copy)]
-enum TexAction<'a> {
-    Expr(&'a MeksoExpr),
-    Base(&'a MeksoExpr),
-    RootIndex(&'a MeksoExpr),
-    Static(&'static str),
-    Numeral(&'a str),
-    Identifier(&'a str, bool),
-    /// Words in `\text`, separated by spaces. An operator without a TeX
-    /// symbol is one word.
-    Literal(&'a [String]),
-}
 
 #[requires(true)]
 #[ensures(true)]
@@ -42,210 +23,164 @@ pub fn write_tex_body_with_ascii(
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let mut actions = vec![TexAction::Expr(expression)];
-    while let Some(action) = actions.pop() {
-        match action {
-            TexAction::Expr(expression) => push_tex_expression(expression, ascii, &mut actions),
-            TexAction::Base(base) => {
-                let bare = bare_script_base(base);
-                if !bare {
-                    actions.push(TexAction::Static("}"));
-                }
-                actions.push(TexAction::Expr(base));
-                if !bare {
-                    actions.push(TexAction::Static("{"));
-                }
-            }
-            TexAction::RootIndex(index) => {
-                if !is_unsigned_decimal(index) {
-                    actions.push(TexAction::Static("}"));
-                }
-                actions.push(TexAction::Expr(index));
-                if !is_unsigned_decimal(index) {
-                    actions.push(TexAction::Static("{"));
-                }
-            }
-            TexAction::Static(text) => output.write_all(text.as_bytes())?,
-            TexAction::Numeral(text) => write_tex_numeral(text, output)?,
-            TexAction::Identifier(text, upright) => {
-                write_tex_identifier(text, upright, ascii, output)?
-            }
-            TexAction::Literal(parts) => write_tex_literal(literal_characters(parts), output)?,
-        }
-    }
+    let mut writer = TexWriter {
+        output,
+        ascii,
+        fences: Vec::new(),
+    };
+    present(expression, &mut writer)?;
+    debug_assert!(writer.fences.is_empty(), "every TeX fence closes");
     Ok(())
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn push_tex_expression<'a>(
-    expression: &'a MeksoExpr,
+/// The TeX writer. `fences` holds the open and close fences of the groups,
+/// calls, vectors and named groups that are open, innermost last.
+#[invariant(true)]
+struct TexWriter<'o, W: Write> {
+    output: &'o mut W,
     ascii: bool,
-    actions: &mut Vec<TexAction<'a>>,
-) {
-    match expression.as_data() {
-        data!(MeksoExpr::Numeral { text, .. }) => actions.push(TexAction::Numeral(text)),
-        data!(MeksoExpr::Identifier { text, upright, .. }) => {
-            actions.push(TexAction::Identifier(text, *upright))
+    fences: Vec<(&'static str, &'static str)>,
+}
+
+#[contract_trait]
+impl<W: Write> PresentationWriter for TexWriter<'_, W> {
+    fn root_index_first(&self) -> bool {
+        true
+    }
+
+    fn open(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
+        let output = &mut *self.output;
+        match slot {
+            Slot::Operand(operator) => output.write_all(match operator {
+                HorizontalOperator::Add => b"+".as_slice(),
+                HorizontalOperator::Subtract => b"-",
+                HorizontalOperator::Multiply => b" \\times ",
+                HorizontalOperator::Ratio => b" \\mathbin{:} ",
+            })?,
+            Slot::Denominator(_) => output.write_all(b"}{")?,
+            Slot::Exponent => output.write_all(b"^{")?,
+            Slot::Index(_) => output.write_all(b"_{")?,
+            Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"{")?,
+            Slot::RootIndex if !is_unsigned_decimal(node) => output.write_all(b"{")?,
+            Slot::Radicand { indexed: true } => output.write_all(b"]{")?,
+            Slot::Radicand { indexed: false } => output.write_all(b"{")?,
+            Slot::Argument { first: true } | Slot::NamedBody => {
+                let (open, _) = self.fences.last().expect("a call or named group is open");
+                output.write_all(open.as_bytes())?
+            }
+            Slot::Argument { first: false } | Slot::Element { first: false } => {
+                output.write_all(b",")?
+            }
+            Slot::PostfixRight | Slot::PostfixOperator => output.write_all(b"\\;")?,
+            _ => {}
         }
-        data!(MeksoExpr::Literal { parts, .. }) => actions.push(TexAction::Literal(parts)),
-        data!(MeksoExpr::Operator { text, .. }) => {
-            actions.push(TexAction::Static(match text.as_str() {
-                "+" => "+",
-                "−" => "-",
-                "×" => "\\times",
-                "÷" => "\\div",
-                "∞" => {
-                    if ascii {
-                        "\\infty"
-                    } else {
-                        "∞"
-                    }
+        match node.as_data() {
+            data!(MeksoExpr::Numeral { text, .. }) => write_tex_numeral(text, output),
+            data!(MeksoExpr::Identifier { text, upright, .. }) => {
+                write_tex_identifier(text, *upright, self.ascii, output)
+            }
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                write_tex_literal(literal_characters(parts), output)
+            }
+            data!(MeksoExpr::Operator { text, .. }) => {
+                let symbol = match text.as_str() {
+                    "+" => "+",
+                    "−" => "-",
+                    "×" => "\\times",
+                    "÷" => "\\div",
+                    "∞" if self.ascii => "\\infty",
+                    "∞" => "∞",
+                    "^" => "\\text{te'a}",
+                    "∶" => "\\mathbin{:}",
+                    _ => return write_tex_literal(text.chars(), output),
+                };
+                output.write_all(symbol.as_bytes())
+            }
+            data!(MeksoExpr::Space) => output.write_all(b"\\;"),
+            data!(MeksoExpr::Group { kind, body, .. }) => {
+                let fence = group_tex(*kind, structural_height(body));
+                output.write_all(fence.0.as_bytes())?;
+                self.fences.push(fence);
+                Ok(())
+            }
+            data!(MeksoExpr::Signed { sign, .. }) => output.write_all(match sign {
+                MeksoNumberSign::Positive => b"+",
+                MeksoNumberSign::Negative => b"-",
+            }),
+            data!(MeksoExpr::Prefix { operator, .. }) => output.write_all(
+                match (operator, self.ascii) {
+                    (MeksoPrefix::Approximate, false) => "≈",
+                    (MeksoPrefix::AtMost, false) => "≤",
+                    (MeksoPrefix::AtLeast, false) => "≥",
+                    (MeksoPrefix::LessThan, false) => "<",
+                    (MeksoPrefix::GreaterThan, false) => ">",
+                    (MeksoPrefix::Approximate, true) => "\\approx ",
+                    (MeksoPrefix::AtMost, true) => "\\le ",
+                    (MeksoPrefix::AtLeast, true) => "\\ge ",
+                    (MeksoPrefix::LessThan, true) => "\\lt ",
+                    (MeksoPrefix::GreaterThan, true) => "\\gt ",
                 }
-                "^" => "\\text{te'a}",
-                "∶" => "\\mathbin{:}",
-                _ => return actions.push(TexAction::Literal(std::slice::from_ref(text))),
-            }))
-        }
-        data!(MeksoExpr::Row { items, .. }) => {
-            for item in items.iter().rev() {
-                actions.push(TexAction::Expr(item));
-            }
-        }
-        data!(MeksoExpr::Space) => actions.push(TexAction::Static("\\;")),
-        data!(MeksoExpr::Group { kind, body, .. }) => {
-            let (open, close) = group_tex(*kind, structural_height(body));
-            actions.push(TexAction::Static(close));
-            actions.push(TexAction::Expr(body));
-            actions.push(TexAction::Static(open));
-        }
-        data!(MeksoExpr::Signed { sign, body, .. }) => {
-            actions.push(TexAction::Expr(body));
-            actions.push(TexAction::Static(match sign {
-                MeksoNumberSign::Positive => "+",
-                MeksoNumberSign::Negative => "-",
-            }));
-        }
-        data!(MeksoExpr::Prefix { operator, body, .. }) => {
-            actions.push(TexAction::Expr(body));
-            actions.push(TexAction::Static(match (operator, ascii) {
-                (MeksoPrefix::Approximate, false) => "≈",
-                (MeksoPrefix::AtMost, false) => "≤",
-                (MeksoPrefix::AtLeast, false) => "≥",
-                (MeksoPrefix::LessThan, false) => "<",
-                (MeksoPrefix::GreaterThan, false) => ">",
-                (MeksoPrefix::Approximate, true) => "\\approx ",
-                (MeksoPrefix::AtMost, true) => "\\le ",
-                (MeksoPrefix::AtLeast, true) => "\\ge ",
-                (MeksoPrefix::LessThan, true) => "\\lt ",
-                (MeksoPrefix::GreaterThan, true) => "\\gt ",
-            }));
-        }
-        data!(MeksoExpr::Chain { first, links, .. }) => {
-            for link in links.iter().rev() {
-                actions.push(TexAction::Expr(&link.operand));
-                actions.push(TexAction::Static(match link.operator {
-                    HorizontalOperator::Add => "+",
-                    HorizontalOperator::Subtract => "-",
-                    HorizontalOperator::Multiply => " \\times ",
-                    HorizontalOperator::Ratio => " \\mathbin{:} ",
-                }));
-            }
-            actions.push(TexAction::Expr(first));
-        }
-        data!(MeksoExpr::Fraction {
-            numerator,
-            denominator,
-            ..
-        }) => {
-            actions.push(TexAction::Static("}"));
-            actions.push(TexAction::Expr(denominator));
-            actions.push(TexAction::Static("}{"));
-            actions.push(TexAction::Expr(numerator));
-            actions.push(TexAction::Static("\\frac{"));
-        }
-        data!(MeksoExpr::Power { base, exponent, .. }) => {
-            actions.push(TexAction::Static("}"));
-            actions.push(TexAction::Expr(exponent));
-            actions.push(TexAction::Static("^{"));
-            actions.push(TexAction::Base(base));
-        }
-        data!(MeksoExpr::Root { radicand, index, .. }) => {
-            actions.push(TexAction::Static("}"));
-            actions.push(TexAction::Expr(radicand));
-            actions.push(TexAction::Static("{"));
-            if let Some(index) = index {
-                actions.push(TexAction::Static("]"));
-                actions.push(TexAction::RootIndex(index));
-                actions.push(TexAction::Static("\\sqrt["));
+                .as_bytes(),
+            ),
+            data!(MeksoExpr::Fraction { .. }) => output.write_all(b"\\frac{"),
+            data!(MeksoExpr::Root { index, .. }) => output.write_all(if index.is_some() {
+                b"\\sqrt[".as_slice()
             } else {
-                actions.push(TexAction::Static("\\sqrt"));
+                b"\\sqrt"
+            }),
+            data!(MeksoExpr::Overline { .. }) => output.write_all(b"\\overline{"),
+            data!(MeksoExpr::Call { arguments, .. }) => {
+                self.fences.push(group_tex(
+                    GroupKind::Parentheses,
+                    structural_height_of_slice(arguments),
+                ));
+                Ok(())
             }
-        }
-        data!(MeksoExpr::Index { base, index, .. }) => {
-            actions.push(TexAction::Static("}"));
-            actions.push(TexAction::Expr(index));
-            actions.push(TexAction::Static("_{"));
-            actions.push(TexAction::Base(base));
-        }
-        data!(MeksoExpr::Repeat { prefix, period, .. }) => {
-            actions.push(TexAction::Static("}"));
-            actions.push(TexAction::Numeral(period));
-            actions.push(TexAction::Static("\\overline{"));
-            actions.push(TexAction::Expr(prefix));
-        }
-        data!(MeksoExpr::Overline { body, .. }) => {
-            actions.push(TexAction::Static("}"));
-            actions.push(TexAction::Expr(body));
-            actions.push(TexAction::Static("\\overline{"));
-        }
-        data!(MeksoExpr::Call {
-            function,
-            arguments,
-            ..
-        }) => {
-            let (open, close) = group_tex(
-                GroupKind::Parentheses,
-                structural_height_of_slice(arguments),
-            );
-            actions.push(TexAction::Static(close));
-            for argument in arguments.iter().rev() {
-                actions.push(TexAction::Expr(argument));
-                actions.push(TexAction::Static(","));
+            data!(MeksoExpr::Vector { elements, .. }) => {
+                let fence = group_tex(GroupKind::Brackets, structural_height_of_slice(elements));
+                output.write_all(fence.0.as_bytes())?;
+                self.fences.push(fence);
+                Ok(())
             }
-            actions.pop();
-            actions.push(TexAction::Static(open));
-            actions.push(TexAction::Expr(function));
-        }
-        data!(MeksoExpr::Vector { elements, .. }) => {
-            let (open, close) =
-                group_tex(GroupKind::Brackets, structural_height_of_slice(elements));
-            actions.push(TexAction::Static(close));
-            for element in elements.iter().rev() {
-                actions.push(TexAction::Expr(element));
-                actions.push(TexAction::Static(","));
+            data!(MeksoExpr::NamedGroup { body, .. }) => {
+                self.fences
+                    .push(group_tex(GroupKind::Parentheses, structural_height(body)));
+                Ok(())
             }
-            actions.pop();
-            actions.push(TexAction::Static(open));
+            data!(MeksoExpr::Row { .. })
+            | data!(MeksoExpr::Chain { .. })
+            | data!(MeksoExpr::Power { .. })
+            | data!(MeksoExpr::Index { .. })
+            | data!(MeksoExpr::Repeat { .. })
+            | data!(MeksoExpr::Postfix { .. }) => Ok(()),
         }
-        data!(MeksoExpr::Postfix {
-            left,
-            right,
-            operator,
-            ..
-        }) => {
-            actions.push(TexAction::Expr(operator));
-            actions.push(TexAction::Static("\\;"));
-            actions.push(TexAction::Expr(right));
-            actions.push(TexAction::Static("\\;"));
-            actions.push(TexAction::Expr(left));
+    }
+
+    fn close(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
+        let output = &mut *self.output;
+        match node.as_data() {
+            data!(MeksoExpr::Group { .. })
+            | data!(MeksoExpr::Call { .. })
+            | data!(MeksoExpr::Vector { .. })
+            | data!(MeksoExpr::NamedGroup { .. }) => {
+                let (_, close) = self.fences.pop().expect("the node opened its fence");
+                output.write_all(close.as_bytes())?
+            }
+            data!(MeksoExpr::Fraction { .. }) | data!(MeksoExpr::Overline { .. }) => {
+                output.write_all(b"}")?
+            }
+            data!(MeksoExpr::Repeat { period, .. }) => {
+                output.write_all(b"\\overline{")?;
+                write_tex_numeral(period, output)?;
+                output.write_all(b"}")?
+            }
+            _ => {}
         }
-        data!(MeksoExpr::NamedGroup { introducer, body, .. }) => {
-            let (open, close) = group_tex(GroupKind::Parentheses, structural_height(body));
-            actions.push(TexAction::Static(close));
-            actions.push(TexAction::Expr(body));
-            actions.push(TexAction::Static(open));
-            actions.push(TexAction::Expr(introducer));
+        match slot {
+            Slot::Exponent | Slot::Index(_) | Slot::Radicand { .. } => output.write_all(b"}"),
+            Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"}"),
+            Slot::RootIndex if !is_unsigned_decimal(node) => output.write_all(b"}"),
+            _ => Ok(()),
         }
     }
 }
@@ -342,7 +277,11 @@ fn structural_height(root: &MeksoExpr) -> u8 {
                 pending.push((operator, scripts));
                 scripts
             }
-            data!(MeksoExpr::NamedGroup { introducer, body, .. }) => {
+            data!(MeksoExpr::NamedGroup {
+                introducer,
+                body,
+                ..
+            }) => {
                 pending.push((introducer, scripts));
                 pending.push((body, scripts));
                 scripts
@@ -415,12 +354,10 @@ fn write_tex_identifier(
 #[requires(true)]
 #[ensures(true)]
 fn literal_characters(parts: &[String]) -> impl Iterator<Item = char> + '_ {
-    parts.iter().enumerate().flat_map(|(index, part)| {
-        (index > 0)
-            .then_some(' ')
-            .into_iter()
-            .chain(part.chars())
-    })
+    parts
+        .iter()
+        .enumerate()
+        .flat_map(|(index, part)| (index > 0).then_some(' ').into_iter().chain(part.chars()))
 }
 
 #[requires(true)]
@@ -499,254 +436,178 @@ fn write_markdown_math_with_ascii(
     }
 }
 
-#[invariant(::Expr(..) => true)]
-#[invariant(::Static(..) => true)]
-#[invariant(::Identifier(..) => true)]
-#[invariant(::Text(..) => true)]
-#[derive(Clone, Copy)]
-enum MathAction<'a> {
-    Expr(&'a MeksoExpr),
-    Static(&'static str),
-    Identifier(&'a str, bool),
-    Text(&'a str),
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub fn write_inline_mathml(expression: &MeksoExpr, output: &mut impl Write) -> io::Result<()> {
     output.write_all(b"<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">")?;
-    let mut actions = vec![MathAction::Expr(expression)];
-    while let Some(action) = actions.pop() {
-        match action {
-            MathAction::Expr(expression) => push_mathml_expression(expression, &mut actions),
-            MathAction::Static(text) => output.write_all(text.as_bytes())?,
-            MathAction::Identifier(text, upright) => {
-                if upright {
-                    output.write_all(b"<mi mathvariant=\"normal\">")?;
-                } else {
-                    output.write_all(b"<mi>")?;
-                }
-                write_xml_text(text, output)?;
-                output.write_all(b"</mi>")?;
-            }
-            MathAction::Text(text) => write_xml_text(text, output)?,
-        }
-    }
+    present(expression, &mut MathmlWriter { output })?;
     output.write_all(b"</math>")
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn push_mathml_expression<'a>(expression: &'a MeksoExpr, actions: &mut Vec<MathAction<'a>>) {
-    match expression.as_data() {
-        data!(MeksoExpr::Numeral { text, .. }) => {
-            actions.push(MathAction::Static("</mn>"));
-            actions.push(MathAction::Text(text));
-            actions.push(MathAction::Static("<mn>"));
-        }
-        data!(MeksoExpr::Identifier { text, upright, .. }) => {
-            actions.push(MathAction::Identifier(text, *upright))
-        }
-        data!(MeksoExpr::Literal { parts, .. }) => {
-            actions.push(MathAction::Static("</mtext>"));
-            for (index, part) in parts.iter().enumerate().rev() {
-                actions.push(MathAction::Text(part));
-                if index > 0 {
-                    actions.push(MathAction::Static(" "));
-                }
-            }
-            actions.push(MathAction::Static("<mtext>"));
-        }
-        data!(MeksoExpr::Operator { text, .. }) => {
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(text));
-            actions.push(MathAction::Static("<mo>"));
-        }
-        data!(MeksoExpr::Row { items, .. }) => push_mathml_row(items, actions),
-        data!(MeksoExpr::Space) => actions.push(MathAction::Static("<mspace width=\"0.25em\"/>")),
-        data!(MeksoExpr::Group { kind, body, .. }) => {
-            let (open, close) = match kind {
-                GroupKind::Parentheses => ("(", ")"),
-                GroupKind::Brackets => ("[", "]"),
-            };
-            actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(close));
-            actions.push(MathAction::Static("<mo>"));
-            actions.push(MathAction::Expr(body));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(open));
-            actions.push(MathAction::Static("<mrow><mo>"));
-        }
-        data!(MeksoExpr::Signed { sign, body, .. }) => {
-            actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Expr(body));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(match sign {
-                MeksoNumberSign::Positive => "+",
-                MeksoNumberSign::Negative => "−",
-            }));
-            actions.push(MathAction::Static("<mrow><mo>"));
-        }
-        data!(MeksoExpr::Prefix { operator, body, .. }) => {
-            actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Expr(body));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(match operator {
-                MeksoPrefix::Approximate => "≈",
-                MeksoPrefix::AtMost => "≤",
-                MeksoPrefix::AtLeast => "≥",
-                MeksoPrefix::LessThan => "<",
-                MeksoPrefix::GreaterThan => ">",
-            }));
-            actions.push(MathAction::Static("<mrow><mo>"));
-        }
-        data!(MeksoExpr::Chain { first, links, .. }) => {
-            actions.push(MathAction::Static("</mrow>"));
-            for link in links.iter().rev() {
-                actions.push(MathAction::Expr(&link.operand));
-                actions.push(MathAction::Static("</mo>"));
-                actions.push(MathAction::Text(match link.operator {
+/// The MathML writer. Every element and attribute comes from a fixed
+/// vocabulary, and user text goes through `write_xml_text`.
+#[invariant(true)]
+struct MathmlWriter<'o, W: Write> {
+    output: &'o mut W,
+}
+
+impl<W: Write> MathmlWriter<'_, W> {
+    /// One element with escaped text.
+    #[requires(true)]
+    #[ensures(true)]
+    fn element(&mut self, open: &str, text: &str, close: &str) -> io::Result<()> {
+        self.output.write_all(open.as_bytes())?;
+        write_xml_text(text, self.output)?;
+        self.output.write_all(close.as_bytes())
+    }
+}
+
+#[contract_trait]
+impl<W: Write> PresentationWriter for MathmlWriter<'_, W> {
+    fn root_index_first(&self) -> bool {
+        false
+    }
+
+    fn open(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
+        match slot {
+            Slot::Operand(operator) => self.element(
+                "<mo>",
+                match operator {
                     HorizontalOperator::Add => "+",
                     HorizontalOperator::Subtract => "−",
                     HorizontalOperator::Multiply => "×",
                     HorizontalOperator::Ratio => "∶",
-                }));
-                actions.push(MathAction::Static("<mo>"));
+                },
+                "</mo>",
+            )?,
+            Slot::Argument { first: true } | Slot::NamedBody => {
+                self.element("<mrow><mo>", "(", "</mo>")?
             }
-            actions.push(MathAction::Expr(first));
-            actions.push(MathAction::Static("<mrow>"));
+            Slot::Argument { first: false } | Slot::Element { first: false } => {
+                self.element("<mo>", ",", "</mo>")?
+            }
+            Slot::PostfixRight | Slot::PostfixOperator => {
+                self.output.write_all(b"<mspace width=\"0.25em\"/>")?
+            }
+            _ => {}
         }
-        data!(MeksoExpr::Fraction {
-            numerator,
-            denominator,
-            ..
-        }) => {
-            actions.push(MathAction::Static("</mfrac>"));
-            actions.push(MathAction::Expr(denominator));
-            actions.push(MathAction::Expr(numerator));
-            actions.push(MathAction::Static("<mfrac>"));
-        }
-        data!(MeksoExpr::Power { base, exponent, .. }) => {
-            actions.push(MathAction::Static("</msup>"));
-            actions.push(MathAction::Expr(exponent));
-            actions.push(MathAction::Expr(base));
-            actions.push(MathAction::Static("<msup>"));
-        }
-        data!(MeksoExpr::Root { radicand, index, .. }) => {
-            if let Some(index) = index {
-                actions.push(MathAction::Static("</mroot>"));
-                actions.push(MathAction::Expr(index));
-                actions.push(MathAction::Expr(radicand));
-                actions.push(MathAction::Static("<mroot>"));
+        match node.as_data() {
+            data!(MeksoExpr::Numeral { text, .. }) => self.element("<mn>", text, "</mn>"),
+            data!(MeksoExpr::Identifier { text, upright, .. }) => {
+                let open = if *upright {
+                    "<mi mathvariant=\"normal\">"
+                } else {
+                    "<mi>"
+                };
+                self.element(open, text, "</mi>")
+            }
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                self.output.write_all(b"<mtext>")?;
+                for (index, part) in parts.iter().enumerate() {
+                    if index > 0 {
+                        self.output.write_all(b" ")?;
+                    }
+                    write_xml_text(part, self.output)?;
+                }
+                self.output.write_all(b"</mtext>")
+            }
+            data!(MeksoExpr::Operator { text, .. }) => self.element("<mo>", text, "</mo>"),
+            data!(MeksoExpr::Space) => self.output.write_all(b"<mspace width=\"0.25em\"/>"),
+            data!(MeksoExpr::Group { kind, .. }) => self.element(
+                "<mrow><mo>",
+                match kind {
+                    GroupKind::Parentheses => "(",
+                    GroupKind::Brackets => "[",
+                },
+                "</mo>",
+            ),
+            data!(MeksoExpr::Signed { sign, .. }) => self.element(
+                "<mrow><mo>",
+                match sign {
+                    MeksoNumberSign::Positive => "+",
+                    MeksoNumberSign::Negative => "−",
+                },
+                "</mo>",
+            ),
+            data!(MeksoExpr::Prefix { operator, .. }) => self.element(
+                "<mrow><mo>",
+                match operator {
+                    MeksoPrefix::Approximate => "≈",
+                    MeksoPrefix::AtMost => "≤",
+                    MeksoPrefix::AtLeast => "≥",
+                    MeksoPrefix::LessThan => "<",
+                    MeksoPrefix::GreaterThan => ">",
+                },
+                "</mo>",
+            ),
+            data!(MeksoExpr::Vector { .. }) => self.element("<mrow><mo>", "[", "</mo>"),
+            data!(MeksoExpr::Fraction { .. }) => self.output.write_all(b"<mfrac>"),
+            data!(MeksoExpr::Power { .. }) => self.output.write_all(b"<msup>"),
+            data!(MeksoExpr::Root { index, .. }) => self.output.write_all(if index.is_some() {
+                b"<mroot>".as_slice()
             } else {
-                actions.push(MathAction::Static("</msqrt>"));
-                actions.push(MathAction::Expr(radicand));
-                actions.push(MathAction::Static("<msqrt>"));
-            }
-        }
-        data!(MeksoExpr::Index { base, index, .. }) => {
-            actions.push(MathAction::Static("</msub>"));
-            actions.push(MathAction::Expr(index));
-            actions.push(MathAction::Expr(base));
-            actions.push(MathAction::Static("<msub>"));
-        }
-        data!(MeksoExpr::Repeat { prefix, period, .. }) => {
-            actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Static("</mover>"));
-            actions.push(MathAction::Static("<mo stretchy=\"true\">¯</mo>"));
-            actions.push(MathAction::Static("</mn>"));
-            actions.push(MathAction::Text(period));
-            actions.push(MathAction::Static("<mn>"));
-            actions.push(MathAction::Static("<mover accent=\"true\">"));
-            actions.push(MathAction::Expr(prefix));
-            actions.push(MathAction::Static("<mrow>"));
-        }
-        data!(MeksoExpr::Overline { body, .. }) => {
-            actions.push(MathAction::Static("</mover>"));
-            actions.push(MathAction::Static("<mo stretchy=\"true\">¯</mo>"));
-            actions.push(MathAction::Expr(body));
-            actions.push(MathAction::Static("<mover accent=\"true\">"));
-        }
-        data!(MeksoExpr::Call {
-            function,
-            arguments,
-            ..
-        }) => {
-            actions.push(MathAction::Static("</mrow></mrow>"));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(")"));
-            actions.push(MathAction::Static("<mo>"));
-            for argument in arguments.iter().rev() {
-                actions.push(MathAction::Expr(argument));
-                actions.push(MathAction::Static("</mo>"));
-                actions.push(MathAction::Text(","));
-                actions.push(MathAction::Static("<mo>"));
-            }
-            actions.pop();
-            actions.pop();
-            actions.pop();
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text("("));
-            actions.push(MathAction::Static("<mrow><mo>"));
-            actions.push(MathAction::Expr(function));
-            actions.push(MathAction::Static("<mrow>"));
-        }
-        data!(MeksoExpr::Vector { elements, .. }) => {
-            actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text("]"));
-            actions.push(MathAction::Static("<mo>"));
-            for element in elements.iter().rev() {
-                actions.push(MathAction::Expr(element));
-                actions.push(MathAction::Static("</mo>"));
-                actions.push(MathAction::Text(","));
-                actions.push(MathAction::Static("<mo>"));
-            }
-            actions.pop();
-            actions.pop();
-            actions.pop();
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text("["));
-            actions.push(MathAction::Static("<mrow><mo>"));
-        }
-        data!(MeksoExpr::Postfix {
-            left,
-            right,
-            operator,
-            ..
-        }) => {
-            actions.push(MathAction::Static("</mrow>"));
-            actions.push(MathAction::Expr(operator));
-            actions.push(MathAction::Static("<mspace width=\"0.25em\"/>"));
-            actions.push(MathAction::Expr(right));
-            actions.push(MathAction::Static("<mspace width=\"0.25em\"/>"));
-            actions.push(MathAction::Expr(left));
-            actions.push(MathAction::Static("<mrow>"));
-        }
-        data!(MeksoExpr::NamedGroup { introducer, body, .. }) => {
-            actions.push(MathAction::Static("</mrow></mrow>"));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text(")"));
-            actions.push(MathAction::Static("<mo>"));
-            actions.push(MathAction::Expr(body));
-            actions.push(MathAction::Static("</mo>"));
-            actions.push(MathAction::Text("("));
-            actions.push(MathAction::Static("<mrow><mo>"));
-            actions.push(MathAction::Expr(introducer));
-            actions.push(MathAction::Static("<mrow>"));
+                b"<msqrt>"
+            }),
+            data!(MeksoExpr::Index { .. }) => self.output.write_all(b"<msub>"),
+            data!(MeksoExpr::Overline { .. }) => self.output.write_all(b"<mover accent=\"true\">"),
+            data!(MeksoExpr::Row { .. })
+            | data!(MeksoExpr::Chain { .. })
+            | data!(MeksoExpr::Repeat { .. })
+            | data!(MeksoExpr::Call { .. })
+            | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::NamedGroup { .. }) => self.output.write_all(b"<mrow>"),
         }
     }
-}
 
-#[requires(items.len() >= 2)]
-#[ensures(true)]
-fn push_mathml_row<'a>(items: &'a [MeksoExpr], actions: &mut Vec<MathAction<'a>>) {
-    actions.push(MathAction::Static("</mrow>"));
-    for item in items.iter().rev() {
-        actions.push(MathAction::Expr(item));
+    fn close(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
+        match node.as_data() {
+            data!(MeksoExpr::Numeral { .. })
+            | data!(MeksoExpr::Identifier { .. })
+            | data!(MeksoExpr::Literal { .. })
+            | data!(MeksoExpr::Operator { .. })
+            | data!(MeksoExpr::Space) => {}
+            data!(MeksoExpr::Group { kind, .. }) => {
+                self.element(
+                    "<mo>",
+                    match kind {
+                        GroupKind::Parentheses => ")",
+                        GroupKind::Brackets => "]",
+                    },
+                    "</mo>",
+                )?;
+                self.output.write_all(b"</mrow>")?
+            }
+            data!(MeksoExpr::Vector { .. }) => self.element("<mo>", "]", "</mo></mrow>")?,
+            data!(MeksoExpr::Call { .. }) => self.element("<mo>", ")", "</mo></mrow></mrow>")?,
+            data!(MeksoExpr::Fraction { .. }) => self.output.write_all(b"</mfrac>")?,
+            data!(MeksoExpr::Power { .. }) => self.output.write_all(b"</msup>")?,
+            data!(MeksoExpr::Root { index, .. }) => self.output.write_all(if index.is_some() {
+                b"</mroot>".as_slice()
+            } else {
+                b"</msqrt>"
+            })?,
+            data!(MeksoExpr::Index { .. }) => self.output.write_all(b"</msub>")?,
+            data!(MeksoExpr::Repeat { period, .. }) => {
+                self.output.write_all(b"<mover accent=\"true\">")?;
+                self.element("<mn>", period, "</mn>")?;
+                self.output
+                    .write_all("<mo stretchy=\"true\">¯</mo></mover></mrow>".as_bytes())?
+            }
+            data!(MeksoExpr::Overline { .. }) => self
+                .output
+                .write_all("<mo stretchy=\"true\">¯</mo></mover>".as_bytes())?,
+            data!(MeksoExpr::Row { .. })
+            | data!(MeksoExpr::Signed { .. })
+            | data!(MeksoExpr::Prefix { .. })
+            | data!(MeksoExpr::Chain { .. })
+            | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::NamedGroup { .. }) => self.output.write_all(b"</mrow>")?,
+        }
+        match slot {
+            Slot::NamedBody => self.element("<mo>", ")", "</mo></mrow>"),
+            _ => Ok(()),
+        }
     }
-    actions.push(MathAction::Static("<mrow>"));
 }
 
 #[requires(true)]
@@ -1115,57 +976,126 @@ pub fn append_mekso_linear(document: &MeksoDocument, output: &mut impl Write) ->
 #[requires(true)]
 #[ensures(true)]
 pub fn write_mekso_linear(expression: &MeksoExpr, output: &mut impl Write) -> io::Result<()> {
-    match expression.as_data() {
-        data!(MeksoExpr::Numeral { text, .. }) => {
-            output.write_all(text.replace('\u{202f}', " ").as_bytes())
+    present(expression, &mut LinearWriter { output })
+}
+
+/// The readable one-line writer.
+#[invariant(true)]
+struct LinearWriter<'o, W: Write> {
+    output: &'o mut W,
+}
+
+/// Whether a linear slot holds a digit string that becomes Unicode
+/// superscript or subscript digits.
+#[requires(true)]
+#[ensures(ret -> matches!(slot, Slot::Exponent | Slot::Index(_)))]
+fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
+    matches!(slot, Slot::Exponent | Slot::Index(_)) && is_unsigned_decimal(node)
+}
+
+/// Whether a node needs parentheses in its linear slot. Linear text reads
+/// left to right: `2 × 3 ÷ 4` means (2 × 3) ÷ 4. So a fraction after `×`, a
+/// script that is not a digit string, a sum on either side of a fraction, a
+/// chain after its operator, and any chain around a literal `/` keep their
+/// grouping with parentheses (§3).
+#[requires(true)]
+#[ensures(true)]
+fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
+    match (slot, node.as_data()) {
+        (Slot::Operand(HorizontalOperator::Multiply), data!(MeksoExpr::Fraction { .. })) => true,
+        (Slot::Exponent | Slot::Index(_), _) => !is_unsigned_decimal(node),
+        (Slot::Numerator(kind), data!(MeksoExpr::Chain { links, .. })) => {
+            kind == FractionKind::Literal || links[0].operator != HorizontalOperator::Multiply
         }
-        data!(MeksoExpr::Identifier { text, upright, .. }) => {
-            if !upright && text.chars().count() == 1 {
-                let character = text.chars().next().expect("one identifier character");
-                write!(
-                    output,
-                    "{}",
-                    crate::unicode_math::mathematical_italic_character(character)
-                )
-            } else {
-                output.write_all(text.as_bytes())
-            }
-        }
-        data!(MeksoExpr::Literal { parts, .. }) => {
-            for (index, part) in parts.iter().enumerate() {
-                if index > 0 {
-                    output.write_all(b" ")?;
+        (Slot::Denominator(_), data!(MeksoExpr::Chain { .. }))
+        | (Slot::Denominator(_), data!(MeksoExpr::Fraction { .. })) => true,
+        _ => false,
+    }
+}
+
+#[contract_trait]
+impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
+    fn root_index_first(&self) -> bool {
+        false
+    }
+
+    fn open(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
+        let output = &mut *self.output;
+        match slot {
+            Slot::Operand(operator) => output.write_all(
+                match operator {
+                    HorizontalOperator::Add => " + ",
+                    HorizontalOperator::Subtract => " − ",
+                    HorizontalOperator::Multiply => " × ",
+                    HorizontalOperator::Ratio => " ∶ ",
                 }
-                output.write_all(part.as_bytes())?;
+                .as_bytes(),
+            )?,
+            Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
+            Slot::Denominator(FractionKind::Division) => output.write_all(" ÷ ".as_bytes())?,
+            Slot::Exponent if !linear_script_digits(node, slot) => output.write_all(b"^")?,
+            Slot::Index(_) if !linear_script_digits(node, slot) => output.write_all(b"_")?,
+            Slot::RootIndex | Slot::Argument { first: false } | Slot::Element { first: false } => {
+                output.write_all(b", ")?
             }
-            Ok(())
+            Slot::Argument { first: true } | Slot::NamedBody => output.write_all(b"(")?,
+            Slot::PostfixRight | Slot::PostfixOperator => output.write_all(b" ")?,
+            _ => {}
         }
-        data!(MeksoExpr::Operator { text, .. }) => output.write_all(text.as_bytes()),
-        data!(MeksoExpr::Row { items, .. }) => {
-            for item in items {
-                write_mekso_linear(item, output)?;
+        if linear_fence(node, slot) {
+            output.write_all(b"(")?;
+        }
+        match node.as_data() {
+            data!(MeksoExpr::Numeral { text, .. }) if linear_script_digits(node, slot) => {
+                let superscript = slot == Slot::Exponent;
+                for digit in text.chars() {
+                    let digit = digit.to_digit(10).expect("a decimal digit") as usize;
+                    let mapped = if superscript {
+                        ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][digit]
+                    } else {
+                        ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'][digit]
+                    };
+                    write!(output, "{mapped}")?;
+                }
+                Ok(())
             }
-            Ok(())
-        }
-        data!(MeksoExpr::Space) => output.write_all(b" "),
-        data!(MeksoExpr::Group { kind, body, .. }) => {
-            let (open, close) = match kind {
-                GroupKind::Parentheses => ("(", ")"),
-                GroupKind::Brackets => ("[", "]"),
-            };
-            output.write_all(open.as_bytes())?;
-            write_mekso_linear(body, output)?;
-            output.write_all(close.as_bytes())
-        }
-        data!(MeksoExpr::Signed { sign, body, .. }) => {
-            output.write_all(match sign {
-                MeksoNumberSign::Positive => b"+",
-                MeksoNumberSign::Negative => "−".as_bytes(),
-            })?;
-            write_mekso_linear(body, output)
-        }
-        data!(MeksoExpr::Prefix { operator, body, .. }) => {
-            output.write_all(
+            data!(MeksoExpr::Numeral { text, .. }) => {
+                output.write_all(text.replace('\u{202f}', " ").as_bytes())
+            }
+            data!(MeksoExpr::Identifier { text, upright, .. }) => {
+                let mut characters = text.chars();
+                match (characters.next(), characters.next()) {
+                    (Some(character), None) if !upright => write!(
+                        output,
+                        "{}",
+                        crate::unicode_math::mathematical_italic_character(character)
+                    ),
+                    _ => output.write_all(text.as_bytes()),
+                }
+            }
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                for (index, part) in parts.iter().enumerate() {
+                    if index > 0 {
+                        output.write_all(b" ")?;
+                    }
+                    output.write_all(part.as_bytes())?;
+                }
+                Ok(())
+            }
+            data!(MeksoExpr::Operator { text, .. }) => output.write_all(text.as_bytes()),
+            data!(MeksoExpr::Space) => output.write_all(b" "),
+            data!(MeksoExpr::Group { kind, .. }) => output.write_all(match kind {
+                GroupKind::Parentheses => b"(",
+                GroupKind::Brackets => b"[",
+            }),
+            data!(MeksoExpr::Signed { sign, .. }) => output.write_all(
+                match sign {
+                    MeksoNumberSign::Positive => "+",
+                    MeksoNumberSign::Negative => "−",
+                }
+                .as_bytes(),
+            ),
+            data!(MeksoExpr::Prefix { operator, .. }) => output.write_all(
                 match operator {
                     MeksoPrefix::Approximate => "≈",
                     MeksoPrefix::AtMost => "≤",
@@ -1174,202 +1104,52 @@ pub fn write_mekso_linear(expression: &MeksoExpr, output: &mut impl Write) -> io
                     MeksoPrefix::GreaterThan => ">",
                 }
                 .as_bytes(),
-            )?;
-            write_mekso_linear(body, output)
-        }
-        data!(MeksoExpr::Chain { first, links, .. }) => {
-            write_mekso_linear(first, output)?;
-            for link in links {
-                output.write_all(
-                    match link.operator {
-                        HorizontalOperator::Add => " + ",
-                        HorizontalOperator::Subtract => " − ",
-                        HorizontalOperator::Multiply => " × ",
-                        HorizontalOperator::Ratio => " ∶ ",
-                    }
-                    .as_bytes(),
-                )?;
-                // A linear fraction after `×` reads left to right with it:
-                // `2 × 3 ÷ 4` would mean (2 × 3) ÷ 4. Parentheses keep the
-                // grouping of the formula (§3).
-                if link.operator == HorizontalOperator::Multiply
-                    && matches!(link.operand.as_data(), data!(MeksoExpr::Fraction { .. }))
-                {
-                    output.write_all(b"(")?;
-                    write_mekso_linear(&link.operand, output)?;
-                    output.write_all(b")")?;
-                } else {
-                    write_mekso_linear(&link.operand, output)?;
-                }
-            }
-            Ok(())
-        }
-        data!(MeksoExpr::Fraction {
-            kind,
-            numerator,
-            denominator,
-            ..
-        }) => {
-            write_linear_fraction_slot(numerator, *kind, false, output)?;
-            output.write_all(
-                match kind {
-                    FractionKind::Literal => "/",
-                    FractionKind::Division => " ÷ ",
-                }
-                .as_bytes(),
-            )?;
-            write_linear_fraction_slot(denominator, *kind, true, output)
-        }
-        data!(MeksoExpr::Power { base, exponent, .. }) => {
-            write_mekso_linear(base, output)?;
-            write_linear_script(exponent, true, output)
-        }
-        data!(MeksoExpr::Root { radicand, index, .. }) => {
-            if let Some(index) = index {
-                output.write_all(b"root(")?;
-                write_mekso_linear(radicand, output)?;
-                output.write_all(b", ")?;
-                write_mekso_linear(index, output)?;
-                output.write_all(b")")
+            ),
+            data!(MeksoExpr::Root { index, .. }) => output.write_all(if index.is_some() {
+                "root(".as_bytes()
             } else {
-                output.write_all("√(".as_bytes())?;
-                write_mekso_linear(radicand, output)?;
-                output.write_all(b")")
-            }
-        }
-        data!(MeksoExpr::Index { base, index, .. }) => {
-            write_mekso_linear(base, output)?;
-            write_linear_script(index, false, output)
-        }
-        data!(MeksoExpr::Repeat { prefix, period, .. }) => {
-            write_mekso_linear(prefix, output)?;
-            write!(output, "repeat({period})")
-        }
-        data!(MeksoExpr::Overline { body, .. }) => {
-            output.write_all(b"repeat(")?;
-            write_mekso_linear(body, output)?;
-            output.write_all(b")")
-        }
-        data!(MeksoExpr::Call {
-            function,
-            arguments,
-            ..
-        }) => {
-            write_mekso_linear(function, output)?;
-            write_linear_list(arguments, '(', ')', output)
-        }
-        data!(MeksoExpr::Vector { elements, .. }) => write_linear_list(elements, '[', ']', output),
-        data!(MeksoExpr::Postfix {
-            left,
-            right,
-            operator,
-            ..
-        }) => {
-            write_mekso_linear(left, output)?;
-            output.write_all(b" ")?;
-            write_mekso_linear(right, output)?;
-            output.write_all(b" ")?;
-            write_mekso_linear(operator, output)
-        }
-        data!(MeksoExpr::NamedGroup { introducer, body, .. }) => {
-            write_mekso_linear(introducer, output)?;
-            output.write_all(b"(")?;
-            write_mekso_linear(body, output)?;
-            output.write_all(b")")
+                "√(".as_bytes()
+            }),
+            data!(MeksoExpr::Overline { .. }) => output.write_all(b"repeat("),
+            data!(MeksoExpr::Vector { .. }) => output.write_all(b"["),
+            data!(MeksoExpr::Row { .. })
+            | data!(MeksoExpr::Chain { .. })
+            | data!(MeksoExpr::Fraction { .. })
+            | data!(MeksoExpr::Power { .. })
+            | data!(MeksoExpr::Index { .. })
+            | data!(MeksoExpr::Repeat { .. })
+            | data!(MeksoExpr::Call { .. })
+            | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::NamedGroup { .. }) => Ok(()),
         }
     }
-}
 
-/// One side of a linear fraction. Linear text reads left to right, so a
-/// product before `÷` needs no parentheses: `2 × 3 ÷ 4` is `(2 × 3) ÷ 4`. A
-/// sum, any chain after the operator, and any chain around a literal `/`
-/// keep them.
-#[requires(true)]
-#[ensures(true)]
-fn write_linear_fraction_slot(
-    expression: &MeksoExpr,
-    kind: FractionKind,
-    right: bool,
-    output: &mut impl Write,
-) -> io::Result<()> {
-    let fence = match expression.as_data() {
-        data!(MeksoExpr::Chain { links, .. }) => {
-            right
-                || kind == FractionKind::Literal
-                || links[0].operator != HorizontalOperator::Multiply
+    fn close(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
+        let output = &mut *self.output;
+        match node.as_data() {
+            data!(MeksoExpr::Group {
+                kind: GroupKind::Parentheses,
+                ..
+            })
+            | data!(MeksoExpr::Root { .. })
+            | data!(MeksoExpr::Overline { .. })
+            | data!(MeksoExpr::Call { .. }) => output.write_all(b")")?,
+            data!(MeksoExpr::Group {
+                kind: GroupKind::Brackets,
+                ..
+            })
+            | data!(MeksoExpr::Vector { .. }) => output.write_all(b"]")?,
+            data!(MeksoExpr::Repeat { period, .. }) => write!(output, "repeat({period})")?,
+            _ => {}
         }
-        data!(MeksoExpr::Fraction { .. }) => right,
-        _ => false,
-    };
-    if fence {
-        output.write_all(b"(")?;
-    }
-    write_mekso_linear(expression, output)?;
-    if fence {
-        output.write_all(b")")?;
-    }
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn write_linear_list(
-    items: &[MeksoExpr],
-    open: char,
-    close: char,
-    output: &mut impl Write,
-) -> io::Result<()> {
-    write!(output, "{open}")?;
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            output.write_all(b", ")?;
+        if linear_fence(node, slot) {
+            output.write_all(b")")?;
         }
-        write_mekso_linear(item, output)?;
-    }
-    write!(output, "{close}")
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn write_linear_script(
-    script: &MeksoExpr,
-    superscript: bool,
-    output: &mut impl Write,
-) -> io::Result<()> {
-    if let data!(MeksoExpr::Numeral { text, .. }) = script.as_data()
-        && text.chars().all(|character| character.is_ascii_digit())
-    {
-        for character in text.chars() {
-            let mapped = match (superscript, character) {
-                (true, '0') => '⁰',
-                (true, '1') => '¹',
-                (true, '2') => '²',
-                (true, '3') => '³',
-                (true, '4') => '⁴',
-                (true, '5') => '⁵',
-                (true, '6') => '⁶',
-                (true, '7') => '⁷',
-                (true, '8') => '⁸',
-                (true, '9') => '⁹',
-                (false, '0') => '₀',
-                (false, '1') => '₁',
-                (false, '2') => '₂',
-                (false, '3') => '₃',
-                (false, '4') => '₄',
-                (false, '5') => '₅',
-                (false, '6') => '₆',
-                (false, '7') => '₇',
-                (false, '8') => '₈',
-                (false, '9') => '₉',
-                _ => unreachable!("the numeral contains only decimal digits"),
-            };
-            write!(output, "{mapped}")?;
+        match slot {
+            Slot::NamedBody => output.write_all(b")"),
+            _ => Ok(()),
         }
-        return Ok(());
     }
-    output.write_all(if superscript { b"^(" } else { b"_(" })?;
-    write_mekso_linear(script, output)?;
-    output.write_all(b")")
 }
 
 #[requires(true)]
@@ -1565,16 +1345,10 @@ mod tests {
         let sum = chain(numeral("3", 1), HorizontalOperator::Add, numeral("4", 3));
         let parenthesized = new!(MeksoExpr::Group {
             kind: GroupKind::Parentheses,
-            origin: NotationOrigin::Written {
-                words: words(0, 5)
-            },
+            origin: NotationOrigin::Written { words: words(0, 5) },
             body: Box::new(sum),
         });
-        let expression = chain(
-            parenthesized,
-            HorizontalOperator::Multiply,
-            numeral("5", 6),
-        );
+        let expression = chain(parenthesized, HorizontalOperator::Multiply, numeral("5", 6));
         assert_eq!(tex(&expression), "(3+4) \\times 5");
         let xml = mathml(&expression);
         Document::parse(&xml).expect("valid MathML");
@@ -1592,10 +1366,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn escapes_literal_tex_once() {
-        assert_eq!(
-            tex(&literal(&["{}$%&#_"], 0)),
-            "\\{\\}\\$\\%\\&\\#\\_"
-        );
+        assert_eq!(tex(&literal(&["{}$%&#_"], 0)), "\\{\\}\\$\\%\\&\\#\\_");
         assert_eq!(tex(&literal(&["a_b"], 0)), "\\text{a}\\_\\text{b}");
         // The parts of a literal are separate words inside one text run.
         assert_eq!(tex(&literal(&["na'e", "bo"], 0)), "\\text{na'e bo}");

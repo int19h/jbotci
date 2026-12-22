@@ -546,50 +546,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "plain web runs carry annotated fragments without extra state rules",
     ),
     (
-        "crates/jbotci-output/src/mekso/render.rs:MathAction::Expr",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:MathAction::Identifier",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:MathAction::Static",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:MathAction::Text",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::Base",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::Expr",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::Identifier",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::Literal",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::Numeral",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::RootIndex",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/render.rs:TexAction::Static",
-        "writer actions borrow a validated formula or hold fixed writer text",
-    ),
-    (
         "crates/jbotci-phonetic/src/lib.rs:PhoneticError::OutputLimit",
         "The error carries an already validated byte limit.",
     ),

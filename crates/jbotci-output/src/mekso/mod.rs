@@ -1,6 +1,7 @@
 //! Typed mathematical notation projected from the gentufa syntax tree.
 
 mod model;
+mod presentation;
 mod projection;
 mod render;
 mod serde;

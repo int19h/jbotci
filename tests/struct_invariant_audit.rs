@@ -1842,6 +1842,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "an iterator over the values that one node's children pushed, checked by each reduction as it takes them",
     ),
     (
+        "crates/jbotci-output/src/mekso/presentation.rs:Recorder",
+        "a test writer that records events; any recorded list is valid",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexWriter",
+        "a sink for presentation events; its fence stack balances because the shared stream closes every node it opens",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathmlWriter",
+        "a sink for presentation events that holds only its output",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:LinearWriter",
+        "a sink for presentation events that holds only its output",
+    ),
+    (
         "crates/jbotci-output/src/mekso/projection.rs:Frame",
         "a stack length and a cursor taken together before a walk; any pair is a valid start, and frame_words checks the span against the cursor after the walk",
     ),
