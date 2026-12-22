@@ -1888,10 +1888,7 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
             if is_display_none_element(*child) || child.has_tag_name("indexterm") {
                 continue;
             }
-            if has_only_whitespace_text(*child) {
-                push_text_inline(&mut inlines, " ");
-                continue;
-            }
+            let emitted_before = inlines.len();
             match child.tag_name().name() {
                 "anchor" => {
                     if let Some(id) = xml_id(*child) {
@@ -2076,6 +2073,15 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
                         inlines.extend(nested);
                     }
                 }
+            }
+            // A handler drops an element whose content is only whitespace,
+            // because it trims that content to nothing. The source still
+            // reads as a space at that point, so keep one space. An element
+            // that emitted an inline of its own (an anchor, a cross-reference,
+            // a link that shows its target, an elidable marker) keeps that
+            // inline and gets no extra space.
+            if inlines.len() == emitted_before && has_only_whitespace_text(*child) {
+                push_text_inline(&mut inlines, " ");
             }
         }
     }
@@ -4724,16 +4730,15 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn whitespace_only_inline_elements_keep_one_space() {
+        // Each of these handlers trims a whitespace-only body to nothing and
+        // emits no inline, so the element leaves one space behind.
         for (tag, attributes) in [
-            ("anchor", " xml:id=\"probe\""),
-            ("xref", " linkend=\"probe\""),
-            ("ulink", " url=\"https://example.invalid/\""),
-            ("link", " linkend=\"probe\""),
             ("quote", ""),
             ("emphasis", ""),
             ("citetitle", ""),
             ("foreignphrase", ""),
             ("phrase", " role=\"IPA\""),
+            ("phrase", ""),
             ("jbophrase", ""),
             ("subscript", ""),
             ("superscript", ""),
@@ -4745,21 +4750,96 @@ mod tests {
             ("code", ""),
             ("filename", ""),
             ("literal", ""),
-            ("elidable", ""),
             ("dbmath", ""),
             ("dbinlinemath", ""),
             ("mmlmath", ""),
             ("mmlinlinemath", ""),
             ("math", ""),
+            ("unknowninline", ""),
+            ("anchor", ""),
+            ("xref", ""),
+            ("ulink", ""),
+            ("link", ""),
         ] {
             let xml = format!("<para>a<{tag}{attributes}> \t\n</{tag}>b</para>");
-            let inlines = probe_inlines(&xml);
-            assert_eq!(inline_plain_text(&inlines), "a b", "{xml}");
+            assert_eq!(
+                probe_inlines(&xml),
+                vec![CllInline::Text("a b".to_owned())],
+                "{xml}"
+            );
         }
+        // Nested whitespace-only content and hidden content count the same.
         assert_eq!(
-            inline_plain_text(&probe_inlines("<para>a<emphasis></emphasis>b</para>")),
-            "ab"
+            probe_inlines("<para>a<emphasis> <phrase> </phrase> </emphasis>b</para>"),
+            vec![CllInline::Text("a b".to_owned())]
         );
+        assert_eq!(
+            probe_inlines(
+                "<para>a<emphasis> <phrase role=\"display-none\">x</phrase> </emphasis>b</para>"
+            ),
+            vec![CllInline::Text("a b".to_owned())]
+        );
+        // An empty element holds no whitespace, so it leaves nothing.
+        assert_eq!(
+            probe_inlines("<para>a<emphasis></emphasis>b</para>"),
+            vec![CllInline::Text("ab".to_owned())]
+        );
+        // At the start of a paragraph the space is leading whitespace and
+        // goes, the same as for a plain text node.
+        assert_eq!(
+            probe_inlines("<para><emphasis> </emphasis>b</para>"),
+            vec![CllInline::Text("b".to_owned())]
+        );
+        // An element that emits an inline of its own keeps that inline and
+        // adds no space: an anchor, a cross-reference, a link that shows its
+        // target, and an elidable marker.
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        for (xml, middle) in [
+            (
+                "<para>a<anchor xml:id=\"probe\"> </anchor>b</para>",
+                CllInline::Anchor {
+                    id: "probe".to_owned(),
+                },
+            ),
+            (
+                "<para>a<xref linkend=\"probe\"> </xref>b</para>",
+                CllInline::Link {
+                    target: "probe".to_owned(),
+                    inlines: vec![text("probe")],
+                    kind: CllLinkKind::Section,
+                },
+            ),
+            (
+                "<para>a<ulink url=\"https://example.invalid/\"> </ulink>b</para>",
+                CllInline::Link {
+                    target: "https://example.invalid/".to_owned(),
+                    inlines: vec![text("https://example.invalid/")],
+                    kind: CllLinkKind::External,
+                },
+            ),
+            (
+                "<para>a<link linkend=\"probe\"> </link>b</para>",
+                CllInline::Link {
+                    target: "probe".to_owned(),
+                    inlines: vec![text("probe")],
+                    kind: CllLinkKind::External,
+                },
+            ),
+            (
+                "<para>a<elidable> </elidable>b</para>",
+                CllInline::Elidable {
+                    shown: String::new(),
+                    forced: false,
+                    inlines: Vec::new(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                probe_inlines(xml),
+                vec![text("a"), middle, text("b")],
+                "{xml}"
+            );
+        }
     }
 
     #[test]
