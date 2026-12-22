@@ -24,9 +24,10 @@ use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered
 use jbotci_syntax::{Token, WithIndicatorsData};
 
 use crate::budget::{ByteLimit, RequestOutput};
-use crate::mekso::model::{MeksoExprData, MeksoRunData};
+use crate::mekso::model::{MeksoExprData, MeksoRunData, WordSpanData};
 use crate::mekso::{
-    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign, MeksoPrefix,
+    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign,
+    MeksoPrefix, NotationOrigin, WordSpan,
 };
 use crate::{BracketRenderOptions, BracketSourceFragmentRole, OutputError};
 
@@ -187,6 +188,8 @@ enum Mode {
 
 /// A formula over the half-open occurrence range `start..end`.
 #[invariant(start < end, "a formula holds at least one word")]
+#[invariant(expression.words().is_some_and(|words| words.start == *start && words.end == *end),
+    "the expression stands for exactly the words of the formula")]
 #[derive(Debug)]
 struct PlannedFormula {
     start: usize,
@@ -231,48 +234,60 @@ enum Operator {
 }
 
 impl Operator {
+    /// The operator of one token. `word` shows the token as plain does. Only
+    /// an operator that keeps its word asks for it, and a missing word gives
+    /// no operator.
     #[requires(true)]
     #[ensures(true)]
-    fn from_token(token: &Token, options: BracketRenderOptions) -> Self {
-        match token.cmavo() {
+    fn from_token(token: &Token, word: impl FnOnce() -> Option<MeksoExpr>) -> Option<Self> {
+        Some(match token.cmavo() {
             Some(Cmavo::Suhi) => Self::Add,
             Some(Cmavo::Vuhu) => Self::Subtract,
             Some(Cmavo::Pihi) => Self::Multiply,
             Some(Cmavo::Fehi) => Self::Divide,
             Some(Cmavo::Pahi) => Self::Ratio,
-            Some(Cmavo::Teha) => Self::Power {
-                word: token_literal(token, options),
-            },
-            Some(Cmavo::Feha) => Self::Root {
-                word: token_literal(token, options),
-            },
-            Some(Cmavo::Juhu) => Self::RadixBase {
-                word: token_literal(token, options),
-            },
-            Some(Cmavo::Vaha) => Self::Negate {
-                word: token_literal(token, options),
-            },
-            _ => Self::Named {
-                display: token_literal(token, options),
-            },
-        }
+            Some(Cmavo::Teha) => Self::Power { word: word()? },
+            Some(Cmavo::Feha) => Self::Root { word: word()? },
+            Some(Cmavo::Juhu) => Self::RadixBase { word: word()? },
+            Some(Cmavo::Vaha) => Self::Negate { word: word()? },
+            _ => Self::Named { display: word()? },
+        })
     }
+}
 
+/// A reduced operator and the words that it stands for. A shown operator
+/// stands for the same words.
+#[invariant(match operator {
+    Operator::Add | Operator::Subtract | Operator::Multiply | Operator::Divide | Operator::Ratio => true,
+    Operator::Power { word }
+    | Operator::Root { word }
+    | Operator::RadixBase { word }
+    | Operator::Negate { word }
+    | Operator::Named { display: word } => word.words() == Some(*words),
+})]
+#[derive(Debug)]
+struct SpannedOperator {
+    operator: Operator,
+    words: WordSpan,
+}
+
+impl SpannedOperator {
     /// The notation for the operator on its own.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.words() == Some(old(self.words)))]
     fn into_display(self) -> MeksoExpr {
-        match self {
-            Self::Add => operator_symbol("+"),
-            Self::Subtract => operator_symbol("−"),
-            Self::Multiply => operator_symbol("×"),
-            Self::Divide => operator_symbol("÷"),
-            Self::Ratio => operator_symbol("∶"),
-            Self::Power { word }
-            | Self::Root { word }
-            | Self::RadixBase { word }
-            | Self::Negate { word }
-            | Self::Named { display: word } => word,
+        let data!(SpannedOperator { operator, words }) = self.into_data();
+        match operator {
+            Operator::Add => operator_symbol("+", words),
+            Operator::Subtract => operator_symbol("−", words),
+            Operator::Multiply => operator_symbol("×", words),
+            Operator::Divide => operator_symbol("÷", words),
+            Operator::Ratio => operator_symbol("∶", words),
+            Operator::Power { word }
+            | Operator::Root { word }
+            | Operator::RadixBase { word }
+            | Operator::Negate { word }
+            | Operator::Named { display: word } => word,
         }
     }
 }
@@ -284,7 +299,7 @@ impl Operator {
 #[derive(Debug)]
 enum Value {
     Expr(MeksoExpr),
-    Operator(Operator),
+    Operator(SpannedOperator),
     /// Embedded prose: words and nested formulas of a MOhE sumti or a NIhE or
     /// NAhU selbri.
     Prose(MeksoExpr),
@@ -308,7 +323,7 @@ impl Children {
 
     #[requires(true)]
     #[ensures(true)]
-    fn operator(&mut self) -> Option<Operator> {
+    fn operator(&mut self) -> Option<SpannedOperator> {
         match self.values.next()? {
             Value::Operator(operator) => Some(operator),
             Value::Expr(_) | Value::Prose(_) => None,
@@ -323,6 +338,15 @@ impl Children {
             Value::Expr(_) | Value::Operator(_) => None,
         }
     }
+}
+
+/// Where a node starts: the values on the build stack and the cursor before
+/// its walk.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    base: usize,
+    start: usize,
 }
 
 /// The walker state. Its fields change on every event, so its consistency is
@@ -432,12 +456,17 @@ impl<'o> Projection<'o> {
     /// Consume the occurrence of one token of a formula candidate.
     #[requires(self.mode == Mode::Build)]
     #[ensures(self.error.is_some() || self.cursor > old(self.cursor))]
+    #[ensures(!self.failed -> self.cursor == old(self.cursor) + 1)]
     fn advance_token(&mut self, token: &Token) {
-        // Compact notation cannot hold an attached indicator or emphasis (§4).
+        // Compact notation cannot hold an attached indicator or emphasis, or a
+        // supplied terminator (§4). Failing here instead of at the end of the
+        // candidate keeps tokens and occurrences one to one while a candidate
+        // builds, so the occurrence of a token is the cursor before it.
         if !matches!(
             token.as_indicators().as_data(),
             WithIndicatorsData::Plain(_)
-        ) {
+        ) || self.has_pending_supplied()
+        {
             self.failed = true;
         }
         self.advance();
@@ -461,6 +490,125 @@ impl<'o> Projection<'o> {
         self.failed = true;
     }
 
+    /// The build stack and the cursor before a node.
+    #[requires(true)]
+    #[ensures(ret.base == self.values.len() && ret.start == self.cursor)]
+    fn frame(&self) -> Frame {
+        Frame {
+            base: self.values.len(),
+            start: self.cursor,
+        }
+    }
+
+    /// The words that the node of `frame` consumed. A node without a word
+    /// cannot become notation, so the candidate fails.
+    #[requires(frame.start <= self.cursor)]
+    #[ensures(ret.is_some_and(|words| words.start == frame.start && words.end == self.cursor) || self.failed)]
+    fn frame_words(&mut self, frame: Frame) -> Option<WordSpan> {
+        let words = try_new!(WordSpan {
+            start: frame.start,
+            end: self.cursor,
+        })
+        .ok();
+        if words.is_none() {
+            self.fail();
+        }
+        words
+    }
+
+    /// One literal that shows the words of `start..end` as plain shows them.
+    /// A failed literal fails the candidate.
+    #[requires(end <= self.cursor)]
+    #[ensures(ret.is_some() || self.failed)]
+    fn literal(&mut self, start: usize, end: usize) -> Option<MeksoExpr> {
+        let literal = occurrence_literal(self.occurrences, start, end);
+        if literal.is_none() {
+            self.fail();
+        }
+        literal
+    }
+
+    /// One literal per word of `start..end`, separated by spaces, as a row
+    /// when there is more than one word.
+    #[requires(end <= self.cursor)]
+    #[ensures(ret.is_some() || self.failed)]
+    fn word_literals(&mut self, start: usize, end: usize) -> Option<MeksoExpr> {
+        if start >= end {
+            self.fail();
+            return None;
+        }
+        let mut items = Vec::with_capacity(2 * (end - start) - 1);
+        for index in start..end {
+            if index > start {
+                items.push(new!(MeksoExpr::Space));
+            }
+            items.push(self.literal(index, index + 1)?);
+        }
+        Some(row(items))
+    }
+
+    /// The words that a reduced child stands for. A child without words
+    /// cannot take part in notation, so the candidate fails.
+    #[requires(true)]
+    #[ensures(ret.is_some() || self.failed)]
+    fn words_of(&mut self, expression: &MeksoExpr) -> Option<WordSpan> {
+        let words = expression.words();
+        if words.is_none() {
+            self.fail();
+        }
+        words
+    }
+
+    /// The words between two connected operands or operators: the connective
+    /// with any tense, then `bo`, which stands right before the right child,
+    /// because a candidate holds no free modifier.
+    #[requires(left.end < right.start && right.end <= self.cursor)]
+    #[ensures(ret.is_some() || self.failed)]
+    fn bound_connective(
+        &mut self,
+        left: WordSpan,
+        right: WordSpan,
+    ) -> Option<(MeksoExpr, MeksoExpr)> {
+        let bo = right.start - 1;
+        Some((self.literal(left.end, bo)?, self.literal(bo, right.start)?))
+    }
+
+    /// The words of a forethought connection of two children inside
+    /// `words`: the first connective before the left child, and the `gi`
+    /// words between the two.
+    #[requires(words.contains(left) && words.contains(right) && left.end <= right.start && words.end <= self.cursor)]
+    #[ensures(ret.is_some() || self.failed)]
+    fn forethought_words(
+        &mut self,
+        words: WordSpan,
+        left: WordSpan,
+        right: WordSpan,
+    ) -> Option<(MeksoExpr, MeksoExpr)> {
+        Some((
+            self.literal(words.start, left.start)?,
+            self.literal(left.end, right.start)?,
+        ))
+    }
+
+    /// Push the result of the node of `frame`, which stands for all the words
+    /// that the node consumed, including delimiters that it absorbs.
+    #[requires(self.building())]
+    #[ensures(self.values.len() == old(self.values.len()) + 1)]
+    fn push_reduced(&mut self, words: WordSpan, expression: MeksoExpr) {
+        self.push_expr(expression.with_words(words));
+    }
+
+    /// Push an operator whose notation the node of `frame` decided.
+    #[requires(self.building())]
+    #[ensures(self.values.len() == old(self.values.len()) + 1)]
+    fn push_named_operator(&mut self, words: WordSpan, display: MeksoExpr) {
+        let display = display.with_words(words);
+        self.push(Value::Operator(new!(SpannedOperator {
+            operator: Operator::Named { display },
+            words,
+        })));
+    }
+
     #[requires(self.building())]
     #[ensures(self.values.len() == old(self.values.len()) + 1)]
     fn push(&mut self, value: Value) {
@@ -471,12 +619,6 @@ impl<'o> Projection<'o> {
     #[ensures(self.values.len() == old(self.values.len()) + 1)]
     fn push_expr(&mut self, expression: MeksoExpr) {
         self.push(Value::Expr(expression));
-    }
-
-    #[requires(self.building())]
-    #[ensures(self.values.len() == old(self.values.len()) + 1)]
-    fn push_named_operator(&mut self, display: MeksoExpr) {
-        self.push(Value::Operator(Operator::Named { display }));
     }
 
     /// Take the values that the children of a node pushed. Any other count
@@ -574,16 +716,18 @@ impl<'o> Projection<'o> {
             Some(Value::Operator(operator)) => Some(operator.into_display()),
             Some(Value::Prose(_)) | None => None,
         };
-        match expression {
-            Some(expression)
-                if end > start
-                    && self.range_is_compact(start, end)
+        let words = try_new!(WordSpan { start, end }).ok();
+        match (expression, words) {
+            (Some(expression), Some(words))
+                if self.range_is_compact(start, end)
                     && expression_literals_supported(&expression) =>
             {
+                // The formula stands for every word of its range, including
+                // the delimiters of a node that passed its child through.
                 self.formulas.push(new!(PlannedFormula {
                     start,
                     end,
-                    expression,
+                    expression: expression.with_words(words),
                 }));
                 true
             }
@@ -650,7 +794,8 @@ fn prose_expression(
     formulas: Vec<PlannedFormula>,
 ) -> Option<MeksoExpr> {
     let mut items = Vec::new();
-    let mut words = String::new();
+    // The first word of the current stretch of words between formulas.
+    let mut words_start = start;
     let mut formulas = formulas.into_iter().peekable();
     let mut index = start;
     while index < end {
@@ -660,30 +805,20 @@ fn prose_expression(
                 expression,
                 ..
             }) = formula.into_data();
-            if !words.is_empty() {
-                items.push(
-                    try_new!(MeksoExpr::Literal {
-                        text: std::mem::take(&mut words)
-                    })
-                    .ok()?,
-                );
+            if words_start < index {
+                items.push(occurrence_literal(occurrences, words_start, index)?);
                 items.push(new!(MeksoExpr::Space));
             }
             items.push(expression);
             items.push(new!(MeksoExpr::Space));
             index = end;
+            words_start = end;
             continue;
-        }
-        for leaf in &occurrences[index].leaves {
-            if !words.is_empty() {
-                words.push(' ');
-            }
-            words.push_str(&leaf.text);
         }
         index += 1;
     }
-    if !words.is_empty() {
-        items.push(try_new!(MeksoExpr::Literal { text: words }).ok()?);
+    if words_start < end {
+        items.push(occurrence_literal(occurrences, words_start, end)?);
     } else if matches!(
         items.last().map(MeksoExpr::as_data),
         Some(data!(MeksoExpr::Space))
@@ -816,17 +951,21 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         // A number reads its tokens directly. Values inside a composite
         // letter word are not separate operands.
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::number_words(self, node);
         if !self.building() {
             return;
         }
-        self.values.truncate(base);
-        let expression = match number_tokens(node) {
-            Some(tokens) => parse_number_tokens(&tokens, self.options),
-            None => literal(node_plain_text(node, self.options)),
+        self.values.truncate(frame.base);
+        let Some(words) = self.frame_words(frame) else {
+            return;
         };
-        self.push_expr(expression);
+        let parsed = number_tokens(node)
+            .and_then(|tokens| number_expression(&tokens, words, self.occurrences));
+        let Some(expression) = parsed.or_else(|| self.literal(words.start, words.end)) else {
+            return;
+        };
+        self.push_reduced(words, expression);
     }
 
     #[requires(true)]
@@ -842,14 +981,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             }
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::letter_string(self, node);
         if !self.building() {
             return;
         }
-        self.values.truncate(base);
-        let expression = parse_letter_string(node, self.options);
-        self.push_expr(expression);
+        self.values.truncate(frame.base);
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let parsed = parse_letter_string(node).map(|text| identifier(text, false, words));
+        let Some(expression) = parsed.or_else(|| self.literal(words.start, words.end)) else {
+            return;
+        };
+        self.push_reduced(words, expression);
     }
 
     #[requires(true)]
@@ -881,9 +1026,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             }
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::pa_run_quantifier(self, node);
-        self.reduce_subscripted(base);
+        self.reduce_subscripted(frame);
     }
 
     #[requires(true)]
@@ -913,9 +1058,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             self.descend_math(false, |this| model::walk::lerfu_string_mekso(this, node));
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::lerfu_string_mekso(self, node);
-        self.reduce_subscripted(base);
+        self.reduce_subscripted(frame);
     }
 
     #[requires(true)]
@@ -941,9 +1086,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             }
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::lerfu_string_sumti(self, node);
-        self.reduce_subscripted(base);
+        self.reduce_subscripted(frame);
     }
 
     #[requires(true)]
@@ -960,18 +1105,23 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             self.descend_math(false, |this| model::walk::mekso_quantifier(this, node));
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::mekso_quantifier(self, node);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.expr())
         else {
             return self.fail();
         };
-        self.push_expr(parenthesized(body));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        // The pair replaces `vei` and a written `ve'o`. It stays even when
+        // the body needs no grouping (§2).
+        self.push_expr(written_parentheses(words, body));
     }
 
     #[requires(true)]
@@ -1010,18 +1160,23 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             });
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::parenthesized_mekso_operand(self, node);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.expr())
         else {
             return self.fail();
         };
-        self.push_expr(parenthesized(body));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        // The pair replaces `vei` and a written `ve'o`. It stays even when
+        // the body needs no grouping (§2).
+        self.push_expr(written_parentheses(words, body));
     }
 
     #[requires(true)]
@@ -1063,17 +1218,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::infix_mekso(self, node);
         if !self.building() {
             return;
         }
         let count = 1 + 2 * node.continuations.len();
-        let Some(children) = self.children(base, count) else {
+        let Some(children) = self.children(frame.base, count) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match fold_infix(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1085,17 +1243,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::mekso_precedence(self, node);
         if !self.building() {
             return;
         }
         let count = if node.tail.is_some() { 3 } else { 1 };
-        let Some(children) = self.children(base, count) else {
+        let Some(children) = self.children(frame.base, count) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match fold_infix(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1107,17 +1268,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::exp_mex(self, node);
         if !self.building() {
             return;
         }
         let count = 1 + 2 * node.continuations.len();
-        let Some(children) = self.children(base, count) else {
+        let Some(children) = self.children(frame.base, count) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match fold_infix(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1129,17 +1293,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::exp_mex1(self, node);
         if !self.building() {
             return;
         }
         let count = if node.tail.is_some() { 3 } else { 1 };
-        let Some(children) = self.children(base, count) else {
+        let Some(children) = self.children(frame.base, count) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match fold_infix(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1151,16 +1318,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::forethought_call_mekso(self, node);
         if !self.building() {
             return;
         }
-        let Some(children) = self.children(base, 1 + node.operands.len()) else {
+        let Some(children) = self.children(frame.base, 1 + node.operands.len()) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match reduce_call(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1175,16 +1345,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::exp_peho_forethought_call_mekso(self, node);
         if !self.building() {
             return;
         }
-        let Some(children) = self.children(base, 1 + node.operands.len()) else {
+        let Some(children) = self.children(frame.base, 1 + node.operands.len()) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match reduce_call(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1196,34 +1369,50 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::mekso_operand(self, node);
         if !self.building() {
             return;
         }
-        let Some(continuation) = &node.grouped_continuation else {
+        if node.grouped_continuation.is_none() {
             return;
-        };
+        }
         // `a .e ke b ke'e`: the KE group becomes parentheses after the
         // connective words.
-        let Some(mut children) = self.children(base, 2) else {
+        let Some(mut children) = self.children(frame.base, 2) else {
             return;
         };
         let (Some(left), Some(body)) = (children.expr(), children.expr()) else {
             return self.fail();
         };
-        let mut connective = node_plain_text(&continuation.operand_connective, self.options);
-        if let Some(tense) = &continuation.tense_modal {
-            connective.push(' ');
-            connective.push_str(&node_plain_text(&**tense, self.options));
-        }
-        self.push_expr(parenthesized(row(vec![
-            left,
-            new!(MeksoExpr::Space),
-            literal(connective),
-            new!(MeksoExpr::Space),
-            parenthesized(body),
-        ])));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let (Some(left_words), Some(body_words)) = (self.words_of(&left), self.words_of(&body))
+        else {
+            return;
+        };
+        // `ke` stands right before the body, because a candidate holds no free
+        // modifier. The pair ends with the continuation, after a written
+        // `ke'e`.
+        let ke = body_words.start - 1;
+        let Some(connective) = self.literal(left_words.end, ke) else {
+            return;
+        };
+        let group = new!(WordSpan {
+            start: ke,
+            end: words.end,
+        });
+        self.push_reduced(
+            words,
+            parenthesized(row(vec![
+                left,
+                new!(MeksoExpr::Space),
+                connective,
+                new!(MeksoExpr::Space),
+                written_parentheses(group, body),
+            ])),
+        );
     }
 
     #[requires(true)]
@@ -1236,31 +1425,42 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::afterthought_mekso_operand(self, node);
         if !self.building() || node.0.links.is_empty() {
             return;
         }
-        let Some(mut children) = self.children(base, 1 + node.0.links.len()) else {
+        let Some(mut children) = self.children(frame.base, 1 + node.0.links.len()) else {
             return;
         };
         let Some(first) = children.expr() else {
             return self.fail();
         };
+        let Some(mut previous) = self.words_of(&first) else {
+            return;
+        };
         let mut items = vec![first];
-        for link in &node.0.links {
-            let Some(operand) = children.expr() else {
+        for _ in &node.0.links {
+            // The connective words lie between two operands.
+            let Some((operand, words)) = children
+                .expr()
+                .and_then(|operand| operand.words().map(|words| (operand, words)))
+            else {
                 return self.fail();
             };
+            let Some(connective) = self.literal(previous.end, words.start) else {
+                return;
+            };
             items.push(new!(MeksoExpr::Space));
-            items.push(literal(node_plain_text(
-                &link.operand_connective,
-                self.options,
-            )));
+            items.push(connective);
             items.push(new!(MeksoExpr::Space));
             items.push(operand);
+            previous = words;
         }
-        self.push_expr(parenthesized(row(items)));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        self.push_reduced(words, parenthesized(row(items)));
     }
 
     #[requires(true)]
@@ -1270,26 +1470,39 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::bound_mekso_operand(self, node);
         if !self.building() {
             return;
         }
-        let Some(mut children) = self.children(base, 2) else {
+        let Some(mut children) = self.children(frame.base, 2) else {
             return;
         };
         let (Some(left), Some(right)) = (children.expr(), children.expr()) else {
             return self.fail();
         };
-        self.push_expr(parenthesized(row(vec![
-            left,
-            new!(MeksoExpr::Space),
-            literal(node_plain_text(&node.operand_connective, self.options)),
-            new!(MeksoExpr::Space),
-            token_literal(&node.bo.value, self.options),
-            new!(MeksoExpr::Space),
-            right,
-        ])));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let (Some(left_words), Some(right_words)) = (self.words_of(&left), self.words_of(&right))
+        else {
+            return;
+        };
+        let Some((connective, bo)) = self.bound_connective(left_words, right_words) else {
+            return;
+        };
+        self.push_reduced(
+            words,
+            parenthesized(row(vec![
+                left,
+                new!(MeksoExpr::Space),
+                connective,
+                new!(MeksoExpr::Space),
+                bo,
+                new!(MeksoExpr::Space),
+                right,
+            ])),
+        );
     }
 
     #[requires(true)]
@@ -1302,23 +1515,28 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::forethought_mekso_operand(self, node);
         if !self.building() {
             return;
         }
-        let Some(mut children) = self.children(base, 2) else {
+        let Some(mut children) = self.children(frame.base, 2) else {
             return;
         };
         let (Some(left), Some(right)) = (children.expr(), children.expr()) else {
             return self.fail();
         };
-        self.push_expr(forethought(
-            node_plain_text(&node.gek, self.options),
-            left,
-            node_plain_text(&node.gik, self.options),
-            right,
-        ));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let (Some(left_words), Some(right_words)) = (self.words_of(&left), self.words_of(&right))
+        else {
+            return;
+        };
+        let Some((gek, gik)) = self.forethought_words(words, left_words, right_words) else {
+            return;
+        };
+        self.push_reduced(words, forethought(gek, left, gik, right));
     }
 
     #[requires(true)]
@@ -1331,23 +1549,28 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::exp_forethought_mex_operand(self, node);
         if !self.building() {
             return;
         }
-        let Some(mut children) = self.children(base, 2) else {
+        let Some(mut children) = self.children(frame.base, 2) else {
             return;
         };
         let (Some(left), Some(right)) = (children.expr(), children.expr()) else {
             return self.fail();
         };
-        self.push_expr(forethought(
-            node_plain_text(&node.gek, self.options),
-            left,
-            node_plain_text(&node.gik, self.options),
-            right,
-        ));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let (Some(left_words), Some(right_words)) = (self.words_of(&left), self.words_of(&right))
+        else {
+            return;
+        };
+        let Some((gek, gik)) = self.forethought_words(words, left_words, right_words) else {
+            return;
+        };
+        self.push_reduced(words, forethought(gek, left, gik, right));
     }
 
     #[requires(true)]
@@ -1357,24 +1580,14 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         &mut self,
         node: &'tree model::LaheQualifiedMeksoOperandSyntax,
     ) {
-        let introducer = token_literal(&node.lahe.value, self.options);
-        self.reduce_named_group(introducer, |this| {
-            model::walk::lahe_qualified_mekso_operand(this, node)
-        });
+        self.reduce_named_group(|this| model::walk::lahe_qualified_mekso_operand(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_qualified_mekso_operand(&mut self, node: &'tree model::QualifiedMeksoOperandSyntax) {
-        let introducer = row(vec![
-            token_literal(&node.nahe, self.options),
-            new!(MeksoExpr::Space),
-            token_literal(&node.bo, self.options),
-        ]);
-        self.reduce_named_group(introducer, |this| {
-            model::walk::qualified_mekso_operand(this, node)
-        });
+        self.reduce_named_group(|this| model::walk::qualified_mekso_operand(this, node));
     }
 
     #[requires(true)]
@@ -1384,64 +1597,42 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         &mut self,
         node: &'tree model::ScalarNegatedMeksoOperandSyntax,
     ) {
-        let introducer = token_literal(&node.nahe.value, self.options);
-        self.reduce_named_group(introducer, |this| {
-            model::walk::scalar_negated_mekso_operand(this, node)
-        });
+        self.reduce_named_group(|this| model::walk::scalar_negated_mekso_operand(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_exp_nahe_bo_mex_operand(&mut self, node: &'tree model::ExpNaheBoMexOperandSyntax) {
-        let introducer = row(vec![
-            token_literal(&node.nahe.value, self.options),
-            new!(MeksoExpr::Space),
-            token_literal(&node.bo.value, self.options),
-        ]);
-        self.reduce_named_group(introducer, |this| {
-            model::walk::exp_nahe_bo_mex_operand(this, node)
-        });
+        self.reduce_named_group(|this| model::walk::exp_nahe_bo_mex_operand(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_exp_nahe_mex_operand(&mut self, node: &'tree model::ExpNaheMexOperandSyntax) {
-        let introducer = token_literal(&node.nahe.value, self.options);
-        self.reduce_named_group(introducer, |this| {
-            model::walk::exp_nahe_mex_operand(this, node)
-        });
+        self.reduce_named_group(|this| model::walk::exp_nahe_mex_operand(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_exp_lahe_mex_operand(&mut self, node: &'tree model::ExpLaheMexOperandSyntax) {
-        let introducer = token_literal(&node.lahe.value, self.options);
-        self.reduce_named_group(introducer, |this| {
-            model::walk::exp_lahe_mex_operand(this, node)
-        });
+        self.reduce_named_group(|this| model::walk::exp_lahe_mex_operand(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_sumti_mekso_operand(&mut self, node: &'tree model::SumtiMeksoOperandSyntax) {
-        let introducer = token_literal(&node.mohe.value, self.options);
-        self.reduce_prose_group(introducer, |this| {
-            model::walk::sumti_mekso_operand(this, node)
-        });
+        self.reduce_prose_group(|this| model::walk::sumti_mekso_operand(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_selbri_mekso_operand(&mut self, node: &'tree model::SelbriMeksoOperandSyntax) {
-        let introducer = token_literal(&node.nihe.value, self.options);
-        self.reduce_prose_group(introducer, |this| {
-            model::walk::selbri_mekso_operand(this, node)
-        });
+        self.reduce_prose_group(|this| model::walk::selbri_mekso_operand(this, node));
     }
 
     #[requires(true)]
@@ -1451,18 +1642,23 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::exp_parenthesized_mex(self, node);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.expr())
         else {
             return self.fail();
         };
-        self.push_expr(parenthesized(body));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        // The pair replaces `vei` and a written `ve'o`. It stays even when
+        // the body needs no grouping (§2).
+        self.push_expr(written_parentheses(words, body));
     }
 
     #[requires(true)]
@@ -1472,12 +1668,12 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::array_mekso_operand(self, node);
         if !self.building() {
             return;
         }
-        let Some(mut children) = self.children(base, node.expressions.len()) else {
+        let Some(mut children) = self.children(frame.base, node.expressions.len()) else {
             return;
         };
         let mut elements = Vec::with_capacity(node.expressions.len());
@@ -1487,7 +1683,10 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             };
             elements.push(element);
         }
-        self.push_expr(new!(MeksoExpr::Vector { elements }));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        self.push_expr(new!(MeksoExpr::Vector { elements, words }));
     }
 
     #[requires(true)]
@@ -1497,13 +1696,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::primitive_mekso_operator(self, node);
-        if !self.building() || self.children(base, 0).is_none() {
+        if !self.building() || self.children(frame.base, 0).is_none() {
             return;
         }
-        let operator = Operator::from_token(&node.0.value, self.options);
-        self.push(Value::Operator(operator));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let Some(operator) =
+            Operator::from_token(&node.0.value, || self.literal(words.start, words.end))
+        else {
+            return;
+        };
+        self.push(Value::Operator(new!(SpannedOperator { operator, words })));
     }
 
     #[requires(true)]
@@ -1516,22 +1722,25 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::experimental_connective_mekso_operator(self, node);
-        if !self.building() || self.children(base, 0).is_none() {
+        if !self.building() || self.children(frame.base, 0).is_none() {
             return;
         }
-        self.push_named_operator(literal(node_plain_text(node, self.options)));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let Some(display) = self.literal(words.start, words.end) else {
+            return;
+        };
+        self.push_named_operator(words, display);
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_converted_mekso_operator(&mut self, node: &'tree model::ConvertedMeksoOperatorSyntax) {
-        let word = token_literal(&node.se.value, self.options);
-        self.reduce_prefixed_operator(word, |this| {
-            model::walk::converted_mekso_operator(this, node)
-        });
+        self.reduce_prefixed_operator(|this| model::walk::converted_mekso_operator(this, node));
     }
 
     #[requires(true)]
@@ -1541,8 +1750,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         &mut self,
         node: &'tree model::ScalarNegatedMeksoOperatorSyntax,
     ) {
-        let word = token_literal(&node.nahe.value, self.options);
-        self.reduce_prefixed_operator(word, |this| {
+        self.reduce_prefixed_operator(|this| {
             model::walk::scalar_negated_mekso_operator(this, node)
         });
     }
@@ -1551,8 +1759,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_grouped_mekso_operator(&mut self, node: &'tree model::GroupedMeksoOperatorSyntax) {
-        let word = token_literal(&node.ke.value, self.options);
-        self.reduce_prefixed_operator(word, |this| model::walk::grouped_mekso_operator(this, node));
+        self.reduce_prefixed_operator(|this| model::walk::grouped_mekso_operator(this, node));
     }
 
     #[requires(true)]
@@ -1562,22 +1769,32 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::selbri_mekso_operator(self, node);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.prose())
         else {
             return self.fail();
         };
-        let introducer = token_literal(&node.nahu.value, self.options);
-        self.push_named_operator(new!(MeksoExpr::NamedGroup {
-            introducer: Box::new(introducer),
-            body: Box::new(body),
-        }));
+        let (Some(words), Some(body_words)) = (self.frame_words(frame), self.words_of(&body))
+        else {
+            return;
+        };
+        let Some(introducer) = self.word_literals(words.start, body_words.start) else {
+            return;
+        };
+        self.push_named_operator(
+            words,
+            new!(MeksoExpr::NamedGroup {
+                introducer: Box::new(introducer),
+                body: Box::new(body),
+                words,
+            }),
+        );
     }
 
     #[requires(true)]
@@ -1587,26 +1804,36 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::operand_mekso_operator(self, node);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.expr())
         else {
             return self.fail();
         };
-        // `ma'o fy` names the function f. Any other operand keeps its MAhO.
-        let display = match body.as_data() {
-            data!(MeksoExpr::Identifier { .. }) => body,
-            _ => new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(token_literal(&node.maho.value, self.options)),
-                body: Box::new(body),
-            }),
+        let (Some(words), Some(body_words)) = (self.frame_words(frame), self.words_of(&body))
+        else {
+            return;
         };
-        self.push_named_operator(display);
+        // `ma'o fy` names the function f, which absorbs the MAhO. Any other
+        // operand keeps its MAhO.
+        let display = if matches!(body.as_data(), data!(MeksoExpr::Identifier { .. })) {
+            body
+        } else {
+            let Some(introducer) = self.word_literals(words.start, body_words.start) else {
+                return;
+            };
+            new!(MeksoExpr::NamedGroup {
+                introducer: Box::new(introducer),
+                body: Box::new(body),
+                words,
+            })
+        };
+        self.push_named_operator(words, display);
     }
 
     #[requires(true)]
@@ -1616,31 +1843,35 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::bound_mekso_operator(self, node);
         if !self.building() {
             return;
         }
-        let Some(mut children) = self.children(base, 2) else {
+        let Some(mut children) = self.children(frame.base, 2) else {
             return;
         };
         let (Some(left), Some(right)) = (children.operator(), children.operator()) else {
             return self.fail();
         };
-        let mut connective = node_plain_text(&node.connective, self.options);
-        if let Some(tense) = &node.tense_modal {
-            connective.push(' ');
-            connective.push_str(&node_plain_text(&**tense, self.options));
-        }
-        self.push_named_operator(parenthesized(row(vec![
-            left.into_display(),
-            new!(MeksoExpr::Space),
-            literal(connective),
-            new!(MeksoExpr::Space),
-            token_literal(&node.bo.value, self.options),
-            new!(MeksoExpr::Space),
-            right.into_display(),
-        ])));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let Some((connective, bo)) = self.bound_connective(left.words, right.words) else {
+            return;
+        };
+        self.push_named_operator(
+            words,
+            parenthesized(row(vec![
+                left.into_display(),
+                new!(MeksoExpr::Space),
+                connective,
+                new!(MeksoExpr::Space),
+                bo,
+                new!(MeksoExpr::Space),
+                right.into_display(),
+            ])),
+        );
     }
 
     #[requires(true)]
@@ -1653,23 +1884,27 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::forethought_mekso_operator(self, node);
         if !self.building() {
             return;
         }
-        let Some(mut children) = self.children(base, 2) else {
+        let Some(mut children) = self.children(frame.base, 2) else {
             return;
         };
         let (Some(left), Some(right)) = (children.operator(), children.operator()) else {
             return self.fail();
         };
-        self.push_named_operator(forethought(
-            node_plain_text(&node.guhek, self.options),
-            left.into_display(),
-            node_plain_text(&node.gik, self.options),
-            right.into_display(),
-        ));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let Some((guhek, gik)) = self.forethought_words(words, left.words, right.words) else {
+            return;
+        };
+        self.push_named_operator(
+            words,
+            forethought(guhek, left.into_display(), gik, right.into_display()),
+        );
     }
 
     #[requires(true)]
@@ -1679,44 +1914,60 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::mekso_operator(self, node);
         if !self.building() || node.continuations.is_empty() {
             return;
         }
-        let Some(mut children) = self.children(base, 1 + node.continuations.len()) else {
+        let Some(mut children) = self.children(frame.base, 1 + node.continuations.len()) else {
             return;
         };
         let Some(leading) = children.operator() else {
             return self.fail();
         };
+        let mut previous = leading.words;
         let mut items = vec![leading.into_display()];
         for continuation in &node.continuations {
             let Some(operator) = children.operator() else {
                 return self.fail();
             };
+            let operator_words = operator.words;
             items.push(new!(MeksoExpr::Space));
             match &**continuation {
                 model::MeksoOperatorContinuationSyntax::AfterthoughtMeksoOperatorContinuation(
-                    part,
+                    _,
                 ) => {
-                    items.push(literal(node_plain_text(&part.connective, self.options)));
+                    let Some(connective) = self.literal(previous.end, operator_words.start) else {
+                        return;
+                    };
+                    items.push(connective);
                     items.push(new!(MeksoExpr::Space));
                     items.push(operator.into_display());
+                    previous = operator_words;
                 }
                 model::MeksoOperatorContinuationSyntax::GroupedMeksoOperatorContinuation(part) => {
-                    let mut connective = node_plain_text(&*part.connective, self.options);
-                    if let Some(tense) = &part.tense_modal {
-                        connective.push(' ');
-                        connective.push_str(&node_plain_text(&**tense, self.options));
-                    }
-                    items.push(literal(connective));
+                    // `ke` stands right before the operator, because a
+                    // candidate holds no free modifier, and a written `ke'e`
+                    // right after it. The pair replaces both.
+                    let ke = operator_words.start - 1;
+                    let Some(connective) = self.literal(previous.end, ke) else {
+                        return;
+                    };
+                    let group = new!(WordSpan {
+                        start: ke,
+                        end: operator_words.end + usize::from(part.kehe.is_some()),
+                    });
+                    items.push(connective);
                     items.push(new!(MeksoExpr::Space));
-                    items.push(parenthesized(operator.into_display()));
+                    items.push(written_parentheses(group, operator.into_display()));
+                    previous = group;
                 }
             }
         }
-        self.push_named_operator(parenthesized(row(items)));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        self.push_named_operator(words, parenthesized(row(items)));
     }
 
     #[requires(true)]
@@ -1726,16 +1977,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::exp_rp_parts(self, node);
         if !self.building() {
             return;
         }
-        let Some(children) = self.children(base, 1 + 2 * node.tails.len()) else {
+        let Some(children) = self.children(frame.base, 1 + 2 * node.tails.len()) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match fold_postfix(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1747,16 +2001,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         model::walk::reverse_polish_parts(self, node);
         if !self.building() {
             return;
         }
-        let Some(children) = self.children(base, 1 + 2 * node.tails.len()) else {
+        let Some(children) = self.children(frame.base, 1 + 2 * node.tails.len()) else {
+            return;
+        };
+        let Some(words) = self.frame_words(frame) else {
             return;
         };
         match fold_postfix(children) {
-            Some(expression) => self.push_expr(expression),
+            Some(expression) => self.push_reduced(words, expression),
             None => self.fail(),
         }
     }
@@ -1765,20 +2022,14 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_exp_reverse_polish_mex(&mut self, node: &'tree model::ExpReversePolishMexSyntax) {
-        let introducer = token_literal(&node.fuha, self.options);
-        self.reduce_introduced(introducer, |this| {
-            model::walk::exp_reverse_polish_mex(this, node)
-        });
+        self.reduce_introduced(|this| model::walk::exp_reverse_polish_mex(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
     #[ensures(old(self.mode) == Mode::Plain -> self.values.len() == old(self.values.len()))]
     fn walk_reverse_polish_mekso(&mut self, node: &'tree model::ReversePolishMeksoSyntax) {
-        let introducer = token_literal(&node.fuha.value, self.options);
-        self.reduce_introduced(introducer, |this| {
-            model::walk::reverse_polish_mekso(this, node)
-        });
+        self.reduce_introduced(|this| model::walk::reverse_polish_mekso(this, node));
     }
 }
 
@@ -1786,11 +2037,11 @@ impl Projection<'_> {
     /// Attach the XI subscripts that follow a number or letter string.
     #[requires(true)]
     #[ensures(true)]
-    fn reduce_subscripted(&mut self, base: usize) {
+    fn reduce_subscripted(&mut self, frame: Frame) {
         if !self.building() {
             return;
         }
-        let mut children = self.all_children(base);
+        let mut children = self.all_children(frame.base);
         let Some(mut expression) = children.expr() else {
             return self.fail();
         };
@@ -1800,102 +2051,140 @@ impl Projection<'_> {
             };
             expression = attach_xi(expression, index);
         }
-        self.push_expr(expression);
+        // The result also stands for a BOI after the base or the last index
+        // (§3.3).
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        self.push_reduced(words, expression);
     }
 
     /// A qualifier word before one operand: `la'e`, `na'e bo`, a scalar
-    /// negator.
+    /// negator. Each qualifier word stays a separate literal.
     #[requires(true)]
     #[ensures(true)]
-    fn reduce_named_group(&mut self, introducer: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+    fn reduce_named_group(&mut self, descend: impl FnOnce(&mut Self)) {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         descend(self);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.expr())
         else {
             return self.fail();
         };
-        self.push_expr(new!(MeksoExpr::NamedGroup {
-            introducer: Box::new(introducer),
-            body: Box::new(body),
-        }));
+        self.push_named_group(frame, body);
     }
 
     /// A MOhE sumti or a NIhE selbri as an operand.
     #[requires(true)]
     #[ensures(true)]
-    fn reduce_prose_group(&mut self, introducer: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+    fn reduce_prose_group(&mut self, descend: impl FnOnce(&mut Self)) {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         descend(self);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.prose())
         else {
             return self.fail();
         };
-        self.push_expr(new!(MeksoExpr::NamedGroup {
-            introducer: Box::new(introducer),
-            body: Box::new(body),
-        }));
+        self.push_named_group(frame, body);
     }
 
-    /// A word before one operator: `se`, a scalar negator, `ke`.
+    /// The words before `body` introduce it, and a closer after it is
+    /// absorbed.
+    #[requires(self.building())]
+    #[ensures(true)]
+    fn push_named_group(&mut self, frame: Frame, body: MeksoExpr) {
+        let (Some(words), Some(body_words)) = (self.frame_words(frame), self.words_of(&body))
+        else {
+            return;
+        };
+        let Some(introducer) = self.word_literals(words.start, body_words.start) else {
+            return;
+        };
+        self.push_reduced(
+            words,
+            new!(MeksoExpr::NamedGroup {
+                introducer: Box::new(introducer),
+                body: Box::new(body),
+                words,
+            }),
+        );
+    }
+
+    /// A word before one operator: `se`, a scalar negator, `ke`. A `ke'e`
+    /// after the operator is absorbed.
     #[requires(true)]
     #[ensures(true)]
-    fn reduce_prefixed_operator(&mut self, word: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+    fn reduce_prefixed_operator(&mut self, descend: impl FnOnce(&mut Self)) {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         descend(self);
         if !self.building() {
             return;
         }
         let Some(inner) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.operator())
         else {
             return self.fail();
         };
-        self.push_named_operator(parenthesized(row(vec![
-            word,
-            new!(MeksoExpr::Space),
-            inner.into_display(),
-        ])));
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let Some(word) = self.word_literals(words.start, inner.words.start) else {
+            return;
+        };
+        self.push_named_operator(
+            words,
+            parenthesized(row(vec![
+                word,
+                new!(MeksoExpr::Space),
+                inner.into_display(),
+            ])),
+        );
     }
 
     /// A reverse Polish expression after its `fu'a`.
     #[requires(true)]
     #[ensures(true)]
-    fn reduce_introduced(&mut self, introducer: MeksoExpr, descend: impl FnOnce(&mut Self)) {
+    fn reduce_introduced(&mut self, descend: impl FnOnce(&mut Self)) {
         if self.abandoned() {
             return;
         }
-        let base = self.values.len();
+        let frame = self.frame();
         descend(self);
         if !self.building() {
             return;
         }
         let Some(body) = self
-            .children(base, 1)
+            .children(frame.base, 1)
             .and_then(|mut children| children.expr())
         else {
             return self.fail();
         };
-        self.push_expr(row(vec![introducer, new!(MeksoExpr::Space), body]));
+        let (Some(words), Some(body_words)) = (self.frame_words(frame), self.words_of(&body))
+        else {
+            return;
+        };
+        let Some(introducer) = self.word_literals(words.start, body_words.start) else {
+            return;
+        };
+        self.push_reduced(words, row(vec![introducer, new!(MeksoExpr::Space), body]));
     }
 }
 
@@ -2207,11 +2496,13 @@ fn fold_postfix(mut children: Children) -> Option<MeksoExpr> {
     let mut expression = children.expr()?;
     while children.values.len() > 0 {
         let right = children.expr()?;
-        let operator = children.operator()?;
+        let operator = children.operator()?.into_display();
+        let words = span(&expression, &operator);
         expression = new!(MeksoExpr::Postfix {
             left: Box::new(expression),
             right: Box::new(right),
-            operator: Box::new(operator.into_display()),
+            operator: Box::new(operator),
+            words,
         });
     }
     Some(expression)
@@ -2233,114 +2524,136 @@ fn reduce_call(mut children: Children) -> Option<MeksoExpr> {
 }
 
 /// `ga a gi b` and similar forethought connections keep their words.
-#[requires(!first_word.is_empty() && !second_word.is_empty())]
+#[requires(first.words().is_some() && second.words().is_some())]
 #[ensures(matches!(ret.as_data(), data!(MeksoExpr::Group { .. })))]
 fn forethought(
-    first_word: String,
+    first_word: MeksoExpr,
     first: MeksoExpr,
-    second_word: String,
+    second_word: MeksoExpr,
     second: MeksoExpr,
 ) -> MeksoExpr {
     parenthesized(row(vec![
-        literal(first_word),
+        first_word,
         new!(MeksoExpr::Space),
         first,
         new!(MeksoExpr::Space),
-        literal(second_word),
+        second_word,
         new!(MeksoExpr::Space),
         second,
     ]))
 }
 
+/// The items in order. A row stands for the words from its first item to its
+/// last, and both stand for words.
 #[requires(!items.is_empty())]
+#[requires(items[0].words().is_some() && items[items.len() - 1].words().is_some())]
 #[ensures(old(items.len()) == 1 || matches!(ret.as_data(), data!(MeksoExpr::Row { .. })))]
 fn row(items: Vec<MeksoExpr>) -> MeksoExpr {
     if items.len() == 1 {
-        items.into_iter().next().expect("one row item")
-    } else {
-        new!(MeksoExpr::Row { items })
+        return items.into_iter().next().expect("one row item");
     }
+    let words = span(&items[0], &items[items.len() - 1]);
+    new!(MeksoExpr::Row { items, words })
 }
 
-#[requires(true)]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Group { kind: GroupKind::Parentheses, .. })))]
+/// The words from the first word of `first` to the last word of `last`.
+#[requires(first.words().is_some_and(|first| last.words().is_some_and(|last| first.start <= last.start && first.end <= last.end)))]
+#[ensures(ret.start == first.words().expect("checked").start && ret.end == last.words().expect("checked").end)]
+fn span(first: &MeksoExpr, last: &MeksoExpr) -> WordSpan {
+    WordSpan::through(
+        first.words().expect("the precondition gives words"),
+        last.words().expect("the precondition gives words"),
+    )
+}
+
+/// Parentheses that the notation supplies for reading (§2).
+#[requires(body.words().is_some())]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Group { kind: GroupKind::Parentheses, origin: NotationOrigin::Supplied, .. })))]
 fn parenthesized(body: MeksoExpr) -> MeksoExpr {
     new!(MeksoExpr::Group {
         kind: GroupKind::Parentheses,
+        origin: NotationOrigin::Supplied,
         body: Box::new(body),
     })
 }
 
-#[requires(!text.is_empty())]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Literal { .. })))]
-fn literal(text: String) -> MeksoExpr {
-    new!(MeksoExpr::Literal { text })
-}
-
-#[requires(!text.is_empty())]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Numeral { .. })))]
-fn numeral(text: String) -> MeksoExpr {
-    new!(MeksoExpr::Numeral { text })
-}
-
-#[requires(!text.is_empty())]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Identifier { .. })))]
-fn identifier(text: String, upright: bool) -> MeksoExpr {
-    new!(MeksoExpr::Identifier { text, upright })
-}
-
-#[requires(!text.is_empty())]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Operator { .. })))]
-fn operator_symbol(text: &str) -> MeksoExpr {
-    new!(MeksoExpr::Operator {
-        text: text.to_owned()
+/// Parentheses that replace the written delimiters of `words`, such as
+/// `vei ... ve'o`.
+#[requires(body.words().is_some_and(|inner| words.contains(inner)))]
+#[ensures(ret.words() == Some(words))]
+fn written_parentheses(words: WordSpan, body: MeksoExpr) -> MeksoExpr {
+    new!(MeksoExpr::Group {
+        kind: GroupKind::Parentheses,
+        origin: NotationOrigin::Written { words },
+        body: Box::new(body),
     })
 }
 
-#[requires(true)]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Literal { .. })))]
-fn token_literal(token: &Token, options: BracketRenderOptions) -> MeksoExpr {
-    literal(token_plain_text(token, options))
+/// One literal that shows the words of `start..end` as plain shows them, one
+/// part per leaf. A leaf that a literal cannot hold gives none.
+#[requires(end <= occurrences.len())]
+#[ensures(ret.as_ref().is_none_or(|literal| literal.words().is_some_and(|words| words.start == start && words.end == end)))]
+fn occurrence_literal(
+    occurrences: &[PlainOccurrence],
+    start: usize,
+    end: usize,
+) -> Option<MeksoExpr> {
+    let words = try_new!(WordSpan { start, end }).ok()?;
+    let parts = occurrences[start..end]
+        .iter()
+        .flat_map(|occurrence| &occurrence.leaves)
+        .map(|leaf| leaf.text.clone())
+        .collect();
+    try_new!(MeksoExpr::Literal { parts, words }).ok()
 }
 
-/// The words of one token exactly as plain shows them, in the selected script.
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn token_plain_text(token: &Token, options: BracketRenderOptions) -> String {
-    // Only the projection charges the request budget. This copy is the source
-    // of a notation literal, which the writers charge when they emit it.
-    let context =
-        crate::brackets::BracketContext::new(options, crate::budget::OutputBudget::unlimited());
-    let expr = crate::brackets::word(token, &context).expect("unbounded token rendering");
-    let occurrence = crate::sexpr::plain_occurrence(0, &expr);
-    join_leaves(std::slice::from_ref(&occurrence))
+/// The words of tokens `range` of a token run that starts at occurrence
+/// `first`. A candidate keeps tokens and occurrences one to one.
+#[requires(range.start < range.end)]
+#[ensures(ret.start == first + range.start && ret.end == first + range.end)]
+fn token_words(first: usize, range: std::ops::Range<usize>) -> WordSpan {
+    new!(WordSpan {
+        start: first + range.start,
+        end: first + range.end,
+    })
 }
 
-/// The words of a node exactly as plain shows them, in the selected script.
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn node_plain_text<T: model::TreeNode>(node: &T, options: BracketRenderOptions) -> String {
-    let occurrences = crate::brackets::generated_model_plain_occurrences(
-        node,
-        options,
-        &crate::budget::OutputBudget::unlimited(),
-        &jbotci_interrupt::CancellationToken::never(),
-    )
-    .expect("unbounded node rendering");
-    join_leaves(&occurrences)
+#[requires(!text.is_empty())]
+#[ensures(ret.words() == Some(words))]
+fn numeral(text: String, words: WordSpan) -> MeksoExpr {
+    new!(MeksoExpr::Numeral {
+        text,
+        origin: NotationOrigin::Written { words },
+    })
 }
 
-#[requires(occurrences.iter().any(|occurrence| !occurrence.leaves.is_empty()))]
-#[ensures(!ret.is_empty())]
-fn join_leaves(occurrences: &[PlainOccurrence]) -> String {
-    let mut text = String::new();
-    for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(&leaf.text);
-    }
-    text
+/// A numeral that no word stands for, such as the 1 of `ji'i` alone (§3.3).
+#[requires(!text.is_empty())]
+#[ensures(ret.words().is_none())]
+fn supplied_numeral(text: String) -> MeksoExpr {
+    new!(MeksoExpr::Numeral {
+        text,
+        origin: NotationOrigin::Supplied,
+    })
+}
+
+#[requires(!text.is_empty())]
+#[ensures(ret.words() == Some(words))]
+fn identifier(text: String, upright: bool, words: WordSpan) -> MeksoExpr {
+    new!(MeksoExpr::Identifier {
+        text,
+        upright,
+        words
+    })
+}
+
+#[requires(!text.is_empty())]
+#[ensures(ret.words() == Some(words))]
+fn operator_symbol(text: &str, words: WordSpan) -> MeksoExpr {
+    new!(MeksoExpr::Operator {
+        text: text.to_owned(),
+        words,
+    })
 }
 
 /// Whether every literal can go into TeX `\text{...}` and MathML `mtext`.
@@ -2350,8 +2663,8 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
     let mut pending = vec![root];
     while let Some(expression) = pending.pop() {
         match expression.as_data() {
-            data!(MeksoExpr::Literal { text }) => {
-                if text.chars().any(|character| {
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                if parts.iter().flat_map(|part| part.chars()).any(|character| {
                     matches!(character, '\\' | '^' | '~') || character.is_control()
                 }) {
                     return false;
@@ -2361,11 +2674,11 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
             | data!(MeksoExpr::Identifier { .. })
             | data!(MeksoExpr::Operator { .. })
             | data!(MeksoExpr::Space) => {}
-            data!(MeksoExpr::Row { items }) => pending.extend(items),
+            data!(MeksoExpr::Row { items, .. }) => pending.extend(items),
             data!(MeksoExpr::Group { body, .. })
             | data!(MeksoExpr::Signed { body, .. })
             | data!(MeksoExpr::Prefix { body, .. }) => pending.push(body),
-            data!(MeksoExpr::Chain { first, links }) => {
+            data!(MeksoExpr::Chain { first, links, .. }) => {
                 pending.push(first);
                 pending.extend(links.iter().map(|link| &link.operand));
             }
@@ -2377,11 +2690,15 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
                 pending.push(numerator);
                 pending.push(denominator);
             }
-            data!(MeksoExpr::Power { base, exponent }) => {
+            data!(MeksoExpr::Power { base, exponent, .. }) => {
                 pending.push(base);
                 pending.push(exponent);
             }
-            data!(MeksoExpr::Root { radicand, index }) => {
+            data!(MeksoExpr::Root {
+                radicand,
+                index,
+                ..
+            }) => {
                 pending.push(radicand);
                 pending.extend(index.as_deref());
             }
@@ -2390,25 +2707,31 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
                 pending.push(index);
             }
             data!(MeksoExpr::Repeat { prefix, .. })
-            | data!(MeksoExpr::Overline { body: prefix }) => pending.push(prefix),
+            | data!(MeksoExpr::Overline { body: prefix, .. }) => pending.push(prefix),
             data!(MeksoExpr::Call {
                 function,
-                arguments
+                arguments,
+                ..
             }) => {
                 pending.push(function);
                 pending.extend(arguments);
             }
-            data!(MeksoExpr::Vector { elements }) => pending.extend(elements),
+            data!(MeksoExpr::Vector { elements, .. }) => pending.extend(elements),
             data!(MeksoExpr::Postfix {
                 left,
                 right,
-                operator
+                operator,
+                ..
             }) => {
                 pending.push(left);
                 pending.push(right);
                 pending.push(operator);
             }
-            data!(MeksoExpr::NamedGroup { introducer, body }) => {
+            data!(MeksoExpr::NamedGroup {
+                introducer,
+                body,
+                ..
+            }) => {
                 pending.push(introducer);
                 pending.push(body);
             }
@@ -2418,9 +2741,14 @@ fn expression_literals_supported(root: &MeksoExpr) -> bool {
 }
 
 /// One infix operation of the left fold (§2).
-#[requires(true)]
-#[ensures(true)]
-fn make_infix(left: MeksoExpr, operator: Operator, right: MeksoExpr) -> MeksoExpr {
+#[requires(left.words().is_some_and(|left| right.words().is_some_and(|right| left.end <= right.start)))]
+#[ensures(ret.words().is_some_and(|words| Some(words.start) == old(left.words().map(|left| left.start))
+    && Some(words.end) == old(right.words().map(|right| right.end))))]
+fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> MeksoExpr {
+    // The operation stands for its operands and the operator word between
+    // them.
+    let words = span(&left, &right);
+    let data!(SpannedOperator { operator, .. }) = operator.into_data();
     match operator {
         Operator::Add => chain(left, HorizontalOperator::Add, right),
         Operator::Subtract => chain(left, HorizontalOperator::Subtract, right),
@@ -2430,15 +2758,18 @@ fn make_infix(left: MeksoExpr, operator: Operator, right: MeksoExpr) -> MeksoExp
             kind: FractionKind::Division,
             numerator: Box::new(left),
             denominator: Box::new(right),
+            words,
         }),
         Operator::Power { .. } => new!(MeksoExpr::Power {
             base: Box::new(script_base(left)),
             exponent: Box::new(right),
+            words,
         }),
         // `a fe'a b` is the b-th root of a.
         Operator::Root { .. } => new!(MeksoExpr::Root {
             radicand: Box::new(left),
             index: Some(Box::new(right)),
+            words,
         }),
         Operator::RadixBase { word } => {
             if is_decimal_numeral(&left) && is_unsigned_decimal(&right) {
@@ -2446,6 +2777,7 @@ fn make_infix(left: MeksoExpr, operator: Operator, right: MeksoExpr) -> MeksoExp
                     kind: IndexKind::Base,
                     base: Box::new(script_base(left)),
                     index: Box::new(right),
+                    words,
                 })
             } else {
                 named_infix(left, word, right)
@@ -2463,16 +2795,21 @@ fn make_infix(left: MeksoExpr, operator: Operator, right: MeksoExpr) -> MeksoExp
 #[ensures(matches!(ret.as_data(), data!(MeksoExpr::Chain { .. })))]
 fn chain(left: MeksoExpr, operator: HorizontalOperator, right: MeksoExpr) -> MeksoExpr {
     let level = operator.level();
+    let words = span(&left, &right);
     let right = fence_chain_operand(right, level, true);
     match left.into_data() {
-        data!(MeksoExpr::Chain { first, mut links })
-            if level != 0 && links[0].operator.level() == level =>
-        {
+        data!(MeksoExpr::Chain {
+            first, mut links, ..
+        }) if level != 0 && links[0].operator.level() == level => {
             links.push(ChainLink {
                 operator,
                 operand: right,
             });
-            new!(MeksoExpr::Chain { first, links })
+            new!(MeksoExpr::Chain {
+                first,
+                links,
+                words
+            })
         }
         left => new!(MeksoExpr::Chain {
             first: Box::new(fence_chain_operand(
@@ -2484,6 +2821,7 @@ fn chain(left: MeksoExpr, operator: HorizontalOperator, right: MeksoExpr) -> Mek
                 operator,
                 operand: right,
             }],
+            words,
         }),
     }
 }
@@ -2509,34 +2847,47 @@ fn fence_chain_operand(expression: MeksoExpr, parent_level: u8, right: bool) -> 
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Row { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
-        data!(MeksoExpr::Literal { text }) if text.contains(' ') => parenthesized(expression),
+        data!(MeksoExpr::Literal { parts, .. }) if parts.len() > 1 => parenthesized(expression),
         _ => expression,
     }
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn make_call(function: Operator, arguments: Vec<MeksoExpr>) -> MeksoExpr {
+/// An operator applied to its operands in forethought. The application
+/// stands for the operator, its operands and the words between them.
+#[requires(!arguments.is_empty())]
+#[requires(arguments.iter().all(|argument| argument.words().is_some_and(|words| function.words.end <= words.start)))]
+#[ensures(ret.words().is_some())]
+fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr {
+    let last = arguments[arguments.len() - 1]
+        .words()
+        .expect("the precondition gives words");
+    let words = WordSpan::through(function.words, last);
     if arguments.len() == 1 {
         let argument = arguments.into_iter().next().expect("one argument");
-        return match function {
-            Operator::Root { .. } => new!(MeksoExpr::Root {
+        return if matches!(function.operator, Operator::Root { .. }) {
+            new!(MeksoExpr::Root {
                 radicand: Box::new(argument),
                 index: None,
-            }),
-            Operator::Negate { .. } => new!(MeksoExpr::Signed {
+                words,
+            })
+        } else if matches!(function.operator, Operator::Negate { .. }) {
+            new!(MeksoExpr::Signed {
                 sign: MeksoNumberSign::Negative,
                 body: Box::new(signed_body(argument)),
-            }),
-            function => new!(MeksoExpr::Call {
+                words,
+            })
+        } else {
+            new!(MeksoExpr::Call {
                 function: Box::new(function.into_display()),
                 arguments: vec![argument],
-            }),
+                words,
+            })
         };
     }
     new!(MeksoExpr::Call {
         function: Box::new(function.into_display()),
         arguments,
+        words,
     })
 }
 
@@ -2551,7 +2902,7 @@ fn signed_body(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Row { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
-        data!(MeksoExpr::Literal { text }) if text.contains(' ') => parenthesized(expression),
+        data!(MeksoExpr::Literal { parts, .. }) if parts.len() > 1 => parenthesized(expression),
         _ => expression,
     }
 }
@@ -2559,6 +2910,7 @@ fn signed_body(expression: MeksoExpr) -> MeksoExpr {
 #[requires(true)]
 #[ensures(matches!(ret.as_data(), data!(MeksoExpr::Row { .. })))]
 fn named_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoExpr {
+    let words = span(&left, &right);
     new!(MeksoExpr::Row {
         items: vec![
             fence_compound(left),
@@ -2566,7 +2918,8 @@ fn named_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoE
             operator,
             new!(MeksoExpr::Space),
             fence_compound(right),
-        ]
+        ],
+        words,
     })
 }
 
@@ -2581,10 +2934,11 @@ fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
     }
 }
 
-#[requires(true)]
+#[requires(expression.words().is_some_and(|base| index.words().is_some_and(|index| base.end <= index.start)))]
 #[ensures(matches!(ret.as_data(), data!(MeksoExpr::Index { kind: IndexKind::Subscript, .. })))]
 fn attach_xi(expression: MeksoExpr, index: MeksoExpr) -> MeksoExpr {
     // A subscript on a subscripted base nests inside the innermost index.
+    // Each subscript stands for its base, its index and the XI between them.
     let mut bases = Vec::new();
     let mut current = expression;
     loop {
@@ -2593,29 +2947,35 @@ fn attach_xi(expression: MeksoExpr, index: MeksoExpr) -> MeksoExpr {
                 kind: IndexKind::Subscript,
                 base,
                 index,
+                ..
             }) => {
                 bases.push(base);
                 current = *index;
             }
             other => {
                 let current = MeksoExpr::from_data(other);
+                let words = span(&current, &index);
                 if bases.is_empty() {
                     return new!(MeksoExpr::Index {
                         kind: IndexKind::Subscript,
                         base: Box::new(script_base(current)),
                         index: Box::new(index),
+                        words,
                     });
                 }
                 let mut nested = new!(MeksoExpr::Index {
                     kind: IndexKind::Subscript,
                     base: Box::new(current),
                     index: Box::new(index),
+                    words,
                 });
                 for base in bases.into_iter().rev() {
+                    let words = span(&base, &nested);
                     nested = new!(MeksoExpr::Index {
                         kind: IndexKind::Subscript,
                         base,
                         index: Box::new(nested),
+                        words,
                     });
                 }
                 return nested;
@@ -2639,7 +2999,7 @@ fn script_base(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Fraction { .. })
         | data!(MeksoExpr::Repeat { .. })
         | data!(MeksoExpr::Overline { .. }) => parenthesized(expression),
-        data!(MeksoExpr::Literal { text }) if text.contains(' ') => parenthesized(expression),
+        data!(MeksoExpr::Literal { parts, .. }) if parts.len() > 1 => parenthesized(expression),
         _ => expression,
     }
 }
@@ -2647,13 +3007,13 @@ fn script_base(expression: MeksoExpr) -> MeksoExpr {
 #[requires(true)]
 #[ensures(ret -> matches!(expression.as_data(), data!(MeksoExpr::Numeral { .. })))]
 fn is_decimal_numeral(expression: &MeksoExpr) -> bool {
-    matches!(expression.as_data(), data!(MeksoExpr::Numeral { text }) if text.chars().all(|character| character.is_ascii_digit() || character == '.'))
+    matches!(expression.as_data(), data!(MeksoExpr::Numeral { text, .. }) if text.chars().all(|character| character.is_ascii_digit() || character == '.'))
 }
 
 #[requires(true)]
 #[ensures(ret -> matches!(expression.as_data(), data!(MeksoExpr::Numeral { .. })))]
 fn is_unsigned_decimal(expression: &MeksoExpr) -> bool {
-    matches!(expression.as_data(), data!(MeksoExpr::Numeral { text }) if !text.is_empty() && text.chars().all(|character| character.is_ascii_digit()))
+    matches!(expression.as_data(), data!(MeksoExpr::Numeral { text, .. }) if !text.is_empty() && text.chars().all(|character| character.is_ascii_digit()))
 }
 
 /// The tokens of a number run, or nothing when a letter word in it is not a
@@ -2679,81 +3039,85 @@ fn number_tokens(node: &model::NumberWordsSyntax) -> Option<Vec<&Token>> {
     Some(tokens)
 }
 
-#[requires(!tokens.is_empty())]
-#[ensures(true)]
-fn parse_number_tokens(tokens: &[&Token], options: BracketRenderOptions) -> MeksoExpr {
-    let parsed = tokens
+/// The exact notation of a number run, or nothing when the run has none.
+/// Token `i` is occurrence `words.start + i`, because a candidate keeps tokens
+/// and occurrences one to one.
+#[requires(!tokens.is_empty() && tokens.len() == words.end - words.start && words.end <= occurrences.len())]
+#[ensures(ret.as_ref().is_none_or(|expression| expression.words() == Some(words)))]
+fn number_expression(
+    tokens: &[&Token],
+    words: WordSpan,
+    occurrences: &[PlainOccurrence],
+) -> Option<MeksoExpr> {
+    let items = tokens
         .iter()
         .map(|token| token.cmavo())
-        .collect::<Option<Vec<_>>>()
-        .and_then(|items| parse_pa_items(&items, tokens, options));
-    parsed.unwrap_or_else(|| {
-        let mut text = String::new();
-        for token in tokens {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&token_plain_text(token, options));
-        }
-        literal(text)
-    })
+        .collect::<Option<Vec<_>>>()?;
+    parse_pa_items(&items, words.start, occurrences)
 }
 
-#[requires(!items.is_empty() && items.len() == tokens.len())]
-#[ensures(true)]
+/// A number with an optional sign before it and an optional `ce'i` after it.
+/// Its first item is occurrence `first`.
+#[requires(!items.is_empty() && first + items.len() <= occurrences.len())]
+#[ensures(ret.as_ref().is_none_or(|expression| expression.words() == Some(token_words(first, 0..items.len()))))]
 fn parse_pa_items(
     items: &[Cmavo],
-    tokens: &[&Token],
-    options: BracketRenderOptions,
+    first: usize,
+    occurrences: &[PlainOccurrence],
 ) -> Option<MeksoExpr> {
-    let (sign, body, body_tokens) = match items {
+    let all = token_words(first, 0..items.len());
+    let (sign, body, body_first) = match items {
         [Cmavo::Mahu, rest @ ..] if !rest.is_empty() => {
-            (Some(MeksoNumberSign::Positive), rest, &tokens[1..])
+            (Some(MeksoNumberSign::Positive), rest, first + 1)
         }
         [Cmavo::Nihu, rest @ ..] if !rest.is_empty() => {
-            (Some(MeksoNumberSign::Negative), rest, &tokens[1..])
+            (Some(MeksoNumberSign::Negative), rest, first + 1)
         }
-        _ => (None, items, tokens),
+        _ => (None, items, first),
     };
-    let (percent, body, body_tokens) = match body {
-        [rest @ .., Cmavo::Cehi] if !rest.is_empty() => {
-            (true, rest, &body_tokens[..body_tokens.len() - 1])
-        }
-        _ => (false, body, body_tokens),
+    let (percent, body) = match body {
+        [rest @ .., Cmavo::Cehi] if !rest.is_empty() => (true, rest),
+        _ => (false, body),
     };
-    let mut expression = parse_unsigned_pa(body, body_tokens, options)?;
+    let mut expression = parse_unsigned_pa(body, body_first, occurrences)?;
     if percent {
-        expression = row(vec![expression, operator_symbol("%")]);
+        let cehi = token_words(body_first, body.len()..body.len() + 1);
+        expression = row(vec![expression, operator_symbol("%", cehi)]);
     }
     if let Some(sign) = sign {
         expression = new!(MeksoExpr::Signed {
             sign,
             body: Box::new(expression),
+            words: all,
         });
     }
     Some(expression)
 }
 
-#[requires(!items.is_empty() && items.len() == tokens.len())]
-#[ensures(true)]
+/// A number without a sign or `ce'i`. Its first item is occurrence `first`.
+#[requires(!items.is_empty() && first + items.len() <= occurrences.len())]
+#[ensures(ret.as_ref().is_none_or(|expression| expression.words() == Some(token_words(first, 0..items.len()))))]
 fn parse_unsigned_pa(
     items: &[Cmavo],
-    tokens: &[&Token],
-    options: BracketRenderOptions,
+    first: usize,
+    occurrences: &[PlainOccurrence],
 ) -> Option<MeksoExpr> {
+    let all = token_words(first, 0..items.len());
+    let part = |range: std::ops::Range<usize>| token_words(first, range);
     match items {
-        [Cmavo::Pai] => return Some(identifier("π".to_owned(), false)),
-        [Cmavo::Teho] => return Some(identifier("e".to_owned(), true)),
-        [Cmavo::Kaho] => return Some(identifier("i".to_owned(), true)),
-        [Cmavo::Cihi] => return Some(operator_symbol("∞")),
+        [Cmavo::Pai] => return Some(identifier("π".to_owned(), false, all)),
+        [Cmavo::Teho] => return Some(identifier("e".to_owned(), true, all)),
+        [Cmavo::Kaho] => return Some(identifier("i".to_owned(), true, all)),
+        [Cmavo::Cihi] => return Some(operator_symbol("∞", all)),
         [Cmavo::Cihi, Cmavo::No] => {
             return Some(new!(MeksoExpr::Index {
                 kind: IndexKind::Subscript,
-                base: Box::new(identifier("ℵ".to_owned(), false)),
-                index: Box::new(numeral("0".to_owned())),
+                base: Box::new(identifier("ℵ".to_owned(), false, part(0..1))),
+                index: Box::new(numeral("0".to_owned(), part(1..2))),
+                words: all,
             }));
         }
-        [Cmavo::Fihu] => return Some(identifier("φ".to_owned(), false)),
+        [Cmavo::Fihu] => return Some(identifier("φ".to_owned(), false, all)),
         _ => {}
     }
     if let [
@@ -2770,28 +3134,36 @@ fn parse_unsigned_pa(
             Cmavo::Zahu => MeksoPrefix::GreaterThan,
             _ => unreachable!("matched bound prefix"),
         };
-        let text = if rest.is_empty() {
-            "1".to_owned()
+        // A bound word alone bounds a 1 that no word stands for (§3.3).
+        let body = if rest.is_empty() {
+            supplied_numeral("1".to_owned())
         } else {
-            decimal_text(rest, false)?
+            numeral(decimal_text(rest, false)?, part(1..items.len()))
         };
         return Some(new!(MeksoExpr::Prefix {
             operator,
-            body: Box::new(numeral(text)),
+            body: Box::new(body),
+            words: all,
         }));
     }
     if let Some(position) = items.iter().position(|item| *item == Cmavo::Fihu) {
         let (numerator, denominator) = items.split_at(position);
         let denominator = &denominator[1..];
         if decimal_digits(numerator) && decimal_digits(denominator) && !denominator.is_empty() {
+            // `fi'u re` is 1/2 with a numerator that no word stands for.
+            let numerator = if numerator.is_empty() {
+                supplied_numeral("1".to_owned())
+            } else {
+                numeral(decimal_text(numerator, false)?, part(0..position))
+            };
             return Some(new!(MeksoExpr::Fraction {
                 kind: FractionKind::Literal,
-                numerator: Box::new(numeral(if numerator.is_empty() {
-                    "1".to_owned()
-                } else {
-                    decimal_text(numerator, false)?
-                })),
-                denominator: Box::new(numeral(decimal_text(denominator, false)?)),
+                numerator: Box::new(numerator),
+                denominator: Box::new(numeral(
+                    decimal_text(denominator, false)?,
+                    part(position + 1..items.len())
+                )),
+                words: all,
             }));
         }
         return None;
@@ -2806,20 +3178,22 @@ fn parse_unsigned_pa(
                 .all(|item| decimal_digit(item).is_some() || *item == Cmavo::Pi)
             && prefix.iter().filter(|item| **item == Cmavo::Pi).count() <= 1
         {
-            let period = decimal_text(period, false)?;
+            let period_text = decimal_text(period, false)?;
             if prefix.is_empty() {
                 return Some(new!(MeksoExpr::Overline {
-                    body: Box::new(numeral(period)),
+                    body: Box::new(numeral(period_text, part(position + 1..items.len()))),
+                    words: all,
                 }));
             }
-            let prefix = if prefix == [Cmavo::Pi] {
+            let prefix_text = if prefix == [Cmavo::Pi] {
                 ".".to_owned()
             } else {
                 decimal_text(prefix, true)?
             };
             return Some(new!(MeksoExpr::Repeat {
-                prefix: Box::new(numeral(prefix)),
-                period,
+                prefix: Box::new(numeral(prefix_text, part(0..position))),
+                period: period_text,
+                words: all,
             }));
         }
         return None;
@@ -2834,6 +3208,7 @@ fn parse_unsigned_pa(
                 .iter()
                 .map(|item| decimal_digit(item).unwrap_or('?'))
                 .collect(),
+            all,
         ));
     }
     // A complex number `a ka'o b` keeps its word between two decimal parts.
@@ -2843,14 +3218,17 @@ fn parse_unsigned_pa(
         && simple_decimal_items(&items[position + 1..])
     {
         return Some(row(vec![
-            numeral(decimal_text(&items[..position], false)?),
+            numeral(decimal_text(&items[..position], false)?, part(0..position)),
             new!(MeksoExpr::Space),
-            token_literal(tokens[position], options),
+            occurrence_literal(occurrences, first + position, first + position + 1)?,
             new!(MeksoExpr::Space),
-            numeral(decimal_text(&items[position + 1..], false)?),
+            numeral(
+                decimal_text(&items[position + 1..], false)?,
+                part(position + 1..items.len()),
+            ),
         ]));
     }
-    decimal_text(items, true).map(numeral)
+    decimal_text(items, true).map(|text| numeral(text, all))
 }
 
 #[requires(true)]
@@ -2967,15 +3345,11 @@ fn decimal_digit(item: &Cmavo) -> Option<char> {
 /// A letter string as one identifier. `ga'e` and `to'a` shift every following
 /// letter up or down until another shift. `tau` is a LAU word, so it forms
 /// one lerfu word with the basic letter after it, and it changes the case of
-/// that letter only, relative to the active shift (CLL §17.3). Anything else
-/// keeps the words.
+/// that letter only, relative to the active shift (CLL §17.3). The result is
+/// the text of the identifier. Anything else keeps the words.
 #[requires(true)]
-#[ensures(true)]
-fn parse_letter_string(
-    node: &model::LetterStringSyntax,
-    options: BracketRenderOptions,
-) -> MeksoExpr {
-    let literal_words = || literal(node_plain_text(node, options));
+#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
+fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
     let mut output = String::new();
     let mut upper_shift = false;
     // A shift word without a following letter has nothing to shift.
@@ -3019,27 +3393,27 @@ fn parse_letter_string(
         Some(())
     };
     if letter(&*node.first_letter, &mut output).is_none() {
-        return literal_words();
+        return None;
     }
     for continuation in &node.continuations {
         match &**continuation {
             model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
                 if letter(&*part.0, &mut output).is_none() {
-                    return literal_words();
+                    return None;
                 }
             }
             model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
                 let Some(digit) = part.0.cmavo().and_then(|item| decimal_digit(&item)) else {
-                    return literal_words();
+                    return None;
                 };
                 output.push(digit);
             }
         }
     }
     if output.is_empty() || dangling_shift {
-        return literal_words();
+        return None;
     }
-    identifier(output, false)
+    Some(output)
 }
 
 #[requires(true)]
@@ -3130,8 +3504,8 @@ mod tests {
     #[ensures(true)]
     fn expected_mathml_body(expression: &MeksoExpr, output: &mut String) {
         match expression.as_data() {
-            data!(MeksoExpr::Numeral { text }) => expected_text_element("mn", "", text, output),
-            data!(MeksoExpr::Identifier { text, upright }) => expected_text_element(
+            data!(MeksoExpr::Numeral { text, .. }) => expected_text_element("mn", "", text, output),
+            data!(MeksoExpr::Identifier { text, upright, .. }) => expected_text_element(
                 "mi",
                 if *upright {
                     " mathvariant=\"normal\""
@@ -3141,13 +3515,17 @@ mod tests {
                 text,
                 output,
             ),
-            data!(MeksoExpr::Literal { text }) => expected_text_element("mtext", "", text, output),
-            data!(MeksoExpr::Operator { text }) => expected_text_element("mo", "", text, output),
-            data!(MeksoExpr::Row { items }) => {
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                expected_text_element("mtext", "", &parts.join(" "), output)
+            }
+            data!(MeksoExpr::Operator { text, .. }) => {
+                expected_text_element("mo", "", text, output)
+            }
+            data!(MeksoExpr::Row { items, .. }) => {
                 expected_mathml_row(&items.iter().collect::<Vec<_>>(), output)
             }
             data!(MeksoExpr::Space) => output.push_str("<mspace width=\"0.25em\"/>"),
-            data!(MeksoExpr::Group { kind, body }) => {
+            data!(MeksoExpr::Group { kind, body, .. }) => {
                 let (open, close) = match kind {
                     GroupKind::Parentheses => ("(", ")"),
                     GroupKind::Brackets => ("[", "]"),
@@ -3158,7 +3536,7 @@ mod tests {
                 expected_text_element("mo", "", close, output);
                 output.push_str("</mrow>");
             }
-            data!(MeksoExpr::Signed { sign, body }) => {
+            data!(MeksoExpr::Signed { sign, body, .. }) => {
                 output.push_str("<mrow>");
                 expected_text_element(
                     "mo",
@@ -3172,7 +3550,7 @@ mod tests {
                 expected_mathml_body(body, output);
                 output.push_str("</mrow>");
             }
-            data!(MeksoExpr::Prefix { operator, body }) => {
+            data!(MeksoExpr::Prefix { operator, body, .. }) => {
                 output.push_str("<mrow>");
                 expected_text_element(
                     "mo",
@@ -3189,7 +3567,7 @@ mod tests {
                 expected_mathml_body(body, output);
                 output.push_str("</mrow>");
             }
-            data!(MeksoExpr::Chain { first, links }) => {
+            data!(MeksoExpr::Chain { first, links, .. }) => {
                 output.push_str("<mrow>");
                 expected_mathml_body(first, output);
                 for link in links {
@@ -3213,10 +3591,14 @@ mod tests {
                 denominator,
                 ..
             }) => expected_mathml_children("mfrac", "", &[numerator, denominator], output),
-            data!(MeksoExpr::Power { base, exponent }) => {
+            data!(MeksoExpr::Power { base, exponent, .. }) => {
                 expected_mathml_children("msup", "", &[base, exponent], output)
             }
-            data!(MeksoExpr::Root { radicand, index }) => {
+            data!(MeksoExpr::Root {
+                radicand,
+                index,
+                ..
+            }) => {
                 if let Some(index) = index {
                     expected_mathml_children("mroot", "", &[radicand, index], output);
                 } else {
@@ -3226,7 +3608,7 @@ mod tests {
             data!(MeksoExpr::Index { base, index, .. }) => {
                 expected_mathml_children("msub", "", &[base, index], output)
             }
-            data!(MeksoExpr::Repeat { prefix, period }) => {
+            data!(MeksoExpr::Repeat { prefix, period, .. }) => {
                 output.push_str("<mrow>");
                 expected_mathml_body(prefix, output);
                 output.push_str("<mover accent=\"true\">");
@@ -3234,7 +3616,7 @@ mod tests {
                 expected_text_element("mo", " stretchy=\"true\"", "¯", output);
                 output.push_str("</mover></mrow>");
             }
-            data!(MeksoExpr::Overline { body }) => {
+            data!(MeksoExpr::Overline { body, .. }) => {
                 output.push_str("<mover accent=\"true\">");
                 expected_mathml_body(body, output);
                 expected_text_element("mo", " stretchy=\"true\"", "¯", output);
@@ -3243,19 +3625,21 @@ mod tests {
             data!(MeksoExpr::Call {
                 function,
                 arguments,
+                ..
             }) => {
                 output.push_str("<mrow>");
                 expected_mathml_body(function, output);
                 expected_mathml_list("(", ")", arguments, output);
                 output.push_str("</mrow>");
             }
-            data!(MeksoExpr::Vector { elements }) => {
+            data!(MeksoExpr::Vector { elements, .. }) => {
                 expected_mathml_list("[", "]", elements, output);
             }
             data!(MeksoExpr::Postfix {
                 left,
                 right,
                 operator,
+                ..
             }) => {
                 output.push_str("<mrow>");
                 expected_mathml_body(left, output);
@@ -3265,7 +3649,11 @@ mod tests {
                 expected_mathml_body(operator, output);
                 output.push_str("</mrow>");
             }
-            data!(MeksoExpr::NamedGroup { introducer, body }) => {
+            data!(MeksoExpr::NamedGroup {
+                introducer,
+                body,
+                ..
+            }) => {
                 output.push_str("<mrow>");
                 expected_mathml_body(introducer, output);
                 output.push_str("<mrow>");
@@ -3918,5 +4306,202 @@ mod tests {
         let source = "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu";
         let expected = "go li $a \\times (x^{2})+b \\times x+c$ du li $0$ gi li $x$ du li $\\frac{\\left(-b\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}$";
         assert_eq!(render(source), expected);
+    }
+
+    /// The node kinds of a formula in pre-order, each with the words that it
+    /// stands for, or `-` when the notation supplies it.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn outline(expression: &MeksoExpr) -> String {
+        let mut output = String::new();
+        outline_into(expression, &mut output);
+        output
+    }
+
+    #[requires(true)]
+    #[ensures(output.len() > old(output.len()))]
+    fn outline_into(expression: &MeksoExpr, output: &mut String) {
+        let (name, children): (String, Vec<&MeksoExpr>) = match expression.as_data() {
+            data!(MeksoExpr::Numeral { text, .. }) => (format!("num {text}"), Vec::new()),
+            data!(MeksoExpr::Identifier { text, .. }) => (format!("id {text}"), Vec::new()),
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                (format!("text {}", parts.join("|")), Vec::new())
+            }
+            data!(MeksoExpr::Operator { text, .. }) => (format!("op {text}"), Vec::new()),
+            data!(MeksoExpr::Space) => {
+                output.push('_');
+                return;
+            }
+            data!(MeksoExpr::Row { items, .. }) => ("row".to_owned(), items.iter().collect()),
+            data!(MeksoExpr::Group { body, origin, .. }) => (
+                match origin {
+                    NotationOrigin::Written { .. } => "written-group".to_owned(),
+                    NotationOrigin::Supplied => "group".to_owned(),
+                },
+                vec![&**body],
+            ),
+            data!(MeksoExpr::Signed { body, .. }) => ("signed".to_owned(), vec![&**body]),
+            data!(MeksoExpr::Prefix { body, .. }) => ("prefix".to_owned(), vec![&**body]),
+            data!(MeksoExpr::Chain { first, links, .. }) => (
+                "chain".to_owned(),
+                std::iter::once(&**first)
+                    .chain(links.iter().map(|link| &link.operand))
+                    .collect(),
+            ),
+            data!(MeksoExpr::Fraction {
+                numerator,
+                denominator,
+                ..
+            }) => ("fraction".to_owned(), vec![&**numerator, &**denominator]),
+            data!(MeksoExpr::Power { base, exponent, .. }) => {
+                ("power".to_owned(), vec![&**base, &**exponent])
+            }
+            data!(MeksoExpr::Root {
+                radicand,
+                index,
+                ..
+            }) => (
+                "root".to_owned(),
+                std::iter::once(&**radicand)
+                    .chain(index.as_deref())
+                    .collect(),
+            ),
+            data!(MeksoExpr::Index { base, index, .. }) => {
+                ("index".to_owned(), vec![&**base, &**index])
+            }
+            data!(MeksoExpr::Repeat { prefix, .. }) => ("repeat".to_owned(), vec![&**prefix]),
+            data!(MeksoExpr::Overline { body, .. }) => ("overline".to_owned(), vec![&**body]),
+            data!(MeksoExpr::Call {
+                function,
+                arguments,
+                ..
+            }) => (
+                "call".to_owned(),
+                std::iter::once(&**function).chain(arguments).collect(),
+            ),
+            data!(MeksoExpr::Vector { elements, .. }) => {
+                ("vector".to_owned(), elements.iter().collect())
+            }
+            data!(MeksoExpr::Postfix {
+                left,
+                right,
+                operator,
+                ..
+            }) => ("postfix".to_owned(), vec![&**left, &**right, &**operator]),
+            data!(MeksoExpr::NamedGroup {
+                introducer,
+                body,
+                ..
+            }) => ("named".to_owned(), vec![&**introducer, &**body]),
+        };
+        output.push_str(&name);
+        match expression.words() {
+            Some(words) => output.push_str(&format!(" {}..{}", words.start, words.end)),
+            None => output.push_str(" -"),
+        }
+        if !children.is_empty() {
+            output.push_str(" (");
+            for (index, child) in children.into_iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                outline_into(child, output);
+            }
+            output.push(')');
+        }
+    }
+
+    /// The outline of every formula of `source`, after a round trip through
+    /// the worker JSON.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn formula_outlines(source: &str) -> Vec<String> {
+        let document = project(source, acceptance_options());
+        let json = serde_json::to_string(&document).expect("serialize");
+        let decoded: MeksoDocument = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, document, "{json}");
+        document
+            .runs
+            .iter()
+            .filter_map(|run| match run.as_data() {
+                data!(MeksoRun::Formula { expression, .. }) => Some(outline(expression)),
+                data!(MeksoRun::Plain { .. }) => None,
+            })
+            .collect()
+    }
+
+    /// Every notation node records the words that it stands for, including
+    /// delimiters that it absorbs. Supplied numerals and supplied parentheses
+    /// stand for no word of their own (spec §3.3).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn notation_records_its_words() {
+        // `vei ... ve'o` becomes a written pair over both delimiters.
+        // li0 vei1 ci2 su'i3 re4 ve'o5 pi'i6 vo7
+        assert_eq!(
+            formula_outlines("li vei ci su'i re ve'o pi'i vo"),
+            ["chain 1..8 (written-group 1..6 (chain 2..5 (num 3 2..3, num 2 4..5)), num 4 7..8)"]
+        );
+        // The pair stays when its body needs no grouping.
+        // li0 vei1 ci2 ve'o3 su'i4 re5
+        assert_eq!(
+            formula_outlines("li vei ci ve'o su'i re"),
+            ["chain 1..6 (written-group 1..4 (num 3 2..3), num 2 5..6)"]
+        );
+        // `ji'i` alone supplies the 1 that it qualifies.
+        // li0 ji'i1
+        assert_eq!(formula_outlines("li ji'i"), ["prefix 1..2 (num 1 -)"]);
+        // `fi'u re` supplies the numerator 1.
+        // li0 fi'u1 re2
+        assert_eq!(
+            formula_outlines("li fi'u re"),
+            ["fraction 1..3 (num 1 -, num 2 2..3)"]
+        );
+        // A KE group after a connective is a written pair from `ke` through
+        // `ke'e`, inside the supplied pair of the connection.
+        // li0 pa1 .e2 ke3 re4 su'i5 ci6 ke'e7
+        assert_eq!(
+            formula_outlines("li pa .e ke re su'i ci ke'e"),
+            ["group 1..8 (row 1..8 (num 1 1..2, _, text .e 2..3, _, \
+                 written-group 3..8 (chain 4..7 (num 2 4..5, num 3 6..7))))"]
+        );
+        // A bound operand keeps the tense of its connective.
+        // li0 pa1 .e2 ba3 bo4 re5
+        assert_eq!(
+            formula_outlines("li pa .e ba bo re"),
+            [
+                "group 1..6 (row 1..6 (num 1 1..2, _, text .e|ba 2..4, _, text bo 4..5, _, \
+                 num 2 5..6))"
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn worker_json_rejects_invalid_words() {
+        for json in [
+            r#"[{"kind":"numeral","text":"1","words":[3,2]}]"#,
+            r#"[{"kind":"numeral","text":"1","words":[2,2]}]"#,
+            r#"[{"kind":"identifier","text":"x","upright":false}]"#,
+            r#"[{"kind":"literal","parts":[],"words":[0,1]}]"#,
+            // A power must lie inside its own words.
+            r#"[{"kind":"power","words":[0,2]},{"kind":"numeral","text":"1","words":[0,1]},{"kind":"numeral","text":"2","words":[2,3]}]"#,
+        ] {
+            assert!(
+                serde_json::from_str::<MeksoExpr>(json).is_err(),
+                "{json} must not decode"
+            );
+        }
+        let supplied = r#"[{"kind":"group","group-kind":"parentheses","words":null},{"kind":"numeral","text":"1","words":[0,1]}]"#;
+        let decoded = serde_json::from_str::<MeksoExpr>(supplied).expect("a supplied pair decodes");
+        assert_eq!(outline(&decoded), "group 0..1 (num 1 0..1)");
+        let json = serde_json::to_string(&decoded).expect("serialize");
+        assert!(json.contains(r#""words":null"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<MeksoExpr>(&json).expect("deserialize"),
+            decoded
+        );
     }
 }

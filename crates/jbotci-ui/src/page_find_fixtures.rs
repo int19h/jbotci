@@ -2,7 +2,7 @@
 // page-find harness inject the same states, so both build them here.
 use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
-use jbotci_output::mekso::{MeksoExpr, MeksoExprData};
+use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan, WordSpanData};
 use jbotci_web_core::{GentufaCell, GentufaMeksoRun, GentufaMeksoRunData};
 
 #[requires(true)]
@@ -299,8 +299,12 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
                     text: "re".to_owned(),
                     role: GentufaBlockRole::Normal,
                 }],
+                // The formula is the first word of its text.
                 expression: new!(MeksoExpr::Numeral {
                     text: "2".to_owned(),
+                    origin: NotationOrigin::Written {
+                        words: new!(WordSpan { start: 0, end: 1 }),
+                    },
                 }),
                 linear: "2".to_owned(),
             })],

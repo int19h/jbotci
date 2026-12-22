@@ -1842,6 +1842,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "an iterator over the values that one node's children pushed, checked by each reduction as it takes them",
     ),
     (
+        "crates/jbotci-output/src/mekso/projection.rs:Frame",
+        "a stack length and a cursor taken together before a walk; any pair is a valid start, and frame_words checks the span against the cursor after the walk",
+    ),
+    (
         "crates/jbotci-output/src/mekso/projection.rs:MeksoShape",
         "shape analysis accumulates independent operation and modifier flags",
     ),

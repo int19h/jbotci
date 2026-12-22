@@ -3,10 +3,10 @@ use bityzba::{data, ensures, requires, try_new};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::model::{MeksoExprData, MeksoRunData};
+use super::model::{MeksoExprData, MeksoRunData, WordSpanData};
 use super::{
     ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoDocument, MeksoExpr,
-    MeksoNumberSign, MeksoPrefix, MeksoRun, PlainOccurrence,
+    MeksoNumberSign, MeksoPrefix, MeksoRun, NotationOrigin, PlainOccurrence, WordSpan,
 };
 
 /// A formula as a flat list of node records in pre-order. Each record holds
@@ -26,57 +26,167 @@ fn expression_to_json(expression: &MeksoExpr) -> Value {
 }
 
 /// The scalar fields of one node. They determine its number of children.
+/// Every node except a spacer records its words as `[start, end]`. A numeral
+/// or a group that the notation supplies records `null` instead (§3.3).
 #[requires(true)]
 #[ensures(matches!(&ret, Value::Object(object) if object.contains_key("kind")))]
 fn node_record(expression: &MeksoExpr) -> Value {
     match expression.as_data() {
-        data!(MeksoExpr::Numeral { text }) => json("numeral", [("text", text.as_str().into())]),
-        data!(MeksoExpr::Identifier { text, upright }) => json(
+        data!(MeksoExpr::Numeral { text, origin }) => json(
+            "numeral",
+            [
+                ("text", text.as_str().into()),
+                ("words", origin_to_json(origin)),
+            ],
+        ),
+        data!(MeksoExpr::Identifier {
+            text,
+            upright,
+            words
+        }) => json(
             "identifier",
             [
                 ("text", text.as_str().into()),
                 ("upright", (*upright).into()),
+                ("words", words_to_json(words)),
             ],
         ),
-        data!(MeksoExpr::Literal { text }) => json("literal", [("text", text.as_str().into())]),
-        data!(MeksoExpr::Operator { text }) => json("operator", [("text", text.as_str().into())]),
-        data!(MeksoExpr::Row { items }) => json("row", [("count", items.len().into())]),
-        data!(MeksoExpr::Space) => json("space", []),
-        data!(MeksoExpr::Group { kind, .. }) => json("group", [("group-kind", kind_to_json(kind))]),
-        data!(MeksoExpr::Signed { sign, .. }) => json("signed", [("sign", sign_to_json(sign))]),
-        data!(MeksoExpr::Prefix { operator, .. }) => {
-            json("prefix", [("operator", prefix_to_json(operator))])
-        }
-        data!(MeksoExpr::Chain { links, .. }) => json(
-            "chain",
-            [(
-                "operators",
-                Value::Array(
-                    links
-                        .iter()
-                        .map(|link| horizontal_to_json(&link.operator))
-                        .collect(),
+        data!(MeksoExpr::Literal { parts, words }) => json(
+            "literal",
+            [
+                (
+                    "parts",
+                    Value::Array(parts.iter().map(|part| part.as_str().into()).collect()),
                 ),
-            )],
+                ("words", words_to_json(words)),
+            ],
         ),
-        data!(MeksoExpr::Fraction { kind, .. }) => {
-            json("fraction", [("fraction-kind", fraction_to_json(kind))])
+        data!(MeksoExpr::Operator { text, words }) => json(
+            "operator",
+            [
+                ("text", text.as_str().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Row { items, words }) => json(
+            "row",
+            [
+                ("count", items.len().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Space) => json("space", []),
+        data!(MeksoExpr::Group { kind, origin, .. }) => json(
+            "group",
+            [
+                ("group-kind", kind_to_json(kind)),
+                ("words", origin_to_json(origin)),
+            ],
+        ),
+        data!(MeksoExpr::Signed { sign, words, .. }) => json(
+            "signed",
+            [
+                ("sign", sign_to_json(sign)),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Prefix {
+            operator,
+            words,
+            ..
+        }) => json(
+            "prefix",
+            [
+                ("operator", prefix_to_json(operator)),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Chain { links, words, .. }) => json(
+            "chain",
+            [
+                (
+                    "operators",
+                    Value::Array(
+                        links
+                            .iter()
+                            .map(|link| horizontal_to_json(&link.operator))
+                            .collect(),
+                    ),
+                ),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Fraction { kind, words, .. }) => json(
+            "fraction",
+            [
+                ("fraction-kind", fraction_to_json(kind)),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Power { words, .. }) => json("power", [("words", words_to_json(words))]),
+        data!(MeksoExpr::Root { index, words, .. }) => json(
+            "root",
+            [
+                ("indexed", index.is_some().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Index { kind, words, .. }) => json(
+            "index",
+            [
+                ("index-kind", index_to_json(kind)),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Repeat { period, words, .. }) => json(
+            "repeat",
+            [
+                ("period", period.as_str().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Overline { words, .. }) => {
+            json("overline", [("words", words_to_json(words))])
         }
-        data!(MeksoExpr::Power { .. }) => json("power", []),
-        data!(MeksoExpr::Root { index, .. }) => json("root", [("indexed", index.is_some().into())]),
-        data!(MeksoExpr::Index { kind, .. }) => {
-            json("index", [("index-kind", index_to_json(kind))])
+        data!(MeksoExpr::Call {
+            arguments,
+            words,
+            ..
+        }) => json(
+            "call",
+            [
+                ("count", arguments.len().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Vector { elements, words }) => json(
+            "vector",
+            [
+                ("count", elements.len().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
+        data!(MeksoExpr::Postfix { words, .. }) => {
+            json("postfix", [("words", words_to_json(words))])
         }
-        data!(MeksoExpr::Repeat { period, .. }) => {
-            json("repeat", [("period", period.as_str().into())])
+        data!(MeksoExpr::NamedGroup { words, .. }) => {
+            json("named-group", [("words", words_to_json(words))])
         }
-        data!(MeksoExpr::Overline { .. }) => json("overline", []),
-        data!(MeksoExpr::Call { arguments, .. }) => {
-            json("call", [("count", arguments.len().into())])
-        }
-        data!(MeksoExpr::Vector { elements }) => json("vector", [("count", elements.len().into())]),
-        data!(MeksoExpr::Postfix { .. }) => json("postfix", []),
-        data!(MeksoExpr::NamedGroup { .. }) => json("named-group", []),
+    }
+}
+
+#[requires(true)]
+#[ensures(matches!(&ret, Value::Array(bounds) if bounds.len() == 2))]
+fn words_to_json(words: &WordSpan) -> Value {
+    Value::Array(vec![words.start.into(), words.end.into()])
+}
+
+#[requires(true)]
+#[ensures(matches!(origin, NotationOrigin::Supplied) == ret.is_null())]
+fn origin_to_json(origin: &NotationOrigin) -> Value {
+    match origin {
+        NotationOrigin::Written { words } => words_to_json(words),
+        NotationOrigin::Supplied => Value::Null,
     }
 }
 
@@ -92,12 +202,12 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
         | data!(MeksoExpr::Literal { .. })
         | data!(MeksoExpr::Operator { .. })
         | data!(MeksoExpr::Space) => {}
-        data!(MeksoExpr::Row { items }) => pending.extend(items.iter().rev()),
+        data!(MeksoExpr::Row { items, .. }) => pending.extend(items.iter().rev()),
         data!(MeksoExpr::Group { body, .. })
         | data!(MeksoExpr::Signed { body, .. })
         | data!(MeksoExpr::Prefix { body, .. })
-        | data!(MeksoExpr::Overline { body }) => pending.push(body),
-        data!(MeksoExpr::Chain { first, links }) => {
+        | data!(MeksoExpr::Overline { body, .. }) => pending.push(body),
+        data!(MeksoExpr::Chain { first, links, .. }) => {
             pending.extend(links.iter().rev().map(|link| &link.operand));
             pending.push(first);
         }
@@ -106,8 +216,12 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
             denominator,
             ..
         }) => pending.extend([&**denominator, &**numerator]),
-        data!(MeksoExpr::Power { base, exponent }) => pending.extend([&**exponent, &**base]),
-        data!(MeksoExpr::Root { radicand, index }) => {
+        data!(MeksoExpr::Power { base, exponent, .. }) => pending.extend([&**exponent, &**base]),
+        data!(MeksoExpr::Root {
+            radicand,
+            index,
+            ..
+        }) => {
             if let Some(index) = index {
                 pending.push(index);
             }
@@ -118,19 +232,23 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
         data!(MeksoExpr::Call {
             function,
             arguments,
+            ..
         }) => {
             pending.extend(arguments.iter().rev());
             pending.push(function);
         }
-        data!(MeksoExpr::Vector { elements }) => pending.extend(elements.iter().rev()),
+        data!(MeksoExpr::Vector { elements, .. }) => pending.extend(elements.iter().rev()),
         data!(MeksoExpr::Postfix {
             left,
             right,
             operator,
+            ..
         }) => pending.extend([&**operator, &**right, &**left]),
-        data!(MeksoExpr::NamedGroup { introducer, body }) => {
-            pending.extend([&**body, &**introducer])
-        }
+        data!(MeksoExpr::NamedGroup {
+            introducer,
+            body,
+            ..
+        }) => pending.extend([&**body, &**introducer]),
     }
 }
 
@@ -247,39 +365,52 @@ fn node_from_record(
     match kind.as_str() {
         "numeral" => try_new!(MeksoExpr::Numeral {
             text: text_field(object, "text")?,
+            origin: origin_field(object)?,
         }),
         "identifier" => try_new!(MeksoExpr::Identifier {
             text: text_field(object, "text")?,
             upright: bool_field(object, "upright")?,
+            words: words_field(object)?,
         }),
         "literal" => try_new!(MeksoExpr::Literal {
-            text: text_field(object, "text")?,
+            parts: parts_field(object)?,
+            words: words_field(object)?,
         }),
         "operator" => try_new!(MeksoExpr::Operator {
             text: text_field(object, "text")?,
+            words: words_field(object)?,
         }),
         "row" => {
+            let words = words_field(object)?;
             let items = take_children(built, count_field(object)?)?;
-            try_new!(MeksoExpr::Row { items })
+            try_new!(MeksoExpr::Row { items, words })
         }
         "space" => try_new!(MeksoExpr::Space),
         "group" => {
             let kind = group_kind_field(object)?;
+            let origin = origin_field(object)?;
             let body = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Group { kind, body })
+            try_new!(MeksoExpr::Group { kind, origin, body })
         }
         "signed" => {
             let sign = sign_field(object)?;
+            let words = words_field(object)?;
             let body = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Signed { sign, body })
+            try_new!(MeksoExpr::Signed { sign, body, words })
         }
         "prefix" => {
             let operator = prefix_field(object)?;
+            let words = words_field(object)?;
             let body = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Prefix { operator, body })
+            try_new!(MeksoExpr::Prefix {
+                operator,
+                body,
+                words
+            })
         }
         "chain" => {
             let operators = operators_field(object)?;
+            let words = words_field(object)?;
             let first = Box::new(take_child(built)?);
             let links = operators
                 .into_iter()
@@ -290,62 +421,94 @@ fn node_from_record(
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            try_new!(MeksoExpr::Chain { first, links })
+            try_new!(MeksoExpr::Chain {
+                first,
+                links,
+                words
+            })
         }
         "fraction" => {
             let kind = fraction_kind_field(object)?;
+            let words = words_field(object)?;
             let numerator = Box::new(take_child(built)?);
             let denominator = Box::new(take_child(built)?);
             try_new!(MeksoExpr::Fraction {
                 kind,
                 numerator,
                 denominator,
+                words,
             })
         }
         "power" => {
+            let words = words_field(object)?;
             let base = Box::new(take_child(built)?);
             let exponent = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Power { base, exponent })
+            try_new!(MeksoExpr::Power {
+                base,
+                exponent,
+                words
+            })
         }
         "root" => {
             let indexed = bool_field(object, "indexed")?;
+            let words = words_field(object)?;
             let radicand = Box::new(take_child(built)?);
             let index = if indexed {
                 Some(Box::new(take_child(built)?))
             } else {
                 None
             };
-            try_new!(MeksoExpr::Root { radicand, index })
+            try_new!(MeksoExpr::Root {
+                radicand,
+                index,
+                words
+            })
         }
         "index" => {
             let kind = index_kind_field(object)?;
+            let words = words_field(object)?;
             let base = Box::new(take_child(built)?);
             let index = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Index { kind, base, index })
+            try_new!(MeksoExpr::Index {
+                kind,
+                base,
+                index,
+                words
+            })
         }
         "repeat" => {
             let period = text_field(object, "period")?;
+            let words = words_field(object)?;
             let prefix = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Repeat { prefix, period })
+            try_new!(MeksoExpr::Repeat {
+                prefix,
+                period,
+                words
+            })
         }
         "overline" => {
+            let words = words_field(object)?;
             let body = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Overline { body })
+            try_new!(MeksoExpr::Overline { body, words })
         }
         "call" => {
             let count = count_field(object)?;
+            let words = words_field(object)?;
             let function = Box::new(take_child(built)?);
             let arguments = take_children(built, count)?;
             try_new!(MeksoExpr::Call {
                 function,
                 arguments,
+                words,
             })
         }
         "vector" => {
+            let words = words_field(object)?;
             let elements = take_children(built, count_field(object)?)?;
-            try_new!(MeksoExpr::Vector { elements })
+            try_new!(MeksoExpr::Vector { elements, words })
         }
         "postfix" => {
+            let words = words_field(object)?;
             let left = Box::new(take_child(built)?);
             let right = Box::new(take_child(built)?);
             let operator = Box::new(take_child(built)?);
@@ -353,12 +516,18 @@ fn node_from_record(
                 left,
                 right,
                 operator,
+                words,
             })
         }
         "named-group" => {
+            let words = words_field(object)?;
             let introducer = Box::new(take_child(built)?);
             let body = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::NamedGroup { introducer, body })
+            try_new!(MeksoExpr::NamedGroup {
+                introducer,
+                body,
+                words
+            })
         }
         _ => return Err(format!("unknown formula kind {kind:?}")),
     }
@@ -428,6 +597,64 @@ fn text_field(object: &mut Map<String, Value>, key: &str) -> Result<String, Stri
         Some(Value::String(text)) => Ok(text),
         _ => Err(format!("{key} must be a string")),
     }
+}
+
+/// The words of a node as `[start, end]`.
+#[requires(true)]
+#[ensures(true)]
+fn words_field(object: &mut Map<String, Value>) -> Result<WordSpan, String> {
+    words_from_json(object.remove("words"))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn words_from_json(value: Option<Value>) -> Result<WordSpan, String> {
+    let bounds = match value {
+        Some(Value::Array(bounds)) if bounds.len() == 2 => bounds,
+        _ => return Err("words must be a [start, end] array".to_owned()),
+    };
+    let bound = |value: &Value| {
+        value
+            .as_u64()
+            .and_then(|bound| usize::try_from(bound).ok())
+            .ok_or_else(|| "a word bound must be an unsigned integer".to_owned())
+    };
+    try_new!(WordSpan {
+        start: bound(&bounds[0])?,
+        end: bound(&bounds[1])?,
+    })
+    .map_err(|error| error.to_string())
+}
+
+/// The origin of a numeral or a group: its words, or `null` when the notation
+/// supplies it.
+#[requires(true)]
+#[ensures(true)]
+fn origin_field(object: &mut Map<String, Value>) -> Result<NotationOrigin, String> {
+    match object.remove("words") {
+        Some(Value::Null) => Ok(NotationOrigin::Supplied),
+        words => Ok(NotationOrigin::Written {
+            words: words_from_json(words)?,
+        }),
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|parts| !parts.is_empty()) || ret.is_err())]
+fn parts_field(object: &mut Map<String, Value>) -> Result<Vec<String>, String> {
+    let Some(Value::Array(parts)) = object.remove("parts") else {
+        return Err("a literal needs a parts array".to_owned());
+    };
+    if parts.is_empty() {
+        return Err("a literal needs at least one part".to_owned());
+    }
+    parts
+        .into_iter()
+        .map(|part| match part {
+            Value::String(part) => Ok(part),
+            _ => Err("a literal part must be a string".to_owned()),
+        })
+        .collect()
 }
 
 #[requires(true)]

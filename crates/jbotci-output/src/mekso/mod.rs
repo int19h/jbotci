@@ -7,11 +7,13 @@ mod serde;
 
 pub use model::{
     ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MathPlacement,
-    MeksoDocument, MeksoExpr, MeksoNumberSign, MeksoPrefix, MeksoRun, PlainLeaf, PlainOccurrence,
+    MeksoDocument, MeksoExpr, MeksoNumberSign, MeksoPrefix, MeksoRun, NotationOrigin, PlainLeaf,
+    PlainOccurrence, WordSpan,
 };
 #[doc(hidden)]
 pub use model::{
     MeksoDocumentData, MeksoExprData, MeksoRunData, PlainLeafData, PlainOccurrenceData,
+    WordSpanData,
 };
 pub use projection::{project_mekso, project_recovered_mekso};
 pub use render::{

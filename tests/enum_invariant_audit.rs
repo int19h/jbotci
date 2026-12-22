@@ -538,46 +538,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "value writer frames borrow valid JSON containers and checked indentation state",
     ),
     (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Group",
-        "group children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Signed",
-        "signed children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Prefix",
-        "prefix children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Fraction",
-        "fraction slots are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Power",
-        "power children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Root",
-        "root children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Index",
-        "index children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Overline",
-        "overline children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Postfix",
-        "postfix children are validated expressions without extra state rules",
-    ),
-    (
-        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::NamedGroup",
-        "named-group children are validated expressions without extra state rules",
-    ),
-    (
         "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Space",
         "the spacing variant carries no data",
     ),
