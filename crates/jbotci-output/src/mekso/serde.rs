@@ -9,9 +9,26 @@ use super::{
     MeksoNumberSign, MeksoPrefix, MeksoRun, PlainOccurrence,
 };
 
+/// A formula as a flat list of node records in pre-order. Each record holds
+/// the scalar fields of one node, and the records of its children follow it.
+/// The JSON nesting stays constant, so a formula with deep grouping crosses
+/// the worker boundary under the default recursion limit of serde_json.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(matches!(&ret, Value::Array(records) if !records.is_empty()))]
 fn expression_to_json(expression: &MeksoExpr) -> Value {
+    let mut records = Vec::new();
+    let mut pending = vec![expression];
+    while let Some(expression) = pending.pop() {
+        records.push(node_record(expression));
+        push_children_reversed(expression, &mut pending);
+    }
+    Value::Array(records)
+}
+
+/// The scalar fields of one node. They determine its number of children.
+#[requires(true)]
+#[ensures(matches!(&ret, Value::Object(object) if object.contains_key("kind")))]
+fn node_record(expression: &MeksoExpr) -> Value {
     match expression.as_data() {
         data!(MeksoExpr::Numeral { text }) => json("numeral", [("text", text.as_str().into())]),
         data!(MeksoExpr::Identifier { text, upright }) => json(
@@ -23,139 +40,98 @@ fn expression_to_json(expression: &MeksoExpr) -> Value {
         ),
         data!(MeksoExpr::Literal { text }) => json("literal", [("text", text.as_str().into())]),
         data!(MeksoExpr::Operator { text }) => json("operator", [("text", text.as_str().into())]),
-        data!(MeksoExpr::Row { items }) => json("row", [("items", expressions_to_json(items))]),
+        data!(MeksoExpr::Row { items }) => json("row", [("count", items.len().into())]),
         data!(MeksoExpr::Space) => json("space", []),
-        data!(MeksoExpr::Group { kind, body }) => json(
-            "group",
-            [
-                ("group-kind", kind_to_json(kind)),
-                ("body", expression_to_json(body)),
-            ],
-        ),
-        data!(MeksoExpr::Signed { sign, body }) => json(
-            "signed",
-            [
-                ("sign", sign_to_json(sign)),
-                ("body", expression_to_json(body)),
-            ],
-        ),
-        data!(MeksoExpr::Prefix { operator, body }) => json(
-            "prefix",
-            [
-                ("operator", prefix_to_json(operator)),
-                ("body", expression_to_json(body)),
-            ],
-        ),
-        // The links of a long fold stay one flat array, so a worker message
-        // nests no deeper than the written grouping.
-        data!(MeksoExpr::Chain { first, links }) => json(
+        data!(MeksoExpr::Group { kind, .. }) => json("group", [("group-kind", kind_to_json(kind))]),
+        data!(MeksoExpr::Signed { sign, .. }) => json("signed", [("sign", sign_to_json(sign))]),
+        data!(MeksoExpr::Prefix { operator, .. }) => {
+            json("prefix", [("operator", prefix_to_json(operator))])
+        }
+        data!(MeksoExpr::Chain { links, .. }) => json(
             "chain",
-            [
-                ("first", expression_to_json(first)),
-                (
-                    "links",
-                    Value::Array(
-                        links
-                            .iter()
-                            .map(|link| {
-                                Value::Object(Map::from_iter([
-                                    ("operator".to_owned(), horizontal_to_json(&link.operator)),
-                                    ("operand".to_owned(), expression_to_json(&link.operand)),
-                                ]))
-                            })
-                            .collect(),
-                    ),
+            [(
+                "operators",
+                Value::Array(
+                    links
+                        .iter()
+                        .map(|link| horizontal_to_json(&link.operator))
+                        .collect(),
                 ),
-            ],
+            )],
         ),
+        data!(MeksoExpr::Fraction { kind, .. }) => {
+            json("fraction", [("fraction-kind", fraction_to_json(kind))])
+        }
+        data!(MeksoExpr::Power { .. }) => json("power", []),
+        data!(MeksoExpr::Root { index, .. }) => json("root", [("indexed", index.is_some().into())]),
+        data!(MeksoExpr::Index { kind, .. }) => {
+            json("index", [("index-kind", index_to_json(kind))])
+        }
+        data!(MeksoExpr::Repeat { period, .. }) => {
+            json("repeat", [("period", period.as_str().into())])
+        }
+        data!(MeksoExpr::Overline { .. }) => json("overline", []),
+        data!(MeksoExpr::Call { arguments, .. }) => {
+            json("call", [("count", arguments.len().into())])
+        }
+        data!(MeksoExpr::Vector { elements }) => json("vector", [("count", elements.len().into())]),
+        data!(MeksoExpr::Postfix { .. }) => json("postfix", []),
+        data!(MeksoExpr::NamedGroup { .. }) => json("named-group", []),
+    }
+}
+
+/// Push the children of a node so that the first child is popped first. The
+/// order is the field order of the node, and `node_from_record` takes them in
+/// the same order.
+#[requires(true)]
+#[ensures(pending.len() >= old(pending.len()))]
+fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a MeksoExpr>) {
+    match expression.as_data() {
+        data!(MeksoExpr::Numeral { .. })
+        | data!(MeksoExpr::Identifier { .. })
+        | data!(MeksoExpr::Literal { .. })
+        | data!(MeksoExpr::Operator { .. })
+        | data!(MeksoExpr::Space) => {}
+        data!(MeksoExpr::Row { items }) => pending.extend(items.iter().rev()),
+        data!(MeksoExpr::Group { body, .. })
+        | data!(MeksoExpr::Signed { body, .. })
+        | data!(MeksoExpr::Prefix { body, .. })
+        | data!(MeksoExpr::Overline { body }) => pending.push(body),
+        data!(MeksoExpr::Chain { first, links }) => {
+            pending.extend(links.iter().rev().map(|link| &link.operand));
+            pending.push(first);
+        }
         data!(MeksoExpr::Fraction {
-            kind,
             numerator,
             denominator,
-        }) => json(
-            "fraction",
-            [
-                ("fraction-kind", fraction_to_json(kind)),
-                ("numerator", expression_to_json(numerator)),
-                ("denominator", expression_to_json(denominator)),
-            ],
-        ),
-        data!(MeksoExpr::Power { base, exponent }) => json(
-            "power",
-            [
-                ("base", expression_to_json(base)),
-                ("exponent", expression_to_json(exponent)),
-            ],
-        ),
-        data!(MeksoExpr::Root { radicand, index }) => json(
-            "root",
-            [
-                ("radicand", expression_to_json(radicand)),
-                (
-                    "index",
-                    index
-                        .as_ref()
-                        .map_or(Value::Null, |index| expression_to_json(index)),
-                ),
-            ],
-        ),
-        data!(MeksoExpr::Index { kind, base, index }) => json(
-            "index",
-            [
-                ("index-kind", index_to_json(kind)),
-                ("base", expression_to_json(base)),
-                ("index", expression_to_json(index)),
-            ],
-        ),
-        data!(MeksoExpr::Repeat { prefix, period }) => json(
-            "repeat",
-            [
-                ("prefix", expression_to_json(prefix)),
-                ("period", period.as_str().into()),
-            ],
-        ),
-        data!(MeksoExpr::Overline { body }) => {
-            json("overline", [("body", expression_to_json(body))])
+            ..
+        }) => pending.extend([&**denominator, &**numerator]),
+        data!(MeksoExpr::Power { base, exponent }) => pending.extend([&**exponent, &**base]),
+        data!(MeksoExpr::Root { radicand, index }) => {
+            if let Some(index) = index {
+                pending.push(index);
+            }
+            pending.push(radicand);
         }
+        data!(MeksoExpr::Index { base, index, .. }) => pending.extend([&**index, &**base]),
+        data!(MeksoExpr::Repeat { prefix, .. }) => pending.push(prefix),
         data!(MeksoExpr::Call {
             function,
             arguments,
-        }) => json(
-            "call",
-            [
-                ("function", expression_to_json(function)),
-                ("arguments", expressions_to_json(arguments)),
-            ],
-        ),
-        data!(MeksoExpr::Vector { elements }) => {
-            json("vector", [("elements", expressions_to_json(elements))])
+        }) => {
+            pending.extend(arguments.iter().rev());
+            pending.push(function);
         }
+        data!(MeksoExpr::Vector { elements }) => pending.extend(elements.iter().rev()),
         data!(MeksoExpr::Postfix {
             left,
             right,
             operator,
-        }) => json(
-            "postfix",
-            [
-                ("left", expression_to_json(left)),
-                ("right", expression_to_json(right)),
-                ("operator", expression_to_json(operator)),
-            ],
-        ),
-        data!(MeksoExpr::NamedGroup { introducer, body }) => json(
-            "named-group",
-            [
-                ("introducer", expression_to_json(introducer)),
-                ("body", expression_to_json(body)),
-            ],
-        ),
+        }) => pending.extend([&**operator, &**right, &**left]),
+        data!(MeksoExpr::NamedGroup { introducer, body }) => {
+            pending.extend([&**body, &**introducer])
+        }
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn expressions_to_json(expressions: &[MeksoExpr]) -> Value {
-    Value::Array(expressions.iter().map(expression_to_json).collect())
 }
 
 #[requires(true)]
@@ -234,116 +210,207 @@ fn index_to_json(kind: &IndexKind) -> Value {
     .into()
 }
 
+/// Rebuild a formula from its pre-order node records. In reverse order every
+/// record finds the nodes of its children already built on top of the stack,
+/// the first child on top.
 #[requires(true)]
 #[ensures(true)]
 fn expression_from_json(value: Value) -> Result<MeksoExpr, String> {
-    let Value::Object(mut object) = value else {
-        return Err("a formula must be a JSON object".to_owned());
+    let Value::Array(records) = value else {
+        return Err("a formula must be a JSON array of node records".to_owned());
     };
-    let kind = object
-        .get("kind")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "missing kind".to_owned())?
-        .to_owned();
+    let mut built = Vec::new();
+    for record in records.into_iter().rev() {
+        let Value::Object(mut object) = record else {
+            return Err("a formula node must be a JSON object".to_owned());
+        };
+        let expression = node_from_record(&mut object, &mut built)?;
+        built.push(expression);
+    }
+    let expression = built
+        .pop()
+        .ok_or_else(|| "a formula needs at least one node".to_owned())?;
+    if !built.is_empty() {
+        return Err("a formula holds nodes outside its root".to_owned());
+    }
+    Ok(expression)
+}
+
+/// Build one node from its record, and take its children from the stack.
+#[requires(true)]
+#[ensures(ret.is_ok() -> built.len() <= old(built.len()))]
+fn node_from_record(
+    object: &mut Map<String, Value>,
+    built: &mut Vec<MeksoExpr>,
+) -> Result<MeksoExpr, String> {
+    let kind = text_field(object, "kind")?;
     match kind.as_str() {
         "numeral" => try_new!(MeksoExpr::Numeral {
-            text: text_field(&mut object, "text")?,
+            text: text_field(object, "text")?,
         }),
         "identifier" => try_new!(MeksoExpr::Identifier {
-            text: text_field(&mut object, "text")?,
-            upright: bool_field(&mut object, "upright")?,
+            text: text_field(object, "text")?,
+            upright: bool_field(object, "upright")?,
         }),
         "literal" => try_new!(MeksoExpr::Literal {
-            text: text_field(&mut object, "text")?,
+            text: text_field(object, "text")?,
         }),
         "operator" => try_new!(MeksoExpr::Operator {
-            text: text_field(&mut object, "text")?,
+            text: text_field(object, "text")?,
         }),
-        "row" => try_new!(MeksoExpr::Row {
-            items: expressions_field(&mut object, "items")?,
-        }),
+        "row" => {
+            let items = take_children(built, count_field(object)?)?;
+            try_new!(MeksoExpr::Row { items })
+        }
         "space" => try_new!(MeksoExpr::Space),
-        "group" => try_new!(MeksoExpr::Group {
-            kind: group_kind_field(&mut object)?,
-            body: Box::new(expression_field(&mut object, "body")?),
-        }),
-        "signed" => try_new!(MeksoExpr::Signed {
-            sign: sign_field(&mut object)?,
-            body: Box::new(expression_field(&mut object, "body")?),
-        }),
-        "prefix" => try_new!(MeksoExpr::Prefix {
-            operator: prefix_field(&mut object)?,
-            body: Box::new(expression_field(&mut object, "body")?),
-        }),
-        "chain" => try_new!(MeksoExpr::Chain {
-            first: Box::new(expression_field(&mut object, "first")?),
-            links: chain_links_field(&mut object)?,
-        }),
-        "fraction" => try_new!(MeksoExpr::Fraction {
-            kind: fraction_kind_field(&mut object)?,
-            numerator: Box::new(expression_field(&mut object, "numerator")?),
-            denominator: Box::new(expression_field(&mut object, "denominator")?),
-        }),
-        "power" => try_new!(MeksoExpr::Power {
-            base: Box::new(expression_field(&mut object, "base")?),
-            exponent: Box::new(expression_field(&mut object, "exponent")?),
-        }),
-        "root" => try_new!(MeksoExpr::Root {
-            radicand: Box::new(expression_field(&mut object, "radicand")?),
-            index: optional_expression_field(&mut object, "index")?.map(Box::new),
-        }),
-        "index" => try_new!(MeksoExpr::Index {
-            kind: index_kind_field(&mut object)?,
-            base: Box::new(expression_field(&mut object, "base")?),
-            index: Box::new(expression_field(&mut object, "index")?),
-        }),
-        "repeat" => try_new!(MeksoExpr::Repeat {
-            prefix: Box::new(expression_field(&mut object, "prefix")?),
-            period: text_field(&mut object, "period")?,
-        }),
-        "overline" => try_new!(MeksoExpr::Overline {
-            body: Box::new(expression_field(&mut object, "body")?),
-        }),
-        "call" => try_new!(MeksoExpr::Call {
-            function: Box::new(expression_field(&mut object, "function")?),
-            arguments: expressions_field(&mut object, "arguments")?,
-        }),
-        "vector" => try_new!(MeksoExpr::Vector {
-            elements: expressions_field(&mut object, "elements")?,
-        }),
-        "postfix" => try_new!(MeksoExpr::Postfix {
-            left: Box::new(expression_field(&mut object, "left")?),
-            right: Box::new(expression_field(&mut object, "right")?),
-            operator: Box::new(expression_field(&mut object, "operator")?),
-        }),
-        "named-group" => try_new!(MeksoExpr::NamedGroup {
-            introducer: Box::new(expression_field(&mut object, "introducer")?),
-            body: Box::new(expression_field(&mut object, "body")?),
-        }),
+        "group" => {
+            let kind = group_kind_field(object)?;
+            let body = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Group { kind, body })
+        }
+        "signed" => {
+            let sign = sign_field(object)?;
+            let body = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Signed { sign, body })
+        }
+        "prefix" => {
+            let operator = prefix_field(object)?;
+            let body = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Prefix { operator, body })
+        }
+        "chain" => {
+            let operators = operators_field(object)?;
+            let first = Box::new(take_child(built)?);
+            let links = operators
+                .into_iter()
+                .map(|operator| {
+                    Ok(ChainLink {
+                        operator,
+                        operand: take_child(built)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            try_new!(MeksoExpr::Chain { first, links })
+        }
+        "fraction" => {
+            let kind = fraction_kind_field(object)?;
+            let numerator = Box::new(take_child(built)?);
+            let denominator = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Fraction {
+                kind,
+                numerator,
+                denominator,
+            })
+        }
+        "power" => {
+            let base = Box::new(take_child(built)?);
+            let exponent = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Power { base, exponent })
+        }
+        "root" => {
+            let indexed = bool_field(object, "indexed")?;
+            let radicand = Box::new(take_child(built)?);
+            let index = if indexed {
+                Some(Box::new(take_child(built)?))
+            } else {
+                None
+            };
+            try_new!(MeksoExpr::Root { radicand, index })
+        }
+        "index" => {
+            let kind = index_kind_field(object)?;
+            let base = Box::new(take_child(built)?);
+            let index = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Index { kind, base, index })
+        }
+        "repeat" => {
+            let period = text_field(object, "period")?;
+            let prefix = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Repeat { prefix, period })
+        }
+        "overline" => {
+            let body = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Overline { body })
+        }
+        "call" => {
+            let count = count_field(object)?;
+            let function = Box::new(take_child(built)?);
+            let arguments = take_children(built, count)?;
+            try_new!(MeksoExpr::Call {
+                function,
+                arguments,
+            })
+        }
+        "vector" => {
+            let elements = take_children(built, count_field(object)?)?;
+            try_new!(MeksoExpr::Vector { elements })
+        }
+        "postfix" => {
+            let left = Box::new(take_child(built)?);
+            let right = Box::new(take_child(built)?);
+            let operator = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Postfix {
+                left,
+                right,
+                operator,
+            })
+        }
+        "named-group" => {
+            let introducer = Box::new(take_child(built)?);
+            let body = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::NamedGroup { introducer, body })
+        }
         _ => return Err(format!("unknown formula kind {kind:?}")),
     }
     .map_err(|error| error.to_string())
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|links| !links.is_empty()) || ret.is_err())]
-fn chain_links_field(object: &mut Map<String, Value>) -> Result<Vec<ChainLink>, String> {
-    let Some(Value::Array(links)) = object.remove("links") else {
-        return Err("a chain needs a links array".to_owned());
-    };
-    if links.is_empty() {
-        return Err("a chain needs at least one link".to_owned());
+#[ensures(ret.is_ok() -> built.len() + 1 == old(built.len()))]
+fn take_child(built: &mut Vec<MeksoExpr>) -> Result<MeksoExpr, String> {
+    built
+        .pop()
+        .ok_or_else(|| "a formula node misses a child".to_owned())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|children| children.len() == count) || ret.is_err())]
+fn take_children(built: &mut Vec<MeksoExpr>, count: usize) -> Result<Vec<MeksoExpr>, String> {
+    if count > built.len() {
+        return Err("a formula node misses a child".to_owned());
     }
-    links
-        .into_iter()
-        .map(|link| {
-            let Value::Object(mut link) = link else {
-                return Err("a chain link must be a JSON object".to_owned());
-            };
-            Ok(ChainLink {
-                operator: horizontal_field(&mut link)?,
-                operand: expression_field(&mut link, "operand")?,
-            })
+    // The first child is on top of the stack.
+    let start = built.len() - count;
+    Ok(built.drain(start..).rev().collect())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn count_field(object: &mut Map<String, Value>) -> Result<usize, String> {
+    object
+        .remove("count")
+        .and_then(|count| count.as_u64())
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or_else(|| "missing child count".to_owned())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|operators| !operators.is_empty()) || ret.is_err())]
+fn operators_field(object: &mut Map<String, Value>) -> Result<Vec<HorizontalOperator>, String> {
+    let Some(Value::Array(operators)) = object.remove("operators") else {
+        return Err("a chain needs an operators array".to_owned());
+    };
+    if operators.is_empty() {
+        return Err("a chain needs at least one operator".to_owned());
+    }
+    operators
+        .iter()
+        .map(|operator| match operator.as_str() {
+            Some("add") => Ok(HorizontalOperator::Add),
+            Some("subtract") => Ok(HorizontalOperator::Subtract),
+            Some("multiply") => Ok(HorizontalOperator::Multiply),
+            Some("ratio") => Ok(HorizontalOperator::Ratio),
+            _ => Err("unknown horizontal operator".to_owned()),
         })
         .collect()
 }
@@ -352,29 +419,6 @@ fn chain_links_field(object: &mut Map<String, Value>) -> Result<Vec<ChainLink>, 
 #[ensures(true)]
 fn expression_field(object: &mut Map<String, Value>, key: &str) -> Result<MeksoExpr, String> {
     expression_from_json(object.remove(key).ok_or_else(|| format!("missing {key}"))?)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn optional_expression_field(
-    object: &mut Map<String, Value>,
-    key: &str,
-) -> Result<Option<MeksoExpr>, String> {
-    let value = object.remove(key).ok_or_else(|| format!("missing {key}"))?;
-    if value.is_null() {
-        Ok(None)
-    } else {
-        expression_from_json(value).map(Some)
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn expressions_field(object: &mut Map<String, Value>, key: &str) -> Result<Vec<MeksoExpr>, String> {
-    let Value::Array(items) = object.remove(key).ok_or_else(|| format!("missing {key}"))? else {
-        return Err(format!("{key} must be an array"));
-    };
-    items.into_iter().map(expression_from_json).collect()
 }
 
 #[requires(true)]
@@ -425,18 +469,6 @@ fn prefix_field(object: &mut Map<String, Value>) -> Result<MeksoPrefix, String> 
         "less-than" => Ok(MeksoPrefix::LessThan),
         "greater-than" => Ok(MeksoPrefix::GreaterThan),
         _ => Err("unknown prefix operator".to_owned()),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn horizontal_field(object: &mut Map<String, Value>) -> Result<HorizontalOperator, String> {
-    match text_field(object, "operator")?.as_str() {
-        "add" => Ok(HorizontalOperator::Add),
-        "subtract" => Ok(HorizontalOperator::Subtract),
-        "multiply" => Ok(HorizontalOperator::Multiply),
-        "ratio" => Ok(HorizontalOperator::Ratio),
-        _ => Err("unknown horizontal operator".to_owned()),
     }
 }
 

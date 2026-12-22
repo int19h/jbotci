@@ -3759,6 +3759,44 @@ mod tests {
         assert_eq!(links.len(), 511);
     }
 
+    /// Without BIhE every continuation takes the result so far as its left
+    /// operand, so alternating sums and products nest one group per pair.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn alternating_chains_group_left_and_cross_worker_json() {
+        assert_eq!(
+            render("li pa su'i pa pi'i pa su'i pa"),
+            "li $(1+1) \\times 1+1$"
+        );
+        for count in [8usize, 64, 512] {
+            let operands = vec!["pa"; count + 1];
+            let mut source = String::from("li pa");
+            for (index, operand) in operands.iter().skip(1).enumerate() {
+                source.push_str(if index % 2 == 0 { " su'i " } else { " pi'i " });
+                source.push_str(operand);
+            }
+            let document = project(&source, acceptance_options());
+            let json = serde_json::to_string(&document).expect("serialize");
+            // The default recursion limit of 128 applies, as in the app.
+            let decoded: MeksoDocument = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded, document, "count={count}");
+            let mut output = Vec::new();
+            append_mekso_markdown(&document, &mut output).expect("Markdown");
+            let output = String::from_utf8(output).expect("UTF-8");
+            assert_eq!(
+                output.matches('+').count(),
+                count.div_ceil(2),
+                "count={count}"
+            );
+            assert_eq!(
+                output.matches("\\times").count(),
+                count / 2,
+                "count={count}"
+            );
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
