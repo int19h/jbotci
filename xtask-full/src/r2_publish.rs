@@ -498,10 +498,7 @@ fn retry(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_bounded(command: &mut Command, timeout: Duration) -> Result<()> {
-    let child = spawn_bounded(command)?;
-    #[cfg(all(test, unix))]
-    let child = tests::ObservedChild::new(child, |_| {});
-    let mut child = child;
+    let mut child = spawn_bounded(command)?;
     wait_bounded(&mut child, timeout, &SystemClock)
 }
 
@@ -810,6 +807,35 @@ fn combine_readback(child: Result<()>, worker: std::thread::Result<ReadbackDrain
     }
 }
 
+/// The thread that drains the read-back stderr pipe.
+/// Production uses the thread handle itself.
+/// A test wraps the handle, so that the test can still join the thread after a failure.
+/// `join` takes the reader by value, so the trait requires `Sized`.
+#[bityzba::contract_trait]
+trait ReadbackReader: Sized {
+    /// True when the thread has finished.
+    /// A later `join` then returns at once.
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_finished(&self) -> bool;
+
+    /// Wait until the thread finishes, and return its drain or its panic.
+    #[requires(true)]
+    #[ensures(true)]
+    fn join(self) -> std::thread::Result<ReadbackDrain>;
+}
+
+#[bityzba::contract_trait]
+impl ReadbackReader for std::thread::JoinHandle<ReadbackDrain> {
+    fn is_finished(&self) -> bool {
+        std::thread::JoinHandle::is_finished(self)
+    }
+
+    fn join(self) -> std::thread::Result<ReadbackDrain> {
+        std::thread::JoinHandle::join(self)
+    }
+}
+
 /// Wait for the stderr reader.
 /// The wait stops at `deadline`.
 /// `None` means the reader did not finish.
@@ -817,8 +843,7 @@ fn combine_readback(child: Result<()>, worker: std::thread::Result<ReadbackDrain
 #[requires(true)]
 #[ensures(true)]
 fn join_readback_reader(
-    #[cfg(not(all(test, unix)))] reader: std::thread::JoinHandle<ReadbackDrain>,
-    #[cfg(all(test, unix))] reader: tests::ReadbackReader<'_>,
+    reader: impl ReadbackReader,
     deadline: Instant,
     clock: &dyn Clock,
 ) -> Option<std::thread::Result<ReadbackDrain>> {
@@ -839,16 +864,9 @@ fn join_readback_reader(
 #[ensures(true)]
 fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
     let data!(ReadbackChild { child, stderr }) = spawn_readback(command)?.into_data();
-    #[cfg(all(test, unix))]
-    let result = {
-        let mut child = tests::ObservedChild::new(child, |_| {});
-        tests::ReadbackReaderOwner::new()?.wait(&mut child, stderr, timeout, &SystemClock)?
-    };
-    #[cfg(not(all(test, unix)))]
-    let result = {
-        let mut child = child;
-        wait_readback(&mut child, stderr, timeout, &SystemClock)?
-    };
+    let mut child = child;
+    let reader = spawn_readback_reader(stderr);
+    let result = wait_readback(&mut child, reader, timeout, &SystemClock)?;
     combine_readback(result.child, result.worker)
 }
 
@@ -886,16 +904,14 @@ struct ReadbackResult {
     worker: std::thread::Result<ReadbackDrain>,
 }
 
-#[requires(!timeout.is_zero())]
+/// Start the thread that drains `stderr`.
+/// The thread keeps the first 4096 bytes and discards the rest.
+#[requires(true)]
 #[ensures(true)]
-fn wait_readback(
-    child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+fn spawn_readback_reader(
     mut stderr: impl Read + Send + 'static,
-    timeout: Duration,
-    clock: &dyn Clock,
-    #[cfg(all(test, unix))] reader_owner: &tests::ReadbackReaderOwner,
-) -> Result<ReadbackResult> {
-    let reader = std::thread::spawn(move || {
+) -> std::thread::JoinHandle<ReadbackDrain> {
+    std::thread::spawn(move || {
         // Drain after the captured prefix, so verbose failures cannot block the child.
         let mut bytes = Vec::new();
         let error = match stderr.by_ref().take(4096).read_to_end(&mut bytes) {
@@ -906,9 +922,18 @@ fn wait_readback(
             Err(error) => Some(error),
         };
         new!(ReadbackDrain { bytes, error })
-    });
-    #[cfg(all(test, unix))]
-    let reader = reader_owner.register(reader);
+    })
+}
+
+/// Wait for the child and for its stderr `reader`.
+#[requires(!timeout.is_zero())]
+#[ensures(true)]
+fn wait_readback(
+    child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+    reader: impl ReadbackReader,
+    timeout: Duration,
+    clock: &dyn Clock,
+) -> Result<ReadbackResult> {
     let mut reader = Some(reader);
     let mut worker_outcome = None;
     let start = clock.now();
@@ -1100,7 +1125,7 @@ mod tests {
 
     #[cfg(unix)]
     #[invariant(true)]
-    pub(super) enum ChildEvent {
+    enum ChildEvent {
         Poll,
         GroupSignal,
     }
@@ -1108,7 +1133,7 @@ mod tests {
     /// Record child observations and clean up the owned group if a test fails.
     #[cfg(unix)]
     #[invariant(true)]
-    pub(super) struct ObservedChild<
+    struct ObservedChild<
         F: FnMut(ChildEvent),
         C: xtask_common::stub_io::BlockingChild = std::process::Child,
     > {
@@ -1123,7 +1148,7 @@ mod tests {
     impl<F: FnMut(ChildEvent), C: xtask_common::stub_io::BlockingChild> ObservedChild<F, C> {
         #[requires(true)]
         #[ensures(!ret.signalled && !ret.reaped && !ret.poll_failed)]
-        pub(super) fn new(child: C, observe: F) -> Self {
+        fn new(child: C, observe: F) -> Self {
             Self {
                 child,
                 observe,
@@ -1281,7 +1306,7 @@ mod tests {
     /// Own the reader until readback joins it or test cleanup takes over.
     #[cfg(unix)]
     #[invariant(true)]
-    pub(super) struct ReadbackReaderOwner {
+    struct ReadbackReaderOwner {
         stop: Option<std::io::PipeWriter>,
         wake: std::io::PipeReader,
         reader: std::cell::RefCell<Option<std::thread::JoinHandle<ReadbackDrain>>>,
@@ -1291,7 +1316,7 @@ mod tests {
     impl ReadbackReaderOwner {
         #[requires(true)]
         #[ensures(ret.as_ref().is_ok_and(|owner| owner.stop.is_some() && owner.reader.borrow().is_none()) || ret.is_err())]
-        pub(super) fn new() -> std::io::Result<Self> {
+        fn new() -> std::io::Result<Self> {
             let (wake, stop) = std::io::pipe()?;
             Ok(Self {
                 stop: Some(stop),
@@ -1303,7 +1328,7 @@ mod tests {
         #[requires(self.stop.is_some() && self.reader.borrow().is_none())]
         #[requires(!timeout.is_zero())]
         #[ensures(true)]
-        pub(super) fn wait(
+        fn wait(
             &self,
             child: &mut impl PollableChild<Status = std::process::ExitStatus>,
             stderr: impl Read + std::os::fd::AsFd + Send + 'static,
@@ -1314,17 +1339,18 @@ mod tests {
                 stderr,
                 wake: self.wake.try_clone()?,
             };
-            wait_readback(child, stderr, timeout, clock, self)
+            let reader = self.register(spawn_readback_reader(stderr));
+            wait_readback(child, reader, timeout, clock)
         }
 
         #[requires(self.stop.is_some() && self.reader.borrow().is_none())]
         #[ensures(self.reader.borrow().is_some())]
-        pub(super) fn register(
+        fn register(
             &self,
             reader: std::thread::JoinHandle<ReadbackDrain>,
-        ) -> ReadbackReader<'_> {
+        ) -> BorrowedReadbackReader<'_> {
             *self.reader.borrow_mut() = Some(reader);
-            ReadbackReader { owner: self }
+            BorrowedReadbackReader { owner: self }
         }
 
         #[requires(true)]
@@ -1345,17 +1371,17 @@ mod tests {
     }
 
     /// Let readback poll and join the reader while the test keeps ownership.
+    /// The owner holds the thread handle from `register` until `join` takes it.
     #[cfg(unix)]
     #[invariant(true)]
-    pub(super) struct ReadbackReader<'a> {
+    struct BorrowedReadbackReader<'a> {
         owner: &'a ReadbackReaderOwner,
     }
 
     #[cfg(unix)]
-    impl ReadbackReader<'_> {
-        #[requires(self.owner.reader.borrow().is_some())]
-        #[ensures(true)]
-        pub(super) fn is_finished(&self) -> bool {
+    #[bityzba::contract_trait]
+    impl ReadbackReader for BorrowedReadbackReader<'_> {
+        fn is_finished(&self) -> bool {
             self.owner
                 .reader
                 .borrow()
@@ -1363,13 +1389,11 @@ mod tests {
                 .is_some_and(|reader| reader.is_finished())
         }
 
-        #[requires(self.owner.reader.borrow().is_some())]
-        #[ensures(self.owner.reader.borrow().is_none())]
-        pub(super) fn join(self) -> std::thread::Result<ReadbackDrain> {
+        fn join(self) -> std::thread::Result<ReadbackDrain> {
             self.owner
                 .reader
                 .take()
-                .expect("the test owns the stderr reader")
+                .expect("the test owns the stderr reader until readback joins it")
                 .join()
         }
     }
@@ -1720,46 +1744,6 @@ mod tests {
         assert!(writer.calls() < 5, "calls={}", writer.calls());
     }
 
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn port_scan_reports_permission_denied_with_the_address() {
-        let mut calls = 0_u32;
-        let error = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
-            calls += 1;
-            assert_eq!(port, 18800);
-            Err::<(), _>(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "injected permission",
-            ))
-        })
-        .expect_err("permission denied is not a missing port");
-        assert_eq!(calls, 1);
-        assert!(error.contains("127.0.0.1:18800"), "{error}");
-        assert!(error.contains("injected permission"), "{error}");
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn port_scan_retries_the_same_port_after_an_interrupt() {
-        let mut calls = 0_u32;
-        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
-            calls += 1;
-            assert_eq!(port, 18800);
-            if calls == 1 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            }
-            Ok(port)
-        })
-        .expect("an interrupt retries the same port");
-        assert_eq!(listener, 18800);
-        assert_eq!(calls, 2);
-    }
-
     #[invariant(true)]
     struct R6Server {
         url: String,
@@ -1772,10 +1756,8 @@ mod tests {
         #[requires(true)]
         #[ensures(ret.worker.is_some())]
         fn start(stored: serde_json::Value, body: Vec<u8>, encoding: Option<&'static str>) -> Self {
-            let listener = xtask_common::stub_io::scan_local_port(0, 0, |port| {
-                std::net::TcpListener::bind(("127.0.0.1", port))
-            })
-            .expect("bind the R2 stub to a free loopback port");
+            let listener = xtask_common::stub_io::bind_loopback(std::net::TcpListener::bind)
+                .expect("bind the R2 stub to a free loopback port");
             listener.set_nonblocking(true).unwrap_or_else(|error| {
                 panic!("the stub server socket accepts nonblocking mode: {error}")
             });
@@ -2011,7 +1993,6 @@ mod tests {
                         .arg(&server.url).arg(&object.object_key).arg(object.content_encoding.unwrap_or("identity")).arg(downloaded).arg(metadata);
                     // This limit only stops a hang.
                     run_readback(&mut command, Duration::from_secs(60))
-                        .context("this limit only stops a hang")
                 }, |facts| *report.borrow_mut() = Some(serde_json::to_value(facts).unwrap()));
                 let stopped = server.shutdown();
                 assert!(

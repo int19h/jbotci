@@ -78,9 +78,20 @@ impl StdinWriter {
     #[requires(message.is_object())]
     #[ensures(true)]
     pub(crate) fn write_until(&self, message: &Value, deadline: Instant) {
+        if let Err(failure) = self.try_write_until(message, deadline) {
+            panic!("{failure}");
+        }
+    }
+
+    /// Wait like `write_until`, and return a miss or a failure as text.
+    ///
+    /// A caller that must stop the server before it reports uses this form.
+    #[requires(message.is_object())]
+    #[ensures(ret.as_ref().err().is_none_or(|failure| !failure.is_empty()))]
+    pub(crate) fn try_write_until(&self, message: &Value, deadline: Instant) -> Result<(), String> {
         let label = message_label(message);
         let frame = frame_of(message);
-        self.write_frame_until(&label, frame, deadline);
+        self.write_frame_until(&label, frame, deadline)
     }
 
     /// Close stdin and join the writer.
@@ -95,13 +106,20 @@ impl StdinWriter {
     }
 
     #[requires(!label.is_empty())]
-    #[ensures(true)]
-    fn write_frame_until(&self, label: &str, frame: Vec<u8>, deadline: Instant) {
+    #[ensures(ret.as_ref().err().is_none_or(|failure| !failure.is_empty()))]
+    fn write_frame_until(
+        &self,
+        label: &str,
+        frame: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<(), String> {
         let WriterState::Open { jobs, .. } = &self.state else {
-            panic!("LSP stdin writer stopped before it sent {label}");
+            return Err(format!("LSP stdin writer stopped before it sent {label}"));
         };
         let Some(remaining) = jbotci_interrupt::remaining_before(Instant::now(), deadline) else {
-            panic!("LSP deadline expired before the client sent {label}");
+            return Err(format!(
+                "LSP deadline expired before the client sent {label}"
+            ));
         };
         let (ack_sender, ack_receiver) = mpsc::channel();
         if jobs
@@ -111,18 +129,18 @@ impl StdinWriter {
             }))
             .is_err()
         {
-            panic!("LSP stdin writer stopped before it sent {label}");
+            return Err(format!("LSP stdin writer stopped before it sent {label}"));
         }
         match ack_receiver.recv_timeout(remaining) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                panic!("LSP write failed before the client sent {label}: {error}");
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                panic!("LSP deadline expired before the client sent {label}");
-            }
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(format!(
+                "LSP write failed before the client sent {label}: {error}"
+            )),
+            Err(RecvTimeoutError::Timeout) => Err(format!(
+                "LSP deadline expired before the client sent {label}"
+            )),
             Err(RecvTimeoutError::Disconnected) => {
-                panic!("LSP stdin writer stopped before it sent {label}");
+                Err(format!("LSP stdin writer stopped before it sent {label}"))
             }
         }
     }

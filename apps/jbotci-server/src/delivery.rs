@@ -853,14 +853,14 @@ pub(crate) mod tests {
                 io::Result::Ok(bytes)
             });
 
-            wait_for_worker(started_rx)
+            wait_for_worker("the probe handler to start", started_rx)
                 .await
                 .expect("the probe handler started");
             tokio::time::advance(operation_deadline).await;
             if late_normal {
                 async_release.notify_one();
             }
-            let client_result = wait_for_worker(client_task)
+            let client_result = wait_for_worker("the probe client to finish", client_task)
                 .await
                 .expect("the probe client task finished");
             if !late_normal {
