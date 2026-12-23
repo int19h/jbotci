@@ -975,7 +975,7 @@ const HOST_CASES = [
         assert.equal(await formula.locator("math math").count(), 0);
       }
       // Find searches the linear spelling, which writes a single variable in
-      // mathematical italic.
+      // mathematical italic. The folded case below counts the hits of 𝑥.
       checkFound(await host.find("li 𝑥"), "hit crossing plain text and a formula", { count: 1, wholeMarks: true });
       await host.clear();
 
@@ -1051,6 +1051,49 @@ const HOST_CASES = [
       await host.page.evaluate(() => {
         Element.prototype.getBoundingClientRect = window.__originalBoundingClientRect;
       });
+    },
+  },
+  {
+    case: "gentufa-mekso-quadratic",
+    name: "gentufa-mekso-folded",
+    run: async (host) => {
+      // Find folds compatibility variants and case (#1393), so a plain
+      // query finds the mathematical italic of the linear spelling. Each
+      // query finds what its italic spelling finds.
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.settle();
+      const formulaResults = (state) =>
+        new Set(state.marks.filter((mark) => mark.inFormula).map((mark) => mark.index)).size;
+      const find = async (query) => {
+        const state = await host.find(query);
+        state.marks = await host.page.evaluate(() =>
+          Array.from(document.querySelectorAll("mark[data-page-find-match-index]"), (mark) => ({
+            index: Number(mark.dataset.pageFindMatchIndex),
+            text: mark.textContent,
+            active: mark.getAttribute("aria-current") === "true",
+            inFormula: !!mark.querySelector(".mekso-formula") || !!mark.closest(".mekso-formula"),
+          })),
+        );
+        return state;
+      };
+      for (const [plain, italic, inFormulas] of [
+        ["x", "𝑥", 3],
+        ["X", "𝑥", 3],
+        ["x2", "𝑥²", 1],
+      ]) {
+        const italicState = await find(italic);
+        const italicCount = checkFound(italicState, italic, { wholeMarks: true });
+        assert.equal(formulaResults(italicState), inFormulas, `${italic}: results inside a formula`);
+        const state = await find(plain);
+        checkFound(state, plain, { count: italicCount, wholeMarks: true });
+        assert.equal(formulaResults(state), inFormulas, `${plain}: results inside a formula`);
+      }
+      // A plain query crosses the edge between the words and a formula.
+      const crossing = await find("li x");
+      checkFound(crossing, "li x", { count: 1, wholeMarks: true });
+      assert.equal(formulaResults(crossing), 1, "li x: the result reaches into a formula");
+      assert.ok(crossing.marks.some((mark) => !mark.inFormula), "li x: the result starts in the words");
+      await host.clear();
     },
   },
   {
