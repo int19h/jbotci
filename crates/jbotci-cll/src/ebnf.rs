@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::xml_space::{is_all_xml_space, is_xml_space, trim_xml_space};
 #[allow(unused_imports)]
 use bityzba::{data, expensive_ensures, invariant, new, requires};
 use roxmltree::Node;
@@ -191,7 +192,7 @@ fn parse_ebnf_source_anchors(node: Node<'_, '_>) -> Vec<PendingEbnfAnchor> {
 #[requires(true)]
 #[ensures(true)]
 fn extract_ebnf_rule_name(text: &str) -> String {
-    text.trim()
+    trim_xml_space(text)
         .chars()
         .take_while(|character| {
             character.is_ascii_alphanumeric() || *character == '-' || *character == '\''
@@ -245,9 +246,9 @@ fn tokenize_ebnf_tokens(
     let mut tokens = Vec::new();
     while index < chars.len() {
         let character = chars[index];
-        if character.is_whitespace() {
+        if is_xml_space(character) {
             let start = index;
-            while index < chars.len() && chars[index].is_whitespace() {
+            while index < chars.len() && is_xml_space(chars[index]) {
                 index += 1;
             }
             tokens.push(CllEbnfToken::Text {
@@ -446,7 +447,7 @@ fn push_trimmed_ebnf_line(lines: &mut Vec<Vec<CllEbnfToken>>, current: &mut Vec<
 #[requires(true)]
 #[ensures(true)]
 fn ebnf_token_is_whitespace(token: &CllEbnfToken) -> bool {
-    matches!(token, CllEbnfToken::Text { body } if body.chars().all(char::is_whitespace))
+    matches!(token, CllEbnfToken::Text { body } if is_all_xml_space(body))
 }
 
 #[requires(true)]

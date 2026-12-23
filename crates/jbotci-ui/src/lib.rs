@@ -3,9 +3,9 @@ use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use jbotci_cll::{
     CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllInline,
-    CllInterlinearRow, CllLanguageSpanKind, CllLinkKind, CllPhraseRole, CllSimpleListOrientation,
-    CllTableCell, cll_language_span_classes, cll_link_href, embedded_cll_site,
-    wrap_ebnf_choice_lines,
+    CllInterlinearRow, CllLanguageSpanKind, CllLineComment, CllLinkKind, CllPhraseRole,
+    CllSimpleListOrientation, CllTableCell, cll_language_span_classes, cll_link_href,
+    embedded_cll_site, wrap_ebnf_choice_lines,
 };
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextLink,
