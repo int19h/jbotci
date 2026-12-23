@@ -594,7 +594,7 @@ fn decompose_lujvo_like_with_session<'borrow, 'dictionary>(
     else {
         return Ok(None);
     };
-    decompose_word_with_session(dictionary, &word, &normalized, cancellation, recognition)
+    decompose_word_with_session(dictionary, &word, cancellation, recognition)
 }
 
 /// Decompose a word the caller already parsed, without parsing text again.
@@ -604,12 +604,13 @@ fn decompose_lujvo_like_with_session<'borrow, 'dictionary>(
 /// and the recognition cache the parse filled. This function normalizes the
 /// spelling itself, so callers may pass the raw or key form.
 ///
-/// The rafsi plan looks its tables up by exact spelling, and tables depend
-/// on stress marks: a cache keyed by a stressed or decorated spelling cannot
-/// serve the plan over the normalized spelling. The plan therefore adopts
-/// the parse's cache only when the cache holds the word's canonical
-/// spelling; otherwise the normalized spelling gets its own single pass
-/// through the session, exactly as the text path would parse it.
+/// The rafsi plan reads the canonical phonemes of the word, and it looks its
+/// tables up by exact spelling. A cache keyed by a stressed or decorated
+/// spelling, or by a query with pauses or other words, cannot serve that
+/// plan. The plan therefore adopts the parse's cache only when the cache
+/// holds the word's canonical phonemes. Otherwise the normalized spelling
+/// gets its own single pass through the session, exactly as the text path
+/// would parse it.
 #[requires(true)]
 #[ensures(ret.is_err() || (ret.as_ref().is_ok_and(|decomposition| decomposition.is_some()) -> matches!(word.kind(), WordKind::Lujvo | WordKind::Cmevla)))]
 pub fn decompose_lujvo_word<'borrow, 'dictionary>(
@@ -625,20 +626,18 @@ pub fn decompose_lujvo_word<'borrow, 'dictionary>(
     if !matches!(word.kind(), WordKind::Lujvo | WordKind::Cmevla) {
         return Ok(None);
     }
-    // Canonicalize here so the name plan below always meets its canonical
-    // spelling precondition, whatever spelling the caller parsed.
-    let normalized = canonicalize_text(&normalize_lujvo_like_input(spelling));
-    if normalized.is_empty() {
-        return Ok(None);
-    }
     let recognition = RafsiSpellingSession::new(cancellation);
     let canonical: Vec<char> = word.canonical_phonemes().chars().collect();
     match cache {
         Some(cache) if cache.chars() == canonical.as_slice() => {
             recognition.adopt_cache(cache);
-            decompose_word_with_session(dictionary, word, &normalized, cancellation, &recognition)
+            decompose_word_with_session(dictionary, word, cancellation, &recognition)
         }
-        _ => decompose_lujvo_like_with_session(dictionary, &normalized, &recognition),
+        _ => decompose_lujvo_like_with_session(
+            dictionary,
+            &canonicalize_text(&normalize_lujvo_like_input(spelling)),
+            &recognition,
+        ),
     }
 }
 
@@ -647,13 +646,9 @@ pub fn decompose_lujvo_word<'borrow, 'dictionary>(
 fn decompose_word_with_session<'borrow, 'dictionary>(
     dictionary: &'borrow Dictionary<'dictionary>,
     word: &Word,
-    normalized: &str,
     cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
-    if normalized.is_empty() {
-        return Ok(None);
-    }
     if let Some(plan) = recognition
         .brivla_plan_from_word(word)
         .map_err(interrupted)?
@@ -675,10 +670,14 @@ fn decompose_word_with_session<'borrow, 'dictionary>(
 
     // The first name plan whose decomposition gives pieces. The policy makes
     // the decision of `decomposition_pieces` one piece at a time, so the
-    // search never builds a plan or a decomposition before the winner.
-    let mut policy = NameSourcePolicy::new(dictionary, normalized, cancellation);
+    // search never builds a plan or a decomposition before the winner. The
+    // search reads the word that the morphology recognized, never the query
+    // text: a query can hold pauses, punctuation or other words around the
+    // name.
+    let spelling = word.canonical_phonemes();
+    let mut policy = NameSourcePolicy::new(dictionary, &spelling, cancellation);
     Ok(recognition
-        .find_qualified_name_plan(normalized, &mut policy, |plan, binding| {
+        .find_qualified_name_plan(&spelling, &mut policy, |plan, binding| {
             decomposition_from_parts(dictionary, plan, &plan.parts()?, Some(binding))
         })
         .map_err(interrupted)?

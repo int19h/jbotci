@@ -497,7 +497,7 @@ mod tests {
         // of the body before that `y` at each start would grow as the
         // square of the length. The rows with stress marks, commas, a
         // breve, Cyrillic letters or `h` spell the same names as the plain
-        // rows: the request reads their canonical spelling.
+        // rows: the name search reads the canonical phonemes of the word.
         for (body, ending, build_mode, names, outcome) in [
             (
                 "ku'arky",

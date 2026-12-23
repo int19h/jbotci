@@ -36,15 +36,14 @@ pub(super) fn take_name_source_letters() -> u64 {
 /// the name search accepts a plan exactly when the plan's decomposition
 /// gives pieces. The policy only adds a cheap test before that decision.
 ///
-/// The spelling of a name that reaches the search is plain lookup-key text,
-/// so the lookup key of each body is the body itself. The spelling is
-/// canonical text (`canonicalize_text`) of one cmevla. The input
-/// normalization writes the letters of every supported script in Latin,
-/// and the canonical form removes commas, stress marks and breves, writes
-/// lowercase and spells each apostrophe `'`. A cmevla then has only Lojban
-/// letters and apostrophes. When the normalization fails, the text keeps a
-/// character that the morphology cannot read, so it is no cmevla and never
-/// reaches the search.
+/// The spelling is `Word::canonical_phonemes` of the cmevla that the
+/// morphology recognized, never the query text, so the lookup key of each
+/// body is the body itself. `Phonemes` holds only phoneme characters
+/// (`is_valid_phoneme`): Lojban letters with stress and glide marks,
+/// apostrophes, commas and digits. The canonical form removes commas, stress
+/// marks and breves, so it is plain lookup-key text. A query can hold
+/// pauses, punctuation or other words around the name, and those never
+/// reach the search.
 ///
 /// A body of more than four letters needs a row in the word index or the
 /// rafsi index: every source lookup of `segment_with_sources` and
@@ -55,7 +54,7 @@ pub(super) fn take_name_source_letters() -> u64 {
 /// so a name with a long unlisted suffix copies no suffix.
 #[invariant(
     is_plain_lookup_key(spelling),
-    "the canonical spelling of a cmevla has only Lojban letters and apostrophes"
+    "the canonical phonemes of a cmevla have only Lojban letters, apostrophes and digits"
 )]
 pub(super) struct NameSourcePolicy<'request, 'dictionary> {
     dictionary: &'request Dictionary<'dictionary>,
@@ -64,7 +63,7 @@ pub(super) struct NameSourcePolicy<'request, 'dictionary> {
 }
 
 impl<'request, 'dictionary> NameSourcePolicy<'request, 'dictionary> {
-    /// The policy for the canonical spelling of one cmevla.
+    /// The policy for the canonical phonemes of one recognized cmevla.
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn new(
@@ -397,40 +396,32 @@ mod tests {
         assert!(compared > 1000 && found > 100, "{compared} {found}");
     }
 
-    /// Every character that the input normalization keeps in a word becomes a
-    /// plain lookup-key letter in the canonical spelling. So the canonical
-    /// spelling of a cmevla, which the name search reads, is plain lookup-key
-    /// text (the invariant of `NameSourcePolicy`). The test reads each
-    /// character of the Basic Multilingual Plane, which holds every script
-    /// and mark that the converter reads, alone and next to a vowel, so a
-    /// combining mark and a shorthand mark meet their vowel.
+    /// Every phoneme character becomes a plain lookup-key letter, or
+    /// nothing, in the canonical form. So `Word::canonical_phonemes` of a
+    /// cmevla, which the name search reads, is plain lookup-key text (the
+    /// invariant of `NameSourcePolicy`). The test reads each character of
+    /// the Basic Multilingual Plane and keeps those that `Phonemes` accepts.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn canonical_spellings_have_only_plain_key_letters() {
-        let mut read = 0;
-        for character in ('\0'..='\u{ffff}').filter(|value| !value.is_control()) {
-            for text in [
-                character.to_string(),
-                format!("a{character}"),
-                format!("{character}a"),
-            ] {
-                let Some(normalized) = jbotci_morphology::normalize_lojban_input_text(&text) else {
-                    continue;
-                };
-                read += 1;
-                for letter in normalized
-                    .chars()
-                    .filter(|value| !jbotci_morphology::is_separator_character(*value))
-                {
-                    assert!(
-                        is_plain_lookup_key(letter.encode_utf8(&mut [0; 4])),
-                        "{text:?} gives {normalized:?}"
-                    );
-                }
+    fn canonical_phonemes_have_only_plain_key_letters() {
+        let mut phonemes = 0;
+        for character in '\0'..='\u{ffff}' {
+            if character == ',' || character.is_control() {
+                continue;
             }
+            let text = character.to_string();
+            if jbotci_morphology::Phonemes::from_canonical(text.clone()).is_err() {
+                continue;
+            }
+            phonemes += 1;
+            let canonical = canonicalize_text(&text);
+            assert!(
+                canonical.is_empty() || is_plain_lookup_key(&canonical),
+                "{text:?} gives {canonical:?}"
+            );
         }
-        assert!(read > 100, "{read}");
+        assert!(phonemes >= 30, "{phonemes}");
     }
 
     /// Names with stress marks, commas, breves, Cyrillic letters, `h` and
@@ -479,6 +470,54 @@ mod tests {
             found += usize::from(actual.is_some());
         }
         assert!(found >= 10, "{found}");
+    }
+
+    /// The name `ku'arkyklam` with a Zbalermorna pause before and after it.
+    const ZBALERMORNA_PAUSED_NAME: &str = "\u{ed89}\u{ed82}\u{edb4}\u{ed8a}\u{edb0}\u{ed94}\u{ed82}\u{edb5}\u{ed82}\u{ed84}\u{edb0}\u{ed87}\u{ed89}";
+
+    /// A query can keep pauses (ASCII periods with spaces, Cyrillic and
+    /// Zbalermorna pause letters) or punctuation around a name. The name
+    /// search reads the canonical phonemes of the recognized word, so such a
+    /// query decomposes and builds exactly as the bare name does, and no
+    /// separator reaches `NameSourcePolicy`. Before this fix these inputs
+    /// broke the invariant of the policy and panicked.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn names_with_pauses_or_punctuation_decompose_like_the_bare_name() {
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let bare = decompose_lujvo_like(dictionary, "ku'arkyklam", &token).unwrap();
+        assert!(bare.is_some());
+        for raw in [
+            ". ku'arkyklam .",
+            ".ku'arkyklam .",
+            "\u{4cf}ku'arkyklam\u{4cf}",
+            ZBALERMORNA_PAUSED_NAME,
+            "(ku'arkyklam)",
+            "ku'arkyklam!",
+        ] {
+            assert_eq!(
+                decompose_lujvo_like(dictionary, raw, &token).unwrap(),
+                bare,
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            ".ku'arkyklam.",
+            ". ku'arkyklam .",
+            ".ku'arkyklam .",
+            "\u{4cf}ku'arkyklam\u{4cf}",
+            ZBALERMORNA_PAUSED_NAME,
+        ] {
+            let inputs = [
+                JvozbaInput::Word("se".to_owned()),
+                JvozbaInput::Word(raw.to_owned()),
+            ];
+            let built = build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &inputs, &token)
+                .unwrap_or_else(|error| panic!("{raw:?}: {error:?}"));
+            assert_eq!(built.word, "selyku'arkyklam", "{raw:?}");
+        }
     }
 
     /// The borrowed index probe agrees with the lookups that read sources.
