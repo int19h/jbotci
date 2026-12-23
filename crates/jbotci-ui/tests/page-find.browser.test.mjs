@@ -684,10 +684,13 @@ const HOST_CASES = [
       checkFound(await host.find("li x"), "li x", { count: 2, texts: ["li 𝑥", "li x"] });
       checkFound(await host.find("x2"), "x2", { count: 1, texts: ["𝑥²"] });
       checkFound(await host.find("fi"), "fi", { count: 1, texts: ["ﬁ"] });
-      checkFound(await host.find("i"), "i", { count: 3, texts: ["i", "ﬁ", "i"], wholeMarks: true });
+      // A hit that covers only part of what `ﬁ` folds to marks all of it.
+      checkFound(await host.find("i ab"), "i ab", { count: 1, texts: ["ﬁ ＡＢ"], wholeMarks: true });
       checkFound(await host.find("ab"), "ab", { count: 1, texts: ["ＡＢ"] });
-      checkFound(await host.find("a"), "a", { count: 1, texts: ["Ａ"] });
-      checkFound(await host.find("á"), "á", { count: 1, texts: ["á"] });
+      // The fixture's "Section heading" holds a plain `a`, so these queries
+      // name the paragraph's neighbours of `á` as well.
+      checkFound(await host.find("á li"), "á li", { count: 1, texts: ["á li"] });
+      checkFound(await host.find("a li"), "a li", { count: 0 });
     },
   },
   {
