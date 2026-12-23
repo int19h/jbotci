@@ -3738,6 +3738,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "every draw closure is valid; the holding leaf owns the search spelling",
     ),
     (
+        "crates/jbotci-ui/src/page_find.rs:PageFindFoldStart::IndependentStarter",
+        "the variant carries no data",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindFoldStart::NonStarter",
+        "the variant carries no data",
+    ),
+    (
         "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",
         "the reference-card DOM test router has one payload-free page and no route parameters to constrain",
     ),
