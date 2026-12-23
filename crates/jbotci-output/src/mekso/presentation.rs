@@ -16,7 +16,13 @@ use super::{FractionKind, HorizontalOperator, IndexKind, MeksoExpr};
 /// The place of a node in its parent. A writer decides from it what goes
 /// before and after the node: an operator before a chain operand, a fraction
 /// bar before a denominator, or a fence around a script.
-#[invariant(true)]
+#[invariant(::Operand(..) => true)]
+#[invariant(::Numerator(..) => true)]
+#[invariant(::Denominator(..) => true)]
+#[invariant(::Index(..) => true)]
+#[invariant(::Radicand { .. } => true)]
+#[invariant(::Argument { .. } => true)]
+#[invariant(::Element { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Slot {
     /// The formula itself.
@@ -81,7 +87,8 @@ pub(crate) trait PresentationWriter {
     fn close(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()>;
 }
 
-#[invariant(true)]
+#[invariant(::Open(..) => true)]
+#[invariant(::Close(..) => true)]
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Open(&'a MeksoExpr, Slot),

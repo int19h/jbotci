@@ -51,7 +51,7 @@ impl WordSpan {
 }
 
 /// Where a numeral or a pair of parentheses comes from (§3.3).
-#[invariant(true)]
+#[invariant(::Written { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotationOrigin {
     /// The notation stands for these words. A pair of parentheses is written

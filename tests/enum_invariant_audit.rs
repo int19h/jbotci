@@ -414,6 +414,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "continuations borrow a proper ZEI left part and its bounded suffix words",
     ),
     (
+        "crates/jbotci-output/src/mekso/model.rs:NotationOrigin::Written",
+        "the words are a WordSpan, which is valid by construction",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Operand",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Numerator",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Denominator",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Index",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Radicand",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Argument",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Element",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Step::Open",
+        "a traversal step pairs a node of the formula with the slot that the traversal gave it",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Step::Close",
+        "a traversal step pairs a node of the formula with the slot that the traversal gave it",
+    ),
+    (
         "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Word",
         "the item borrows a valid word from the recovered segmentation",
     ),
