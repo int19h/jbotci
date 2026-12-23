@@ -61,9 +61,9 @@ pub(super) fn tanru_unit_relation_word_categories() -> TanruUnitRelationWordCate
 #[bityzba::ensures(true)]
 pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {
     token_matching(
-        "cmavo",
         cmavo_trace_label(cmavo),
         vec![new!(SyntaxExpectedToken::Cmavo(cmavo))],
+        ExperimentalCmavoContext::Cmavo,
         move |word, state| parser_word_is_cmavo(state, word, cmavo),
     )
 }
@@ -71,8 +71,7 @@ pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {
 #[requires(true)]
 #[bityzba::ensures(true)]
 pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> {
-    token_matching_with_experimental_context(
-        selmaho.name(),
+    token_matching(
         selmaho_trace_label(selmaho),
         vec![new!(SyntaxExpectedToken::Selmaho(selmaho))],
         ExperimentalCmavoContext::Selmaho(selmaho),
@@ -80,31 +79,10 @@ pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> 
     )
 }
 
-#[requires(!label.is_empty())]
 #[requires(!debug_label.is_empty())]
 #[requires(!expected.is_empty())]
 #[bityzba::ensures(true)]
 pub(super) fn token_matching<'tokens>(
-    label: &'static str,
-    debug_label: &'static str,
-    expected: Vec<SyntaxExpectedToken>,
-    bridi: impl Fn(&Token, &mut ParserState) -> bool + Clone + 'tokens,
-) -> BoxedParser<'tokens, Token> {
-    token_matching_with_experimental_context(
-        label,
-        debug_label,
-        expected,
-        ExperimentalCmavoContext::Label(label),
-        bridi,
-    )
-}
-
-#[requires(!label.is_empty())]
-#[requires(!debug_label.is_empty())]
-#[requires(!expected.is_empty())]
-#[bityzba::ensures(true)]
-pub(super) fn token_matching_with_experimental_context<'tokens>(
-    label: &'static str,
     debug_label: &'static str,
     expected: Vec<SyntaxExpectedToken>,
     experimental_context: ExperimentalCmavoContext,
@@ -189,12 +167,24 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
     .boxed()
 }
 
+/// The kind of terminal that matched a word, for the experimental-cmavo check.
+///
+/// Some cmavo are experimental only in one kind of terminal. For example,
+/// `fi'oi` is experimental where a terminal names that one cmavo, and a
+/// selmaho terminal checks the experimental cmavo of its own selmaho. Each
+/// terminal parser gives its kind here as a typed value, so that no check
+/// depends on a label string.
+#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(::Label(_) => true)]
-#[invariant(::Selmaho(_) => true)]
 pub(super) enum ExperimentalCmavoContext {
-    Label(&'static str),
+    /// A terminal that matches one named cmavo, as `cmavo(...)` does.
+    Cmavo,
+    /// A terminal that matches any word of one selmaho.
     Selmaho(Selmaho),
+    /// A terminal that matches one word category.
+    WordCategory(SyntaxWordCategory),
+    /// A terminal that matches one quote marker.
+    QuoteMarker,
 }
 
 #[requires(!expected.is_empty())]
@@ -257,10 +247,10 @@ fn experimental_construct_for_cmavo(
         (ExperimentalCmavoContext::Selmaho(Selmaho::Soi), _) => {
             Some(ExperimentalConstruct::ExperimentalSoiAdverbial)
         }
-        (ExperimentalCmavoContext::Label("cmavo"), Cmavo::Fihoi) => {
+        (ExperimentalCmavoContext::Cmavo, Cmavo::Fihoi) => {
             Some(ExperimentalConstruct::ExperimentalFihoiAdverbial)
         }
-        (ExperimentalCmavoContext::Label("cmavo"), Cmavo::Lohai | Cmavo::Sahai | Cmavo::Lehai) => {
+        (ExperimentalCmavoContext::Cmavo, Cmavo::Lohai | Cmavo::Sahai | Cmavo::Lehai) => {
             Some(ExperimentalConstruct::ExperimentalLohAiReplacementFree)
         }
         _ if is_general_experimental_cmavo_for_context(context, cmavo) => {
