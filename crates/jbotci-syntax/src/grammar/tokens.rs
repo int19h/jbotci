@@ -80,12 +80,6 @@ pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> 
     )
 }
 
-#[requires(true)]
-#[bityzba::ensures(true)]
-pub(super) fn pa_word<'tokens>() -> BoxedParser<'tokens, Token> {
-    selmaho(Selmaho::Pa)
-}
-
 #[requires(!label.is_empty())]
 #[requires(!debug_label.is_empty())]
 #[requires(!expected.is_empty())]

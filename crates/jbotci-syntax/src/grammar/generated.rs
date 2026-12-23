@@ -7,7 +7,7 @@ use super::parser_core::{
     Input, InputRef, MapExtra, Parser, RecursiveFamily, SimpleSpan, custom, end,
 };
 use super::tokens::{
-    cmavo, pa_word, render_located_syntax_error, select_located_syntax_error, selmaho,
+    cmavo, render_located_syntax_error, select_located_syntax_error, selmaho,
     spanned_tokens, syntax_error_with_diagnostic_candidate,
 };
 use super::{
@@ -2939,8 +2939,8 @@ pub mod generated_model {
 
     /// Transparent product node for lerfu string continuation; preserves the `pa` component.
     rule "lerfu string continuation" letter_string_pa_continuation -> struct {
-        /// The `pa_word` grammar result in the `pa` structural role of the `letter_string_pa_continuation` production.
-        field pa <- pa_word();
+        /// A word from selmaho `Pa`.
+        field pa <- selmaho(Pa);
     }
 
     /// Transparent product node for lerfu string continuation; preserves the `letter` component.
@@ -2951,8 +2951,8 @@ pub mod generated_model {
 
     /// Product node for number; preserves `first_number` and `continuations` in source order.
     rule "number" number_words(letter_tokens) -> struct {
-        /// The initial `pa_word` constituent before the continuations of the `number_words` production.
-        field first_number <- pa_word();
+        /// The initial `Pa` word before the continuations of the `number_words` production.
+        field first_number <- selmaho(Pa);
         /// Ordered sequence of zero or more continuations components.
         field continuations <- [zero_or_more number_word_continuation(letter_tokens)];
         when feature(SplitNumberLerfu)
@@ -2969,8 +2969,8 @@ pub mod generated_model {
 
     /// Transparent product node for number continuation; preserves the `pa` component.
     rule "number continuation" number_word_pa_continuation -> struct {
-        /// The `pa_word` grammar result in the `pa` structural role of the `number_word_pa_continuation` production.
-        field pa <- pa_word();
+        /// A word from selmaho `Pa`.
+        field pa <- selmaho(Pa);
     }
 
     /// Transparent product node for number continuation; preserves the `letter` component.
@@ -4625,7 +4625,7 @@ pub mod generated_model {
             cmavo(Nihe),
             cmavo(Mohe),
             cmavo(Vei),
-            pa_word(),
+            selmaho(Pa),
         ));
         #[tree_child(primary)]
         /// The `tense_modal_body` grammar result in the `body` structural role of the `tense_modal` production.
@@ -6344,7 +6344,7 @@ pub mod generated_model {
             .followed_by(choice((
                 cmavo(Raho).ignored(),
                 cmavo(Be).ignored(),
-                pa_word().ignored(),
+                selmaho(Pa).ignored(),
                 free_modifier.ignored(),
             )).not())
             .wf();
