@@ -700,9 +700,18 @@ fn render_lojbanization_html(
         output.push_str(&escape_html_in_scope(line.kind.as_str(), &scope));
         output.push_str("</th><td>");
         output.push_str(&render_inlines_html(site, &line.body, link_mode, scope));
-        output.push_str("</td><td>");
+        output.push_str("</td><td");
         if let Some(comment) = &line.comment {
-            output.push_str(&render_inlines_html(site, comment, link_mode, scope));
+            output.push_str(&render_optional_lang(comment.language.as_deref(), scope));
+            output.push('>');
+            output.push_str(&render_inlines_html(
+                site,
+                &comment.inlines,
+                link_mode,
+                scope,
+            ));
+        } else {
+            output.push('>');
         }
         output.push_str("</td></tr>");
     }
@@ -732,6 +741,18 @@ fn render_lujvo_making_html(
         output.push_str(&escape_html_in_scope(part.kind.as_str(), &scope));
         output.push_str("</span> ");
         output.push_str(&render_inlines_html(site, &part.body, link_mode, scope));
+        if let Some(comment) = &part.comment {
+            output.push_str(" <span class=\"cll-lujvo-part-comment\"");
+            output.push_str(&render_optional_lang(comment.language.as_deref(), scope));
+            output.push('>');
+            output.push_str(&render_inlines_html(
+                site,
+                &comment.inlines,
+                link_mode,
+                scope,
+            ));
+            output.push_str("</span>");
+        }
         output.push_str("</li>");
     }
     output.push_str("</ul>");

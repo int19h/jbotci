@@ -2488,7 +2488,15 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                     .iter()
                     .map(|line| {
                         let kind = line.kind.as_str();
-                        let text = cll_display_text_for_kind(context.script, kind, &line.text);
+                        let mut text = cll_display_text_for_kind(context.script, kind, &line.text);
+                        // The comment is not Lojban, so it keeps the Latin
+                        // script.
+                        if let Some(comment) = &line.comment {
+                            if !text.is_empty() {
+                                text.push(' ');
+                            }
+                            text.push_str(comment);
+                        }
                         page_find_wrap(page_find_text(text), move |children| {
                             rsx! { p { class: "cll-ig-line cll-ig-{kind}", {children} } }
                         })
@@ -2715,8 +2723,12 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 .iter()
                 .map(|line| {
                     let kind = line.kind.as_str();
+                    let comment_language = line
+                        .comment
+                        .as_ref()
+                        .and_then(|comment| comment.language.clone());
                     let comment = match &line.comment {
-                        Some(comment) => cll_inlines_view(context, comment, false),
+                        Some(comment) => cll_line_comment_view(context, comment),
                         None => page_find_empty(),
                     };
                     page_find_wrap(
@@ -2726,7 +2738,10 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                                 cll_inlines_view(context, &line.body, line.kind.is_lojban()),
                                 |children| rsx! { td { {children} } },
                             ),
-                            page_find_wrap(comment, |children| rsx! { td { {children} } }),
+                            page_find_wrap(comment, move |children| {
+                                let language = comment_language.clone();
+                                rsx! { td { lang: language, {children} } }
+                            }),
                         ]),
                         move |children| {
                             rsx! {
@@ -2757,6 +2772,24 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                                 rsx! { span { class: "cll-lujvo-part-kind", {children} } }
                             }),
                             cll_inlines_view(context, &part.body, part.kind.is_lojban()),
+                            match &part.comment {
+                                Some(comment) => {
+                                    let language = comment.language.clone();
+                                    page_find_seq(vec![
+                                        page_find_text(" "),
+                                        page_find_wrap(
+                                            cll_line_comment_view(context, comment),
+                                            move |children| {
+                                                let language = language.clone();
+                                                rsx! {
+                                                    span { class: "cll-lujvo-part-comment", lang: language, {children} }
+                                                }
+                                            },
+                                        ),
+                                    ])
+                                }
+                                None => page_find_empty(),
+                            },
                         ]),
                         move |children| {
                             rsx! { li { class: "cll-lujvo-part cll-lujvo-part-{kind}", {children} } }
@@ -2826,6 +2859,20 @@ pub(super) fn cll_inlines_view(
     lojban_context: bool,
 ) -> PageFindNode {
     page_find_run(cll_inline_children(context, inlines, lojban_context))
+}
+
+/// The view of a lojbanization or lujvo-making line comment.
+///
+/// A comment is not part of its line's Lojban, so it is read as Lojban only
+/// when its own language says so.
+#[requires(true)]
+#[ensures(true)]
+fn cll_line_comment_view(context: CllViewContext<'_>, comment: &CllLineComment) -> PageFindNode {
+    cll_inlines_view(
+        context,
+        &comment.inlines,
+        cll_language_is_lojban(comment.language.as_deref()),
+    )
 }
 
 /// The views of nested inlines, which stay in the run of their parent.

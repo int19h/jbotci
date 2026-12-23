@@ -33,7 +33,7 @@ use import::{
 };
 pub(crate) use import::{
     PendingIndexEntry, SectionParseContext, attr_string, attr_value, block_anchor_id_for,
-    child_element, raw_text, visible_text, visible_text_raw, xml_id,
+    child_element, line_text_without_comment, raw_text, visible_text, visible_text_raw, xml_id,
 };
 use import::{
     chrestomathy_area_groups, chrestomathy_area_label, chrestomathy_group_id,
@@ -1084,7 +1084,7 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                     self.output.push('\n');
                     if let Some(comment) = &line.comment {
                         self.output
-                            .push_str(&inline_plain_text_in_scope(comment, &scope));
+                            .push_str(&inline_plain_text_in_scope(&comment.inlines, &scope));
                         self.output.push('\n');
                     }
                 }
@@ -1094,6 +1094,11 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                     self.output
                         .push_str(&inline_plain_text_in_scope(&part.body, &scope));
                     self.output.push('\n');
+                    if let Some(comment) = &part.comment {
+                        self.output
+                            .push_str(&inline_plain_text_in_scope(&comment.inlines, &scope));
+                        self.output.push('\n');
+                    }
                 }
             }
             CllBlock::Ebnf { entries, .. } => {

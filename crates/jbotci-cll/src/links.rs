@@ -48,7 +48,8 @@ pub(super) fn collect_jbo_snippet(node: Node<'_, '_>) -> Option<String> {
             descendant.is_element()
                 && (descendant.has_tag_name("jbo") || descendant.has_tag_name("jbophrase"))
         })
-        .map(|line| normalized_plain_text(&visible_text_raw(line)))
+        // A comment is not Lojban, so it is not part of the text to parse.
+        .map(line_text_without_comment)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
     let (first, rest) = lines.split_first()?;

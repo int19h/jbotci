@@ -1255,26 +1255,28 @@ fn parse_example_block(
     if lines.is_empty() {
         lines = parse_plain_example_lines(node);
     }
+    // The Lojban text of the example leaves out comments. Every other text
+    // shows each line as the book prints it, comment included.
     let lojban = lines
         .iter()
-        .filter(|line| line.kind.is_lojban())
+        .filter(|line| line.kind.is_lojban() && !line.text.is_empty())
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     let gloss_en = lines
         .iter()
         .find(|line| line.kind == CllExampleLineKind::Gloss)
-        .map(|line| line.text.clone());
+        .map(|line| line.display_text().into_owned());
     let translation_en = lines
         .iter()
         .find(|line| line.kind == CllExampleLineKind::Natlang)
-        .map(|line| line.text.clone());
+        .map(|line| line.display_text().into_owned());
     let plain_text = if lines.is_empty() {
         visible_text(node)
     } else {
         lines
             .iter()
-            .map(|line| line.text.as_str())
+            .map(CllExampleLine::display_text)
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -1835,8 +1837,22 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             (kind != CllExampleLineKind::Text).then_some((descendant, kind))
         })
         .filter_map(|(line, kind)| {
-            let text = visible_text(line);
-            (!text.is_empty()).then_some(new!(CllExampleLine { kind, text }))
+            let text = line_text_without_comment(line);
+            let comment = line
+                .children()
+                .filter(|child| child.is_element() && child.has_tag_name("comment"))
+                .map(visible_text)
+                .filter(|comment| !comment.is_empty())
+                .reduce(|mut joined, comment| {
+                    joined.push(' ');
+                    joined.push_str(&comment);
+                    joined
+                });
+            (!text.is_empty() || comment.is_some()).then_some(new!(CllExampleLine {
+                kind,
+                text,
+                comment,
+            }))
         })
         .collect()
 }
@@ -1854,6 +1870,7 @@ fn parse_plain_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             (!text.is_empty()).then_some(new!(CllExampleLine {
                 kind: CllExampleLineKind::Text,
                 text,
+                comment: None,
             }))
         })
         .collect::<Vec<_>>();
@@ -1863,6 +1880,7 @@ fn parse_plain_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             .then_some(new!(CllExampleLine {
                 kind: CllExampleLineKind::Text,
                 text,
+                comment: None,
             }))
             .into_iter()
             .collect()
@@ -2793,15 +2811,9 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
             && !is_display_none_element(child)
         {
             let inlines = trim_inline_runs(parse_inline_nodes(&[child]));
-            let mut body = if line.has_tag_name("jbo") {
-                let mut linked = Vec::with_capacity(inlines.len());
-                for inline in inlines {
-                    match inline {
-                        CllInline::Text(text) => linked.extend(linked_jbo_text_inlines(&text)),
-                        inline => linked.push(inline),
-                    }
-                }
-                linked
+            // A comment cell is not Lojban, even in the Lojban line.
+            let mut body = if line.has_tag_name("jbo") && !child.has_tag_name("comment") {
+                link_jbo_text_inlines(inlines)
             } else {
                 inlines
             };
@@ -2861,7 +2873,7 @@ fn single_named_line<'a, 'input>(
 fn plain_interlinear_row(line: Node<'_, '_>) -> Option<CllInterlinearRow> {
     let kind = CllInterlinearRowKind::parse_tag(line.tag_name().name())?;
     let body = if kind.is_lojban() {
-        linked_jbo_text_inlines(&normalized_plain_text(&visible_text_raw(line)))
+        lojban_row_inlines(line)
     } else if kind.is_math() {
         let rendered = render_math_node(line, CllMathDisplay::Inline).into_data();
         vec![CllInline::InlineMath {
@@ -2876,6 +2888,39 @@ fn plain_interlinear_row(line: Node<'_, '_>) -> Option<CllInterlinearRow> {
         kind,
         cells: vec![body],
     }))
+}
+
+/// The inlines of a Lojban row that is one cell.
+///
+/// The row is read in source order. Each run of children between comments
+/// is Lojban: its text is linked and its elements keep their typed inlines.
+/// A `<comment>` is not Lojban, so it keeps its own inlines and is not
+/// linked. The row has no other place for it, so it stays where the book
+/// prints it.
+#[requires(line.is_element())]
+#[ensures(true)]
+fn lojban_row_inlines(line: Node<'_, '_>) -> Vec<CllInline> {
+    let children = line.children().collect::<Vec<_>>();
+    let mut inlines = Vec::new();
+    for group in children.split_inclusive(|child| child.has_tag_name("comment")) {
+        let (run, comment) = match group.split_last() {
+            Some((last, run)) if last.has_tag_name("comment") => (run, Some(*last)),
+            _ => (group, None),
+        };
+        for part in [
+            linked_jbo_line_inlines(run),
+            comment.map_or_else(Vec::new, |comment| trim_inline_runs(parse_inlines(comment))),
+        ] {
+            if part.is_empty() {
+                continue;
+            }
+            if !inlines.is_empty() {
+                inlines.push(CllInline::Text(" ".to_owned()));
+            }
+            inlines.extend(part);
+        }
+    }
+    inlines
 }
 
 #[requires(true)]
@@ -2953,7 +2998,8 @@ fn collect_interlinear_cell(
     if !node.is_element() || node.has_tag_name("indexterm") {
         return Vec::new();
     }
-    if kind.is_lojban() {
+    // A comment is a cell of its own. It is not Lojban, even in a Lojban row.
+    if kind.is_lojban() && !node.has_tag_name("comment") {
         if node.has_tag_name("elidable") {
             return vec![vec![CllInline::Elidable {
                 shown: visible_text(node),
@@ -3578,25 +3624,9 @@ fn parse_lojbanization_block(
         .filter(|child| child.is_element() && !child.has_tag_name("indexterm"))
         .filter_map(|line| {
             let kind = CllLojbanizationLineKind::parse_tag(line.tag_name().name())?;
-            let body_nodes = line
-                .children()
-                .filter(|child| {
-                    child.is_text()
-                        || (child.is_element()
-                            && !child.has_tag_name("comment")
-                            && !child.has_tag_name("indexterm"))
-                })
-                .collect::<Vec<_>>();
-            let body = if kind == CllLojbanizationLineKind::Jbo {
-                linked_jbo_text_inlines(&normalized_plain_text(&visible_text_raw(line)))
-            } else {
-                trim_inline_runs(parse_inline_nodes(&body_nodes))
-            };
-            let comment = child_element(line, "comment")
-                .map(parse_inlines)
-                .map(trim_inline_runs)
-                .filter(|value| !value.is_empty());
-            (!body.is_empty() || comment.is_some()).then_some(new!(CllLojbanizationLine {
+            let data!(LineParts { body, comment }) =
+                parse_line_parts(line, kind.is_lojban())?.into_data();
+            Some(new!(CllLojbanizationLine {
                 kind,
                 body,
                 comment,
@@ -3621,18 +3651,109 @@ fn parse_lujvo_making_block(
         .filter(|child| child.is_element() && !child.has_tag_name("indexterm"))
         .filter_map(|part| {
             let kind = CllLujvoPartKind::parse_tag(part.tag_name().name())?;
-            let body = if kind.is_lojban() {
-                linked_jbo_text_inlines(&normalized_plain_text(&visible_text_raw(part)))
-            } else {
-                trim_inline_runs(parse_inlines(part))
-            };
-            (!body.is_empty()).then_some(new!(CllLujvoPart { kind, body }))
+            let data!(LineParts { body, comment }) =
+                parse_line_parts(part, kind.is_lojban())?.into_data();
+            Some(new!(CllLujvoPart {
+                kind,
+                body,
+                comment,
+            }))
         })
         .collect::<Vec<_>>();
     (!parts.is_empty()).then_some(CllBlock::LujvoMaking {
         id: block_anchor_id_for("lujvo-making", anchor_mode, context, node),
         parts,
     })
+}
+
+/// The body and the comment of one lojbanization or lujvo-making line.
+#[invariant(!body.is_empty() || comment.is_some(), "a line shows something")]
+#[derive(Debug)]
+struct LineParts {
+    body: Vec<CllInline>,
+    comment: Option<CllLineComment>,
+}
+
+/// Split a lojbanization or lujvo-making line into its body and its comment,
+/// or `None` when the line shows nothing.
+///
+/// The body comes from every child except the `<comment>`. A Lojban body
+/// links its text to the dictionary and keeps a typed inline for each child
+/// element. The comment keeps its own inlines and its `xml:lang`, and is
+/// never linked as Lojban.
+#[requires(line.is_element())]
+#[requires(
+    line.children().filter(|child| child.has_tag_name("comment")).count() <= 1,
+    "a line has at most one comment"
+)]
+#[ensures(true)]
+fn parse_line_parts(line: Node<'_, '_>, lojban: bool) -> Option<LineParts> {
+    let body_nodes = line
+        .children()
+        .filter(|child| {
+            child.is_text()
+                || (child.is_element()
+                    && !child.has_tag_name("comment")
+                    && !child.has_tag_name("indexterm"))
+        })
+        .collect::<Vec<_>>();
+    let body = if lojban {
+        linked_jbo_line_inlines(&body_nodes)
+    } else {
+        trim_inline_runs(parse_inline_nodes(&body_nodes))
+    };
+    let comment = child_element(line, "comment").and_then(|comment| {
+        let inlines = trim_inline_runs(parse_inlines(comment));
+        (!inlines.is_empty()).then(|| {
+            new!(CllLineComment {
+                language: attr_string(comment, "lang").filter(|language| !language.is_empty()),
+                inlines,
+            })
+        })
+    });
+    (!body.is_empty() || comment.is_some()).then(|| new!(LineParts { body, comment }))
+}
+
+/// The inlines of a Lojban line from its child nodes.
+///
+/// Text is linked word by word to the dictionary. Each child element keeps
+/// its typed inline: only plain text that an element reduces to is linked.
+/// A `<comment>` is not Lojban, so the caller must take it out first.
+///
+/// Linking puts each run of whitespace in a text inline of its own, so the
+/// whitespace at the edges of the line can be dropped as whole inlines.
+#[requires(
+    nodes.iter().all(|node| !node.has_tag_name("comment")),
+    "a comment is never read as Lojban"
+)]
+#[ensures(ret.first().is_none_or(|inline| !inline_is_whitespace(inline)))]
+#[ensures(ret.last().is_none_or(|inline| !inline_is_whitespace(inline)))]
+fn linked_jbo_line_inlines(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
+    let mut inlines = link_jbo_text_inlines(trim_inline_runs(parse_inline_nodes(nodes)));
+    while inlines.last().is_some_and(inline_is_whitespace) {
+        inlines.pop();
+    }
+    let leading = inlines
+        .iter()
+        .take_while(|inline| inline_is_whitespace(inline))
+        .count();
+    inlines.drain(..leading);
+    inlines
+}
+
+/// Link each top-level text inline as Lojban, and keep every other inline as
+/// it is.
+#[requires(true)]
+#[ensures(true)]
+fn link_jbo_text_inlines(inlines: Vec<CllInline>) -> Vec<CllInline> {
+    let mut linked = Vec::with_capacity(inlines.len());
+    for inline in inlines {
+        match inline {
+            CllInline::Text(text) => linked.extend(linked_jbo_text_inlines(&text)),
+            inline => linked.push(inline),
+        }
+    }
+    linked
 }
 
 #[requires(true)]
@@ -3712,16 +3833,42 @@ pub(crate) fn visible_text(node: Node<'_, '_>) -> String {
 #[ensures(true)]
 pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
     let mut output = String::new();
+    append_visible_children(node, |_| true, &mut output);
+    output
+}
+
+/// The visible text of a line element, such as `jbo` or `natlang`, without
+/// its `<comment>`.
+///
+/// A comment annotates its line and is not part of the line's text, so the
+/// text of a Lojban line holds only Lojban.
+#[requires(line.is_element())]
+#[ensures(ret.trim() == ret.as_str())]
+pub(crate) fn line_text_without_comment(line: Node<'_, '_>) -> String {
+    let mut text = String::new();
+    append_visible_children(line, |child| !child.has_tag_name("comment"), &mut text);
+    normalized_plain_text(&text)
+}
+
+/// Append the visible text of `node`'s children to `output`, the same as
+/// [`visible_text_raw`], but leave out each child element that `include`
+/// rejects.
+#[requires(node.is_element())]
+#[ensures(output.len() >= old(output.len()))]
+fn append_visible_children(
+    node: Node<'_, '_>,
+    include: impl Fn(Node<'_, '_>) -> bool,
+    output: &mut String,
+) {
     for child in node.children() {
         if child.is_text() {
             output.push_str(child.text().unwrap_or_default());
-        } else if child.is_element() && !is_skipped_text_child(child) {
+        } else if child.is_element() && !is_skipped_text_child(child) && include(child) {
             output.push(' ');
             output.push_str(&visible_text_raw(child));
             output.push(' ');
         }
     }
-    output
 }
 
 #[requires(node.is_element())]
@@ -4148,6 +4295,11 @@ mod tests {
                     contexts: &["interlinear-gloss-itemized"],
                     probe: GLOSS_COMMENT_PROBE,
                     block: "InterlinearGloss",
+                },
+                ElementDisposition::Structural {
+                    contexts: &["jbo", "natlang"],
+                    probe: "<lojbanization><jbo>PROBE <comment>PROBE</comment></jbo></lojbanization>",
+                    block: "Lojbanization",
                 },
                 ElementDisposition::Flattened {
                     probe: "<jbo>PROBE <comment>PROBE</comment></jbo>",
@@ -8519,5 +8671,331 @@ mod tests {
                 && chunk.section_number.as_deref() == Some("10.27")
                 && chunk.tagged_words.contains("ki")
         }));
+    }
+
+    /// Every link target in `inlines`, at any depth.
+    #[requires(true)]
+    #[ensures(true)]
+    fn link_targets(inlines: &[CllInline]) -> Vec<String> {
+        let mut targets = Vec::new();
+        for inline in inlines {
+            match inline {
+                CllInline::Link {
+                    target, inlines, ..
+                } => {
+                    targets.push(target.clone());
+                    targets.extend(link_targets(inlines));
+                }
+                CllInline::Emphasis { inlines, .. }
+                | CllInline::Quote { inlines, .. }
+                | CllInline::LanguageSpan { inlines, .. }
+                | CllInline::CiteTitle { inlines }
+                | CllInline::Subscript { inlines }
+                | CllInline::Superscript { inlines }
+                | CllInline::Elidable { inlines, .. } => targets.extend(link_targets(inlines)),
+                CllInline::Text(_)
+                | CllInline::Code(_)
+                | CllInline::InlineMath { .. }
+                | CllInline::Anchor { .. } => {}
+            }
+        }
+        targets
+    }
+
+    /// #1403: the comment of a lojbanization line is not part of its body.
+    /// Example 4.46 printed `| jbo | spageti (Lojbanize) | (Lojbanize) |`.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lojbanization_comment_prints_once_and_is_not_lojban() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let example = site
+            .examples_by_id
+            .values()
+            .find(|example| example.reference.example_number.as_deref() == Some("4.46"))
+            .expect("Example 4.46");
+        let Some(CllBlock::Lojbanization { lines, .. }) = example
+            .blocks
+            .iter()
+            .find(|block| matches!(block, CllBlock::Lojbanization { .. }))
+        else {
+            panic!(
+                "Example 4.46 has a lojbanization block: {:?}",
+                example.blocks
+            );
+        };
+        let line = lines
+            .iter()
+            .find(|line| line.kind == CllLojbanizationLineKind::Jbo)
+            .expect("a jbo line");
+        assert_eq!(flat_text(&line.body), "spageti");
+        assert_eq!(link_targets(&line.body), ["spageti".to_owned()]);
+        let comment = line.comment.as_ref().expect("the line has a comment");
+        assert_eq!(flat_text(&comment.inlines), "(Lojbanize)");
+        assert!(link_targets(&comment.inlines).is_empty());
+        assert_eq!(comment.language, None);
+
+        let github = crate::render_example(
+            site,
+            example,
+            CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+        );
+        assert!(
+            github.contains("| jbo | spageti | (Lojbanize) |"),
+            "{github}"
+        );
+        let discord = crate::render_example(
+            site,
+            example,
+            CllRenderTarget::Markdown(CllMarkdownDialect::Discord),
+        );
+        // Discord escapes the parentheses.
+        assert!(discord.contains("spageti — \\(Lojbanize\\)\n"), "{discord}");
+        for target in [
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            CllRenderTarget::Html(CllLinkRenderMode::Plain),
+        ] {
+            let html = crate::render_example(site, example, target);
+            assert_eq!(html.matches("Lojbanize").count(), 1, "{html}");
+        }
+        assert_eq!(github.matches("Lojbanize").count(), 1, "{github}");
+        assert_eq!(discord.matches("Lojbanize").count(), 1, "{discord}");
+
+        // The Lojban text of the example leaves the comments out, and its
+        // plain text shows each line as the book prints it.
+        assert!(!example.lojban.contains("Lojbanize"), "{}", example.lojban);
+        // The Parse link holds only the Lojban lines.
+        assert_eq!(
+            example.parse_href.as_deref(),
+            Some("../gentufa?text=spageti%20cidj%2Cr%2Cspageti%20dja%2Cr%2Cspageti")
+        );
+        assert!(example.lojban.lines().any(|line| line == "spageti"));
+        assert!(
+            example
+                .plain_text
+                .lines()
+                .any(|line| line == "spageti (Lojbanize)")
+        );
+        assert!(
+            example
+                .lines
+                .iter()
+                .filter(|line| line.kind.is_lojban())
+                .all(|line| !line.text.contains('('))
+        );
+    }
+
+    /// The comment keeps its `xml:lang`, every output prints it once, and the
+    /// web HTML marks its language.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lojbanization_comment_keeps_its_language() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let (blocks, _) = probe_blocks(concat!(
+            "<lojbanization><natlang>spaghetti <comment>(from Italian)</comment></natlang>",
+            "<jbo>spageti <comment xml:lang=\"en\">(Lojbanize)</comment></jbo></lojbanization>",
+        ));
+        let [block @ CllBlock::Lojbanization { lines, .. }] = blocks.as_slice() else {
+            panic!("one lojbanization block: {blocks:?}");
+        };
+        let [natlang, jbo] = lines.as_slice() else {
+            panic!("two lines: {lines:?}");
+        };
+        // The trailing space of a natural-language body is the inline parser's
+        // own edge handling, which this test does not cover.
+        assert_eq!(flat_text(&natlang.body).trim_end(), "spaghetti");
+        let natlang_comment = natlang.comment.as_ref().expect("natlang comment");
+        assert_eq!(flat_text(&natlang_comment.inlines), "(from Italian)");
+        assert_eq!(natlang_comment.language, None);
+        assert_eq!(flat_text(&jbo.body), "spageti");
+        assert_eq!(link_targets(&jbo.body), ["spageti".to_owned()]);
+        let jbo_comment = jbo.comment.as_ref().expect("jbo comment");
+        assert_eq!(flat_text(&jbo_comment.inlines), "(Lojbanize)");
+        assert_eq!(jbo_comment.language.as_deref(), Some("en"));
+        assert!(link_targets(&jbo_comment.inlines).is_empty());
+
+        let html = render::render_block_html(site, block, CllLinkRenderMode::Web);
+        assert!(html.contains("<td lang=\"en\">(Lojbanize)</td>"), "{html}");
+        assert!(html.contains("<td>(from Italian)</td>"), "{html}");
+        let github = markdown_of(site, block, CllMarkdownDialect::GitHub);
+        let discord = markdown_of(site, block, CllMarkdownDialect::Discord);
+        for rendered in [&html, &github, &discord] {
+            assert_eq!(rendered.matches("Lojbanize").count(), 1, "{rendered}");
+            assert_eq!(rendered.matches("from Italian").count(), 1, "{rendered}");
+        }
+    }
+
+    /// A lujvo-making line follows the same rule as a lojbanization line,
+    /// and a Lojban line keeps a typed inline for each child element.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lujvo_making_comment_is_its_own_field() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let (blocks, _) = probe_blocks(concat!(
+            "<lujvo-making><jbo>cmalu <foreignphrase xml:lang=\"en\">small</foreignphrase> ",
+            "<comment xml:lang=\"en\">(note)</comment></jbo>",
+            "<natlang>small thing</natlang></lujvo-making>",
+        ));
+        let [block @ CllBlock::LujvoMaking { parts, .. }] = blocks.as_slice() else {
+            panic!("one lujvo-making block: {blocks:?}");
+        };
+        let jbo = &parts[0];
+        assert_eq!(jbo.kind, CllLujvoPartKind::Jbo);
+        assert_eq!(link_targets(&jbo.body), ["cmalu".to_owned()]);
+        assert!(
+            jbo.body
+                .iter()
+                .any(|inline| matches!(inline, CllInline::LanguageSpan { .. })),
+            "{:?}",
+            jbo.body
+        );
+        assert!(!flat_text(&jbo.body).contains("note"));
+        let comment = jbo.comment.as_ref().expect("comment");
+        assert_eq!(flat_text(&comment.inlines), "(note)");
+        assert_eq!(comment.language.as_deref(), Some("en"));
+        assert_eq!(parts[1].comment, None);
+
+        let html = render::render_block_html(site, block, CllLinkRenderMode::Web);
+        assert!(
+            html.contains("<span class=\"cll-lujvo-part-comment\" lang=\"en\">(note)</span>"),
+            "{html}"
+        );
+        // Discord escapes the parentheses.
+        for (dialect, expected) in [
+            (CllMarkdownDialect::GitHub, " — (note)\n"),
+            (CllMarkdownDialect::Discord, " — \\(note\\)\n"),
+        ] {
+            let markdown = markdown_of(site, block, dialect);
+            assert!(markdown.contains(expected), "{markdown}");
+            assert_eq!(markdown.matches("note").count(), 1, "{markdown}");
+        }
+    }
+
+    /// The other readers of a Lojban line never link a comment as Lojban:
+    /// a one-cell row, an aligned row and an itemized row.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn interlinear_lojban_rows_do_not_link_a_comment() {
+        let (plain, _) = probe_blocks(concat!(
+            "<interlinear-gloss><jbo>mi klama <comment>(note)</comment></jbo>",
+            "<natlang>I go.</natlang></interlinear-gloss>",
+        ));
+        let [
+            CllBlock::InterlinearGloss {
+                aligned: false,
+                rows,
+                ..
+            },
+        ] = plain.as_slice()
+        else {
+            panic!("one plain interlinear block: {plain:?}");
+        };
+        assert_eq!(flat_text(&rows[0].cells[0]), "mi klama (note)");
+        assert_eq!(
+            link_targets(&rows[0].cells[0]),
+            ["mi".to_owned(), "klama".to_owned()]
+        );
+
+        let (typed, _) = probe_blocks(concat!(
+            "<interlinear-gloss><jbo>mi cusku <foreignphrase xml:lang=\"en\">hello</foreignphrase></jbo>",
+            "<natlang>I say hello.</natlang></interlinear-gloss>",
+        ));
+        let [
+            CllBlock::InterlinearGloss {
+                aligned: false,
+                rows,
+                ..
+            },
+        ] = typed.as_slice()
+        else {
+            panic!("one plain interlinear block: {typed:?}");
+        };
+        assert_eq!(
+            link_targets(&rows[0].cells[0]),
+            ["mi".to_owned(), "cusku".to_owned()]
+        );
+        assert!(
+            rows[0].cells[0]
+                .iter()
+                .any(|inline| matches!(inline, CllInline::LanguageSpan { .. })),
+            "{:?}",
+            rows[0].cells[0]
+        );
+
+        let (aligned, _) = probe_blocks(concat!(
+            "<interlinear-gloss><jbo>mi klama <comment>(note)</comment></jbo>",
+            "<gloss>I go <comment>(gloss note)</comment></gloss></interlinear-gloss>",
+        ));
+        let [
+            CllBlock::InterlinearGloss {
+                aligned: true,
+                rows,
+                ..
+            },
+        ] = aligned.as_slice()
+        else {
+            panic!("one aligned interlinear block: {aligned:?}");
+        };
+        assert_eq!(flat_text(&rows[0].cells[2]), "(note)");
+        assert!(link_targets(&rows[0].cells[2]).is_empty());
+
+        let (itemized, _) = probe_blocks(concat!(
+            "<interlinear-gloss-itemized><jbo><sumti>mi</sumti><selbri>klama</selbri>",
+            "<comment>(note)</comment></jbo><gloss><sumti>I</sumti><selbri>go</selbri>",
+            "<comment>(gloss note)</comment></gloss></interlinear-gloss-itemized>",
+        ));
+        let [
+            CllBlock::InterlinearGloss {
+                itemized: true,
+                rows,
+                ..
+            },
+        ] = itemized.as_slice()
+        else {
+            panic!("one itemized interlinear block: {itemized:?}");
+        };
+        assert_eq!(flat_text(&rows[0].cells[2]), "(note)");
+        assert!(link_targets(&rows[0].cells[2]).is_empty());
+    }
+
+    /// The plain lines of an example keep the comment apart from the text.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn example_lines_keep_the_comment_apart() {
+        let (_, examples) = probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/><lojbanization>",
+            "<natlang>spaghetti <comment>(from Italian)</comment></natlang>",
+            "<jbo>spageti <comment>(Lojbanize)</comment></jbo>",
+            "</lojbanization></example>",
+        ));
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        let [natlang, jbo] = example.lines.as_slice() else {
+            panic!("two lines: {:?}", example.lines);
+        };
+        assert_eq!(jbo.kind, CllExampleLineKind::Jbo);
+        assert_eq!(jbo.text, "spageti");
+        assert_eq!(jbo.comment.as_deref(), Some("(Lojbanize)"));
+        assert_eq!(jbo.display_text(), "spageti (Lojbanize)");
+        assert_eq!(natlang.text, "spaghetti");
+        assert_eq!(natlang.comment.as_deref(), Some("(from Italian)"));
+        assert_eq!(example.lojban, "spageti");
+        assert_eq!(
+            example.parse_href.as_deref(),
+            Some("../gentufa?text=spageti")
+        );
+        assert_eq!(
+            example.translation_en.as_deref(),
+            Some("spaghetti (from Italian)")
+        );
+        assert_eq!(
+            example.plain_text,
+            "spaghetti (from Italian)\nspageti (Lojbanize)"
+        );
     }
 }
