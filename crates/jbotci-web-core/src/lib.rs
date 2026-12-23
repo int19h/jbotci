@@ -7391,18 +7391,18 @@ fn gentufa_mekso_presentation_from_document(
     // One spacing state crosses the runs, so the space at the edge of a
     // formula is the space that plain writes there.
     let mut spacing = jbotci_output::mekso::PlainSpacing::default();
+    // One block index serves every run. Its leaf queues hand out the blocks
+    // in source order, so two words with the same range and text keep their
+    // own blocks, and the index is built once per presentation.
+    let index = BareFragmentRecipientIndex::new(blocks_layout, dictionary_annotations);
     let runs = document
         .into_data()
         .runs
         .into_iter()
         .map(|run| match run.into_data() {
             data!(jbotci_output::mekso::MeksoRun::Plain { occurrences }) => {
-                let fragments = gentufa_mekso_occurrences_from_source(
-                    &occurrences,
-                    &mut spacing,
-                    blocks_layout,
-                    dictionary_annotations,
-                );
+                let fragments =
+                    gentufa_mekso_occurrences_from_source(&occurrences, &mut spacing, &index);
                 Ok(new!(GentufaMeksoRun::Plain { fragments }))
             }
             data!(jbotci_output::mekso::MeksoRun::Formula {
@@ -7415,8 +7415,7 @@ fn gentufa_mekso_presentation_from_document(
                 let original = gentufa_mekso_occurrences_from_source(
                     &original,
                     &mut jbotci_output::mekso::PlainSpacing::default(),
-                    blocks_layout,
-                    dictionary_annotations,
+                    &index,
                 );
                 let mut linear = jbotci_output::budget::OutputBudget::new(limit).writer();
                 jbotci_output::mekso::write_mekso_linear(&expression, &mut linear).map_err(
@@ -7441,11 +7440,10 @@ fn gentufa_mekso_presentation_from_document(
 
 #[requires(true)]
 #[ensures(true)]
-fn gentufa_mekso_occurrences_from_source(
+fn gentufa_mekso_occurrences_from_source<'a>(
     occurrences: &[jbotci_output::mekso::PlainOccurrence],
     spacing: &mut jbotci_output::mekso::PlainSpacing,
-    blocks_layout: &GentufaBlocksLayout,
-    dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
+    index: &BareFragmentRecipientIndex<'a>,
 ) -> Vec<GentufaBracketFragment> {
     let mut fragments = Vec::new();
     for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
@@ -7462,7 +7460,7 @@ fn gentufa_mekso_occurrences_from_source(
             role: leaf.role,
         });
     }
-    gentufa_bracket_fragments_from_source(&fragments, blocks_layout, dictionary_annotations)
+    gentufa_bracket_fragments_with_index(&fragments, index)
 }
 
 #[requires(true)]
@@ -7473,12 +7471,23 @@ fn gentufa_bracket_fragments_from_source(
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
 ) -> Vec<GentufaBracketFragment> {
     let index = BareFragmentRecipientIndex::new(blocks_layout, dictionary_annotations);
+    gentufa_bracket_fragments_with_index(fragments, &index)
+}
+
+/// The decorated fragments of `fragments`, which take their blocks from the
+/// leaf queues of `index` in order.
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_bracket_fragments_with_index<'a>(
+    fragments: &[BracketSourceFragment],
+    index: &BareFragmentRecipientIndex<'a>,
+) -> Vec<GentufaBracketFragment> {
     let non_minimal_spans = precompute_non_minimal_bracket_spans(fragments);
     let mut next_span_id = 0usize;
     let mut output = Vec::new();
     append_gentufa_bracket_fragments_from_source(
         fragments,
-        &index,
+        index,
         &non_minimal_spans,
         &mut next_span_id,
         None,
@@ -9763,6 +9772,82 @@ mod tests {
                 .all(|label| !label.contains("Syntax") && !label.contains("BridiTail")),
             "{nonleaf_labels:?}"
         );
+    }
+
+    /// The colors of the decorated spans that wrap the word `word` directly,
+    /// in output order.
+    #[requires(true)]
+    #[ensures(out.len() >= old(out.len()))]
+    fn collect_word_span_colors(
+        fragments: &[GentufaBracketFragment],
+        word: &str,
+        out: &mut Vec<Option<String>>,
+    ) {
+        for fragment in fragments {
+            if let GentufaBracketFragment::Span {
+                color, children, ..
+            } = fragment
+            {
+                if children.iter().any(|child| {
+                    matches!(child, GentufaBracketFragment::Text { text, .. } if text == word)
+                }) {
+                    out.push(color.clone());
+                } else {
+                    collect_word_span_colors(children, word, out);
+                }
+            }
+        }
+    }
+
+    /// Two words with the same range and text in different runs of the mekso
+    /// view keep their own blocks. The dialect expands `xy` to `li pa e li pa`,
+    /// so both `pa` words carry the range of `xy` and each one is a formula.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn mekso_runs_keep_distinct_blocks_for_same_range_words() {
+        let success = parse_success_with_options(
+            "mi dunli xy",
+            GentufaWebOptions {
+                dialect: Some("((xy -> li pa e li pa))".to_owned()),
+                ..GentufaWebOptions::default()
+            },
+        );
+        let pa_blocks = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf && block.display_text == "pa")
+            .collect::<Vec<_>>();
+        assert_eq!(pa_blocks.len(), 2, "{pa_blocks:?}");
+        assert_eq!(pa_blocks[0].span, pa_blocks[1].span);
+        assert_ne!(pa_blocks[0].color, pa_blocks[1].color);
+
+        let mut plain = Vec::new();
+        collect_word_span_colors(&success.plain_fragments, "pa", &mut plain);
+        let presentation = success.mekso_presentation.as_ref().expect("mekso view");
+        let mut formulas = 0;
+        let mut mekso = Vec::new();
+        for run in &presentation.runs {
+            match run.as_data() {
+                data!(GentufaMeksoRun::Plain { fragments }) => {
+                    collect_word_span_colors(fragments, "pa", &mut mekso);
+                }
+                data!(GentufaMeksoRun::Formula { original, .. }) => {
+                    formulas += 1;
+                    collect_word_span_colors(original, "pa", &mut mekso);
+                }
+            }
+        }
+        assert_eq!(formulas, 2, "{presentation:?}");
+        assert_eq!(
+            plain,
+            pa_blocks
+                .iter()
+                .map(|block| Some(block.color.clone()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(mekso, plain);
     }
 
     #[test]
