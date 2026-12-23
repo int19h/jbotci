@@ -2329,14 +2329,29 @@ fn gentufa_mekso_presentation_view(
                     let accessible = linear.clone();
                     let linear_data = accessible.clone();
                     let formula = page_find_searchable_math(search, move || {
-                        rsx! {
-                            span {
-                                class: "mekso-formula",
-                                tabindex: "0",
-                                aria_label: "{accessible}",
-                                "data-mekso-linear": "{linear_data}",
-                                onmounted: move |_| mekso_ensure_mathml_support(),
-                                dangerous_inner_html: "{mathml}",
+                        // A browser that lays out no MathML shows the linear
+                        // spelling instead. Each mount asks the probe again.
+                        if MEKSO_MATHML_SUPPORT() == Some(false) {
+                            rsx! {
+                                span {
+                                    class: "mekso-formula",
+                                    tabindex: "0",
+                                    aria_label: "{accessible}",
+                                    "data-mekso-linear": "{linear_data}",
+                                    onmounted: move |_| mekso_probe_mathml_support(),
+                                    "{linear_data}"
+                                }
+                            }
+                        } else {
+                            rsx! {
+                                span {
+                                    class: "mekso-formula",
+                                    tabindex: "0",
+                                    aria_label: "{accessible}",
+                                    "data-mekso-linear": "{linear_data}",
+                                    onmounted: move |_| mekso_probe_mathml_support(),
+                                    dangerous_inner_html: "{mathml}",
+                                }
                             }
                         }
                     });
@@ -2444,14 +2459,21 @@ fn mekso_disclosure_action(id: &str, action: MeksoDisclosureAction) {
     let _ = (id, action);
 }
 
+/// Whether this browser lays out MathML: `None` until a formula mounts and
+/// the probe answers. The formula view reads it, so a browser without MathML
+/// layout gets the linear spelling from the view itself.
+static MEKSO_MATHML_SUPPORT: GlobalSignal<Option<bool>> = Signal::global(|| None);
+
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-fn mekso_ensure_mathml_support() {
+fn mekso_probe_mathml_support() {
     spawn(async move {
-        let _ = eval_in_app_shell(
-            r#"(() => {
-                if (window.__jbotciMathmlSupport === true) { return; }
+        // In the browser the shell is the document, which takes no second
+        // element child, so the probe goes into its body.
+        let supported = eval_in_app_shell(
+            r#"return (() => {
+                if (window.__jbotciMathmlSupport === true) { return true; }
                 const namespace = 'http://www.w3.org/1998/Math/MathML';
                 const math = document.createElementNS(namespace, 'math');
                 const parts = ['mfrac', 'mroot', 'msup', 'msub'];
@@ -2465,25 +2487,30 @@ fn mekso_ensure_mathml_support() {
                 math.style.position = 'absolute';
                 math.style.visibility = 'hidden';
                 math.style.pointerEvents = 'none';
-                jbotciShell.appendChild(math);
+                const host = jbotciShell instanceof Document ? jbotciShell.body : jbotciShell;
+                host.appendChild(math);
                 const supported = parts.every(name => math.querySelector(name).getBoundingClientRect().height > 0);
                 math.remove();
                 window.__jbotciMathmlSupport = supported;
-                if (!supported) {
-                    document.querySelectorAll('.mekso-formula').forEach(formula => {
-                        formula.textContent = formula.dataset.meksoLinear;
-                    });
-                }
+                return supported;
             })();"#,
         )
+        .join::<bool>()
         .await;
+        // A host without a shell answers nothing, and the formulas keep their
+        // MathML.
+        if let Ok(supported) = supported
+            && MEKSO_MATHML_SUPPORT() != Some(supported)
+        {
+            *MEKSO_MATHML_SUPPORT.write() = Some(supported);
+        }
     });
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
 #[requires(true)]
 #[ensures(true)]
-fn mekso_ensure_mathml_support() {}
+fn mekso_probe_mathml_support() {}
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]

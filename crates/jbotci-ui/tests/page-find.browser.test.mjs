@@ -957,7 +957,13 @@ const HOST_CASES = [
       assert.equal(await disclosure.evaluate((node) => node.open), true);
       assert.equal(await disclosure.locator(".mekso-linear").count(), 1);
       await disclosure.locator("summary").press("Escape");
-      assert.equal(await disclosure.evaluate((node) => node.open), false);
+      // Escape closes the disclosure from a spawned task, which runs when the
+      // harness pumps its scheduler.
+      await host.until(
+        () => document.querySelector(".mekso-disclosure").open === false,
+        undefined,
+        "Escape closes the disclosure",
+      );
 
       await host.page.evaluate(() => {
         window.__copied = undefined;
