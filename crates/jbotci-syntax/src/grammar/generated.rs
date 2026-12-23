@@ -7,8 +7,8 @@ use super::parser_core::{
     Input, InputRef, MapExtra, Parser, RecursiveFamily, SimpleSpan, custom, end,
 };
 use super::tokens::{
-    cmavo, cmevla_word, pa_word, relation_word, render_located_syntax_error,
-    select_located_syntax_error, selmaho, spanned_tokens, syntax_error_with_diagnostic_candidate,
+    cmavo, render_located_syntax_error, select_located_syntax_error, selmaho, spanned_tokens,
+    syntax_error_with_diagnostic_candidate,
 };
 use super::{
     BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
@@ -1267,7 +1267,7 @@ pub mod generated_model {
     }
 
     alias "term" term_guard =
-        (relation_word(), cmavo(Bu).not()).not();
+        (word_category(SelbriWord), cmavo(Bu).not()).not();
 
     // camxes-exp keeps a loose term continuation from consuming a connective plus the tag that
     // belongs to a following BO/KE bridi tail or BO-led subsentence (camxes-exp.peg:138-140).
@@ -2939,8 +2939,8 @@ pub mod generated_model {
 
     /// Transparent product node for lerfu string continuation; preserves the `pa` component.
     rule "lerfu string continuation" letter_string_pa_continuation -> struct {
-        /// The `pa_word` grammar result in the `pa` structural role of the `letter_string_pa_continuation` production.
-        field pa <- pa_word();
+        /// A word from selmaho `Pa`.
+        field pa <- selmaho(Pa);
     }
 
     /// Transparent product node for lerfu string continuation; preserves the `letter` component.
@@ -2951,8 +2951,8 @@ pub mod generated_model {
 
     /// Product node for number; preserves `first_number` and `continuations` in source order.
     rule "number" number_words(letter_tokens) -> struct {
-        /// The initial `pa_word` constituent before the continuations of the `number_words` production.
-        field first_number <- pa_word();
+        /// The initial `Pa` word before the continuations of the `number_words` production.
+        field first_number <- selmaho(Pa);
         /// Ordered sequence of zero or more continuations components.
         field continuations <- [zero_or_more number_word_continuation(letter_tokens)];
         when feature(SplitNumberLerfu)
@@ -2969,8 +2969,8 @@ pub mod generated_model {
 
     /// Transparent product node for number continuation; preserves the `pa` component.
     rule "number continuation" number_word_pa_continuation -> struct {
-        /// The `pa_word` grammar result in the `pa` structural role of the `number_word_pa_continuation` production.
-        field pa <- pa_word();
+        /// A word from selmaho `Pa`.
+        field pa <- selmaho(Pa);
     }
 
     /// Transparent product node for number continuation; preserves the `letter` component.
@@ -3245,7 +3245,7 @@ pub mod generated_model {
         /// The optional relative clauses component.
         field relative_clauses <- opt(relative_clause_list(subbridi, normal_term));
         /// Non-empty ordered sequence of names components.
-        field names <- [one_or_more cmevla_word()].wf();
+        field names <- [one_or_more word_category(Cmevla)].wf();
     }
 
     /// Transparent product node for descriptor; preserves the `description` component.
@@ -3455,7 +3455,7 @@ pub mod generated_model {
         /// The optional leading relative clauses component.
         field leading_relative_clauses <- opt(relative_clause_list(subbridi, normal_term));
         /// Non-empty ordered sequence of names components.
-        field names <- [one_or_more cmevla_word()].wf();
+        field names <- [one_or_more word_category(Cmevla)].wf();
         /// The optional trailing relative clauses component.
         field trailing_relative_clauses <- opt(relative_clause_list(subbridi, normal_term));
     }
@@ -4625,7 +4625,7 @@ pub mod generated_model {
             cmavo(Nihe),
             cmavo(Mohe),
             cmavo(Vei),
-            pa_word(),
+            selmaho(Pa),
         ));
         #[tree_child(primary)]
         /// The `tense_modal_body` grammar result in the `body` structural role of the `tense_modal` production.
@@ -6344,7 +6344,7 @@ pub mod generated_model {
             .followed_by(choice((
                 cmavo(Raho).ignored(),
                 cmavo(Be).ignored(),
-                pa_word().ignored(),
+                selmaho(Pa).ignored(),
                 free_modifier.ignored(),
             )).not())
             .wf();
