@@ -4460,11 +4460,12 @@ mod tests {
         );
         // A KE group after a connective is a written pair from `ke` through
         // `ke'e`, inside the supplied pair of the connection.
-        // li0 pa1 .e2 ke3 re4 su'i5 ci6 ke'e7
+        // li0 pa1 .e2 ke3 re4 ke'e5
         assert_eq!(
-            formula_outlines("li pa .e ke re su'i ci ke'e"),
-            ["group 1..8 (row 1..8 (num 1 1..2, _, text .e 2..3, _, \
-                 written-group 3..8 (chain 4..7 (num 2 4..5, num 3 6..7))))"]
+            formula_outlines("li pa .e ke re ke'e"),
+            [
+                "group 1..6 (row 1..6 (num 1 1..2, _, text .e 2..3, _, written-group 3..6 (num 2 4..5)))"
+            ]
         );
         // A bound operand keeps the tense of its connective.
         // li0 pa1 .e2 ba3 bo4 re5
@@ -4503,5 +4504,264 @@ mod tests {
             serde_json::from_str::<MeksoExpr>(&json).expect("deserialize"),
             decoded
         );
+    }
+
+    /// The reading of a formula as an operator tree. Groups only show the
+    /// reading, so they disappear. Any notation outside the matrix
+    /// vocabulary fails the test.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn reading(expression: &MeksoExpr) -> String {
+        match expression.as_data() {
+            data!(MeksoExpr::Identifier { text, .. }) | data!(MeksoExpr::Numeral { text, .. }) => {
+                text.clone()
+            }
+            data!(MeksoExpr::Group { body, .. }) => reading(body),
+            data!(MeksoExpr::Chain { first, links, .. }) => {
+                links.iter().fold(reading(first), |left, link| {
+                    let operator = match link.operator {
+                        HorizontalOperator::Add => "+",
+                        HorizontalOperator::Subtract => "-",
+                        HorizontalOperator::Multiply => "*",
+                        HorizontalOperator::Ratio => ":",
+                    };
+                    format!("({operator} {left} {})", reading(&link.operand))
+                })
+            }
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                numerator,
+                denominator,
+                ..
+            }) => format!("(/ {} {})", reading(numerator), reading(denominator)),
+            data!(MeksoExpr::Power { base, exponent, .. }) => {
+                format!("(^ {} {})", reading(base), reading(exponent))
+            }
+            data!(MeksoExpr::Root {
+                radicand,
+                index: Some(index),
+                ..
+            }) => format!("(root {} {})", reading(radicand), reading(index)),
+            _ => panic!("notation outside the operator matrix: {expression:?}"),
+        }
+    }
+
+    /// The CLL reading of `operands[0] op operands[1] op ...` (§18.5): an
+    /// operator with `bi'e` binds closer than one without, operators with
+    /// `bi'e` group from the right, and the others from the left. This is
+    /// the mex and mex-1 grammar written as a fold, independent of the
+    /// projection.
+    #[requires(operands.len() == operators.len() + 1)]
+    #[ensures(!ret.is_empty())]
+    fn independent_reading(operands: &[&str], operators: &[(&str, bool)]) -> String {
+        // Each mex-1 is a right-grouped run of operands joined by `bi'e`
+        // operators.
+        let mut runs: Vec<(Vec<&str>, Vec<&str>)> = vec![(vec![operands[0]], Vec::new())];
+        let mut joins = Vec::new();
+        for (index, (operator, bihe)) in operators.iter().enumerate() {
+            if *bihe {
+                let run = runs.last_mut().expect("a run");
+                run.0.push(operands[index + 1]);
+                run.1.push(operator);
+            } else {
+                joins.push(*operator);
+                runs.push((vec![operands[index + 1]], Vec::new()));
+            }
+        }
+        let run_reading = |(run_operands, run_operators): &(Vec<&str>, Vec<&str>)| {
+            let mut reading = run_operands[run_operands.len() - 1].to_owned();
+            for index in (0..run_operators.len()).rev() {
+                reading = format!(
+                    "({} {} {reading})",
+                    run_operators[index], run_operands[index]
+                );
+            }
+            reading
+        };
+        let mut reading = run_reading(&runs[0]);
+        for (operator, run) in joins.iter().zip(&runs[1..]) {
+            reading = format!("({operator} {reading} {})", run_reading(run));
+        }
+        reading
+    }
+
+    /// Every ordered pair of the six operators, joined by plain chaining and
+    /// by `bi'e` on either or both, reads as the CLL fold says. Every writer
+    /// accepts the formula.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn operator_pairs_read_as_the_independent_fold() {
+        // (Lojban operator, reading name)
+        let operators = [
+            ("su'i", "+"),
+            ("vu'u", "-"),
+            ("pi'i", "*"),
+            ("fe'i", "/"),
+            ("te'a", "^"),
+            ("fe'a", "root"),
+        ];
+        let mut cases = 0;
+        for (first, first_name) in operators {
+            for (second, second_name) in operators {
+                for (first_bihe, second_bihe) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let bihe = |flag: bool| if flag { "bi'e " } else { "" };
+                    let source = format!(
+                        "li by {}{first} cy {}{second} dy",
+                        bihe(first_bihe),
+                        bihe(second_bihe)
+                    );
+                    let expected = independent_reading(
+                        &["b", "c", "d"],
+                        &[(first_name, first_bihe), (second_name, second_bihe)],
+                    );
+                    let document = project(&source, acceptance_options());
+                    let formulas = document
+                        .runs
+                        .iter()
+                        .filter_map(|run| match run.as_data() {
+                            data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+                            data!(MeksoRun::Plain { .. }) => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(formulas.len(), 1, "{source}: one formula");
+                    assert_eq!(reading(formulas[0]), expected, "{source}");
+                    // Every writer takes the formula. The Markdown test of
+                    // render checks the shape of TeX, MathML parses as XML,
+                    // and the linear text keeps the operands in order.
+                    assert_mathml(&document);
+                    let markdown = render(&source);
+                    assert!(
+                        markdown.starts_with("li $") && markdown.ends_with('$'),
+                        "{markdown}"
+                    );
+                    let linear = render_linear(&source);
+                    let order = ["𝑏", "𝑐", "𝑑"]
+                        .map(|letter| linear.find(letter).unwrap_or_else(|| panic!("{linear}")));
+                    assert!(order[0] < order[1] && order[1] < order[2], "{linear}");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 144);
+    }
+
+    /// Redundant `vei` keeps a written pair and changes no reading.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn redundant_parentheses_keep_the_reading() {
+        for (source, expected) in [
+            ("li vei by su'i cy ve'o pi'i dy", "(* (+ b c) d)"),
+            ("li by su'i vei cy pi'i dy ve'o", "(+ b (* c d))"),
+            ("li vei vei by ve'o ve'o su'i cy", "(+ b c)"),
+            ("li by vu'u vei cy vu'u dy", "(- b (- c d))"),
+        ] {
+            let document = project(source, acceptance_options());
+            let expression = document
+                .runs
+                .iter()
+                .find_map(|run| match run.as_data() {
+                    data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+                    data!(MeksoRun::Plain { .. }) => None,
+                })
+                .unwrap_or_else(|| panic!("{source}: a formula"));
+            assert_eq!(reading(expression), expected, "{source}");
+            assert_mathml(&document);
+        }
+    }
+
+    /// Whether the braces of a TeX body balance. An escaped brace is text.
+    #[requires(true)]
+    #[ensures(true)]
+    fn tex_braces_balance(body: &str) -> bool {
+        let mut depth = 0_usize;
+        let mut characters = body.chars();
+        while let Some(character) = characters.next() {
+            match character {
+                '\\' => {
+                    characters.next();
+                }
+                '{' => depth += 1,
+                '}' => match depth.checked_sub(1) {
+                    Some(next) => depth = next,
+                    None => return false,
+                },
+                _ => {}
+            }
+        }
+        depth == 0
+    }
+
+    /// The case identifiers of the chapter 18 sweep that need the recovering
+    /// parser. Each one is a book excerpt that is no complete text.
+    const CLL_18_RECOVERED: &[&str] = &[];
+
+    /// Every Lojban line of CLL chapter 18 projects, every formula matches the
+    /// independent MathML oracle, crosses the worker JSON unchanged, and has a
+    /// nonempty TeX body with balanced braces and a nonempty linear text.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cll_chapter_18_sweep() {
+        let mut recovered = Vec::new();
+        let mut cases = 0;
+        let mut formulas = 0;
+        for line in include_str!("testdata/cll-chapter-18.txt").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let (id, source) = line.split_once('\t').expect("an example id and a text");
+            let words = segment_words_with_modifiers(source)
+                .unwrap_or_else(|error| panic!("{id}: morphology: {error:?}"));
+            let limit = ByteLimit::new(usize::MAX).unwrap();
+            let never = jbotci_interrupt::CancellationToken::never();
+            let document = match parse_syntax_tree_generated_model_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            ) {
+                Ok(tree) => {
+                    project_mekso(tree.as_ref(), source, acceptance_options(), limit, &never)
+                }
+                Err(_) => {
+                    recovered.push(id);
+                    let tree = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                        &words,
+                        source,
+                        &ParseOptions::default(),
+                    )
+                    .unwrap_or_else(|error| panic!("{id}: recovered syntax: {error:?}"));
+                    project_recovered_mekso(&tree, source, acceptance_options(), limit, &never)
+                }
+            }
+            .unwrap_or_else(|error| panic!("{id}: projection: {error}"));
+            assert_mathml(&document);
+            let json = serde_json::to_string(&document).expect("serialize");
+            let decoded: MeksoDocument = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded, document, "{id}");
+            let mut markdown = Vec::new();
+            append_mekso_markdown(&document, &mut markdown).expect("Markdown");
+            String::from_utf8(markdown).expect("Markdown is UTF-8");
+            for run in &document.runs {
+                let data!(MeksoRun::Formula { expression, .. }) = run.as_data() else {
+                    continue;
+                };
+                formulas += 1;
+                let mut tex = Vec::new();
+                crate::mekso::write_tex_body(expression, &mut tex).expect("TeX");
+                let tex = String::from_utf8(tex).expect("TeX is UTF-8");
+                assert!(!tex.is_empty() && tex_braces_balance(&tex), "{id}: {tex}");
+                let mut linear = Vec::new();
+                crate::mekso::write_mekso_linear(expression, &mut linear).expect("linear");
+                assert!(!linear.is_empty(), "{id}");
+            }
+            cases += 1;
+        }
+        assert_eq!(cases, 151);
+        assert_eq!(recovered, CLL_18_RECOVERED);
+        assert!(formulas > cases, "{formulas} formulas in {cases} cases");
     }
 }

@@ -2088,6 +2088,84 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
     assert_eq!(input.format, GentufaFormat::Plain);
 }
 
+/// The MCP text of one gentufa request in the given format, with the CLI
+/// defaults for everything that the request does not name.
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn mcp_gentufa_bytes(text: &str, format: jbotci_cli::ToolGentufaFormat) -> Vec<u8> {
+    let output = jbotci_cli::run_tool_gentufa(jbotci_cli::ToolGentufaRequest {
+        text: text.to_owned(),
+        format,
+        dialect: None,
+        show_defs: false,
+        show_spans: false,
+        show_refs: None,
+        show_elided: false,
+        show_glosses: false,
+        show_compounds: true,
+        decompose_lujvo: false,
+        indent: None,
+    })
+    .expect("MCP gentufa output");
+    assert_eq!(output.status, jbotci_cli::ToolStatus::Success, "{text}");
+    output.stdout
+}
+
+/// CLI and MCP write the same mekso Markdown. A text without a formula reads
+/// exactly like plain on both hosts, and literal dollars and backslashes in
+/// a quotation are escaped next to a real formula (spec §3 and §7).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_matches_across_cli_and_mcp() {
+    for (text, expected) in [
+        ("li ci su'i vo pi'i mu du li cimu", None),
+        ("mi klama lo zarci", Some("plain")),
+        ("zoi gy. price $5 .gy cu jdima li re", None),
+        ("zoi gy. a\\b .gy cu namcu li re", None),
+    ] {
+        let cli = run_success_bytes(&["jbotci", "gentufa", "--format", "mekso", text]);
+        let mcp = mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Mekso);
+        assert_eq!(
+            String::from_utf8_lossy(&cli),
+            String::from_utf8_lossy(&mcp),
+            "{text}"
+        );
+        if expected == Some("plain") {
+            let plain = run_success_bytes(&["jbotci", "gentufa", "--format", "plain", text]);
+            assert_eq!(cli, plain, "{text}");
+            assert_eq!(
+                mcp,
+                mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Plain)
+            );
+        }
+    }
+    let price = String::from_utf8(run_success_bytes(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "mekso",
+        "zoi gy. price $5 .gy cu jdima li re",
+    ]))
+    .expect("UTF-8");
+    assert!(
+        price.contains("price \\$5") && price.ends_with("$2$\n"),
+        "{price}"
+    );
+    let backslash = String::from_utf8(run_success_bytes(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "mekso",
+        "zoi gy. a\\b .gy cu namcu li re",
+    ]))
+    .expect("UTF-8");
+    assert!(
+        backslash.contains("a\\\\b") && backslash.ends_with("$2$\n"),
+        "{backslash}"
+    );
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
