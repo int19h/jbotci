@@ -8803,9 +8803,7 @@ fn call_rust_parser_output_type(
     }
     match (function.as_str(), call.args.len()) {
         ("cmavo" | "selmaho" | "word_category" | "quote_marker", 1)
-        | ("tanru_unit_relation_word" | "text_leading_cmevla_word", 0) => {
-            Some(quote!(Token))
-        }
+        | ("tanru_unit_relation_word" | "text_leading_cmevla_word", 0) => Some(quote!(Token)),
         ("word_not_cmavo", _) if !call.args.is_empty() => Some(quote!(Token)),
         ("feature", 1) => Some(quote!(())),
         ("opt", 1) => {

@@ -7,8 +7,8 @@ use super::parser_core::{
     Input, InputRef, MapExtra, Parser, RecursiveFamily, SimpleSpan, custom, end,
 };
 use super::tokens::{
-    cmavo, render_located_syntax_error, select_located_syntax_error, selmaho,
-    spanned_tokens, syntax_error_with_diagnostic_candidate,
+    cmavo, render_located_syntax_error, select_located_syntax_error, selmaho, spanned_tokens,
+    syntax_error_with_diagnostic_candidate,
 };
 use super::{
     BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
