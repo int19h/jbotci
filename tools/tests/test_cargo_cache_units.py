@@ -2522,7 +2522,8 @@ class CargoUnitTests(unittest.TestCase):
             "unit": unit.key,
             "kind": unit.kind.value,
             "cargo": unit.fingerprint_digest(),
-            "package": "workspace:.",
+            "package": layout.path_key(self.root / "outside"),
+            "manifest": {"kind": "outside"},
             "files": {},
             "directories": {},
             "env": {},
@@ -2547,7 +2548,7 @@ class CargoUnitTests(unittest.TestCase):
         self.write_record(layout, current_dir, "lib-new")
         stale_unit = c.read_unit(layout, stale_dir)
         assert stale_unit is not None
-        stale_data = c.load_record(stale_unit)
+        stale_data = c.load_record(stale_unit, layout)
         stale_data["version"] = c.VERSION - 1
         c.atomic_json(stale_dir / c.RECORD, {"data": stale_data, "sha256": c.record_signature(stale_data)})
 
@@ -2555,6 +2556,111 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(stats, {"retained": 1, "invalidated": 1})
         self.assertFalse(stale_dir.exists())
         self.assertTrue(current_dir.is_dir())
+
+    def test_restore_diagnostics_separate_direct_and_propagated_causes(self) -> None:
+        self.ensure_git()
+        target = self.root / "diagnostics"
+        profile = target / "debug"
+        layout = c.Layout(self.workspace, target)
+        directories = {
+            name: profile / f"build/{name}/{suffix * 16}/fingerprint"
+            for name, suffix in (("raw", "a"), ("child", "b"), ("grandchild", "c"),
+                                 ("damaged", "d"), ("good", "e"), ("missing", "f"))
+        }
+        for name, directory in directories.items():
+            self.write_record(layout, directory, f"lib-{name}")
+        source = self.workspace / "input.txt"
+        source.write_text("SECRET_OLD_CONTENT")
+        units = {name: c.read_unit(layout, directory) for name, directory in directories.items()}
+        raw_record = c.load_record(units["raw"], layout)
+        raw_record["files"] = {"workspace:input.txt": c.file_snapshot(source)}
+        raw_record["env"] = {"SECRET_ENV_VALUE": "SECRET_ENV_CONTENT"}
+        c.atomic_json(directories["raw"] / c.RECORD,
+                      {"data": raw_record, "sha256": c.record_signature(raw_record)})
+        for name, parent in (("child", "raw"), ("grandchild", "child")):
+            parent_key = units[parent].key
+            self.write_record(layout, directories[name], f"lib-{name}",
+                              {parent_key: c.record_signature(c.load_record(units[parent], layout))})
+        (directories["damaged"] / c.RECORD).write_text('{"damaged":true}')
+        (directories["missing"] / c.RECORD).unlink()
+        source.write_text("SECRET_NEW_CONTENT")
+
+        diagnostic = io.StringIO()
+        with patch.dict(os.environ, {c.DIAGNOSTICS: "1"}), redirect_stderr(diagnostic):
+            stats = c.restore(layout, normalize=False)
+        output = diagnostic.getvalue()
+        self.assertEqual(stats, {"retained": 1, "invalidated": 5})
+        self.assertIn(f"unit={units['raw'].key} kind=compile direct=file:workspace:input.txt", output)
+        self.assertIn(f"unit={units['child'].key} kind=compile direct=- propagated={units['raw'].key}", output)
+        self.assertIn(f"unit={units['grandchild'].key} kind=compile direct=- propagated={units['child'].key}", output)
+        self.assertIn(f"unit={units['damaged'].key} kind=compile direct=damaged-record", output)
+        self.assertIn(f"unit={units['missing'].key} kind=compile direct=missing-record", output)
+        self.assertIn("Cargo input rejection summary: reason=file:workspace:input.txt package=raw count=1", output)
+        self.assertNotIn("SECRET_OLD_CONTENT", output)
+        self.assertNotIn("SECRET_NEW_CONTENT", output)
+        self.assertNotIn("SECRET_ENV_CONTENT", output)
+
+        default_diagnostic = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), redirect_stderr(default_diagnostic):
+            os.environ.pop(c.DIAGNOSTICS, None)
+            default_stats = c.restore(layout, normalize=False)
+        self.assertEqual(default_stats, {"retained": 1, "invalidated": 0})
+        self.assertEqual(default_diagnostic.getvalue(), "")
+
+    def test_scoped_manifest_rejection_has_its_own_diagnostic(self) -> None:
+        self.ensure_git()
+        root, member = self.write_scoped_manifests()
+        directory = self.layout.target / "debug/build/member/aaaaaaaaaaaaaaaa/fingerprint"
+        self.write_record(self.layout, directory, "lib-member")
+        unit = c.read_unit(self.layout, directory)
+        record = c.load_record(unit, self.layout)
+        record["package"] = "workspace:member"
+        record["manifest"] = {"kind": "scoped",
+                              "sha256": c.scoped_manifest_digest(self.layout, member, {})}
+        c.atomic_json(directory / c.RECORD, {"data": record, "sha256": c.record_signature(record)})
+        root.write_text(root.read_text().replace('authors = ["alpha"]', 'authors = ["bravo"]'))
+        diagnostic = io.StringIO()
+        with patch.dict(os.environ, {c.DIAGNOSTICS: "1"}), redirect_stderr(diagnostic):
+            stats = c.restore(self.layout, normalize=False)
+        self.assertEqual(stats, {"retained": 0, "invalidated": 1})
+        self.assertIn(f"unit={unit.key} kind=compile direct=workspace-manifest", diagnostic.getvalue())
+
+    def test_diagnostics_do_not_reject_good_records_that_appear_after_their_parents(self) -> None:
+        target = self.root / "diagnostic-order"
+        layout = c.Layout(self.workspace, target)
+        child_dir = target / "debug/build/child/aaaaaaaaaaaaaaaa/fingerprint"
+        parent_dir = target / "debug/build/parent/bbbbbbbbbbbbbbbb/fingerprint"
+        self.write_record(layout, child_dir, "lib-child")
+        child = c.read_unit(layout, child_dir)
+        self.write_record(layout, parent_dir, "lib-parent",
+                          {child.key: c.record_signature(c.load_record(child, layout))})
+        parent = c.read_unit(layout, parent_dir)
+        units = {parent.key: parent, child.key: child}
+        loaded = {parent.key: c.load_record(parent, layout), child.key: c.load_record(child, layout)}
+        for records in (loaded, dict(reversed(list(loaded.items())))):
+            with self.subTest(order=list(records)):
+                self.assertEqual(c.validate_records(layout, units, records), set())
+                self.assertEqual(c.validation_rejections(layout, units, records), {})
+
+    def test_save_diagnostics_report_reused_units_without_selection_guesses(self) -> None:
+        self.ensure_git()
+        target = self.root / "save-diagnostics"
+        directory = target / "debug/build/unselected/aaaaaaaaaaaaaaaa/fingerprint"
+        layout = c.Layout(self.workspace, target)
+        self.write_record(layout, directory, "lib-unselected")
+        unit = c.read_unit(layout, directory)
+        session = self.root / "session-save-diagnostics"
+        c.begin(layout, session)
+        marker_ns = json.loads((session / "session.json").read_text())["marker_ns"]
+        os.utime(directory / "lib-unselected", ns=(marker_ns - 1_000_000, marker_ns - 1_000_000))
+
+        diagnostic = io.StringIO()
+        with patch.dict(os.environ, {c.DIAGNOSTICS: "1"}), redirect_stderr(diagnostic):
+            stats = c.save(layout, session)
+        output = diagnostic.getvalue()
+        self.assertEqual(stats["retained"], 1)
+        self.assertIn(f"unit={unit.key} kind=compile outcome=reused", output)
+        self.assertIn("built=0 reused=1 removed=0 unselected=not-observable", output)
 
     def assert_unfinished_dependency_drops_its_consumer(self, mode: str) -> None:
         library = "a" * 16
@@ -2569,7 +2675,7 @@ class CargoUnitTests(unittest.TestCase):
         self.write_record(layout, library_dir, "lib-lib")
         library_unit = c.read_unit(layout, library_dir)
         assert library_unit is not None
-        signature = c.record_signature(c.load_record(library_unit))
+        signature = c.record_signature(c.load_record(library_unit, layout))
         library_key = library_dir.relative_to(target).as_posix()
         self.write_record(layout, consumer_dir, "bin-app", {library_key: signature})
         self.write_record(layout, other_dir, "bin-other")
@@ -4077,6 +4183,209 @@ class CargoUnitTests(unittest.TestCase):
                 path = self.root / f"{name}.toml"
                 path.write_text(text)
                 self.assertEqual(c.manifest_package_name(path), "demo")
+
+    def write_scoped_manifests(self, dependency_table: str = "dependencies",
+                               declaration: str = "used.workspace = true") -> tuple[Path, str]:
+        root = self.workspace / "Cargo.toml"
+        root.write_text(
+            '[package]\nname = "root"\nversion = "0.1.0"\nedition = "2021"\n'
+            '[dependencies]\nroot-only = "1"\n'
+            '[features]\ndefault = ["root-only"]\n'
+            '[workspace]\nmembers = ["member"]\nresolver = "2"\n'
+            '[workspace.package]\nauthors = ["alpha"]\n'
+            '[workspace.lints.rust]\nunsafe_code = "deny"\n'
+            '[workspace.dependencies]\n'
+            'used = { version = "1", features = ["one"] }\n'
+            'alias = { version = "2", features = ["two"] }\n'
+            'unused = { version = "3", features = ["unused"] }\n'
+            '[profile.release]\nopt-level = 3\n'
+            '[target.\'cfg(unix)\'.dependencies]\nroot-target = "1"\n'
+            '[target.\'cfg(unix)\'.custom]\nflag = "keep"\n'
+        )
+        member = self.workspace / "member"
+        member.mkdir(exist_ok=True)
+        (member / "Cargo.toml").write_text(
+            '[package]\nname = "member"\nversion = "0.1.0"\nedition = "2021"\n'
+            f'[{dependency_table}]\n{declaration}\n'
+        )
+        return root, member
+
+    def test_scoped_manifest_ignores_only_root_package_dependency_inputs(self) -> None:
+        root, member = self.write_scoped_manifests()
+        original = root.read_text()
+        digest = c.scoped_manifest_digest(self.layout, member, {})
+        self.assertIsNotNone(digest)
+        for label, old, new in (
+            ("comment", '[package]\n', '# comment\n[package]\n'),
+            ("normal", 'root-only = "1"', 'root-only = "2"'),
+            ("features", 'default = ["root-only"]', 'default = []'),
+            ("unused-central", 'unused = { version = "3", features = ["unused"] }',
+             'unused = { version = "4", features = ["other"] }'),
+            ("target", 'root-target = "1"', 'root-target = "2"'),
+        ):
+            with self.subTest(unchanged=label):
+                root.write_text(original.replace(old, new))
+                self.assertEqual(c.scoped_manifest_digest(self.layout, member, {}), digest)
+        for label, old, new in (
+            ("inherited-version", 'used = { version = "1", features = ["one"] }',
+             'used = { version = "2", features = ["one"] }'),
+            ("inherited-features", 'used = { version = "1", features = ["one"] }',
+             'used = { version = "1", features = ["changed"] }'),
+            ("authors", 'authors = ["alpha"]', 'authors = ["bravo"]'),
+            ("lints", 'unsafe_code = "deny"', 'unsafe_code = "warn"'),
+            ("profile", 'opt-level = 3', 'opt-level = 2'),
+            ("unknown-target-content", 'flag = "keep"', 'flag = "changed"'),
+        ):
+            with self.subTest(changed=label):
+                root.write_text(original.replace(old, new))
+                self.assertNotEqual(c.scoped_manifest_digest(self.layout, member, {}), digest)
+        root.write_text(original.replace(
+            'used = { version = "1", features = ["one"] }',
+            'used.version = "1"\nused.features = ["one"]',
+        ))
+        self.assertEqual(c.scoped_manifest_digest(self.layout, member, {}), digest)
+
+    def test_inherited_dependencies_cover_normal_build_dev_target_and_legacy_tables(self) -> None:
+        for table in ("dependencies", "build-dependencies", "dev-dependencies",
+                      "build_dependencies", "dev_dependencies", "target.'cfg(windows)'.dependencies"):
+            with self.subTest(table=table):
+                root, member = self.write_scoped_manifests(
+                    table, 'alias = { workspace = true, optional = true }'
+                )
+                original = root.read_text()
+                digest = c.scoped_manifest_digest(self.layout, member, {})
+                self.assertIsNotNone(digest)
+                root.write_text(original.replace('alias = { version = "2", features = ["two"] }',
+                                                 'alias = { version = "3", features = ["two"] }'))
+                self.assertNotEqual(c.scoped_manifest_digest(self.layout, member, {}), digest)
+                root.write_text(original.replace('alias = { version = "2", features = ["two"] }\n', ''))
+                self.assertIsNone(c.scoped_manifest_digest(self.layout, member, {}))
+
+    def test_manifest_projection_uses_deterministic_typed_encoding(self) -> None:
+        self.assertNotEqual(c.encode_toml(1), c.encode_toml("1"))
+        self.assertNotEqual(c.encode_toml(True), c.encode_toml(1))
+        self.assertNotEqual(c.encode_toml([1, 2]), c.encode_toml([2, 1]))
+        self.assertNotEqual(c.encode_toml({"a": 1, "b": 2}), c.encode_toml({"b": 2, "a": 1}))
+        self.assertEqual(c.encode_toml({"a": [True, "x"]}), c.encode_toml({"a": [True, "x"]}))
+        with self.assertRaises(c.InputError):
+            c.encode_toml(1.5)
+
+    def test_unsupported_manifest_shapes_and_other_workspaces_fail_closed(self) -> None:
+        root, member = self.write_scoped_manifests()
+        original = root.read_text()
+        for text in (
+            original + '[workspace.metadata]\nratio = 1.5\n',
+            original + '[workspace.metadata]\ndate = 2026-12-21\n',
+            original.replace('[package]\n', 'target = "invalid"\n[package]\n').split('[target.')[0],
+        ):
+            with self.subTest(root=text[-40:]):
+                root.write_text(text)
+                self.assertIsNone(c.scoped_manifest_digest(self.layout, member, {}))
+        root.write_text(original)
+        manifest = member / "Cargo.toml"
+        package = manifest.read_text()
+        manifest.write_text(package.replace('[package]\n', 'target = "invalid"\n[package]\n'))
+        self.assertIsNone(c.scoped_manifest_digest(self.layout, member, {}))
+        manifest.write_text(package + '[workspace]\n')
+        self.assertFalse(c.root_manifest_applicability(self.layout, member, {}))
+        manifest.write_text(package.replace('[package]\n', '[package]\nworkspace = "../other"\n'))
+        self.assertFalse(c.root_manifest_applicability(self.layout, member, {}))
+        manifest.write_text(package.replace('[package]\n', '[package]\nworkspace = 1\n'))
+        self.assertIsNone(c.root_manifest_applicability(self.layout, member, {}))
+
+    def test_make_record_distinguishes_scoped_raw_outside_and_linked_manifests(self) -> None:
+        root, member = self.write_scoped_manifests()
+        (member / "build.rs").write_text("fn main() {}\n")
+        (self.workspace / "build.rs").write_text("fn main() {}\n")
+        nested = self.workspace / "nested"
+        nested.mkdir()
+        (nested / "Cargo.toml").write_text(
+            '[package]\nname = "nested"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n'
+        )
+        (nested / "build.rs").write_text("fn main() {}\n")
+        external = self.root / "external"
+        external.mkdir()
+        (external / "Cargo.toml").write_text(
+            '[package]\nname = "external"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        (external / "build.rs").write_text("fn main() {}\n")
+        config = self.workspace / ".cargo/config.toml"
+        config.parent.mkdir()
+        config.write_text('[build]\njobs = 1\n')
+        cache = {}
+        counter = 0
+
+        def run_record(package: Path):
+            nonlocal counter
+            counter += 1
+            directory = self.layout.target / f"debug/build/demo/{counter:016x}/fingerprint"
+            stem = "run-build-script-build-script-build"
+            self.write_fingerprint(directory, stem, counter)
+            output = directory.parent / "run/stdout"
+            output.parent.mkdir(parents=True)
+            output.write_text("cargo:rerun-if-changed=build.rs\n")
+            unit = c.read_unit(self.layout, directory)
+            return unit, c.make_record(self.layout, unit, {"package": str(package)}, manifest_cache=cache)
+
+        member_unit, scoped = run_record(member)
+        self.assertEqual(scoped["manifest"]["kind"], "scoped")
+        self.assertNotIn("workspace:Cargo.toml", scoped["files"])
+        self.assertIn("workspace:.cargo/config.toml", scoped["files"])
+        self.assertTrue(c.inputs_match(self.layout, scoped, manifest_cache={}))
+        root.write_text(root.read_text() + '# harmless comment\n')
+        self.assertTrue(c.inputs_match(self.layout, scoped, manifest_cache={}))
+        config.write_text(config.read_text() + '# raw configuration comment\n')
+        self.assertFalse(c.inputs_match(self.layout, scoped, manifest_cache={}))
+        self.assertIn("file:workspace:.cargo/config.toml", c.input_rejections(self.layout, scoped))
+        config.write_text('[build]\njobs = 1\n')
+        root.rename(self.workspace / "missing-Cargo.toml")
+        self.assertFalse(c.inputs_match(self.layout, scoped, manifest_cache={}))
+        (self.workspace / "missing-Cargo.toml").rename(root)
+        root.write_text(root.read_text().replace('authors = ["alpha"]', 'authors = ["bravo"]'))
+        self.assertFalse(c.inputs_match(self.layout, scoped, manifest_cache={}))
+        self.assertIn("workspace-manifest", c.input_rejections(self.layout, scoped))
+
+        _root_unit, root_record = run_record(self.workspace)
+        self.assertEqual(root_record["manifest"], {"kind": "full"})
+        self.assertIn("workspace:Cargo.toml", root_record["files"])
+        _nested_unit, nested_record = run_record(nested)
+        self.assertEqual(nested_record["manifest"], {"kind": "outside"})
+        _external_unit, external_record = run_record(external)
+        self.assertEqual(external_record["manifest"], {"kind": "outside"})
+
+        compile_dir = self.layout.target / "debug/build/demo/ffffffffffffffff/fingerprint"
+        stem = "lib-member"
+        self.write_fingerprint(compile_dir, stem, 8)
+        (compile_dir / f"dep-{stem}").write_bytes(bytes.fromhex("01000000ff010000000000000000"))
+        dep_info = self.root / "reader.d"
+        dep_info.write_text(f"out: {root}\n")
+        compile_unit = c.read_unit(self.layout, compile_dir)
+        reader = c.make_record(self.layout, compile_unit, {
+            "package": str(member), "dep_info": str(dep_info), "cwd": str(member),
+        })
+        self.assertEqual(reader["manifest"], {"kind": "full"})
+        root.write_text(root.read_text() + '# raw reader sees this comment\n')
+        self.assertFalse(c.inputs_match(self.layout, reader))
+        self.assertIn("file:workspace:Cargo.toml", c.input_rejections(self.layout, reader))
+
+        root.write_text(root.read_text() + '[workspace.metadata]\nratio = 1.5\n')
+        cache.clear()
+        _unsupported_unit, unsupported = run_record(member)
+        self.assertEqual(unsupported["manifest"], {"kind": "full"})
+        self.assertIn("workspace:Cargo.toml", unsupported["files"])
+
+        broken = dict(scoped)
+        broken["manifest"] = {"kind": "full"}
+        c.atomic_json(member_unit.directory / c.RECORD, {"data": broken, "sha256": c.record_signature(broken)})
+        with self.assertRaisesRegex(c.InputError, "inconsistent workspace manifest"):
+            c.load_record(member_unit, self.layout)
+
+        real_root = self.workspace / "real-Cargo.toml"
+        root.rename(real_root)
+        root.symlink_to(real_root.name)
+        _linked_unit, linked = run_record(member)
+        self.assertEqual(linked["manifest"], {"kind": "full"})
+        self.assertEqual(linked["files"]["workspace:Cargo.toml"]["link"], real_root.name)
 
     def test_trace_rejects_a_profile_that_is_the_target_root(self) -> None:
         target = self.layout.target

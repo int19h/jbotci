@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 import hashlib
@@ -13,8 +14,9 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tomllib
-from typing import Any
+from typing import Any, Iterator
 from uuid import uuid4
 
 from tools.cargo_inputs_trace import TraceError, trace
@@ -23,9 +25,13 @@ from tools.cargo_unit_layout import (
     is_fingerprint_hash_name, inside_unit_out, profile_inside_target,
 )
 
-VERSION = 2
+VERSION = 3
 OLD_TIME_NS = 946684800_000000000
 HASH = re.compile(r"[0-9a-f]{64}")
+DIAGNOSTICS = "JBOTCI_CARGO_INPUT_DIAGNOSTICS"
+MANIFEST_DOMAIN = b"jbotci-scoped-workspace-manifest-v1\0"
+DEPENDENCY_TABLES = ("dependencies", "build-dependencies", "dev-dependencies",
+                     "build_dependencies", "dev_dependencies")
 
 
 class InputError(Exception):
@@ -492,22 +498,212 @@ def directory_snapshot(layout: Layout, root: Path, package_default: bool = False
             "package_default": package_default}
 
 
-def load_record(unit: Unit) -> dict:
+def toml_document(path: Path, cache: dict[tuple[Path, str], Any]) -> dict | None:
+    key = (path, "document")
+    if key not in cache:
+        try:
+            cache[key] = tomllib.loads(path.read_text())
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            cache[key] = None
+    return cache[key]
+
+
+def inherited_dependency_names(document: dict) -> set[str]:
+    names: set[str] = set()
+
+    def collect(table: dict) -> None:
+        for name in DEPENDENCY_TABLES:
+            dependencies = table.get(name)
+            if dependencies is None:
+                continue
+            if not isinstance(dependencies, dict):
+                raise InputError("A package dependency table is not a table")
+            for dependency, declaration in dependencies.items():
+                if isinstance(declaration, dict) and declaration.get("workspace") is True:
+                    names.add(dependency)
+
+    collect(document)
+    targets = document.get("target", {})
+    if not isinstance(targets, dict):
+        raise InputError("A package target table is not a table")
+    for target in targets.values():
+        if not isinstance(target, dict):
+            raise InputError("A package target entry is not a table")
+        collect(target)
+    return names
+
+
+def encode_toml(value: Any) -> bytes:
+    if type(value) is str:
+        encoded = value.encode("utf-8")
+        return b"s" + str(len(encoded)).encode() + b":" + encoded
+    if type(value) is bool:
+        return b"b1" if value else b"b0"
+    if type(value) is int:
+        return b"i" + str(value).encode() + b";"
+    if type(value) is list:
+        encoded = b"".join(encode_toml(item) for item in value)
+        return b"l" + str(len(value)).encode() + b":" + encoded
+    if type(value) is dict:
+        encoded = b"".join(encode_toml(key) + encode_toml(item) for key, item in value.items())
+        return b"d" + str(len(value)).encode() + b":" + encoded
+    raise InputError("The workspace manifest contains an unsupported TOML value")
+
+
+def root_manifest_applicability(layout: Layout, package: Path,
+                                cache: dict[tuple[Path, str], Any]) -> bool | None:
+    key = (package, "applicability")
+    if key in cache:
+        return cache[key]
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).absolute()
+    if (not package.is_relative_to(layout.workspace) or package.is_relative_to(cargo_home)
+            or package.is_relative_to(layout.target)):
+        result = False
+    else:
+        try:
+            document = toml_document(package / "Cargo.toml", cache)
+            if document is None:
+                raise InputError("A package manifest is unreadable")
+            if "workspace" in document:
+                result = False
+            else:
+                package_table = document.get("package", {})
+                if not isinstance(package_table, dict):
+                    raise InputError("A package table is not a table")
+                override = package_table.get("workspace")
+                if override is not None and not isinstance(override, str):
+                    raise InputError("A package workspace path is not a string")
+                result = not (isinstance(override, str)
+                              and (package / override).resolve() != layout.workspace.resolve())
+        except (InputError, TypeError, ValueError):
+            result = None
+    cache[key] = result
+    return result
+
+
+def scoped_manifest_digest(layout: Layout, package: Path,
+                           cache: dict[tuple[Path, str], Any]) -> str | None:
+    key = (package, "projection")
+    if key in cache:
+        return cache[key]
+    try:
+        if root_manifest_applicability(layout, package, cache) is not True:
+            raise InputError("The outer workspace manifest does not apply to this package")
+        package_document = toml_document(package / "Cargo.toml", cache)
+        root_path = layout.workspace / "Cargo.toml"
+        root_document = toml_document(root_path, cache)
+        if package_document is None or root_document is None:
+            raise InputError("A manifest is unreadable")
+        inherited = inherited_dependency_names(package_document)
+
+        projected = dict(root_document)
+        for name in (*DEPENDENCY_TABLES, "features"):
+            projected.pop(name, None)
+        targets = projected.get("target")
+        if targets is not None:
+            if not isinstance(targets, dict):
+                raise InputError("A root target table is not a table")
+            retained_targets = {}
+            for target_name, target in targets.items():
+                if not isinstance(target, dict):
+                    raise InputError("A root target entry is not a table")
+                retained = {name: value for name, value in target.items() if name not in DEPENDENCY_TABLES}
+                if retained:
+                    retained_targets[target_name] = retained
+            if retained_targets:
+                projected["target"] = retained_targets
+            else:
+                projected.pop("target")
+
+        workspace = projected.get("workspace")
+        if inherited and not isinstance(workspace, dict):
+            raise InputError("An inherited dependency has no workspace table")
+        if workspace is not None:
+            if not isinstance(workspace, dict):
+                raise InputError("A workspace table is not a table")
+            central = workspace.get("dependencies")
+            if central is not None and not isinstance(central, dict):
+                raise InputError("A workspace dependency table is not a table")
+            if inherited and not isinstance(central, dict):
+                raise InputError("An inherited dependency has no workspace dependency table")
+            if central is not None:
+                if any(name not in central for name in inherited):
+                    raise InputError("An inherited dependency is missing")
+                workspace = dict(workspace)
+                workspace["dependencies"] = {name: value for name, value in central.items() if name in inherited}
+                projected["workspace"] = workspace
+        digest = sha(MANIFEST_DOMAIN + encode_toml(projected))
+    except (InputError, TypeError, ValueError):
+        digest = None
+    cache[key] = digest
+    return digest
+
+
+def load_record(unit: Unit, layout: Layout) -> dict:
     envelope = json.loads((unit.directory / RECORD).read_text())
     data = envelope["data"]
     if envelope.keys() != {"data", "sha256"} or envelope["sha256"] != sha(canonical(data)) or data["version"] != VERSION:
         raise InputError("Damaged or unsupported input record")
     if data["unit"] != unit.key or data["kind"] != unit.kind.value or data["cargo"] != unit.fingerprint_digest():
         raise InputError("An input record belongs to a different unit fingerprint")
-    if set(data) != {"version", "unit", "kind", "cargo", "package", "files", "directories", "env", "cargo_env", "dependencies"}:
+    if set(data) != {"version", "unit", "kind", "cargo", "package", "manifest", "files",
+                     "directories", "env", "cargo_env", "dependencies"}:
         raise InputError("An input record has unexpected fields")
     for field in ("files", "directories", "env", "cargo_env", "dependencies"):
         if not isinstance(data[field], dict):
             raise InputError("An input record has an invalid field type")
+    manifest = data["manifest"]
+    if not isinstance(manifest, dict) or manifest.get("kind") not in ("full", "scoped", "outside"):
+        raise InputError("An input record has an invalid workspace manifest field")
+    kind = manifest["kind"]
+    expected = {"kind"} if kind != "scoped" else {"kind", "sha256"}
+    if set(manifest) != expected or (kind == "scoped" and not HASH.fullmatch(manifest["sha256"])):
+        raise InputError("An input record has an invalid workspace manifest field")
+    root_key = layout.path_key(layout.workspace / "Cargo.toml")
+    if (kind == "full") != (root_key in data["files"]):
+        raise InputError("An input record has inconsistent workspace manifest inputs")
     return data
 
 
-def inputs_match(layout: Layout, record: dict, snapshots: dict[Path, dict] | None = None) -> bool:
+def manifest_matches(layout: Layout, record: dict, cache: dict[tuple[Path, str], Any]) -> bool:
+    try:
+        manifest = record["manifest"]
+        root_key = layout.path_key(layout.workspace / "Cargo.toml")
+        if manifest["kind"] == "full":
+            return root_key in record["files"]
+        package = layout.path(record["package"])
+        if manifest["kind"] == "outside":
+            return root_key not in record["files"] and root_manifest_applicability(layout, package, cache) is False
+        if root_key in record["files"]:
+            return False
+        return manifest["sha256"] == scoped_manifest_digest(layout, package, cache)
+    except (OSError, KeyError, ValueError, TypeError, InputError):
+        return False
+
+
+def input_rejections(layout: Layout, record: dict, snapshots: dict[Path, dict] | None = None,
+                     manifest_cache: dict[tuple[Path, str], Any] | None = None) -> Iterator[str]:
+    for key, value in record["files"].items():
+        try:
+            matches = HASH.fullmatch(value["sha256"]) and file_snapshot(layout.path(key), snapshots) == value
+        except (OSError, KeyError, ValueError, TypeError, InputError):
+            matches = False
+        if not matches:
+            yield f"file:{key}"
+    for key, members in record["directories"].items():
+        try:
+            current = directory_snapshot(layout, layout.path(key), members["package_default"])
+            matches = current == members
+        except (OSError, KeyError, ValueError, TypeError, InputError):
+            matches = False
+        if not matches:
+            yield f"directory:{key}"
+    if not manifest_matches(layout, record, {} if manifest_cache is None else manifest_cache):
+        yield "workspace-manifest"
+
+
+def inputs_match(layout: Layout, record: dict, snapshots: dict[Path, dict] | None = None,
+                 manifest_cache: dict[tuple[Path, str], Any] | None = None) -> bool:
     try:
         for key, value in record["files"].items():
             if not HASH.fullmatch(value["sha256"]) or file_snapshot(layout.path(key), snapshots) != value:
@@ -516,7 +712,7 @@ def inputs_match(layout: Layout, record: dict, snapshots: dict[Path, dict] | Non
             current = directory_snapshot(layout, layout.path(key), members["package_default"])
             if current != members:
                 return False
-        return True
+        return manifest_matches(layout, record, {} if manifest_cache is None else manifest_cache)
     except (OSError, KeyError, ValueError, TypeError, InputError):
         return False
 
@@ -609,11 +805,45 @@ def scrub_outputs(layout: Layout, profiles: set[Path]) -> None:
         walk(layout.target)
 
 
-def validate_records(layout: Layout, units: dict[str, Unit], records: dict[str, dict]) -> set[str]:
+def validation_rejections(layout: Layout, units: dict[str, Unit], records: dict[str, dict],
+                          damaged: set[str] | None = None,
+                          manifest_cache: dict[tuple[Path, str], Any] | None = None
+                          ) -> dict[str, dict[str, list[str]]]:
+    reasons = {
+        key: {"direct": ["damaged-record" if damaged and key in damaged else "missing-record"], "propagated": []}
+        for key in set(units) - set(records)
+    }
+    snapshots: dict[Path, dict] = {}
+    manifest_cache = {} if manifest_cache is None else manifest_cache
+    for key, record in records.items():
+        direct = list(input_rejections(layout, record, snapshots, manifest_cache))
+        for child, signature in record["dependencies"].items():
+            if child not in records:
+                direct.append(f"dependency-missing:{child}")
+            elif record_signature(records[child]) != signature:
+                direct.append(f"dependency-mismatch:{child}")
+        if direct:
+            reasons[key] = {"direct": direct, "propagated": []}
+    changed = True
+    while changed:
+        changed = False
+        for key, record in records.items():
+            propagated = sorted(child for child in record["dependencies"] if child in reasons
+                                and (key not in reasons or child not in reasons[key]["propagated"]))
+            if propagated:
+                causes = reasons.setdefault(key, {"direct": [], "propagated": []})
+                causes["propagated"].extend(propagated)
+                changed = True
+    return {key: causes for key, causes in reasons.items() if causes["direct"] or causes["propagated"]}
+
+
+def validate_records(layout: Layout, units: dict[str, Unit], records: dict[str, dict],
+                     manifest_cache: dict[tuple[Path, str], Any] | None = None) -> set[str]:
     bad: set[str] = set(units) - set(records)
     snapshots: dict[Path, dict] = {}
+    manifest_cache = {} if manifest_cache is None else manifest_cache
     for key, record in records.items():
-        if not inputs_match(layout, record, snapshots):
+        if not inputs_match(layout, record, snapshots, manifest_cache):
             bad.add(key)
         for child, signature in record["dependencies"].items():
             if child not in records or record_signature(records[child]) != signature:
@@ -626,6 +856,28 @@ def validate_records(layout: Layout, units: dict[str, Unit], records: dict[str, 
                 bad.add(key)
                 changed = True
     return bad
+
+
+def diagnostics_enabled() -> bool:
+    return os.environ.get(DIAGNOSTICS) == "1"
+
+
+def report_restore_rejections(units: dict[str, Unit], rejections: dict[str, dict[str, list[str]]]) -> None:
+    if not diagnostics_enabled():
+        return
+    summaries: Counter[tuple[str, str]] = Counter()
+    for key in sorted(rejections):
+        unit = units[key]
+        causes = rejections[key]
+        direct = ",".join(causes["direct"]) or "-"
+        propagated = ",".join(causes["propagated"]) or "-"
+        print(f"Cargo input rejection: unit={key} kind={unit.kind.value} "
+              f"direct={direct} propagated={propagated}", file=sys.stderr)
+        for group in causes.values():
+            for reason in group:
+                summaries[reason, unit_package_name(unit)] += 1
+    for (reason, package), count in sorted(summaries.items()):
+        print(f"Cargo input rejection summary: reason={reason} package={package} count={count}", file=sys.stderr)
 
 
 def normalize_checkout(workspace: Path) -> None:
@@ -651,12 +903,21 @@ def restore(layout: Layout, normalize: bool = True) -> dict[str, int]:
     units = scanned.committed
     profiles = profile_directories(layout, scanned)
     records: dict[str, dict] = {}
+    damaged: set[str] = set()
     for key, unit in units.items():
         try:
-            records[key] = load_record(unit)
-        except (OSError, KeyError, ValueError, TypeError, InputError):
+            records[key] = load_record(unit, layout)
+        except FileNotFoundError:
             pass
-    bad = validate_records(layout, units, records)
+        except (OSError, KeyError, ValueError, TypeError, InputError):
+            damaged.add(key)
+    manifest_cache: dict[tuple[Path, str], Any] = {}
+    if diagnostics_enabled():
+        rejections = validation_rejections(layout, units, records, damaged, manifest_cache)
+        bad = set(rejections)
+        report_restore_rejections(units, rejections)
+    else:
+        bad = validate_records(layout, units, records, manifest_cache)
     discard_unrecorded(layout, scanned, set(units) - bad, profiles)
     # Direct execution must never find a stale uplifted binary or DX bundle.
     scrub_outputs(layout, profiles)
@@ -729,16 +990,20 @@ def manifest_package_name(path: Path) -> str:
     return name
 
 
-def make_record(layout: Layout, unit: Unit, descriptor: dict, snapshots: dict[Path, dict] | None = None) -> dict:
+def make_record(layout: Layout, unit: Unit, descriptor: dict, snapshots: dict[Path, dict] | None = None,
+                manifest_cache: dict[tuple[Path, str], Any] | None = None) -> dict:
     package = Path(descriptor["package"])
     paths: list[Path] = [package / "Cargo.toml"]
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).absolute()
-    if package.is_relative_to(layout.workspace) and not package.is_relative_to(cargo_home) and not package.is_relative_to(layout.target):
-        # Cargo's workspace manifest and configuration are implicit unit inputs.
+    in_checkout = (package.is_relative_to(layout.workspace) and not package.is_relative_to(cargo_home)
+                   and not package.is_relative_to(layout.target))
+    if in_checkout:
+        # Cargo's workspace configuration is an implicit unit input.
+        # The workspace manifest has a separate raw or scoped representation below.
         # Cargo resolves Cargo.lock into each unit's dependency graph and fingerprint.
         # A unit that reads Cargo.lock directly still declares it through dep-info or rerun-if-changed.
         paths.extend(path for path in [layout.workspace / name for name in (
-            "Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain")]
+            ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain")]
                      if path.is_file())
     directories: dict[str, dict] = {}
     env: dict[str, str | None] = {}
@@ -765,8 +1030,27 @@ def make_record(layout: Layout, unit: Unit, descriptor: dict, snapshots: dict[Pa
         env = {name: None if value is None else sha(value.encode())
                for name, value in unit.script_environment.items()}
     files = {layout.path_key(path): file_snapshot(path, snapshots) for path in paths}
+    root_path = layout.workspace / "Cargo.toml"
+    root_key = layout.path_key(root_path)
+    manifest: dict[str, str]
+    if root_key in files:
+        manifest = {"kind": "full"}
+    elif in_checkout:
+        manifest_cache = {} if manifest_cache is None else manifest_cache
+        applicability = root_manifest_applicability(layout, package, manifest_cache)
+        digest = (scoped_manifest_digest(layout, package, manifest_cache)
+                  if applicability is True and not root_path.is_symlink() else None)
+        if applicability is False:
+            manifest = {"kind": "outside"}
+        elif digest is None:
+            files[root_key] = file_snapshot(root_path, snapshots)
+            manifest = {"kind": "full"}
+        else:
+            manifest = {"kind": "scoped", "sha256": digest}
+    else:
+        manifest = {"kind": "outside"}
     return {"version": VERSION, "unit": unit.key, "kind": unit.kind.value,
-            "cargo": unit.fingerprint_digest(), "package": layout.path_key(package),
+            "cargo": unit.fingerprint_digest(), "package": layout.path_key(package), "manifest": manifest,
             "files": files, "directories": directories, "env": env,
             "cargo_env": cargo_env, "dependencies": {}}
 
@@ -785,6 +1069,24 @@ def check_reads(layout: Layout, unit: Unit, record: dict, reads: set[str]) -> No
             raise InputError(f"An input disappeared during the build of {unit.key}: {path}")
         if path.is_file() and path.resolve() not in declared:
             raise InputError(f"Undeclared input read by {unit.key}: {path.relative_to(layout.workspace)}")
+
+
+def report_save_outcomes(units: dict[str, Unit], unfinished: dict[str, Path],
+                         built: set[str], bad: set[str]) -> None:
+    if not diagnostics_enabled():
+        return
+    outcomes = {
+        "built": built - bad,
+        "reused": set(units) - built - bad,
+        "removed": bad,
+    }
+    for outcome, keys in outcomes.items():
+        for key in sorted(keys):
+            print(f"Cargo input save: unit={key} kind={units[key].kind.value} outcome={outcome}", file=sys.stderr)
+    for key in sorted(unfinished):
+        print(f"Cargo input save: unit={key} kind=unfinished outcome=removed", file=sys.stderr)
+    print(f"Cargo input save summary: built={len(outcomes['built'])} reused={len(outcomes['reused'])} "
+          f"removed={len(bad) + len(unfinished)} unselected=not-observable", file=sys.stderr)
 
 
 def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
@@ -806,6 +1108,7 @@ def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
     records: dict[str, dict] = {}
     built: set[str] = set()
     snapshots: dict[Path, dict] = {}
+    manifest_cache: dict[tuple[Path, str], Any] = {}
     unknown: set[str] = set()
     for key, unit in units.items():
         if unit.built_after(marker_ns):
@@ -824,7 +1127,7 @@ def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
                 raise InputError(
                     f"The manifest package {manifest_name} does not match the target package {path_name}: {key}")
             try:
-                record = make_record(layout, unit, descriptor, snapshots)
+                record = make_record(layout, unit, descriptor, snapshots, manifest_cache)
             except (OSError, KeyError, ValueError, StopIteration, InputError) as error:
                 package = Path(descriptor["package"])
                 cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).absolute()
@@ -837,7 +1140,7 @@ def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
             built.add(key)
         else:
             try:
-                records[key] = load_record(unit)
+                records[key] = load_record(unit, layout)
             except (OSError, KeyError, ValueError, TypeError, InputError):
                 unknown.add(key)
     active: set[str] = set()
@@ -865,13 +1168,14 @@ def save(layout: Layout, session: Path, scrub: bool = True) -> dict[str, int]:
             unknown.add(key)
     for key in unknown:
         records.pop(key, None)
-    bad = validate_records(layout, units, records)
+    bad = validate_records(layout, units, records, manifest_cache)
     discard_unrecorded(layout, scanned, set(units) - bad, profiles)
     for key, record in records.items():
         if key not in bad and key in built:
             atomic_json(units[key].directory / RECORD, {"data": record, "sha256": record_signature(record)})
     if scrub:
         scrub_outputs(layout, profiles)
+    report_save_outcomes(units, scanned.uncommitted, built, bad)
     return {"built": len(built), "recorded": len(built - bad), "discarded": len(bad),
             "retained": len(units) - len(bad),
             "dx_units": sum(bool(descriptors.get(key, {}).get("via_dx")) for key in built - bad)}
