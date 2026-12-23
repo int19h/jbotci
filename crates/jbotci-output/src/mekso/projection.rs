@@ -1313,6 +1313,19 @@ impl<'tree> model::TreeWalker<'tree> for MeksoShape {
     }
 }
 
+/// Whether an XI subscript attaches directly to a number or letter string
+/// (§2.1). Any other free modifier stays outside notation.
+#[requires(true)]
+#[ensures(ret -> !free_modifiers.is_empty())]
+fn has_xi(free_modifiers: &[std::sync::Arc<model::FreeModifierSyntax>]) -> bool {
+    free_modifiers.iter().any(|modifier| {
+        matches!(
+            modifier.as_ref(),
+            model::FreeModifierSyntax::XiFreeModifier(_)
+        )
+    })
+}
+
 /// Whether a letter string holds digits, which make it an identifier (§2.1).
 #[requires(true)]
 #[ensures(true)]
@@ -1600,7 +1613,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             // An independent quantifier keeps its BOI outside the formula:
             // the formula starts at the number words. Only an attached XI
             // makes the quantifier itself the candidate (§4).
-            let allowed = !self.in_source_order() && !node.free_modifiers.is_empty();
+            let allowed = !self.in_source_order() && has_xi(&node.free_modifiers);
             return self.visit_role(EntryRole::PaRunQuantifier, allowed, node, |this| {
                 model::walk::pa_run_quantifier(this, node)
             });
@@ -1664,8 +1677,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             // An independent sumti keeps its BOI outside the formula, so only
             // an attached XI makes the whole sumti the candidate (§4). Digits
             // or a subscript make the letters an identifier, even outside
-            // LI. A pure letter anaphor such as `xy boi` stays words.
-            let indexed = !node.free_modifiers.is_empty();
+            // LI. A pure letter anaphor such as `xy boi` stays words, also
+            // with a free modifier other than XI after it.
+            let indexed = has_xi(&node.free_modifiers);
             let allowed = !self.in_source_order() && indexed;
             let mathematical = indexed || has_pa_continuation(&node.words);
             return self.visit_role(EntryRole::LerfuStringSumti, allowed, node, |this| {
@@ -3050,7 +3064,7 @@ impl RecoveredProjection<'_> {
 }
 
 /// Whether a recovered letter sumti is mixed or indexed: its letter string
-/// holds a digit, or a free modifier follows it. The walk stops at the first
+/// holds a digit, or an XI subscript follows it. The walk does not enter a
 /// free modifier, so it reads only the letter words.
 #[invariant(true)]
 #[derive(Default)]
@@ -3070,9 +3084,11 @@ impl RecoveredLetterSumti {
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredLetterSumti {
     #[requires(true)]
-    #[ensures(self.mathematical)]
-    fn walk_free_modifier(&mut self, _node: &'tree recovered::FreeModifierSyntax) {
-        self.mathematical = true;
+    #[ensures(matches!(node, recovered::FreeModifierSyntax::XiFreeModifier(_)) -> self.mathematical)]
+    fn walk_free_modifier(&mut self, node: &'tree recovered::FreeModifierSyntax) {
+        if matches!(node, recovered::FreeModifierSyntax::XiFreeModifier(_)) {
+            self.mathematical = true;
+        }
     }
 
     #[requires(true)]
@@ -3812,15 +3828,13 @@ fn parse_unsigned_pa(
         rest @ ..,
     ] = items
     {
-        // `ji'i` takes a decimal integer or a decimal fraction with a point.
-        // The four inequality bounds take a decimal integer (§2.1). A bound
-        // word alone bounds a 1 that no word stands for (§3.3).
+        // `ji'i` and the four inequality bounds take a decimal integer or a
+        // decimal fraction with one point (§2.1). A bound word alone bounds a
+        // 1 that no word stands for (§3.3).
         let body = if rest.is_empty() {
             Some(supplied_numeral("1".to_owned()))
-        } else if *prefix == Cmavo::Jihi {
-            decimal_with_point(rest).map(|text| numeral(text, part(1..items.len())))
         } else {
-            decimal_integer(rest).map(|text| numeral(text, part(1..items.len())))
+            decimal_with_point(rest).map(|text| numeral(text, part(1..items.len())))
         };
         let operator = match prefix {
             Cmavo::Jihi => MeksoPrefix::Approximate,
@@ -3969,7 +3983,8 @@ fn decimal_integer(items: &[Cmavo]) -> Option<String> {
 }
 
 /// Decimal digits with at most one `pi` and at least one digit after it, or a
-/// decimal integer: the body that `ji'i` takes (§2.1).
+/// decimal integer: the body that `ji'i` and the four inequality bounds take
+/// (§2.1).
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|text| text.chars().any(|digit| digit.is_ascii_digit()) && !text.ends_with('.')))]
 fn decimal_with_point(items: &[Cmavo]) -> Option<String> {
@@ -5952,6 +5967,59 @@ mod tests {
         }
     }
 
+    /// A free modifier other than XI does not index a letter sumti. A pure
+    /// letter anaphor with SEI, a vocative or TO after it stays words in
+    /// both views, strict and recovered.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn letter_anaphor_with_other_free_modifier_stays_words() {
+        #[invariant(true)]
+        struct AnaphorRow {
+            source: &'static str,
+            normal: &'static str,
+            elided: &'static str,
+        }
+        for row in [
+            AnaphorRow {
+                source: "xy sei mi cusku se'u klama",
+                normal: "xy sei mi cusku se'u klama",
+                elided: "xy boi sei mi cusku se'u klama vau",
+            },
+            AnaphorRow {
+                source: "ty pe'u ko klama",
+                normal: "ty pe'u ko klama",
+                elided: "ty boi pe'u ko do'u klama vau",
+            },
+            AnaphorRow {
+                source: ".abu to mi klama toi cu klama",
+                normal: ".a bu to mi klama toi cu klama",
+                elided: ".a bu boi to mi klama vau toi cu klama vau",
+            },
+        ] {
+            let source = row.source;
+            assert_eq!(render(source), row.normal, "{source}");
+            assert_eq!(formula_outlines(source), Vec::<String>::new(), "{source}");
+            assert_eq!(render_with_elision(source), row.elided, "{source}");
+            assert_eq!(elided_outlines(source), Vec::<String>::new(), "{source}");
+            let broken = format!("{source} .i li re su'i");
+            assert_eq!(project_like_the_cli(&broken, false), Some(true), "{broken}");
+            assert_eq!(
+                render_recovered(&broken, false),
+                format!("{} .i li $2$ su'i \u{203c}\u{203c}", row.normal),
+                "{broken}"
+            );
+            assert_eq!(
+                render_recovered(&broken, true),
+                format!(
+                    "{} .i li $2$ boi lo'o su'i \u{203c}\u{203c} vau",
+                    row.elided
+                ),
+                "{broken}"
+            );
+        }
+    }
+
     /// The first two rows of `views_replace_only_licensed_intervals` with a
     /// broken clause after them take the recovered projection. The first
     /// clause renders exactly as in the strict tree, and the runs rebuild
@@ -6031,7 +6099,13 @@ mod tests {
             ("pi ki'o re re", ".022"),
             ("ci pi ra'e ci", "3.\\overline{3}"),
             ("pa ra'e ci", "\\text{pa ra'e ci}"),
-            ("su'o pi mu", "\\text{su'o pi mu}"),
+            ("su'o pi mu", "≥.5"),
+            ("su'e pa pi re", "≤1.2"),
+            ("me'i pi ze", "<.7"),
+            ("za'u ci", ">3"),
+            ("su'o fei", "\\text{su'o fei}"),
+            ("su'e pa pi", "\\text{su'e pa pi}"),
+            ("me'i pa pi re pi ci", "\\text{me'i pa pi re pi ci}"),
             ("ji'i pi mu", "≈.5"),
             ("ji'i dau", "\\text{ji'i dau}"),
             ("pa ka'o pi re", "\\text{pa ka'o pi re}"),

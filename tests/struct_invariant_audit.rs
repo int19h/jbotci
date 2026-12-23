@@ -1918,6 +1918,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "one flag set by a walk over a recovered letter sumti; both values are valid",
     ),
     (
+        "crates/jbotci-output/src/mekso/projection.rs:AnaphorRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
         "crates/jbotci-output/src/mekso/projection.rs:ViewRow",
         "a test row of literal inputs and expectations; any strings are a valid row",
     ),
