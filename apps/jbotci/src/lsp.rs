@@ -38,6 +38,7 @@ use jbotci_ide::{
     SelectionRangeChain, SemanticTokenKind, StructureBracketInlayOptions,
     completion_documentation_markdown,
 };
+use jbotci_interrupt::{CancellationSource, CancellationToken, Interrupted};
 use jbotci_syntax::{SyntaxExpectationReason, SyntaxExpectationReasonData};
 use serde::Deserialize;
 use serde_json::json;
@@ -375,7 +376,7 @@ struct DocumentRevision {
 /// An older confirmed tree may have different text.
 /// Current diagnostics have the same text as `text_index`.
 /// `revision` keeps the identity, the version, and the diagnostics together.
-/// The failure flag, the watches, and the pending task accept every value.
+/// The failure flag, the watches, and the pending analysis accept every value.
 #[invariant(match confirmed_snapshot.as_ref() {
     Some(snapshot) => snapshot.version <= i64::from(revision.version),
     None => true,
@@ -403,7 +404,32 @@ struct DocumentState {
     ///
     /// A newer edit clears this flag.
     analysis_failed: bool,
-    pending_analysis: Option<AbortHandle>,
+    pending_analysis: Option<PendingAnalysis>,
+}
+
+/// The analysis task of one document generation.
+///
+/// A newer edit, a reopen, or a close replaces this generation.
+/// That owner calls `cancel`, which ends the task and sets the flag.
+/// The blocking jobs of the task read the flag at their cancellation points.
+/// So a stopped job releases its worker permit soon, as a cancelled completion does.
+#[invariant(true)]
+struct PendingAnalysis {
+    task: AbortHandle,
+    cancellation: CancellationSource,
+}
+
+impl PendingAnalysis {
+    /// Stop the task and its blocking job.
+    ///
+    /// The abort drops the task at its next await, and with it a wait for a permit.
+    /// A job that already runs keeps its permit until it reads the flag.
+    #[requires(true)]
+    #[ensures(true)]
+    fn cancel(self) {
+        self.task.abort();
+        self.cancellation.cancel();
+    }
 }
 
 impl DocumentState {
@@ -572,7 +598,8 @@ impl DocumentStore {
             Option<&'snapshot DocumentSnapshot>,
             LineIndex,
             i64,
-        ) -> PreparedDocumentAnalysis
+            &CancellationToken,
+        ) -> Result<PreparedDocumentAnalysis, Interrupted>
         + Send
         + 'static,
     ) {
@@ -587,7 +614,7 @@ impl DocumentStore {
                 if let Some(previous) = data.documents.remove(&uri)
                     && let Some(pending) = previous.into_data().pending_analysis
                 {
-                    pending.abort();
+                    pending.cancel();
                 }
                 let (confirmed, _) = watch::channel(());
                 let (diagnostics, _) = watch::channel(());
@@ -631,7 +658,8 @@ impl DocumentStore {
             Option<&'snapshot DocumentSnapshot>,
             LineIndex,
             i64,
-        ) -> PreparedDocumentAnalysis
+            &CancellationToken,
+        ) -> Result<PreparedDocumentAnalysis, Interrupted>
         + Send
         + 'static,
     ) -> bool {
@@ -661,7 +689,7 @@ impl DocumentStore {
                 .expect("the document stays open until the edit is stored");
             let document = document.edit(|state| {
                 if let Some(pending) = state.pending_analysis.take() {
-                    pending.abort();
+                    pending.cancel();
                 }
                 state.text_index = next_index;
                 state.revision = new!(DocumentRevision {
@@ -705,7 +733,7 @@ impl DocumentStore {
                 return false;
             };
             if let Some(pending) = document.into_data().pending_analysis {
-                pending.abort();
+                pending.cancel();
             }
             send();
             true
@@ -716,7 +744,8 @@ impl DocumentStore {
     ///
     /// Production passes `PreparedDocumentAnalysis::prepare_indexed`.
     /// A test passes its own function.
-    /// Generation checks, permits, the exit guard, and publication stay in this function.
+    /// `prepare` returns `Interrupted` only when the flag that it gets is set.
+    /// Generation checks, permits, cancellation, the exit guard, and publication stay in this function.
     #[requires(true)]
     #[ensures(true)]
     fn schedule_analysis(
@@ -728,13 +757,17 @@ impl DocumentStore {
             Option<&'snapshot DocumentSnapshot>,
             LineIndex,
             i64,
-        ) -> PreparedDocumentAnalysis
+            &CancellationToken,
+        ) -> Result<PreparedDocumentAnalysis, Interrupted>
         + Send
         + 'static,
     ) {
         let store = self.clone();
         let task_uri = uri.clone();
         let permits = Arc::clone(&self.worker_permits);
+        let cancellation = CancellationSource::new();
+        let prepare_cancellation = cancellation.token();
+        let confirm_cancellation = cancellation.token();
         let task = tokio::spawn(async move {
             let debounce_deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
             let Some((line_index, version, confirmed)) = store.analysis_input(&task_uri, identity)
@@ -750,12 +783,19 @@ impl DocumentStore {
                 armed: true,
             };
             let prepared = match run_with_worker_permit(Arc::clone(&permits), move || {
-                prepare(confirmed.as_deref(), line_index, i64::from(version))
+                prepare(
+                    confirmed.as_deref(),
+                    line_index,
+                    i64::from(version),
+                    &prepare_cancellation,
+                )
             })
             .await
             {
-                Ok(prepared) => prepared,
-                Err(_) => return,
+                Ok(Ok(prepared)) => prepared,
+                // Only `PendingAnalysis::cancel` sets the flag.
+                // The owner that called it already replaced this generation.
+                Ok(Err(Interrupted)) | Err(_) => return,
             };
             if let Some(provisional) = prepared.provisional() {
                 if !store.install_provisional(&task_uri, identity, version, provisional, &publisher)
@@ -774,14 +814,16 @@ impl DocumentStore {
                 // A lifecycle test holds this worker inside its hook.
                 #[cfg(test)]
                 if let Some(hook) = confirmation_hook {
-                    return hook(Box::new(move || prepared.confirm()));
+                    return hook(Box::new(move || prepared.confirm(&confirm_cancellation)));
                 }
-                prepared.confirm()
+                prepared.confirm(&confirm_cancellation)
             })
             .await
             {
-                Ok(snapshot) => Arc::new(snapshot),
-                Err(_) => return,
+                Ok(Ok(snapshot)) => Arc::new(snapshot),
+                // Only `PendingAnalysis::cancel` sets the flag.
+                // The owner that called it already replaced this generation.
+                Ok(Err(Interrupted)) | Err(_) => return,
             };
             if let Some(publication) =
                 store.store_confirmation(&task_uri, identity, version, snapshot)
@@ -797,27 +839,30 @@ impl DocumentStore {
                 publisher(outgoing);
             }
         });
-        let abort_handle = task.abort_handle();
-        let stored = self.edit_documents(|data| {
+        let pending = PendingAnalysis {
+            task: task.abort_handle(),
+            cancellation,
+        };
+        let rejected = self.edit_documents(|data| {
             let current = data
                 .documents
                 .get(&uri)
                 .is_some_and(|document| document.revision.identity == identity);
             if !current {
-                return false;
+                return Some(pending);
             }
             let document = data
                 .documents
                 .remove(&uri)
                 .expect("the document stays open until the task is stored");
             let document = document.edit(|state| {
-                state.pending_analysis = Some(abort_handle);
+                state.pending_analysis = Some(pending);
             });
             data.documents.insert(uri, document);
-            true
+            None
         });
-        if !stored {
-            task.abort();
+        if let Some(pending) = rejected {
+            pending.cancel();
         }
     }
 
@@ -2198,10 +2243,12 @@ mod tests {
 
     pub(super) const SHUTDOWN_CONFIRMATION_VERSION: i32 = 2;
     /// The confirmation job of one analysis.
-    type ConfirmationJob = Box<dyn FnOnce() -> DocumentSnapshot + Send>;
+    /// It returns `Interrupted` when the generation flag stops it.
+    type ConfirmationJob = Box<dyn FnOnce() -> Result<DocumentSnapshot, Interrupted> + Send>;
     /// A hook that runs the confirmation job on the worker thread.
     /// The hook can hold the worker before and after the job.
-    type ConfirmationHook = Box<dyn FnOnce(ConfirmationJob) -> DocumentSnapshot + Send>;
+    type ConfirmationHook =
+        Box<dyn FnOnce(ConfirmationJob) -> Result<DocumentSnapshot, Interrupted> + Send>;
 
     thread_local! {
         pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<ConfirmationHook>> =
@@ -2394,7 +2441,7 @@ mod tests {
                     let _ = started.send(());
                     let _ = hold.recv();
                     let snapshot = confirm();
-                    let _ = finished.send(());
+                    let _ = finished.send(snapshot.is_ok());
                     snapshot
                 })));
                 let result = run_on_runtime(serve_transport(server));
@@ -2427,7 +2474,11 @@ mod tests {
             server_result
                 .expect("the LSP server thread does not panic")
                 .expect("run the LSP server");
-            worker_result.expect("the confirmation worker completes after release");
+            let confirmed = worker_result.expect("the confirmation worker completes after release");
+            assert!(
+                confirmed,
+                "the shutdown does not cancel the open document's confirmation"
+            );
         });
     }
 
@@ -2984,7 +3035,10 @@ mod tests {
             "mi klama".to_owned(),
             1,
             no_diagnostics_publisher(),
-            move |_confirmed: Option<&DocumentSnapshot>, _text, _version| {
+            move |_confirmed: Option<&DocumentSnapshot>,
+                  _text,
+                  _version,
+                  _cancellation: &CancellationToken| {
                 arrived_tx
                     .send(())
                     .expect("the test waits for the analysis job");
@@ -3064,7 +3118,10 @@ mod tests {
             "mi klama".to_owned(),
             1,
             no_diagnostics_publisher(),
-            move |_confirmed: Option<&DocumentSnapshot>, _text, _version| {
+            move |_confirmed: Option<&DocumentSnapshot>,
+                  _text,
+                  _version,
+                  _cancellation: &CancellationToken| {
                 arrived_tx
                     .send(())
                     .expect("the test waits for the analysis job");
@@ -3246,14 +3303,14 @@ mod tests {
             }],
             ServerPositionEncoding::Utf16,
             publisher,
-            move |confirmed, text, version| {
+            move |confirmed, text, version, cancellation: &CancellationToken| {
                 job_arrived_tx
                     .send(())
                     .expect("the test waits for the analysis job");
                 job_release_rx
                     .recv()
                     .expect("the test releases the analysis job");
-                PreparedDocumentAnalysis::prepare_indexed(confirmed, text, version)
+                PreparedDocumentAnalysis::prepare_indexed(confirmed, text, version, cancellation)
             },
         ));
         wait_for_signal(job_arrived_rx, "analysis did not reach the hold").await;
@@ -3741,6 +3798,228 @@ mod tests {
             published.push(version);
         }
         assert_eq!(published, vec![2]);
+    }
+
+    /// How a test replaces the analysis of an open document.
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy)]
+    enum Supersession {
+        Edit,
+        Reopen,
+        Close,
+    }
+
+    /// A preparation that keeps its worker permit until its flag is set.
+    ///
+    /// It reports its start and then reads the flag, as the parser does.
+    /// It reports the stop when it reads a set flag.
+    /// After 60 seconds it panics, so a missing cancellation fails the test.
+    #[requires(true)]
+    #[ensures(true)]
+    fn held_preparation(
+        started: std::sync::mpsc::SyncSender<()>,
+        stopped: std::sync::mpsc::SyncSender<()>,
+    ) -> impl for<'snapshot> FnOnce(
+        Option<&'snapshot DocumentSnapshot>,
+        LineIndex,
+        i64,
+        &CancellationToken,
+    ) -> Result<PreparedDocumentAnalysis, Interrupted>
+    + Send
+    + 'static {
+        move |_confirmed: Option<&DocumentSnapshot>,
+              _text: LineIndex,
+              _version: i64,
+              cancellation: &CancellationToken| {
+            started.send(()).expect("the test waits for the start");
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !cancellation.is_cancelled() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "nothing cancelled the held preparation"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            stopped.send(()).expect("the test waits for the stop");
+            Err(Interrupted)
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_superseded_or_closed_analysis_releases_its_permit() {
+        const NEW_TEXT: &str = "do cadzu";
+        for supersession in [
+            Supersession::Edit,
+            Supersession::Reopen,
+            Supersession::Close,
+        ] {
+            // One permit: the next analysis can run only after the held job releases it.
+            let permits = Arc::new(Semaphore::new(1));
+            let store = DocumentStore::with_worker_permits(Arc::clone(&permits));
+            let uri = Url::parse("file:///held-analysis.jbo").expect("valid test URI");
+            let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+            let (stopped_tx, stopped_rx) = std::sync::mpsc::sync_channel(1);
+            store.open(
+                uri.clone(),
+                "mi klama".to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                held_preparation(started_tx, stopped_tx),
+            );
+            wait_for_signal(started_rx, "the held preparation did not start").await;
+            assert_eq!(permits.available_permits(), 0, "{supersession:?}");
+
+            match supersession {
+                Supersession::Edit => assert!(store.change(
+                    &uri,
+                    2,
+                    vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: NEW_TEXT.to_owned(),
+                    }],
+                    ServerPositionEncoding::Utf16,
+                    no_diagnostics_publisher(),
+                    PreparedDocumentAnalysis::prepare_indexed,
+                )),
+                Supersession::Reopen => store.open(
+                    uri.clone(),
+                    NEW_TEXT.to_owned(),
+                    1,
+                    no_diagnostics_publisher(),
+                    PreparedDocumentAnalysis::prepare_indexed,
+                ),
+                Supersession::Close => assert!(store.close(&uri)),
+            }
+            wait_for_signal(stopped_rx, "the replaced preparation did not read its flag").await;
+
+            match supersession {
+                Supersession::Edit | Supersession::Reopen => {
+                    let snapshot = expect_ready(
+                        tokio::time::timeout(
+                            Duration::from_secs(60),
+                            store.snapshot_for_features(&uri),
+                        )
+                        .await
+                        .expect("the replacement analysis gets the released permit"),
+                        "the replacement analysis completes",
+                    );
+                    assert_eq!(snapshot.text.as_ref(), NEW_TEXT, "{supersession:?}");
+                }
+                Supersession::Close => {}
+            }
+            let permit = tokio::time::timeout(Duration::from_secs(60), permits.acquire())
+                .await
+                .expect("the stopped preparation released its permit")
+                .expect("semaphore open");
+            drop(permit);
+        }
+    }
+
+    /// A flag set during the bracket walk of a parsed document ends the
+    /// confirmation job, and the job releases its worker permit.
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_flag_set_inside_the_bracket_walk_releases_the_permit() {
+        for (text, recovered) in [
+            ("lo prenu cu broda .i ".repeat(24), false),
+            ("ku\n.i mi klama lo\n.i do cadzu lo\n".to_owned(), true),
+        ] {
+            let permits = Arc::new(Semaphore::new(1));
+            let source = CancellationSource::new();
+            let token = source.token();
+            let prepared = PreparedDocumentAnalysis::prepare_indexed(
+                None,
+                LineIndex::new(Arc::from(text)),
+                1,
+                &token,
+            )
+            .expect("the flag is clear during preparation");
+            let confirmed = run_with_worker_permit(Arc::clone(&permits), move || {
+                // The observer is thread-local, so it starts on the worker thread.
+                let stage = jbotci_interrupt::CancellationStage::new("output.sexpr-build");
+                let observer = jbotci_interrupt::StageObserver::begin();
+                observer.arm_at_first_work(&source, stage);
+                let confirmed = prepared.confirm(&token);
+                assert!(observer.trigger_fired(), "recovered={recovered}");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "recovered={recovered}: the walk must read the generation flag"
+                );
+                confirmed
+            })
+            .await
+            .expect("the confirmation worker does not panic");
+            assert_eq!(confirmed.err(), Some(Interrupted), "recovered={recovered}");
+            assert_eq!(
+                permits.available_permits(),
+                1,
+                "recovered={recovered}: the stopped job released its permit"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_closed_document_cancels_its_running_confirmation() {
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///held-confirmation.jbo").expect("valid test URI");
+        store.open(
+            uri.clone(),
+            "mi klama".to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let first = expect_ready(
+            tokio::time::timeout(Duration::from_secs(60), store.snapshot_for_features(&uri))
+                .await
+                .expect("the first analysis completes"),
+            "the first analysis completes",
+        );
+        assert_eq!(first.version, 1);
+
+        // The hook applies to this version only.
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        // Dropping the sender releases the worker if the test fails.
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        CONFIRMATION_HOOK.set(Some(Box::new(move |confirm: ConfirmationJob| {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            let confirmed = confirm();
+            let _ = result_tx.send(confirmed.as_ref().err().copied());
+            confirmed
+        })));
+        assert!(store.change(
+            &uri,
+            SHUTDOWN_CONFIRMATION_VERSION,
+            vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: "do cadzu".to_owned(),
+            }],
+            ServerPositionEncoding::Utf16,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        ));
+        wait_for_signal(started_rx, "the confirmation did not start").await;
+
+        assert!(store.close(&uri));
+        release_tx.send(()).expect("release the held confirmation");
+        let stopped = tokio::time::timeout(Duration::from_secs(60), result_rx)
+            .await
+            .expect("the cancelled confirmation stops")
+            .expect("the confirmation job returns to its hook");
+        assert_eq!(
+            stopped,
+            Some(Interrupted),
+            "the confirmation must read the flag that the close set"
+        );
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
