@@ -1,4 +1,8 @@
 let nextTooltipId = 1;
+// Every measurement gets a new request number, and the card keeps the number
+// of its latest one. A reply to an older measurement carries coordinates that
+// a later scroll, resize or anchor change made wrong, so it is discarded.
+let nextPlacementRequest = 1;
 const hostSelector = ".dictionary-tooltip-host, .reference-tooltip-host";
 const stylesReady = () => {
     const shellStyle = window.getComputedStyle(root);
@@ -161,8 +165,11 @@ const measureHost = (host, tooltip) => {
             ? "auto" : "visible";
     }
     const tooltipRect = tooltip.getBoundingClientRect();
+    const request = nextPlacementRequest++;
+    tooltip.dataset.jbotciPlacementRequest = String(request);
     send({
         id: host.dataset.jbotciTooltipId,
+        request,
         host_rect: rectFor(host),
         tooltip_size: {
             width: tooltipRect.width,
@@ -223,32 +230,49 @@ const scheduleMeasure = (event) => {
     }
     frame(() => frame(() => activateFromEvent(target)));
 };
+// The elements of a card that Tab reaches: its focusable elements, or the
+// card itself when its content overflows and it has none. A card that scrolls
+// must be a focus target, because otherwise the keyboard cannot scroll it to
+// its clipped content. A card that fits and has no focusable element gets no
+// Tab stop.
+const cardFocusTargets = (tooltip) => {
+    const inside = Array.from(tooltip.querySelectorAll(focusableSelector));
+    if (inside.length > 0) return inside;
+    return tooltip.scrollHeight > tooltip.clientHeight || tooltip.scrollWidth > tooltip.clientWidth
+        ? [tooltip] : [];
+};
 // The words of a text output and their external cards are in separate
 // regions, so the document order of Tab does not lead from a word into its
 // card. Tab on a word with an open card moves into the card. Tab on the
-// last focusable element of the card moves to the next focusable element of
-// the output after the word, and Shift+Tab on the first one moves back to the
-// word. Other keys and other positions keep the default order.
+// last focus target of the card moves to the next focusable element of the
+// output after the word, and Shift+Tab on the first one moves back to the
+// word. An inline card is inside its word, so the document order already
+// works for its focusable elements. It needs the routing only when the card
+// itself is the focus target, because the card is not in the Tab order. Other
+// keys and other positions keep the default order.
 const moveFocusBetweenWordAndCard = (event) => {
     if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target instanceof Element ? event.target : null;
     const host = target && hostForTarget(target);
-    if (!host || !host.dataset.dictionaryTooltipTarget) return;
+    if (!host) return;
     const tooltip = tooltipForHost(host);
-    if (!tooltip) return;
-    const onWord = host.contains(target);
+    if (!tooltip || isLabelClickCard(tooltip)) return;
+    const onWord = host.contains(target) && !tooltip.contains(target);
     // From the word, Tab enters only a card that shows. Focus inside a card
     // means that the card shows, so routing out of it never waits for a
     // placement.
     if (onWord && (!isActive(tooltip) || !tooltip.hasAttribute("data-jbotci-position-ready"))) return;
-    const inCard = Array.from(tooltip.querySelectorAll(focusableSelector));
+    const inCard = cardFocusTargets(tooltip);
     if (inCard.length === 0) return;
+    const external = Boolean(host.dataset.dictionaryTooltipTarget);
+    const cardIsTarget = inCard[0] === tooltip;
+    if (!external && !cardIsTarget) return;
     let next = null;
     if (onWord) {
         if (!event.shiftKey) next = inCard[0];
     } else if (event.shiftKey) {
         if (target === inCard[0]) next = triggerOf(host, tooltip);
-    } else if (target === inCard[inCard.length - 1]) {
+    } else if (external && target === inCard[inCard.length - 1]) {
         const scope = host.closest("[data-dictionary-tooltip-scope]");
         next = scope && Array.from(scope.querySelectorAll(focusableSelector)).find(
             (element) => !host.contains(element) &&
@@ -257,6 +281,9 @@ const moveFocusBetweenWordAndCard = (event) => {
     }
     if (next) {
         event.preventDefault();
+        // The card takes focus only through this routing, so it stays out of
+        // the Tab order.
+        if (next === tooltip) tooltip.setAttribute("tabindex", "-1");
         next.focus();
     }
 };
@@ -267,10 +294,12 @@ listen(document, "focusout", scheduleDeactivate, { capture: true });
 listen(document, "click", scheduleMeasure, { capture: true });
 listen(document, "keydown", moveFocusBetweenWordAndCard);
 // Scroll and resize only move cards that are open. They never open a card.
+// An open card whose first placement is still pending is measured again too,
+// because the pending reply holds the coordinates from before the move.
 const measureActiveHosts = () => {
     for (const host of Array.from(root.querySelectorAll(hostSelector))) {
         const tooltip = tooltipForHost(host);
-        if (tooltip && isActive(tooltip) && tooltip.hasAttribute("data-jbotci-position-ready")) {
+        if (tooltip && isActive(tooltip)) {
             measureHost(host, tooltip);
         }
     }
@@ -298,6 +327,7 @@ return (command) => {
     // A reply can arrive after the user left the card. It must not make the
     // closed card eligible to show again.
     if (!tooltip || !isActive(tooltip)) return;
+    if (tooltip.dataset.jbotciPlacementRequest !== String(placement.request)) return;
     const left = `${Number(placement.left).toFixed(2)}px`;
     const top = `${Number(placement.top).toFixed(2)}px`;
     tooltip.style.setProperty("--dictionary-tooltip-left", left);

@@ -414,3 +414,70 @@ test("an inline block card that another card replaces gives focus back to its la
   await page.waitForTimeout(100);
   assert.deepEqual(await insideCard(), { inCard: false, onLabel: true });
 });
+
+test("the keyboard scrolls an open card that overflows and has no links", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, {
+        text: "mi nelci lo mlatu",
+        output: mode,
+        viewport: { width: 1200, height: 250 },
+      });
+      try {
+        const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(2)
+          .getAttribute("data-dictionary-tooltip-target");
+        const words = page.locator("#gentufa-text-output .bracket-word-link");
+        await words.nth(2).focus();
+        const opened = await wordCard(page, 2);
+        assert.equal(opened.scrolls, true, "the card must overflow for this test");
+        const cardState = () => page.evaluate((id) => {
+          const card = document.getElementById(id).querySelector(".rich-dictionary-tooltip");
+          const last = card.lastElementChild.getBoundingClientRect();
+          const box = card.getBoundingClientRect();
+          return {
+            links: card.querySelectorAll("a[href], button").length,
+            focused: document.activeElement === card,
+            atEnd: card.scrollTop > 0 && card.scrollTop + card.clientHeight >= card.scrollHeight - 1,
+            lastVisible: last.bottom <= box.bottom + 1,
+          };
+        }, cardId);
+        const before = await cardState();
+        assert.equal(before.links, 0);
+        assert.equal(before.lastVisible, false);
+        await page.keyboard.press("Tab");
+        assert.equal((await cardState()).focused, true);
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("End");
+        await page.waitForFunction((id) => {
+          const card = document.getElementById(id).querySelector(".rich-dictionary-tooltip");
+          return card.scrollTop + card.clientHeight >= card.scrollHeight - 1;
+        }, cardId);
+        const after = await cardState();
+        assert.deepEqual(after, { links: 0, focused: true, atEnd: true, lastVisible: true });
+        await page.keyboard.press("Shift+Tab");
+        assert.deepEqual(await focusOwner(page), { word: 2 });
+        await wordCard(page, 2);
+        await page.keyboard.press("Tab");
+        assert.equal((await cardState()).focused, true);
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await focusOwner(page), { word: 3 });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("Tab skips an open card that fits and has no links", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "mi nelci lo mlatu", output: "plain" });
+  t.after(() => context.close());
+  const words = page.locator("#gentufa-text-output .bracket-word-link");
+  await words.nth(2).focus();
+  assert.equal((await wordCard(page, 2)).scrolls, false);
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await focusOwner(page), { word: 3 });
+});

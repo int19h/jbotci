@@ -5693,12 +5693,45 @@ fn dictionary_tooltip_trigger(
         .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
 }
 
+/// The elements of a card that Tab reaches: its focusable elements, or the
+/// card itself when its content overflows and it has none. A card that
+/// scrolls must be a focus target, because otherwise the keyboard cannot
+/// scroll it to its clipped content. A card that fits and has no focusable
+/// element gets no Tab stop.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(ret.iter().all(|element| tooltip.contains(Some(element.as_ref()))))]
+fn dictionary_tooltip_focus_targets(tooltip: &web_sys::HtmlElement) -> Vec<web_sys::HtmlElement> {
+    let inside: Vec<web_sys::HtmlElement> = tooltip
+        .query_selector_all(FOCUSABLE_SELECTOR)
+        .map(|list| {
+            (0..list.length())
+                .filter_map(|index| list.item(index))
+                .filter_map(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !inside.is_empty() {
+        return inside;
+    }
+    let overflows = tooltip.scroll_height() > tooltip.client_height()
+        || tooltip.scroll_width() > tooltip.client_width();
+    if overflows {
+        vec![tooltip.clone()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The words of a text output and their external cards are in separate
 /// regions, so the document order of Tab does not lead from a word into its
 /// card. Tab on a word with an open card moves into the card. Tab on the last
-/// focusable element of the card moves to the next focusable element of the
-/// output after the word, and Shift+Tab on the first one moves back to the
-/// word. Other keys and other positions keep the default order.
+/// focus target of the card moves to the next focusable element of the output
+/// after the word, and Shift+Tab on the first one moves back to the word. An
+/// inline card is inside its word, so the document order already works for
+/// its focusable elements. It needs the routing only when the card itself is
+/// the focus target, because the card is not in the Tab order. Other keys and
+/// other positions keep the default order.
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
@@ -5722,14 +5755,15 @@ pub(super) fn move_focus_between_word_and_card(event: &web_sys::Event) {
     let Some(host) = dictionary_tooltip_host_for_target(&target) else {
         return;
     };
-    if !host.has_attribute("data-dictionary-tooltip-target") {
+    // The click-opened reference card is a dialog in the Tab order.
+    if host.matches(".reference-tooltip-host").unwrap_or(false) {
         return;
     }
     let Some(tooltip) = dictionary_tooltip_element_for_host(&host) else {
         return;
     };
     let target_node: &web_sys::Node = target.as_ref();
-    let on_word = host.contains(Some(target_node));
+    let on_word = host.contains(Some(target_node)) && !tooltip.contains(Some(target_node));
     // From the word, Tab enters only a card that shows. Focus inside a card
     // means that the card shows, so routing out of it never waits for a
     // placement.
@@ -5742,37 +5776,35 @@ pub(super) fn move_focus_between_word_and_card(event: &web_sys::Event) {
     {
         return;
     }
-    let Ok(in_card) = tooltip.query_selector_all(FOCUSABLE_SELECTOR) else {
+    let in_card = dictionary_tooltip_focus_targets(&tooltip);
+    let (Some(first), Some(last)) = (in_card.first(), in_card.last()) else {
         return;
     };
-    let element_at = |list: &web_sys::NodeList, index: u32| {
-        list.item(index)
-            .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
-    };
-    let (Some(first), Some(last)) = (
-        element_at(&in_card, 0),
-        in_card
-            .length()
-            .checked_sub(1)
-            .and_then(|index| element_at(&in_card, index)),
-    ) else {
+    let external = host.has_attribute("data-dictionary-tooltip-target");
+    let card_is_target = first.is_same_node(Some(tooltip.as_ref()));
+    if !external && !card_is_target {
         return;
-    };
+    }
     let next = if on_word {
-        (!key_event.shift_key()).then_some(first)
+        (!key_event.shift_key()).then(|| first.clone())
     } else if key_event.shift_key() {
         if target_node.is_same_node(Some(first.as_ref())) {
             dictionary_tooltip_trigger(&host, &tooltip)
         } else {
             None
         }
-    } else if target_node.is_same_node(Some(last.as_ref())) {
+    } else if external && target_node.is_same_node(Some(last.as_ref())) {
         next_focusable_in_scope_after(&host)
     } else {
         None
     };
     if let Some(next) = next {
         event.prevent_default();
+        // The card takes focus only through this routing, so it stays out of
+        // the Tab order.
+        if card_is_target && next.is_same_node(Some(tooltip.as_ref())) {
+            let _ = tooltip.set_attribute("tabindex", "-1");
+        }
         let _ = next.focus();
     }
 }
@@ -6135,6 +6167,9 @@ pub(super) fn dictionary_tooltip_visible_top(document: &web_sys::Document) -> f6
 #[invariant(true)]
 pub(super) struct DesktopTooltipMeasure {
     pub(super) id: String,
+    /// The bridge's number for this measurement. The placement echoes it, so
+    /// the bridge can discard a reply that a later measurement replaced.
+    pub(super) request: u64,
     pub(super) host_rect: ReferenceRect,
     pub(super) tooltip_size: platform::Size,
     pub(super) viewport: platform::Viewport,
@@ -6146,6 +6181,7 @@ pub(super) struct DesktopTooltipMeasure {
 #[invariant(true)]
 pub(super) struct DesktopTooltipPlacement {
     pub(super) id: String,
+    pub(super) request: u64,
     pub(super) left: f64,
     pub(super) top: f64,
 }
@@ -6177,6 +6213,7 @@ fn mount_desktop_tooltip_bridge(slot: DesktopBridgeSlot, mount: DesktopMountId) 
             if let Err(error) =
                 eval.send(DesktopBridgeCommand::Placement(DesktopTooltipPlacement {
                     id: measure.id,
+                    request: measure.request,
                     left: position.left,
                     top: position.top,
                 }))

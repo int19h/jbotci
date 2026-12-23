@@ -203,6 +203,10 @@
         return state;
     };
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const tooltipForProbe = (host) => {
+        const target = host.dataset.dictionaryTooltipTarget;
+        return target ? document.getElementById(target).firstElementChild : host.querySelector(".rich-dictionary-tooltip");
+    };
     const isActiveCard = (card) => card.getAttribute("data-dictionary-tooltip-active") === "true";
     const externalHost = original.querySelector("[data-dictionary-tooltip-target]");
     const externalCard = original.querySelector(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip");
@@ -241,7 +245,7 @@
     advanceFrame();
     advanceFrame();
     equal(tooltip.messages.length, 2, "hover measures the card");
-    tooltip.send({ type: "placement", value: { id: tooltip.messages[1].value.id, left: 5, top: 7 } });
+    tooltip.send({ type: "placement", value: { id: tooltip.messages[1].value.id, request: tooltip.messages[1].value.request, left: 5, top: 7 } });
     await settle();
     equal(externalCard.getAttribute("data-jbotci-position-ready"), "true", "placement makes the open card ready");
     externalHostHover.engaged = false;
@@ -263,7 +267,7 @@
     equal(externalCard.hasAttribute("data-jbotci-position-ready"), false, "a new activation waits for its placement");
     externalHostHover.engaged = false;
     externalHost.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-    tooltip.send({ type: "placement", value: { id: tooltip.messages[2].value.id, left: 5, top: 7 } });
+    tooltip.send({ type: "placement", value: { id: tooltip.messages[2].value.id, request: tooltip.messages[2].value.request, left: 5, top: 7 } });
     await settle();
     equal(externalCard.hasAttribute("data-jbotci-position-ready"), false, "a late reply leaves the closed card not ready");
     equal(externalCard.hasAttribute("data-dictionary-tooltip-active"), false, "a late reply leaves the card closed");
@@ -300,7 +304,7 @@
     advanceFrame();
     advanceFrame();
     const focusMeasure = tooltip.messages.at(-1);
-    tooltip.send({ type: "placement", value: { id: focusMeasure.value.id, left: 5, top: 7 } });
+    tooltip.send({ type: "placement", value: { id: focusMeasure.value.id, request: focusMeasure.value.request, left: 5, top: 7 } });
     await settle();
     equal(externalCard.getAttribute("data-jbotci-position-ready"), "true", "focus opens and places the card");
     equal(tab(externalHost), true, "Tab on the word is routed");
@@ -348,7 +352,7 @@
 
     // The same holds for an inline card.
     const inlineCard = tooltipHost.querySelector(".rich-dictionary-tooltip");
-    tooltip.send({ type: "placement", value: { id: tooltip.messages.at(-1).value.id, left: 5, top: 7 } });
+    tooltip.send({ type: "placement", value: { id: tooltip.messages.at(-1).value.id, request: tooltip.messages.at(-1).value.request, left: 5, top: 7 } });
     await settle();
     inlineHover.focused = true;
     tooltipHost.querySelector(".inline-card-link").focus();
@@ -375,7 +379,7 @@
     tooltipHost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     advanceFrame();
     advanceFrame();
-    tooltip.send({ type: "placement", value: { id: tooltip.messages.at(-1).value.id, left: 5, top: 7 } });
+    tooltip.send({ type: "placement", value: { id: tooltip.messages.at(-1).value.id, request: tooltip.messages.at(-1).value.request, left: 5, top: 7 } });
     await settle();
     equal(isActiveCard(inlineCard), true, "hover opens the inline card");
     inlineHover.engaged = false;
@@ -385,6 +389,137 @@
     original.querySelector(".watched").dispatchEvent(new Event("scroll", { bubbles: true }));
     window.dispatchEvent(new Event("resize"));
     equal(tooltip.messages.length, beforeInlineScroll, "scroll and resize do not measure a closed inline card");
+
+    // A scroll while the first placement is pending measures the open card
+    // again, and the bridge discards the reply to the older measurement. The
+    // test places cards the way the app does: below the word, `gap` pixels
+    // under it.
+    const style = document.createElement("style");
+    style.textContent = `
+        .probe-card { position: fixed; left: 0; top: 0; width: 200px; height: 40px; overflow: auto; }
+        .probe-card:not([data-jbotci-position-ready]) { visibility: hidden; }
+        .probe-card .probe-content { height: 200px; }
+        .probe-host { display: inline-block; width: 60px; height: 20px; }`;
+    document.head.append(style);
+    const probe = document.createElement("div");
+    probe.setAttribute("data-dictionary-tooltip-scope", "true");
+    probe.innerHTML = `
+        <a class="probe-before" href="#before">before</a>
+        <span class="dictionary-tooltip-host probe-host probe-tall" tabindex="0"
+          data-dictionary-tooltip-target="probe-tall-${2}" data-dictionary-tooltip-preference="below">tall</span>
+        <span class="dictionary-tooltip-host probe-host probe-short" tabindex="0"
+          data-dictionary-tooltip-target="probe-short-${2}" data-dictionary-tooltip-preference="below">short</span>
+        <span class="dictionary-tooltip-host probe-host probe-inline" tabindex="0">inline<span
+          class="rich-dictionary-tooltip probe-card"><div class="probe-content">inline gloss</div></span></span>
+        <a class="probe-after" href="#after">after</a>
+        <span id="probe-tall-2" class="bracket-dictionary-tooltip-external"><span
+          class="rich-dictionary-tooltip probe-card"><div class="probe-content">tall gloss</div></span></span>
+        <span id="probe-short-2" class="bracket-dictionary-tooltip-external"><span
+          class="rich-dictionary-tooltip probe-card" style="height: auto">short gloss</span></span>`;
+    original.querySelector("main").append(probe);
+    const gap = 4;
+    const placeBelow = (message) => tooltip.send({
+        type: "placement",
+        value: {
+            id: message.value.id,
+            request: message.value.request,
+            left: message.value.host_rect.left,
+            top: message.value.host_rect.bottom + gap,
+        },
+    });
+    const hitsWord = (host) => {
+        const rect = host.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return hit === host || host.contains(hit);
+    };
+    const openByFocus = (host, state) => {
+        state.focused = true;
+        host.focus();
+        advanceFrame();
+        advanceFrame();
+        return tooltip.messages.at(-1);
+    };
+    for (const [name, move] of [
+        ["scroll", (host) => {
+            host.style.marginTop = "40px";
+            original.querySelector(".watched").dispatchEvent(new Event("scroll", { bubbles: true }));
+        }],
+        ["resize", (host) => {
+            host.style.marginTop = "80px";
+            window.dispatchEvent(new Event("resize"));
+        }],
+    ]) {
+        for (const selector of [".probe-tall", ".probe-inline"]) {
+            const host = probe.querySelector(selector);
+            const card = tooltipForProbe(host);
+            const state = engagement(host);
+            host.style.marginTop = "0px";
+            const first = openByFocus(host, state);
+            equal(isActiveCard(card), true, `${name} ${selector}: focus opens the card`);
+            equal(card.hasAttribute("data-jbotci-position-ready"), false, `${name} ${selector}: the card waits for its placement`);
+            const before = tooltip.messages.length;
+            move(host);
+            equal(tooltip.messages.length, before + 1, `${name} ${selector}: a move before the reply measures the open card again`);
+            const second = tooltip.messages.at(-1);
+            assert(second.value.host_rect.top > first.value.host_rect.top, `${name} ${selector}: the new measurement sees the moved word`);
+            placeBelow(first);
+            await settle();
+            equal(card.hasAttribute("data-jbotci-position-ready"), false, `${name} ${selector}: the reply to the older measurement is discarded`);
+            assert(hitsWord(host), `${name} ${selector}: the word takes the hit after the older reply`);
+            placeBelow(second);
+            await settle();
+            equal(card.getAttribute("data-jbotci-position-ready"), "true", `${name} ${selector}: the latest reply places the card`);
+            assert(hitsWord(host), `${name} ${selector}: the word takes the hit after the latest reply`);
+            state.focused = false;
+            host.blur();
+            host.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+            equal(isActiveCard(card), false, `${name} ${selector}: leaving closes the card`);
+        }
+    }
+
+    // An open card that overflows and has no focusable element becomes the
+    // focus target of Tab. A card that fits gets no Tab stop.
+    const tall = probe.querySelector(".probe-tall");
+    const tallCard = tooltipForProbe(tall);
+    tall.style.marginTop = "0px";
+    const tallState = engagement(tall);
+    placeBelow(openByFocus(tall, tallState));
+    await settle();
+    equal(tab(tall), true, "Tab on a word with an overflowing card is routed");
+    equal(document.activeElement, tallCard, "Tab focuses the overflowing card");
+    equal(tallCard.getAttribute("tabindex"), "-1", "the card is focusable but stays out of the Tab order");
+    tallState.focused = false;
+    engagement(tallCard).focused = true;
+    equal(tab(tallCard, true), true, "Shift+Tab on the card is routed");
+    equal(document.activeElement, tall, "Shift+Tab returns to the word");
+    tallCard.focus();
+    equal(tab(tallCard), true, "Tab on the card is routed");
+    equal(document.activeElement.className.includes("probe-short"), true, "Tab on the card moves to the next word");
+    engagement(tallCard).focused = false;
+    const short = probe.querySelector(".probe-short");
+    const shortState = engagement(short);
+    placeBelow(openByFocus(short, shortState));
+    await settle();
+    equal(tooltipForProbe(short).getAttribute("data-jbotci-position-ready"), "true", "focus opens the short card");
+    equal(tab(short), false, "Tab on a word with a card that fits keeps the default order");
+    shortState.focused = false;
+    short.blur();
+    short.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    const inline = probe.querySelector(".probe-inline");
+    const inlineProbeCard = tooltipForProbe(inline);
+    inline.style.marginTop = "0px";
+    const inlineState = engagement(inline);
+    placeBelow(openByFocus(inline, inlineState));
+    await settle();
+    equal(tab(inline), true, "Tab on a word with an overflowing inline card is routed");
+    equal(document.activeElement, inlineProbeCard, "Tab focuses the overflowing inline card");
+    equal(tab(inlineProbeCard, true), true, "Shift+Tab on the inline card is routed");
+    equal(document.activeElement, inline, "Shift+Tab returns to the inline word");
+    inlineState.focused = false;
+    inline.blur();
+    inline.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    probe.remove();
+    style.remove();
 
     engagement(tooltipHost).engaged = true;
     const priorTooltip = tooltip.messages.length;
@@ -404,7 +539,7 @@
     equal(newTooltip.messages.length, 1, "current mount measured the tooltip");
     const placement = {
         type: "placement",
-        value: { id: newTooltip.messages[0].value.id, left: 17, top: 23 },
+        value: { id: newTooltip.messages[0].value.id, request: newTooltip.messages[0].value.request, left: 17, top: 23 },
     };
     tooltip.send(placement);
     tooltip.send({ type: "stop" });
