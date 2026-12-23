@@ -7,6 +7,7 @@ use std::{
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_diagnostics::{Diagnostic, DiagnosticLabel, DiagnosticPhase, DiagnosticSeverity};
+use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_morphology::{Selmaho, WordLike, map_word_like_spans};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
@@ -14,7 +15,7 @@ use jbotci_syntax::{
     partition_syntax_text_units, syntax_text_structure, syntax_tokens,
 };
 use jbotci_web_core::{
-    GentufaMorphologyAnalysis, GentufaWebOptions,
+    GentufaMorphologyAnalysis, GentufaWebError, GentufaWebOptions,
     analyze_gentufa_indexed_syntax_diagnostics_for_words, analyze_gentufa_morphology_indexed,
     complete_gentufa_indexed_analysis,
 };
@@ -100,27 +101,39 @@ pub struct PreparedDocumentAnalysis {
 
 impl PreparedDocumentAnalysis {
     /// Prepare morphology and provisional diagnostics for an existing document version.
+    ///
+    /// The morphology and the paragraph parse use `cancellation`.
+    /// The result is `Interrupted` only when that flag is set.
     #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
-    #[ensures(ret.version == version)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|prepared| prepared.version == version))]
     pub fn prepare_indexed(
         confirmed: Option<&DocumentSnapshot>,
         line_index: LineIndex,
         version: i64,
-    ) -> Self {
+        cancellation: &CancellationToken,
+    ) -> Result<Self, Interrupted> {
         let started = Instant::now();
         let options = GentufaWebOptions::default();
         let morphology_started = Instant::now();
-        let morphology = analyze_gentufa_morphology_indexed(
+        let morphology = match analyze_gentufa_morphology_indexed(
             line_index.indexed_source(),
             &options,
-            &jbotci_interrupt::CancellationToken::never(),
-        )
-        .expect("the built-in default dialect must always compile");
+            cancellation,
+        ) {
+            Ok(morphology) => morphology,
+            Err(GentufaWebError::Interrupted) => return Err(Interrupted),
+            Err(GentufaWebError::Dialect(error)) => {
+                panic!("the built-in default dialect must always compile: {error}")
+            }
+        };
         let morphology_duration = morphology_started.elapsed();
-        let (gate, provisional) = confirmed.map_or(
-            (IncrementalDiagnosticGate::NoConfirmedParagraph, None),
-            |confirmed| provisional_diagnostics(confirmed, &line_index, version, &morphology),
-        );
+        let (gate, provisional) = match confirmed {
+            Some(confirmed) => {
+                provisional_diagnostics(confirmed, &line_index, version, &morphology, cancellation)?
+            }
+            None => (IncrementalDiagnosticGate::NoConfirmedParagraph, None),
+        };
         let total = started.elapsed();
         let provisional_duration = provisional.as_ref().map(|_| total);
         let timings = new!(IncrementalAnalysisTimings {
@@ -128,14 +141,14 @@ impl PreparedDocumentAnalysis {
             provisional: provisional_duration,
             total,
         });
-        new!(PreparedDocumentAnalysis {
+        Ok(new!(PreparedDocumentAnalysis {
             line_index,
             version,
             morphology,
             provisional,
             gate,
             timings,
-        })
+        }))
     }
 
     #[requires(true)]
@@ -157,9 +170,16 @@ impl PreparedDocumentAnalysis {
     }
 
     /// Complete the authoritative full syntax parse, consuming the morphology result.
+    ///
+    /// The full parse and the snapshot projections use `cancellation`.
+    /// The result is `Interrupted` only when that flag is set.
     #[requires(true)]
-    #[ensures(true)]
-    pub fn confirm(self) -> DocumentSnapshot {
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.version == old(self.version)))]
+    pub fn confirm(
+        self,
+        cancellation: &CancellationToken,
+    ) -> Result<DocumentSnapshot, Interrupted> {
         let data!(PreparedDocumentAnalysis {
             line_index,
             version,
@@ -171,9 +191,9 @@ impl PreparedDocumentAnalysis {
             line_index.indexed_source(),
             &options,
             morphology,
-            &jbotci_interrupt::CancellationToken::never(),
+            cancellation,
         );
-        DocumentSnapshot::from_analysis(line_index, version, analysis)
+        DocumentSnapshot::from_analysis(line_index, version, analysis, cancellation)
     }
 }
 
@@ -222,14 +242,23 @@ enum DiagnosticParagraphSide {
     CrossesBoundary,
 }
 
+/// Diagnostics for the edited paragraph, with the confirmed diagnostics around it.
+///
+/// The paragraph parse uses `cancellation`.
+/// The result is `Interrupted` only when that flag is set.
 #[requires(confirmed.version < version)]
-#[ensures(ret.1.is_some() == (ret.0 == IncrementalDiagnosticGate::Passed))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|(gate, provisional)| provisional.is_some() == (*gate == IncrementalDiagnosticGate::Passed)))]
 fn provisional_diagnostics(
     confirmed: &DocumentSnapshot,
     line_index: &LineIndex,
     version: i64,
     morphology: &GentufaMorphologyAnalysis,
-) -> (IncrementalDiagnosticGate, Option<Arc<DiagnosticSnapshot>>) {
+    cancellation: &CancellationToken,
+) -> Result<(IncrementalDiagnosticGate, Option<Arc<DiagnosticSnapshot>>), Interrupted> {
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let edit = document_edit(&confirmed.line_index, line_index);
     // Recovery can store skipped tokens before earlier source tokens in a field.
     // Partition the same token stream that the confirmed parse read.
@@ -237,19 +266,22 @@ fn provisional_diagnostics(
         confirmed.parse.as_data(),
         SyntaxRecoveryParseData::Valid { .. } | SyntaxRecoveryParseData::Recovered { .. }
     ) {
-        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+        return Ok((IncrementalDiagnosticGate::NoConfirmedParagraph, None));
     }
     let old_tokens = syntax_tokens(&confirmed.words.words)
         .expect("RecoveredMorphologySegmentation words must have ordered source attribution");
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let Some(paragraph) = confirmed_paragraph_covering_edit(&old_tokens, edit) else {
-        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+        return Ok((IncrementalDiagnosticGate::NoConfirmedParagraph, None));
     };
     let Some(old_word_range) = word_range_for_bytes(
         &confirmed.words.words,
         paragraph.byte_start,
         paragraph.byte_end,
     ) else {
-        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+        return Ok((IncrementalDiagnosticGate::NoConfirmedParagraph, None));
     };
     let Some(new_word_range) = exact_flank_gate(
         &confirmed.words.words,
@@ -257,8 +289,11 @@ fn provisional_diagnostics(
         old_word_range.clone(),
         edit,
     ) else {
-        return (IncrementalDiagnosticGate::FlankMismatch, None);
+        return Ok((IncrementalDiagnosticGate::FlankMismatch, None));
     };
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let old_paragraph_tokens = &old_tokens[paragraph.token_start..paragraph.token_end];
     let new_paragraph_tokens =
         syntax_tokens(&morphology.morphology().words[new_word_range.clone()])
@@ -268,14 +303,17 @@ fn provisional_diagnostics(
     let new_structure = syntax_text_structure(&new_paragraph_tokens)
         .expect("tokens from syntax_tokens must have ordered source attribution");
     if old_structure != new_structure {
-        return (IncrementalDiagnosticGate::BoundaryStructureChanged, None);
+        return Ok((IncrementalDiagnosticGate::BoundaryStructureChanged, None));
+    }
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
     }
 
     // The paragraph parse starts from the grammar rule through which the document parse reaches
     // the paragraph. Then, at every position inside the paragraph, it tries the same
     // alternatives as the document parse, and an error there lists the same expectations.
     let Some(context) = paragraph_parse_context(&old_tokens, paragraph) else {
-        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+        return Ok((IncrementalDiagnosticGate::NoConfirmedParagraph, None));
     };
     let new_words = &morphology.morphology().words;
     // The words before the paragraph are the same in both versions (the flank gate), so the
@@ -289,12 +327,12 @@ fn provisional_diagnostics(
         .byte_range()
         .map(|range| range.end)
     else {
-        return (IncrementalDiagnosticGate::FlankMismatch, None);
+        return Ok((IncrementalDiagnosticGate::FlankMismatch, None));
     };
 
     let word_delta = signed_delta(new_word_range.len(), old_word_range.len());
     let Some(word_delta) = word_delta else {
-        return (IncrementalDiagnosticGate::FlankMismatch, None);
+        return Ok((IncrementalDiagnosticGate::FlankMismatch, None));
     };
     let mut retained_syntax = Vec::new();
     let mut has_following_syntax_error = false;
@@ -303,6 +341,9 @@ fn provisional_diagnostics(
         .iter()
         .filter(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax)
     {
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
         let side = diagnostic_side(diagnostic, paragraph.byte_start, paragraph.byte_end);
         // Multi-error recovery is a document-wide directive chain. A local
         // parse starts with an empty chain, so it cannot soundly reproduce a
@@ -311,13 +352,13 @@ fn provisional_diagnostics(
         if side == DiagnosticParagraphSide::Before
             && diagnostic.severity == DiagnosticSeverity::Error
         {
-            return (IncrementalDiagnosticGate::CrossParagraphDiagnostic, None);
+            return Ok((IncrementalDiagnosticGate::CrossParagraphDiagnostic, None));
         }
         if side == DiagnosticParagraphSide::Inside {
             continue;
         }
         if side == DiagnosticParagraphSide::CrossesBoundary {
-            return (IncrementalDiagnosticGate::CrossParagraphDiagnostic, None);
+            return Ok((IncrementalDiagnosticGate::CrossParagraphDiagnostic, None));
         }
         has_following_syntax_error |= side == DiagnosticParagraphSide::After
             && diagnostic.severity == DiagnosticSeverity::Error;
@@ -325,7 +366,7 @@ fn provisional_diagnostics(
             .then_some(word_delta)
             .unwrap_or(0);
         let Some(shifted) = shift_diagnostic(diagnostic.clone(), edit, word_index_delta) else {
-            return (IncrementalDiagnosticGate::CrossParagraphDiagnostic, None);
+            return Ok((IncrementalDiagnosticGate::CrossParagraphDiagnostic, None));
         };
         retained_syntax.push(shifted);
     }
@@ -337,7 +378,8 @@ fn provisional_diagnostics(
             &GentufaWebOptions::default(),
             morphology,
             &new_words[context_word_start..new_word_range.end],
-        )
+            cancellation,
+        )?
     } else {
         Vec::new()
     };
@@ -348,7 +390,7 @@ fn provisional_diagnostics(
         .iter()
         .any(|diagnostic| diagnostic.primary_label().span.byte_start < context.paragraph_byte_start)
     {
-        return (IncrementalDiagnosticGate::CrossParagraphDiagnostic, None);
+        return Ok((IncrementalDiagnosticGate::CrossParagraphDiagnostic, None));
     }
     // The paragraph parse ends where the paragraph ends. If the document continues, the
     // document parse finds the next NIhO there instead of the end of input. An error at the
@@ -361,7 +403,7 @@ fn provisional_diagnostics(
                 && diagnostic.primary_label().span.byte_start >= local_end
         })
     {
-        return (IncrementalDiagnosticGate::ParagraphEndError, None);
+        return Ok((IncrementalDiagnosticGate::ParagraphEndError, None));
     }
     // A later syntax error makes the document-wide parser switch to recovery
     // after this locally valid paragraph. Some strict-only warnings are not
@@ -373,7 +415,7 @@ fn provisional_diagnostics(
             .iter()
             .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Warning)
     {
-        return (IncrementalDiagnosticGate::CrossParagraphDiagnostic, None);
+        return Ok((IncrementalDiagnosticGate::CrossParagraphDiagnostic, None));
     }
     let mut global_local_syntax = Vec::with_capacity(local_syntax.len());
     for diagnostic in local_syntax {
@@ -382,13 +424,16 @@ fn provisional_diagnostics(
             continue;
         };
         let Some(global_word_index) = word_index.checked_add(context_word_start) else {
-            return (IncrementalDiagnosticGate::FlankMismatch, None);
+            return Ok((IncrementalDiagnosticGate::FlankMismatch, None));
         };
         global_local_syntax.push(diagnostic.with_data(data! {
             word_index: Some(global_word_index),
         }));
     }
 
+    if cancellation.is_cancelled() {
+        return Err(Interrupted);
+    }
     let diagnostics = if morphology.morphology().errors.is_empty() {
         splice_diagnostics(
             retained_syntax,
@@ -404,7 +449,7 @@ fn provisional_diagnostics(
         line_index: line_index.clone(),
         diagnostics,
     }));
-    (IncrementalDiagnosticGate::Passed, Some(provisional))
+    Ok((IncrementalDiagnosticGate::Passed, Some(provisional)))
 }
 
 #[requires(true)]
@@ -721,6 +766,41 @@ mod tests {
 
     use super::*;
 
+    /// Prepare with a token that no owner can set.
+    #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
+    #[ensures(ret.version == version)]
+    fn prepare_uncancelled(
+        confirmed: Option<&DocumentSnapshot>,
+        line_index: LineIndex,
+        version: i64,
+    ) -> PreparedDocumentAnalysis {
+        PreparedDocumentAnalysis::prepare_indexed(
+            confirmed,
+            line_index,
+            version,
+            &CancellationToken::never(),
+        )
+        .expect("a never token does not stop the preparation")
+    }
+
+    /// Confirm with a token that no owner can set.
+    #[requires(true)]
+    #[ensures(ret.version == old(prepared.version))]
+    fn confirm_uncancelled(prepared: PreparedDocumentAnalysis) -> DocumentSnapshot {
+        prepared
+            .confirm(&CancellationToken::never())
+            .expect("a never token does not stop the confirmation")
+    }
+
+    /// A token whose flag is already set.
+    #[requires(true)]
+    #[ensures(ret.is_cancelled_uninstrumented())]
+    fn cancelled_token() -> CancellationToken {
+        let source = jbotci_interrupt::CancellationSource::new();
+        source.cancel();
+        source.token()
+    }
+
     const DOCUMENT_SCALE_RECOVERED_SOURCE: &str = concat!(
         "ni'o\n",
         ".i mi cusku lu do cusku lu mi klama li'u li'u\n",
@@ -740,11 +820,7 @@ mod tests {
     ) -> PreparedDocumentAnalysis {
         let confirmed = DocumentSnapshot::new(old_source.to_owned(), 1);
         let new_source = old_source.replacen(old_fragment, new_fragment, 1);
-        PreparedDocumentAnalysis::prepare_indexed(
-            Some(&confirmed),
-            LineIndex::new(Arc::from(new_source)),
-            2,
-        )
+        prepare_uncancelled(Some(&confirmed), LineIndex::new(Arc::from(new_source)), 2)
     }
 
     #[requires(prepared.gate() == IncrementalDiagnosticGate::Passed)]
@@ -753,8 +829,66 @@ mod tests {
         let provisional = prepared
             .provisional()
             .expect("the precondition requires a provisional diagnostic layer");
-        let confirmed = prepared.confirm();
+        let confirmed = confirm_uncancelled(prepared);
         assert_eq!(provisional.diagnostics, confirmed.diagnostics);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_set_flag_stops_preparation_and_confirmation() {
+        let line_index = LineIndex::new(Arc::from("mi klama\nni'o\ndo cadzu"));
+        assert_eq!(
+            PreparedDocumentAnalysis::prepare_indexed(
+                None,
+                line_index.clone(),
+                1,
+                &cancelled_token()
+            )
+            .err(),
+            Some(Interrupted),
+            "the morphology must read the flag"
+        );
+        let prepared = prepare_uncancelled(None, line_index, 1);
+        assert_eq!(
+            prepared.confirm(&cancelled_token()).err(),
+            Some(Interrupted),
+            "the document parse must read the flag"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_set_flag_stops_the_paragraph_parse() {
+        let old_source = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
+        let confirmed = DocumentSnapshot::new(old_source.to_owned(), 1);
+        let line_index = LineIndex::new(Arc::from(old_source.replacen(
+            "do cadzu",
+            "do cadzu le zarci",
+            1,
+        )));
+        let morphology = analyze_gentufa_morphology_indexed(
+            line_index.indexed_source(),
+            &GentufaWebOptions::default(),
+            &CancellationToken::never(),
+        )
+        .expect("the default dialect compiles and a never token does not stop");
+        let (gate, _) = provisional_diagnostics(
+            &confirmed,
+            &line_index,
+            2,
+            &morphology,
+            &CancellationToken::never(),
+        )
+        .expect("a never token does not stop the paragraph parse");
+        // The gate passes, so the edit reaches the paragraph parse.
+        assert_eq!(gate, IncrementalDiagnosticGate::Passed);
+        assert!(
+            provisional_diagnostics(&confirmed, &line_index, 2, &morphology, &cancelled_token())
+                .is_err(),
+            "the paragraph parse must read the flag"
+        );
     }
 
     #[test]
@@ -862,7 +996,7 @@ mod tests {
             IncrementalDiagnosticGate::CrossParagraphDiagnostic,
         );
         assert!(prepared.provisional().is_none());
-        let confirmed = prepared.confirm();
+        let confirmed = confirm_uncancelled(prepared);
         assert!(
             confirmed
                 .diagnostics
@@ -884,7 +1018,7 @@ mod tests {
         let provisional = prepared
             .provisional()
             .expect("ordinary paragraph edit has a provisional layer");
-        let confirmed = prepared.confirm();
+        let confirmed = confirm_uncancelled(prepared);
         for encoding in [
             PositionEncoding::Utf8,
             PositionEncoding::Utf16,
@@ -962,11 +1096,8 @@ mod tests {
             let old_source = format!("mi klama\nni'o\n{sample}\nni'o\nmi ku i do");
             let new_source = format!("mi klama\nni'o\n{sample} ui\nni'o\nmi ku i do");
             let confirmed = DocumentSnapshot::new(old_source, 1);
-            let prepared = PreparedDocumentAnalysis::prepare_indexed(
-                Some(&confirmed),
-                LineIndex::new(Arc::from(new_source)),
-                2,
-            );
+            let prepared =
+                prepare_uncancelled(Some(&confirmed), LineIndex::new(Arc::from(new_source)), 2);
             gates.push((id, prepared.gate()));
             if prepared.gate() == IncrementalDiagnosticGate::Passed {
                 passed_ids.push(id);
@@ -1090,13 +1221,7 @@ mod tests {
                 recovery_memo_stores: None,
                 syntax_memo_stores: Some(3_441),
             },
-            || {
-                PreparedDocumentAnalysis::prepare_indexed(
-                    Some(&confirmed),
-                    LineIndex::new(Arc::from(new_source)),
-                    2,
-                )
-            },
+            || prepare_uncancelled(Some(&confirmed), LineIndex::new(Arc::from(new_source)), 2),
         );
         let jbotci_syntax::ParserWorkRun {
             result: prepared,
@@ -1181,11 +1306,7 @@ mod tests {
         let confirmed = DocumentSnapshot::new(source.clone(), 1);
         let first_open = first_open_started.elapsed();
         let edited = source.replacen(&old_fragment, &new_fragment, 1);
-        let prepared = PreparedDocumentAnalysis::prepare_indexed(
-            Some(&confirmed),
-            LineIndex::new(Arc::from(edited)),
-            2,
-        );
+        let prepared = prepare_uncancelled(Some(&confirmed), LineIndex::new(Arc::from(edited)), 2);
         let timings = prepared.timings();
         assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
         // The reference document is supplied by the caller.

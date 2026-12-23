@@ -143,13 +143,16 @@ pub(crate) fn walk_block<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block: &C
             for line in lines {
                 visitor.visit_inline_run(&line.body);
                 if let Some(comment) = &line.comment {
-                    visitor.visit_inline_run(comment);
+                    visitor.visit_inline_run(&comment.inlines);
                 }
             }
         }
         CllBlock::LujvoMaking { parts, .. } => {
             for part in parts {
                 visitor.visit_inline_run(&part.body);
+                if let Some(comment) = &part.comment {
+                    visitor.visit_inline_run(&comment.inlines);
+                }
             }
         }
         CllBlock::Ebnf { .. } | CllBlock::DisplayMath { .. } => {}
@@ -372,15 +375,13 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
                 .map(|line| {
                     let data = line.into_data();
                     let mut body = data.body;
-                    let mut comment = data.comment;
                     visitor.visit_inline_run_mut(&mut body);
-                    if let Some(comment) = &mut comment {
-                        visitor.visit_inline_run_mut(comment);
-                    }
                     CllLojbanizationLine::from_data(data!(CllLojbanizationLine {
                         kind: data.kind,
                         body,
-                        comment,
+                        comment: data
+                            .comment
+                            .map(|comment| visit_line_comment_mut(visitor, comment)),
                     }))
                 })
                 .collect();
@@ -395,12 +396,28 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
                     CllLujvoPart::from_data(data!(CllLujvoPart {
                         kind: data.kind,
                         body,
+                        comment: data
+                            .comment
+                            .map(|comment| visit_line_comment_mut(visitor, comment)),
                     }))
                 })
                 .collect();
         }
         CllBlock::Ebnf { .. } | CllBlock::DisplayMath { .. } => {}
     }
+}
+
+/// Let the visitor change the inlines of a line comment, and keep its
+/// language.
+#[requires(true)]
+#[ensures(ret.language == old(comment.language.clone()))]
+fn visit_line_comment_mut<V: CllBlockVisitor + ?Sized>(
+    visitor: &mut V,
+    comment: CllLineComment,
+) -> CllLineComment {
+    let mut data = comment.into_data();
+    visitor.visit_inline_run_mut(&mut data.inlines);
+    CllLineComment::from_data(data)
 }
 
 #[requires(true)]

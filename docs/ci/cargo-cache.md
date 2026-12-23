@@ -47,7 +47,8 @@ The trace works without Cargo JSON messages or a list of selected units.
 
 ## Inputs and dependencies
 
-Compile records include every path in rustc's `.d` file and Cargo's implicit workspace manifest and configuration.
+Compile records include every path in rustc's `.d` file and Cargo's implicit workspace configuration.
+The workspace manifest has a separate input representation.
 Cargo resolves `Cargo.lock` into each unit's dependency graph and fingerprint, so `Cargo.lock` is not an implicit file input.
 A unit that reads `Cargo.lock` directly still declares it through rustc's `.d` file or `rerun-if-changed`.
 Cargo 1.100.0 writes compile `.d` files under `build/<package>/<unit id>/out/`.
@@ -66,6 +67,32 @@ Dependency changes invalidate every affected variant, including variants that th
 If several profiles share the same Cargo fingerprint, the record binds every match.
 This conservative dependency set avoids a guess about the producing profile.
 
+## Workspace manifest inputs
+
+The root package always keeps a raw `Cargo.toml` snapshot.
+A package that reads the root manifest also keeps that raw snapshot.
+This rule covers rustc dep-info, build-script declarations, and directory declarations.
+A raw comparison detects every byte change, including a comment.
+
+A non-root package in the workspace uses a scoped digest when the tool can represent its workspace relationship.
+The projection removes the root package's dependency tables and features.
+It also removes unreferenced entries from `workspace.dependencies`.
+The projection retains package metadata, workspace lints, profiles, membership, patch configuration, and other global content.
+It retains the complete inherited declaration for each dependency key that the package names with `workspace = true`.
+Normal, build, dev, renamed, optional, inactive, target-specific, and legacy dependency forms all select their central declaration.
+A change to inherited authors therefore invalidates every variant of the affected package.
+A root dependency edit does not invalidate an unrelated package through file content alone.
+Cargo still resolves the graph and features before it accepts any retained unit.
+The projection does not implement Cargo's resolver or evaluate target conditions.
+Global edits and inactive inherited declarations keep conservative invalidation.
+
+The digest uses a domain-separated, deterministic encoding for strings, Booleans, integers, arrays, and tables.
+It preserves array and table order.
+Unsupported values or shapes, a missing inherited declaration, and an unknown workspace relationship select the raw file instead.
+A linked root manifest also selects the raw file.
+A package in another workspace and a registry package are outside the outer root's scope.
+The tool never removes an explicit raw root input from a record.
+
 ## Restore
 
 Each record has a format version and an integrity hash.
@@ -77,6 +104,22 @@ The restore also deletes affected consumers.
 Only then does it set tracked checkout files and directories to one fixed old time, including submodules.
 It never invalidates changed content through a comparison between two runners' clocks.
 There is no source commit stamp.
+
+Set `JBOTCI_CARGO_INPUT_DIAGNOSTICS=1` to enable restore and save diagnostics on stderr.
+The JSON result on stdout stays unchanged.
+Restore prints each rejected unit, its direct causes, and its propagated causes.
+A cause names a raw path, a directory, the scoped workspace manifest, a dependency, or a damaged record.
+Restore also aggregates each reason by package.
+Save prints built, reused, and removed units.
+The trace does not identify fresh selections, so save marks unselected units as not observable.
+Diagnostics omit file contents, environment values, command arguments, and full records.
+
+For a local reuse probe, run `begin`, `restore`, each traced Cargo command, and `save` with the same session and target.
+Enable the diagnostics variable for `restore` and `save`.
+If Cargo fingerprint logs are necessary, set `CARGO_LOG=cargo::core::compiler::fingerprint=info` only on the traced build subprocess.
+Compare the rejection reasons with Cargo's `Fresh` and `Compiling` lines for each command.
+Compare executable behavior and test totals with a clean build of the same revision.
+Do not enable Cargo fingerprint logs for normal CI.
 
 ## Build tracing
 
@@ -433,7 +476,11 @@ The regression proves that changing its value rebuilds the unit.
 
 ## Cache keys and saved output
 
-The `target-v5` keys reject every earlier cache design.
+Input records use format 3.
+Restore rejects format 2 records without translating their mixed raw and implicit inputs.
+The `target-v6` keys in Test and Render reject every earlier cache archive.
+Both workflows move to the new record format and key namespace together.
+The first producer for each workflow starts with a cold target cache.
 The key includes the full `rustc -vV`, runner OS, immutable container image digest, and installed system package hash.
 An image resolution job pins the manifest before the cached job starts.
 The first restore prefix matches the same OS, build environment, and `Cargo.lock` hash.

@@ -8,6 +8,8 @@ use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::xml_space::{is_all_xml_space, is_xml_space, trim_xml_space};
+
 /// An earlier edition in the vendored book's lineage, named as that edition
 /// named itself.
 #[invariant(!title.is_empty(), "an ancestor edition is identified by its own title")]
@@ -495,11 +497,34 @@ impl CllExampleLineKind {
     }
 }
 
-#[invariant(!text.is_empty())]
+/// One line of an example, as plain text.
+///
+/// `text` is the line without its `<comment>`, so the text of a Lojban line
+/// holds only Lojban. `comment` is the comment's plain text. The line as the
+/// book prints it is [`CllExampleLine::display_text`].
+#[invariant(!text.is_empty() || comment.is_some())]
+#[invariant(comment.as_ref().is_none_or(|comment| !comment.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllExampleLine {
     pub kind: CllExampleLineKind,
     pub text: String,
+    pub comment: Option<String>,
+}
+
+impl CllExampleLine {
+    /// The line as the book prints it: the text, then the comment after one
+    /// space.
+    #[requires(true)]
+    #[ensures(self.comment.is_none() -> ret == self.text.as_str())]
+    #[ensures(ret.starts_with(self.text.as_str()))]
+    #[ensures(self.comment.as_ref().is_none_or(|comment| ret.ends_with(comment.as_str())))]
+    pub fn display_text(&self) -> std::borrow::Cow<'_, str> {
+        match &self.comment {
+            None => std::borrow::Cow::Borrowed(&self.text),
+            Some(comment) if self.text.is_empty() => std::borrow::Cow::Borrowed(comment),
+            Some(comment) => std::borrow::Cow::Owned(format!("{} {comment}", self.text)),
+        }
+    }
 }
 
 #[requires(true)]
@@ -619,7 +644,7 @@ fn cll_site_example_references_are_consistent(
 /// generic designation. Conditioned notes preserve the stated authority and date.
 #[invariant(::StatusNoteWithCondition => true, "the condition type enforces its own constraints")]
 #[invariant(
-    ::Presentation { name } => name.trim() == name.as_str()
+    ::Presentation { name } => trim_xml_space(name) == name.as_str()
         && !name.is_empty()
         && !name.eq_ignore_ascii_case("status-note"),
     "a presentational role is canonical (already trimmed), non-empty, and never shadows the typed status-note designation, including through serde"
@@ -640,9 +665,9 @@ impl CllParagraphRole {
     /// Interprets a DocBook `role` attribute value. An attribute that is absent
     /// or blank designates nothing and yields `None`.
     #[requires(true)]
-    #[ensures(ret.is_none() == value.trim().is_empty())]
+    #[ensures(ret.is_none() == trim_xml_space(value).is_empty())]
     pub fn parse(value: &str) -> Option<Self> {
-        let value = value.trim();
+        let value = trim_xml_space(value);
         if value.is_empty() {
             return None;
         }
@@ -727,7 +752,7 @@ pub struct CllTableParseGroup {
 #[invariant(!section.is_empty())]
 #[invariant(!area.is_empty())]
 #[invariant(!group_id.is_empty())]
-#[invariant(!text.trim().is_empty())]
+#[invariant(!is_all_xml_space(text))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CllChrestomathyGroupText {
     pub(crate) section: String,
@@ -739,7 +764,7 @@ pub(crate) struct CllChrestomathyGroupText {
 #[invariant(!section_id.is_empty())]
 #[invariant(!section_title.is_empty())]
 #[invariant(!source_path.is_empty())]
-#[invariant(!text.trim().is_empty())]
+#[invariant(!is_all_xml_space(text))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CllChrestomathySectionText {
     pub section_id: String,
@@ -910,12 +935,28 @@ impl CllLojbanizationLineKind {
     }
 }
 
-#[invariant(!body.is_empty() || comment.as_ref().is_some_and(|line| !line.is_empty()))]
+/// The `<comment>` of one lojbanization or lujvo-making line.
+///
+/// A comment annotates its line. It is not part of the line's body, so a
+/// comment on a Lojban line is never read or linked as Lojban. `language` is
+/// the comment's own `xml:lang`, when the book gives one.
+#[invariant(!inlines.is_empty(), "a comment has visible content")]
+#[invariant(
+    language.as_ref().is_none_or(|language| !language.is_empty()),
+    "a stated language is not empty"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CllLineComment {
+    pub language: Option<String>,
+    pub inlines: Vec<CllInline>,
+}
+
+#[invariant(!body.is_empty() || comment.is_some())]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllLojbanizationLine {
     pub kind: CllLojbanizationLineKind,
     pub body: Vec<CllInline>,
-    pub comment: Option<Vec<CllInline>>,
+    pub comment: Option<CllLineComment>,
 }
 
 #[invariant(true)]
@@ -970,11 +1011,12 @@ impl CllLujvoPartKind {
     }
 }
 
-#[invariant(!body.is_empty())]
+#[invariant(!body.is_empty() || comment.is_some())]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllLujvoPart {
     pub kind: CllLujvoPartKind,
     pub body: Vec<CllInline>,
+    pub comment: Option<CllLineComment>,
 }
 
 use crate::ebnf::CllEbnfEntry;
@@ -1357,7 +1399,7 @@ impl CllPhraseRole {
 
     /// The DocBook role value and its class name in HTML.
     #[requires(true)]
-    #[ensures(!ret.is_empty() && !ret.chars().any(char::is_whitespace))]
+    #[ensures(!ret.is_empty() && !ret.contains(is_xml_space))]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ipa => "IPA",

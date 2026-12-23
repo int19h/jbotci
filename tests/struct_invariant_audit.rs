@@ -902,6 +902,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "kind enablement booleans and the independently validated structure-bracket value form accept every typed combination",
     ),
     (
+        "apps/jbotci/src/lsp.rs:PendingAnalysis",
+        "any task handle and any flag form one pending analysis, and the task reads only that flag",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:ServerInitializationOptions",
         "the optional current and legacy inlay wire shapes are validated for mutual exclusion during initialization",
     ),
@@ -974,6 +978,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "protocol test harness permits stdin to become absent during orderly shutdown while ownership of the remaining child handles stays independent",
     ),
     (
+        "apps/jbotci/tests/lsp.rs:ServerExit",
+        "a test record of any exit status and any stderr text, and the caller checks both",
+    ),
+    (
         "apps/jbotci/tests/support/cli.rs:CapturedCliRun",
         "test helper records CLI process output after run_cli returns a status",
     ),
@@ -1044,6 +1052,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/import.rs:PendingIndexEntry",
         "pending index entries are private loader intermediates from DocBook indexterm nodes",
+    ),
+    (
+        "crates/jbotci-cll/src/import.rs:SeparatorRequest",
+        "private request of a child element for a space before or after its inlines; every flag combination is valid",
     ),
     (
         "crates/jbotci-cll/src/import.rs:SectionParseContext",

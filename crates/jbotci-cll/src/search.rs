@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, new, requires};
+use bityzba::{contract_trait, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{normalize_latin_apostrophe, normalize_lojban_input_text};
 use serde::{Deserialize, Serialize};
 
 use crate::visitor::{CllBlockVisitor, walk_block, walk_inline};
+use crate::xml_space::{NO_BREAK_SPACE, is_all_xml_space, plain_text_projection};
 
 use super::*;
 
@@ -27,6 +28,10 @@ pub enum CllSearchChunkKind {
 #[invariant(
     role.is_none() || *kind == CllSearchChunkKind::Paragraph,
     "only a paragraph chunk projects a paragraph's designation"
+)]
+#[expensive_invariant(
+    !label.contains(NO_BREAK_SPACE) && !text.contains(NO_BREAK_SPACE),
+    "plain text writes U+00A0 as an ordinary space"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllSearchChunk {
@@ -135,7 +140,7 @@ pub(super) fn build_search_chunks(site: &CllSite) -> Vec<CllSearchChunk> {
             .expect("CllSite invariant guarantees section_order ids resolve");
         let section_label = format_section_display_title(section);
         let section_text =
-            normalized_plain_text(&format!("{}\n{}", section.title, section.plain_text));
+            plain_text_projection(&format!("{}\n{}", section.title, section.plain_text));
         if !section_text.is_empty() {
             chunks.push(new!(CllSearchChunk {
                 kind: CllSearchChunkKind::Section,
@@ -218,7 +223,7 @@ impl CllBlockVisitor for SearchChunkVisitor<'_, '_, '_> {
             }
             CllBlock::Example { example_id } => {
                 if let Some(example) = cll_lookup_example(self.site, example_id) {
-                    if !example.plain_text.trim().is_empty() {
+                    if !is_all_xml_space(&example.plain_text) {
                         self.chunks.push(new!(CllSearchChunk {
                             kind: CllSearchChunkKind::Example,
                             role: None,
@@ -390,7 +395,7 @@ pub fn cukta_search(
 #[requires(true)]
 #[ensures(ret.chars().count() <= max_chars + 1)]
 pub fn truncate_preview(text: &str, max_chars: usize) -> String {
-    let compact = normalized_plain_text(text);
+    let compact = plain_text_projection(text);
     if compact.chars().count() <= max_chars {
         return compact;
     }
@@ -567,21 +572,23 @@ fn example_tagged_words(example: &CllExample) -> BTreeSet<String> {
 #[ensures(true)]
 pub(crate) fn example_plain_text(example: &CllExample) -> String {
     if example.lines.is_empty() {
-        normalized_plain_text(&example.plain_text)
+        plain_text_projection(&example.plain_text)
     } else {
         example_lines_plain_text(&example.lines)
     }
 }
 
+/// The lines of an example as plain text, one line each. Plain text writes
+/// U+00A0 as an ordinary space.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.contains(NO_BREAK_SPACE))]
 fn example_lines_plain_text(lines: &[CllExampleLine]) -> String {
     let mut output = String::new();
     for line in lines {
         if !output.is_empty() {
             output.push('\n');
         }
-        output.push_str(&line.text);
+        output.push_str(&plain_text_projection(&line.display_text()));
     }
     output
 }

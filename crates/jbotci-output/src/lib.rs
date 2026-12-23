@@ -72,6 +72,7 @@ pub use recovered::{
     pretty_recovered_morphology_brackets_with_options, pretty_recovered_morphology_raw,
     pretty_recovered_morphology_raw_with_limit, pretty_recovered_morphology_tree_with_limit,
     pretty_recovered_morphology_tree_with_options,
+    pretty_recovered_syntax_bracket_source_fragments_with_cancellation,
     pretty_recovered_syntax_bracket_source_fragments_with_options,
     pretty_recovered_syntax_brackets_with_limit, pretty_recovered_syntax_brackets_with_options,
     pretty_recovered_syntax_raw, pretty_recovered_syntax_raw_with_limit,
@@ -980,6 +981,26 @@ pub fn pretty_bracket_source_fragments_with_options(
     options: BracketRenderOptions,
 ) -> Result<Vec<BracketSourceFragment>, OutputError> {
     brackets::pretty_generated_model_bracket_source_fragments_with_options(tree, source, options)
+}
+
+/// The bracket fragments of `tree`. The tree walk reads `cancellation`.
+///
+/// The result is `Interrupted` only when that flag is set.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|fragments| fragments.is_empty() == brackets::generated_text_is_empty(tree)) || ret.is_err())]
+pub fn pretty_bracket_source_fragments_with_cancellation(
+    tree: &TextSyntax,
+    source: &str,
+    options: BracketRenderOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Vec<BracketSourceFragment>, OutputError> {
+    brackets::pretty_generated_model_bracket_source_fragments_with_cancellation(
+        tree,
+        source,
+        options,
+        cancellation,
+    )
 }
 
 #[requires(true)]

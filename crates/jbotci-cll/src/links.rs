@@ -5,6 +5,7 @@ use bityzba::{contract_trait, ensures, invariant, requires};
 use roxmltree::Node;
 
 use crate::visitor::{CllBlockVisitor, walk_block_mut, walk_inline_mut};
+use crate::xml_space::trim_xml_space_start;
 
 use super::*;
 
@@ -48,18 +49,20 @@ pub(super) fn collect_jbo_snippet(node: Node<'_, '_>) -> Option<String> {
             descendant.is_element()
                 && (descendant.has_tag_name("jbo") || descendant.has_tag_name("jbophrase"))
         })
-        .map(|line| normalized_plain_text(&visible_text_raw(line)))
+        // A comment is not Lojban, so it is not part of the text to parse.
+        .map(line_text_without_comment)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
     let (first, rest) = lines.split_first()?;
     let mut parts = Vec::with_capacity(lines.len());
     parts.push(first.clone());
     parts.extend(rest.iter().map(|line| {
-        line.trim_start()
-            .trim_start_matches("...")
-            .trim_start_matches('\u{2026}')
-            .trim_start()
-            .to_owned()
+        trim_xml_space_start(
+            trim_xml_space_start(line)
+                .trim_start_matches("...")
+                .trim_start_matches('\u{2026}'),
+        )
+        .to_owned()
     }));
     Some(parts.join(" "))
 }

@@ -510,7 +510,7 @@ fn main() {
         self._build()
         self.assertEqual(self._binary(), "unset")
         unit = next(iter(cargo_inputs.inventory(self.layout).values()))
-        record = cargo_inputs.load_record(unit)
+        record = cargo_inputs.load_record(unit, self.layout)
         self.assertIn("JBOTCI_WEB_EMBEDDINGS_BASE_URL", record["cargo_env"])
         self.assertIsNone(record["cargo_env"]["JBOTCI_WEB_EMBEDDINGS_BASE_URL"])
         self.env["JBOTCI_WEB_EMBEDDINGS_BASE_URL"] = "https://example.invalid/B"
@@ -538,6 +538,349 @@ fn main() {
             encoding="utf-8",
         )
         return package
+
+    def write_root_manifest_fixture(self, script_declaration: str = "build.rs") -> Path:
+        manifest = self.repo / "Cargo.toml"
+        manifest.write_text(
+            '[package]\nname = "cache-audit"\nversion = "0.1.0"\nedition = "2021"\n'
+            'authors.workspace = true\n'
+            '[workspace]\nmembers = ["leaf", "reader", "sibling"]\nresolver = "2"\n'
+            '[workspace.package]\nauthors = ["alpha"]\n'
+            '[workspace.dependencies]\nleaf = { path = "leaf" }\nxmlwriter = "0.1"\n'
+            '[dependencies]\nleaf.workspace = true\n'
+            f'[profile.{self.profile}]\ninherits = "dev"\n',
+            encoding="utf-8",
+        )
+        (self.repo / "src/main.rs").write_text('fn main() { println!("root"); }\n')
+        for name in ("leaf", "reader", "sibling"):
+            (self.repo / name / "src").mkdir(parents=True)
+        (self.repo / "leaf/Cargo.toml").write_text(
+            '[package]\nname = "leaf"\nversion = "0.1.0"\nedition = "2021"\nauthors.workspace = true\n'
+        )
+        (self.repo / "leaf/src/lib.rs").write_text(
+            'pub fn author() -> &\'static str { env!("AUTHOR") }\n'
+        )
+        (self.repo / "leaf/src/main.rs").write_text('fn main() { println!("{}", leaf::author()); }\n')
+        (self.repo / "leaf/build.rs").write_text(
+            'fn main() {\n'
+            f'    println!("cargo:rerun-if-changed={script_declaration}");\n'
+            '    println!("cargo:rustc-env=AUTHOR={}", std::env::var("CARGO_PKG_AUTHORS").unwrap());\n'
+            '}\n'
+        )
+        (self.repo / "reader/Cargo.toml").write_text(
+            '[package]\nname = "reader"\nversion = "0.1.0"\nedition = "2021"\nauthors.workspace = true\n'
+        )
+        (self.repo / "reader/src/main.rs").write_text(
+            'fn main() { println!("{}", include_str!("../../Cargo.toml").len()); }\n'
+        )
+        (self.repo / "sibling/Cargo.toml").write_text(
+            '[package]\nname = "sibling"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        (self.repo / "sibling/src/main.rs").write_text('fn main() { println!("sibling"); }\n')
+        return manifest
+
+    def package_detections(self, package: str) -> dict[str, bool]:
+        return {key: built for key, built in self.last_detection.items() if f"/build/{package}/" in key}
+
+    def test_root_dependency_edit_keeps_leaf_units_and_detects_raw_and_inherited_inputs(self) -> None:
+        manifest = self.write_root_manifest_fixture()
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        self._commit(Version.A)
+        self._build("--workspace", "--locked")
+        saved = self._snapshot()
+
+        manifest.write_text(manifest.read_text()
+                            .replace('[dependencies]\nleaf.workspace = true',
+                                     '[dev-dependencies]\nleaf.workspace = true')
+                            .replace('xmlwriter = "0.1"\n', ''))
+        self._run(["git", "commit", "-am", "Move the root dependency for #1371", "-m", COAUTHOR])
+        self._restore(saved)
+        output = self._build("--workspace", "--locked")
+        self.assertTrue(self.package_detections("leaf"))
+        self.assertFalse(any(self.package_detections("leaf").values()), output)
+        self.assertFalse(any(self.package_detections("sibling").values()), output)
+        self.assertIn("Compiling reader", output)
+        self.assertEqual(self._run([str(self.profile_dir / "reader")]).stdout.strip(),
+                         str(len(manifest.read_bytes())))
+        self.assertEqual(self._run([str(self.profile_dir / "leaf")]).stdout.strip(), "alpha")
+
+        manifest.write_text(manifest.read_text() + '# only a comment\n')
+        self._run(["git", "commit", "-am", "Comment the root manifest for #1371", "-m", COAUTHOR])
+        output = self._build("--workspace", "--locked")
+        self.assertFalse(any(self.package_detections("leaf").values()), output)
+        self.assertIn("Compiling reader", output)
+        self.assertEqual(self._run([str(self.profile_dir / "reader")]).stdout.strip(),
+                         str(len(manifest.read_bytes())))
+
+        manifest.write_text(manifest.read_text().replace('authors = ["alpha"]', 'authors = ["bravo"]'))
+        self._run(["git", "commit", "-am", "Change inherited authors for #1371", "-m", COAUTHOR])
+        output = self._build("--workspace", "--locked")
+        self.assertTrue(all(self.package_detections("leaf").values()), output)
+        self.assertTrue(all(self.package_detections("sibling").values()), output)
+        self.assertEqual(self._run([str(self.profile_dir / "leaf")]).stdout.strip(), "bravo")
+        self.assertEqual(self._run([str(self.profile_dir / "reader")]).stdout.strip(),
+                         str(len(manifest.read_bytes())))
+        expected = {name: self._run([str(self.profile_dir / name)]).stdout
+                    for name in ("leaf", "reader", "sibling")}
+
+        shutil.rmtree(self.profile_dir)
+        self._build("--workspace", "--locked")
+        for name, behavior in expected.items():
+            self.assertEqual(self._run([str(self.profile_dir / name)]).stdout, behavior)
+
+    def test_root_script_read_requires_a_declaration_and_directories_keep_raw_inputs(self) -> None:
+        manifest = self.write_root_manifest_fixture()
+        script = self.repo / "leaf/build.rs"
+        script.write_text(script.read_text().replace(
+            '    println!("cargo:rustc-env',
+            '    let _ = std::fs::read("../Cargo.toml").unwrap();\n    println!("cargo:rustc-env',
+        ))
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        self._commit(Version.A)
+        with self.assertRaisesRegex(cargo_inputs.InputError, r"Undeclared input.*Cargo\.toml"):
+            self._build("--workspace", "--locked")
+
+        script.write_text(script.read_text().replace(
+            'println!("cargo:rerun-if-changed=build.rs")',
+            'println!("cargo:rerun-if-changed=build.rs");\n    println!("cargo:rerun-if-changed=../Cargo.toml")',
+        ))
+        self._run(["git", "commit", "-am", "Declare the root script input for #1371", "-m", COAUTHOR])
+        self._build("--workspace", "--locked")
+        run_unit = next(unit for unit in cargo_inputs.inventory(self.layout).values()
+                        if "/build/leaf/" in unit.key and unit.kind == cargo_inputs.Kind.RUN)
+        record = cargo_inputs.load_record(run_unit, self.layout)
+        self.assertEqual(record["manifest"], {"kind": "full"})
+        manifest.write_text(manifest.read_text() + '# declared raw read\n')
+        self._run(["git", "commit", "-am", "Change the declared root input for #1371", "-m", COAUTHOR])
+        output = self._build("--workspace", "--locked")
+        self.assertTrue(self.package_detections("leaf")[run_unit.key], output)
+
+        script.write_text(script.read_text().replace(
+            'println!("cargo:rerun-if-changed=../Cargo.toml")',
+            'println!("cargo:rerun-if-changed=..")',
+        ))
+        self._run(["git", "commit", "-am", "Declare the workspace directory for #1371", "-m", COAUTHOR])
+        self._build("--workspace", "--locked")
+        run_unit = next(unit for unit in cargo_inputs.inventory(self.layout).values()
+                        if "/build/leaf/" in unit.key and unit.kind == cargo_inputs.Kind.RUN)
+        record = cargo_inputs.load_record(run_unit, self.layout)
+        self.assertIn("workspace:.", record["directories"])
+        self.assertEqual(record["manifest"], {"kind": "full"})
+
+    def test_virtual_workspace_ignores_unreferenced_dependency_declarations(self) -> None:
+        shutil.rmtree(self.repo / "src")
+        manifest = self.repo / "Cargo.toml"
+        manifest.write_text(
+            '[workspace]\nmembers = ["leaf", "sibling"]\nresolver = "2"\n'
+            '[workspace.package]\nauthors = ["alpha"]\n'
+            '[workspace.dependencies]\nleaf = { path = "leaf" }\nxmlwriter = "0.1"\n'
+            f'[profile.{self.profile}]\ninherits = "dev"\n'
+        )
+        for name in ("leaf", "sibling"):
+            (self.repo / name / "src").mkdir(parents=True)
+            (self.repo / name / "Cargo.toml").write_text(
+                f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+            )
+            (self.repo / name / "src/main.rs").write_text(f'fn main() {{ println!("{name}"); }}\n')
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        self._run(["git", "add", "."])
+        self._run(["git", "commit", "-m", "Add a virtual workspace for #1371", "-m", COAUTHOR])
+        self._build("--workspace", "--locked")
+        manifest.write_text(manifest.read_text().replace('xmlwriter = "0.1"\n', ''))
+        self._run(["git", "commit", "-am", "Remove an unused central declaration for #1371", "-m", COAUTHOR])
+        output = self._build("--workspace", "--locked")
+        self.assertFalse(any(self.last_detection.values()), output)
+
+    def write_feature_registry(self) -> Path:
+        registry = self.repo / "vendor"
+        for version in ("0.1.0", "0.1.1"):
+            package = self._write_directory_registry_package(registry, "ext", version)
+            manifest = package / "Cargo.toml"
+            manifest.write_text(manifest.read_text() + '[features]\nextra = []\n')
+            (package / "src/lib.rs").write_text(
+                'pub fn version() -> &\'static str {\n'
+                f'    if cfg!(feature = "extra") {{ "extra-{version}" }} else {{ "{version}" }}\n'
+                '}\n'
+            )
+            checksums = {
+                relative: hashlib.sha256((package / relative).read_bytes()).hexdigest()
+                for relative in ("Cargo.toml", "src/lib.rs")
+            }
+            (package / ".cargo-checksum.json").write_text(json.dumps({"files": checksums}))
+        return registry
+
+    def test_inherited_dependency_tables_and_root_feature_unification(self) -> None:
+        self.write_feature_registry()
+        shutil.rmtree(self.repo / "src")
+        manifest = self.repo / "Cargo.toml"
+        members = ["sibling"]
+        central = []
+        (self.repo / "sibling/src").mkdir(parents=True)
+        (self.repo / "sibling/Cargo.toml").write_text(
+            '[package]\nname = "sibling"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        (self.repo / "sibling/src/main.rs").write_text('fn main() { println!("sibling"); }\n')
+
+        def write_root() -> None:
+            manifest.write_text(
+                '[workspace]\nmembers = [' + ', '.join(f'"{name}"' for name in members) + ']\n'
+                'exclude = ["vendor/ext-0.1.0", "vendor/ext-0.1.1"]\nresolver = "2"\n'
+                '[workspace.dependencies]\n' + ''.join(f'{entry}\n' for entry in central) +
+                f'[profile.{self.profile}]\ninherits = "dev"\n'
+            )
+
+        def commit(message: str) -> None:
+            self._run(["git", "add", "."])
+            self._run(["git", "commit", "-m", message, "-m", COAUTHOR])
+
+        cases = (
+            ("normal", "dependencies", False),
+            ("renamed", "dependencies", False),
+            ("build", "build-dependencies", False),
+            ("dev", "dev-dependencies", True),
+            ("target", "target.'cfg(unix)'.dependencies", False),
+        )
+        for name, table, is_test in cases:
+            package_name = f"consumer-{name}"
+            dependency = f"dep_{name}"
+            members.append(package_name)
+            central.append(f'{dependency} = {{ package = "ext", version = "=0.1.0", path = "vendor/ext-0.1.0", features = [] }}')
+            directory = self.repo / package_name
+            (directory / "src").mkdir(parents=True)
+            (directory / "Cargo.toml").write_text(
+                f'[package]\nname = "{package_name}"\nversion = "0.1.0"\nedition = "2021"\n'
+                f'[{table}]\n{dependency}.workspace = true\n'
+            )
+            if name == "build":
+                (directory / "build.rs").write_text(
+                    'fn main() {\n'
+                    '    println!("cargo:rerun-if-changed=build.rs");\n'
+                    '    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());\n'
+                    f'    std::fs::write(out.join("version.txt"), {dependency}::version()).unwrap();\n'
+                    '}\n'
+                )
+                (directory / "src/main.rs").write_text(
+                    'fn main() { println!("{}", include_str!(concat!(env!("OUT_DIR"), "/version.txt"))); }\n'
+                )
+            elif is_test:
+                (directory / "src/lib.rs").write_text(
+                    '#[cfg(test)]\nmod tests {\n'
+                    '    #[test]\n'
+                    f'    fn prints_version() {{ println!("{{}}", {dependency}::version()); }}\n'
+                    '}\n'
+                )
+            else:
+                (directory / "src/main.rs").write_text(
+                    f'fn main() {{ println!("{{}}", {dependency}::version()); }}\n'
+                )
+            write_root()
+            self._run(["cargo", "generate-lockfile", "--offline"])
+            commit(f"Add {name} inherited dependency for #1371")
+            selection = ("--package", package_name, "--package", "sibling", "--locked")
+            self._build(*selection, subcommand="test" if is_test else "build")
+            if not is_test:
+                self.assertEqual(self._run([str(self.profile_dir / package_name)]).stdout.strip(), "0.1.0")
+
+            index = next(index for index, entry in enumerate(central) if entry.startswith(dependency + " ="))
+            if name == "normal":
+                central[index] = f'{dependency} = {{ package = "ext", version = "=0.1.0", path = "vendor/ext-0.1.0", features = ["extra"] }}'
+                expected = "extra-0.1.0"
+                old_lock = (self.repo / "Cargo.lock").read_bytes()
+            else:
+                central[index] = f'{dependency} = {{ package = "ext", version = "=0.1.1", path = "vendor/ext-0.1.1", features = [] }}'
+                expected = "0.1.1"
+                old_lock = None
+            write_root()
+            if old_lock is None:
+                (self.repo / "Cargo.lock").unlink()
+            self._run(["cargo", "generate-lockfile", "--offline"])
+            if old_lock is not None:
+                self.assertEqual((self.repo / "Cargo.lock").read_bytes(), old_lock)
+            commit(f"Change {name} inherited dependency for #1371")
+            output = self._build(*selection, subcommand="test" if is_test else "build")
+            self.assertTrue(all(self.package_detections(package_name).values()), output)
+            self.assertFalse(any(self.package_detections("sibling").values()), output)
+            if not is_test:
+                self.assertEqual(self._run([str(self.profile_dir / package_name)]).stdout.strip(), expected)
+
+        (self.repo / "src").mkdir()
+        consumer = self.repo / "feature-consumer"
+        (consumer / "src").mkdir(parents=True)
+        (consumer / "Cargo.toml").write_text(
+            '[package]\nname = "feature-consumer"\nversion = "0.1.0"\nedition = "2021"\n'
+            '[dependencies]\next.workspace = true\n'
+        )
+        (consumer / "src/main.rs").write_text('fn main() { println!("{}", ext::version()); }\n')
+        (self.repo / "src/main.rs").write_text('fn main() { println!("{}", ext::version()); }\n')
+        members.append("feature-consumer")
+        central.append('ext = { version = "=0.1.0", path = "vendor/ext-0.1.0", features = [] }')
+        write_root()
+        manifest.write_text(manifest.read_text().replace(
+            '[workspace]\n',
+            '[package]\nname = "cache-audit"\nversion = "0.1.0"\nedition = "2021"\n'
+            '[dependencies]\next = { version = "=0.1.0", path = "vendor/ext-0.1.0", features = [] }\n[workspace]\n',
+        ))
+        self._run(["cargo", "generate-lockfile", "--offline"])
+        commit("Add a root feature edge for #1371")
+        feature_selection = ("--package", "cache-audit", "--package", "feature-consumer",
+                             "--package", "sibling", "--locked")
+        self._build(*feature_selection)
+        self.assertEqual(self._run([str(self.profile_dir / "feature-consumer")]).stdout.strip(), "0.1.0")
+        consumer_unit = next(unit for unit in cargo_inputs.inventory(self.layout).values()
+                             if "/build/feature-consumer/" in unit.key)
+        old_record = cargo_inputs.load_record(consumer_unit, self.layout)
+        manifest.write_text(manifest.read_text().replace(
+            'ext = { version = "=0.1.0", path = "vendor/ext-0.1.0", features = [] }\n[workspace]',
+            'ext = { version = "=0.1.0", path = "vendor/ext-0.1.0", features = ["extra"] }\n[workspace]',
+        ))
+        self.assertTrue(cargo_inputs.inputs_match(self.layout, old_record))
+        commit("Unify an extra feature through the root for #1371")
+        output = self._build(*feature_selection)
+        self.assertTrue(any(self.package_detections("feature-consumer").values()), output)
+        self.assertFalse(any(self.package_detections("sibling").values()), output)
+        self.assertEqual(self._run([str(self.profile_dir / "feature-consumer")]).stdout.strip(), "extra-0.1.0")
+
+    def test_manifest_cycle_restores_original_signatures_after_partial_failure(self) -> None:
+        manifest = self.repo / "Cargo.toml"
+        manifest.write_text(manifest.read_text() + '\n[features]\nextra = []\n')
+        library = self.repo / "src/lib.rs"
+        library.write_text('pub fn version() -> &\'static str { "version-A" }\n')
+        (self.repo / "src/main.rs").write_text('fn main() { println!("{}", cache_audit::version()); }\n')
+        commit_a = self._commit(Version.A)
+        self._build("--locked")
+        self._build("--features", "extra", "--locked")
+        saved = self._snapshot()
+
+        def signatures() -> dict[str, str]:
+            return {key: cargo_inputs.record_signature(cargo_inputs.load_record(unit, self.layout))
+                    for key, unit in cargo_inputs.inventory(self.layout).items()}
+
+        original = signatures()
+        library.write_text('pub fn version() -> &\'static str { "version-B" }\n')
+        output = self._build("--lib", "--features", "extra", "--locked")
+        self.assertIn("Compiling cache-audit", output)
+        self.assertFalse(any("bin-cache-audit" in unit.stem and built
+                             for unit in cargo_inputs.inventory(self.layout).values()
+                             for built in (self.last_detection[unit.key],)))
+
+        library.write_text('compile_error!("partial B failed");\n')
+        failed_state = self.case / "failed-partial-b"
+        cargo_inputs.begin(self.layout, failed_state)
+        failed = self._trace_build(failed_state, "build", "--bin", "cache-audit", "--locked")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        stats = cargo_inputs.save(self.layout, failed_state, scrub=False)
+        self.assertEqual(stats["recorded"], 0)
+        for unit in cargo_inputs.inventory(self.layout).values():
+            self.assertTrue((unit.directory / cargo_inputs.RECORD).is_file())
+
+        self._restore(saved)
+        self._run(["git", "checkout", "--detach", "--force", commit_a])
+        output = self._build("--locked")
+        self.assertFalse(any(self.last_detection.values()), output)
+        output = self._build("--features", "extra", "--locked")
+        self.assertFalse(any(self.last_detection.values()), output)
+        self.assertEqual(self._binary(), Version.A.value)
+        self.assertEqual(signatures(), original)
 
     def test_manifest_source_and_lock_edge_change_keeps_unchanged_crates_fresh(self) -> None:
         # Unchanged crates stay fresh across a combined change of a manifest, a source, and the lock.

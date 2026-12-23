@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_morphology::{WordLike, WordLikeData};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
@@ -86,16 +87,25 @@ pub(super) struct TreeRegionProjection {
 }
 
 impl TreeRegionProjection {
-    #[requires(true)]
-    #[ensures(ret.ranges_are_within(line_index.byte_len(), line_index.char_len()))]
+    /// Project the regions of `parse`.
+    ///
+    /// The reparse of each skipped statement uses `cancellation`.
+    /// The result is `Interrupted` only when that flag is set.
+    #[requires(!matches!(parse.as_data(), SyntaxRecoveryParseData::Interrupted))]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|projection| projection.ranges_are_within(line_index.byte_len(), line_index.char_len())))]
     pub(super) fn build(
         parse: &SyntaxRecoveryParse,
         words: &[WordLike],
         line_index: &LineIndex,
-    ) -> Self {
-        let mut regions = collect_parse_regions(parse, line_index);
+        cancellation: &CancellationToken,
+    ) -> Result<Self, Interrupted> {
+        let mut regions = collect_parse_regions(parse, line_index, cancellation)?;
         let tokens = syntax_tokens(words)
             .expect("RecoveredMorphologySegmentation words must have ordered source attribution");
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
         append_paragraph_regions(&mut regions, &tokens, line_index);
 
         if let SyntaxRecoveryParseData::Recovered { parse } = parse.as_data() {
@@ -108,10 +118,13 @@ impl TreeRegionProjection {
             );
             let data!(SkippedTokenRunCollector { runs }) = skipped.into_data();
             for run in runs.into_inner() {
-                append_recovered_run_regions(&mut regions, run, line_index);
+                append_recovered_run_regions(&mut regions, run, line_index, cancellation)?;
             }
         }
 
+        if cancellation.is_cancelled() {
+            return Err(Interrupted);
+        }
         regions.sort_by_key(|region| (region.span.byte_start, region.span.byte_end));
         let mut deduplicated: Vec<TreeRegion> = Vec::with_capacity(regions.len());
         for region in regions {
@@ -128,9 +141,9 @@ impl TreeRegionProjection {
             }
             deduplicated.push(region);
         }
-        new!(TreeRegionProjection {
+        Ok(new!(TreeRegionProjection {
             regions: deduplicated,
-        })
+        }))
     }
 
     #[requires(true)]
@@ -351,14 +364,27 @@ impl<'index> TreeRegionCollector<'index> {
     }
 }
 
+/// The walk stops at its next event after `cancellation` is set.
 #[invariant(collector.nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "the valid-tree visitor preserves collector frame names")]
 struct ValidTreeRegionVisitor<'index> {
     collector: TreeRegionCollector<'index>,
+    cancellation: &'index CancellationToken,
 }
 
 impl<'tree> TreeVisitor<'tree> for ValidTreeRegionVisitor<'_> {
     type Node = generated_model::NodeRef<'tree>;
     type Atom = generated_model::AtomRef<'tree>;
+
+    /// One flag load per event, so a replaced analysis stops inside the walk.
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.cancellation.is_cancelled() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -380,14 +406,27 @@ impl<'tree> TreeVisitor<'tree> for ValidTreeRegionVisitor<'_> {
     }
 }
 
+/// The walk stops at its next event after `cancellation` is set.
 #[invariant(collector.nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "the recovered-tree visitor preserves collector frame names")]
 struct RecoveredTreeRegionVisitor<'index> {
     collector: TreeRegionCollector<'index>,
+    cancellation: &'index CancellationToken,
 }
 
 impl<'tree> TreeVisitor<'tree> for RecoveredTreeRegionVisitor<'_> {
     type Node = generated_model::recovered::NodeRef<'tree>;
     type Atom = generated_model::recovered::AtomRef<'tree>;
+
+    /// One flag load per event, so a replaced analysis stops inside the walk.
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.cancellation.is_cancelled() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -433,34 +472,54 @@ impl<'tree> generated_model::recovered::TreeWalker<'tree> for SkippedTokenRunCol
     }
 }
 
-#[requires(true)]
-#[ensures(ret.iter().all(|region| region.span.byte_end <= line_index.byte_len()))]
-fn collect_parse_regions(parse: &SyntaxRecoveryParse, line_index: &LineIndex) -> Vec<TreeRegion> {
-    match parse.as_data() {
+/// The regions of every node in `parse`.
+///
+/// The walk reads `cancellation` at every event.
+/// The result is `Interrupted` only when that flag is set.
+#[requires(!matches!(parse.as_data(), SyntaxRecoveryParseData::Interrupted))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|regions| regions.iter().all(|region| region.span.byte_end <= line_index.byte_len())))]
+fn collect_parse_regions(
+    parse: &SyntaxRecoveryParse,
+    line_index: &LineIndex,
+    cancellation: &CancellationToken,
+) -> Result<Vec<TreeRegion>, Interrupted> {
+    let collector = match parse.as_data() {
         SyntaxRecoveryParseData::Valid { parse } => {
             let mut visitor = new!(ValidTreeRegionVisitor {
                 collector: TreeRegionCollector::new(line_index),
+                cancellation,
             });
-            generated_model::TreeNode::visit_in_order(&parse.parse_tree, &mut visitor);
-            let data!(ValidTreeRegionVisitor { collector }) = visitor.into_data();
-            let data!(TreeRegionCollector { regions, .. }) = collector.into_data();
-            regions.into_inner()
+            let _ = generated_model::TreeNode::try_visit_in_order(&parse.parse_tree, &mut visitor);
+            let data!(ValidTreeRegionVisitor { collector, .. }) = visitor.into_data();
+            collector
         }
         SyntaxRecoveryParseData::Recovered { parse } => {
             let mut visitor = new!(RecoveredTreeRegionVisitor {
                 collector: TreeRegionCollector::new(line_index),
+                cancellation,
             });
-            generated_model::recovered::TreeNode::visit_in_order(&parse.parse_tree, &mut visitor);
-            let data!(RecoveredTreeRegionVisitor { collector }) = visitor.into_data();
-            let data!(TreeRegionCollector { regions, .. }) = collector.into_data();
-            regions.into_inner()
+            let _ = generated_model::recovered::TreeNode::try_visit_in_order(
+                &parse.parse_tree,
+                &mut visitor,
+            );
+            let data!(RecoveredTreeRegionVisitor { collector, .. }) = visitor.into_data();
+            collector
         }
-        // No regions: the cancellation flag stopped the parse before a tree existed.
-        SyntaxRecoveryParseData::Interrupted => Vec::new(),
+        // The caller returns `Interrupted` for a stopped parse.
+        SyntaxRecoveryParseData::Interrupted => {
+            panic!("the precondition excludes an interrupted parse")
+        }
         SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. } => {
             panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
         }
+    };
+    // A walk that the flag stopped left open frames and no complete regions.
+    if cancellation.is_cancelled_exit() {
+        return Err(Interrupted);
     }
+    let data!(TreeRegionCollector { regions, .. }) = collector.into_data();
+    Ok(regions.into_inner())
 }
 
 #[requires(true)]
@@ -484,11 +543,13 @@ fn append_paragraph_regions(
 
 #[requires(!tokens.is_empty())]
 #[ensures(regions.len() >= old(regions.len()))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn append_recovered_run_regions(
     regions: &mut Vec<TreeRegion>,
     tokens: &[Token],
     line_index: &LineIndex,
-) {
+    cancellation: &CancellationToken,
+) -> Result<(), Interrupted> {
     let paragraphs = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
         .expect("tokens from syntax_tokens must have ordered source attribution");
     for paragraph in paragraphs {
@@ -507,12 +568,17 @@ fn append_recovered_run_regions(
             let parse = parse_syntax_tokens_with_recovery_indexed(
                 statement_tokens,
                 line_index.indexed_source(),
-                &ParseOptions::default(),
+                &ParseOptions::default().with_cancellation(cancellation),
             )
             .result;
-            regions.extend(collect_parse_regions(&parse, line_index));
+            // This parse used `cancellation`, so the flag is set.
+            if matches!(parse.as_data(), SyntaxRecoveryParseData::Interrupted) {
+                return Err(Interrupted);
+            }
+            regions.extend(collect_parse_regions(&parse, line_index, cancellation)?);
         }
     }
+    Ok(())
 }
 
 #[requires(true)]

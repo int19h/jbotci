@@ -1507,7 +1507,7 @@ fn cards_for_valsi<'runtime>(
         Some(words) => classify_exact_words_cancellable(
             &words.words,
             query,
-            segmentation_kept_query_words(words),
+            Some(words),
             &options.cancellation,
         )?,
         None => None,
@@ -1741,7 +1741,7 @@ fn cards_for_lujvo<'runtime>(
         Some(words) => classify_exact_words_cancellable(
             &words.words,
             query,
-            segmentation_kept_query_words(words),
+            Some(words),
             &options.cancellation,
         )?,
         None => None,
@@ -3818,7 +3818,7 @@ fn classify_exact_word(
     let Some(words) = segment_query(raw_query, cancellation)? else {
         return Ok(None);
     };
-    classify_exact_words_cancellable(&words, normalized_query, true, cancellation)
+    classify_exact_words_cancellable(&words, normalized_query, None, cancellation)
 }
 
 #[requires(true)]
@@ -3826,7 +3826,7 @@ fn classify_exact_word(
 fn classify_exact_words_cancellable(
     words: &[WordLike],
     normalized_query: &str,
-    words_are_query_words: bool,
+    query_segmentation: Option<&ModifierSegmentation>,
     cancellation: &CancellationToken,
 ) -> Result<Option<WordClassification>, jbotci_interrupt::Interrupted> {
     if normalized_query.is_empty() {
@@ -3843,9 +3843,14 @@ fn classify_exact_words_cancellable(
         Some(text) => text,
         None => work.clone_str(normalized_query, cancellation)?,
     };
-    // The class names the query only when the classified words are the
-    // words of the query text. A stream modifier or hesitation that
-    // changed the word list leaves the card with no class.
+    // A class from modifier segmentation names the query only when the bare
+    // word is the whole query. A stream modifier, hesitation, or `fa'o` leaves
+    // the card with no class. A final-rafsi lookup has no modifier segmentation
+    // to check: its own bare-word parse supplies the class.
+    let words_are_query_words = query_segmentation.is_none_or(|segmentation| {
+        segmentation.faho_terminator.is_none()
+            && segmentation.source_spans.as_slice() == std::slice::from_ref(word.span())
+    });
     let (word_type, selmaho) = if words_are_query_words {
         (Some(word_kind_type_key(word.kind())), word.selmaho_kind())
     } else {
@@ -3856,26 +3861,6 @@ fn classify_exact_words_cancellable(
         word_type,
         selmaho,
     })))
-}
-
-/// Whether a modifier segmentation kept the words of its text: no stream
-/// modifier or hesitation changed the word list, and no `fa'o` ended it.
-/// The word spans must cover every source span, in order.
-#[requires(true)]
-#[ensures(true)]
-fn segmentation_kept_query_words(segmentation: &ModifierSegmentation) -> bool {
-    if segmentation.faho_terminator.is_some() {
-        return false;
-    }
-    let mut word_spans = Vec::new();
-    for word in &segmentation.words {
-        word.source_spans_into(&mut word_spans);
-    }
-    word_spans.len() == segmentation.source_spans.len()
-        && word_spans
-            .iter()
-            .zip(segmentation.source_spans.iter())
-            .all(|(word_span, source_span)| word_span == &source_span)
 }
 
 #[requires(true)]
