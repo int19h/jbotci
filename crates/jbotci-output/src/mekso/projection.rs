@@ -4697,8 +4697,16 @@ mod tests {
     }
 
     /// The case identifiers of the chapter 18 sweep that need the recovering
-    /// parser. Each one is a book excerpt that is no complete text.
-    const CLL_18_RECOVERED: &[&str] = &[];
+    /// parser. Each one is a bare mex that the book shows without `li`, so it
+    /// is no complete text.
+    const CLL_18_RECOVERED: &[&str] = &["18.77", "18.78", "18.105", "18.106", "18.108", "18.109"];
+
+    /// The cases of the sweep without a formula. 18.39 names its variables
+    /// with lerfu sumti, which stay words outside a mex (spec §1). 18.94 and
+    /// 18.143 hold no math. The recovering parser marks all of 18.106, 18.108
+    /// and 18.109 as one error, so no formula forms there.
+    const CLL_18_WITHOUT_FORMULA: &[&str] =
+        &["18.39", "18.94", "18.106", "18.108", "18.109", "18.143"];
 
     /// Every Lojban line of CLL chapter 18 projects, every formula matches the
     /// independent MathML oracle, crosses the worker JSON unchanged, and has a
@@ -4708,6 +4716,7 @@ mod tests {
     #[ensures(true)]
     fn cll_chapter_18_sweep() {
         let mut recovered = Vec::new();
+        let mut without_formula = Vec::new();
         let mut cases = 0;
         let mut formulas = 0;
         for line in include_str!("testdata/cll-chapter-18.txt").lines() {
@@ -4746,6 +4755,7 @@ mod tests {
             let mut markdown = Vec::new();
             append_mekso_markdown(&document, &mut markdown).expect("Markdown");
             String::from_utf8(markdown).expect("Markdown is UTF-8");
+            let formulas_before = formulas;
             for run in &document.runs {
                 let data!(MeksoRun::Formula { expression, .. }) = run.as_data() else {
                     continue;
@@ -4759,10 +4769,14 @@ mod tests {
                 crate::mekso::write_mekso_linear(expression, &mut linear).expect("linear");
                 assert!(!linear.is_empty(), "{id}");
             }
+            if formulas == formulas_before {
+                without_formula.push(id);
+            }
             cases += 1;
         }
         assert_eq!(cases, 151);
         assert_eq!(recovered, CLL_18_RECOVERED);
-        assert!(formulas > cases, "{formulas} formulas in {cases} cases");
+        assert_eq!(without_formula, CLL_18_WITHOUT_FORMULA);
+        assert_eq!(formulas, 205);
     }
 }
