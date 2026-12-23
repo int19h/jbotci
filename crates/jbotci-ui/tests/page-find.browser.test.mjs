@@ -691,6 +691,12 @@ const HOST_CASES = [
       // name the paragraph's neighbours of `á` as well.
       checkFound(await host.find("á li"), "á li", { count: 1, texts: ["á li"] });
       checkFound(await host.find("a li"), "a li", { count: 0 });
+      // `ㅠ` can compose with a leading consonant, but here it composes with
+      // nothing, so no mark spreads over its neighbours.
+      checkFound(await host.find("안녕"), "안녕", { count: 1, texts: ["안녕"] });
+      checkFound(await host.find("ㅠㅠ"), "ㅠㅠ", { count: 2, texts: ["ㅠㅠ", "ㅠㅠ"] });
+      checkFound(await host.find("!"), "!", { count: 1, texts: ["!"] });
+      checkFound(await host.find("가"), "가", { count: 1, texts: ["ㄱㅏ"] });
     },
   },
   {
