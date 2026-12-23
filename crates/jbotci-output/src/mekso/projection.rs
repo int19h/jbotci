@@ -3033,11 +3033,17 @@ impl RecoveredProjection<'_> {
         descend(self);
     }
 
+    /// Descend into a mekso entry that holds recovery items. Its shape is
+    /// unknown, so it renders in source order down to its operands, as after
+    /// an interleaving failure (§4). Every written marker of the broken
+    /// clause, such as a BOI, stays visible in normal view.
     #[requires(self.inner.mode == Mode::Plain)]
-    #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
+    #[ensures(self.inner.math_depth == old(self.inner.math_depth) && self.inner.source_order == old(self.inner.source_order))]
     fn descend_math(&mut self, descend: impl FnOnce(&mut Self)) {
         self.inner.math_depth += 1;
+        self.inner.source_order += 1;
         descend(self);
+        self.inner.source_order -= 1;
         self.inner.math_depth -= 1;
     }
 
@@ -6017,6 +6023,61 @@ mod tests {
                 ),
                 "{broken}"
             );
+        }
+    }
+
+    /// A recovered mekso that holds a recovery item renders in source order,
+    /// so its written markers stay visible in normal view. A clean LI that
+    /// plain closes before the broken words, and a separate clean formula,
+    /// keep compact notation.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_mekso_keeps_its_written_markers() {
+        #[invariant(true)]
+        struct BrokenRow {
+            source: &'static str,
+            normal: &'static str,
+            elided: &'static str,
+        }
+        for row in [
+            // The LI holds only `re boi`, and `su'i` connects sumti.
+            BrokenRow {
+                source: "li re boi su'i",
+                normal: "li $2$ su'i \u{203c}\u{203c}",
+                elided: "li $2$ boi lo'o su'i \u{203c}\u{203c} vau",
+            },
+            BrokenRow {
+                source: "li re boi su'i ci boi pi'i",
+                normal: "li $2+3$ pi'i \u{203c}\u{203c}",
+                elided: "li $2$ boi $+$ $3$ boi lo'o pi'i \u{203c}\u{203c} vau",
+            },
+            // The missing operand of `vei` lies inside the mekso.
+            BrokenRow {
+                source: "li re boi su'i ci boi pi'i vei",
+                normal: "li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c}",
+                elided: "li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c} ve'o lo'o vau",
+            },
+            BrokenRow {
+                source: "li re boi te'a su'i lo'o",
+                normal: "li $2$ boi te'a $+$ \u{203c}lo'o\u{203c} \u{203c}\u{203c}",
+                elided: "li $2$ boi te'a $+$ \u{203c}lo'o\u{203c} \u{203c}\u{203c} ku'e lo'o vau",
+            },
+            BrokenRow {
+                source: "li ma'o re boi su'i",
+                normal: "li ma'o $2$ boi $+$ \u{203c}\u{203c}",
+                elided: "li ma'o $2$ boi te'u $+$ \u{203c}\u{203c} ku'e ku'e lo'o vau",
+            },
+            BrokenRow {
+                source: "li vo boi su'i mu boi .i li re boi su'i ci boi pi'i vei",
+                normal: "li $4+5$ .i li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c}",
+                elided: "li $4$ boi $+$ $5$ boi lo'o vau .i li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c} ve'o lo'o vau",
+            },
+        ] {
+            let source = row.source;
+            assert_eq!(project_like_the_cli(source, false), Some(true), "{source}");
+            assert_eq!(render_recovered(source, false), row.normal, "{source}");
+            assert_eq!(render_recovered(source, true), row.elided, "{source}");
         }
     }
 
