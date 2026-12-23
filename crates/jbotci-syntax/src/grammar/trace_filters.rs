@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use bityzba::{new, requires};
+use bityzba::{data, new, requires};
 use jbotci_diagnostics::{TraceEntryPoint, TraceEventKind, TraceFilterRegistration};
 
 use super::generated::generated_model::{SYNTAX_GRAMMAR_RULES, SyntaxGrammarRecoveryExpr};
 use super::tokens::{
-    TanruUnitRelationWordCategories, cmavo_trace_label, selmaho_trace_label,
+    TanruUnitRelationWordCategoriesData, cmavo_trace_label, selmaho_trace_label,
     tanru_unit_relation_word_categories,
 };
 
@@ -56,10 +56,12 @@ fn collect_terminal_labels(expr: &SyntaxGrammarRecoveryExpr, names: &mut BTreeSe
             names.insert(category.trace_label());
         }
         RelationWord => {
-            let TanruUnitRelationWordCategories {
+            // No `..` here: a new category field must be a compile error
+            // until this registry inserts its label.
+            let data!(TanruUnitRelationWordCategories {
                 selbri_word,
                 cmevla,
-            } = tanru_unit_relation_word_categories();
+            }) = tanru_unit_relation_word_categories().into_data();
             names.insert(selbri_word.trace_label());
             names.insert(cmevla.trace_label());
         }
