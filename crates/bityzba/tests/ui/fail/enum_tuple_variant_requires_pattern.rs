@@ -1,8 +1,8 @@
 use bityzba::invariant;
 
 #[invariant(::Count(n) => *n > 0)]
+// The error must point at `Pair` in the arm below, not at the enum declaration.
 #[invariant(
-    // The error must point at `Pair` in this arm, not at the enum declaration.
     ::Pair => true
 )]
 enum Value {
