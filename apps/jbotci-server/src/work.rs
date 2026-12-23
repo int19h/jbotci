@@ -420,9 +420,12 @@ pub(crate) mod paused_blocking {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) async fn drain_blocking_thread() {
-        wait_for_worker(tokio::task::spawn_blocking(|| ()))
-            .await
-            .expect("drain");
+        wait_for_worker(
+            "the drain task on the blocking thread",
+            tokio::task::spawn_blocking(|| ()),
+        )
+        .await
+        .expect("drain");
     }
 
     /// Poll `task` until it is finished.
@@ -507,7 +510,7 @@ mod tests {
     #[ensures(true)]
     async fn until_started<T>(job: GatedJob<T>) -> tokio::task::JoinHandle<Result<T, WorkError>> {
         let GatedJob { start_rx, task } = job;
-        wait_for_worker(start_rx)
+        wait_for_worker("the gated job to start", start_rx)
             .await
             .expect("the worker starts before the deadline");
         task
@@ -519,7 +522,9 @@ mod tests {
     #[ensures(true)]
     async fn finish_gated<T>(job: GatedJob<T>) -> Result<T, WorkError> {
         let task = until_started(job).await;
-        wait_for_worker(task).await.expect("the job task finishes")
+        wait_for_worker("the gated job to finish", task)
+            .await
+            .expect("the job task finishes")
     }
 
     /// A deadline far ahead of the paused clock.
@@ -633,7 +638,12 @@ mod tests {
                 "no backlog is allowed once the only worker is busy"
             );
             release_tx.send(()).expect("worker waiting");
-            assert_eq!(wait_for_worker(busy).await.expect("task"), Ok(2));
+            assert_eq!(
+                wait_for_worker("the busy job to finish", busy)
+                    .await
+                    .expect("task"),
+                Ok(2)
+            );
         });
     }
 
@@ -688,7 +698,9 @@ mod tests {
             );
             release_tx.send(()).expect("worker waiting");
             assert_eq!(
-                wait_for_worker(occupied).await.expect("task"),
+                wait_for_worker("the occupied job to finish", occupied)
+                    .await
+                    .expect("task"),
                 Ok("occupied")
             );
             drain_blocking_thread().await;
@@ -759,7 +771,7 @@ mod tests {
                 poll_rx.await.expect("the test releases the final poll");
                 job.await
             });
-            let parked = wait_for_worker(parked_rx)
+            let parked = wait_for_worker("the queued caller to park", parked_rx)
                 .await
                 .expect("the queued caller reports that it parked");
             assert!(
@@ -769,7 +781,9 @@ mod tests {
             tokio::time::advance(Duration::from_secs(2)).await;
             release_tx.send(()).expect("worker waiting");
             assert_eq!(
-                wait_for_worker(occupied).await.expect("task"),
+                wait_for_worker("the occupied job to finish", occupied)
+                    .await
+                    .expect("task"),
                 Ok("occupied")
             );
             drain_blocking_thread().await;
@@ -863,7 +877,7 @@ mod tests {
                         .await
                 })
             };
-            wait_for_worker(start_rx)
+            wait_for_worker("the slow job to start", start_rx)
                 .await
                 .expect("the worker starts before the deadline");
             tokio::time::advance(Duration::from_secs(1)).await;
@@ -972,7 +986,7 @@ mod tests {
             );
             release_tx.send(()).expect("holder waiting");
             assert_eq!(finish_gated(waiter).await, Ok("waited"));
-            wait_for_worker(holder)
+            wait_for_worker("the holder job to finish", holder)
                 .await
                 .expect("holder task")
                 .expect("holder ran");
@@ -1024,7 +1038,7 @@ mod tests {
                 "the next job waits in the queue"
             );
             release_tx.send(()).expect("holder waiting");
-            wait_for_worker(holder)
+            wait_for_worker("the holder job to finish", holder)
                 .await
                 .expect("holder task")
                 .expect("holder ran");

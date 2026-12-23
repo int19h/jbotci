@@ -1201,9 +1201,33 @@ pub fn pretty_recovered_syntax_bracket_source_fragments_with_options(
     source: &str,
     options: BracketRenderOptions,
 ) -> Result<Vec<crate::BracketSourceFragment>, OutputError> {
-    let (brackets, _) =
-        pretty_recovered_syntax_source_fragment_pair_with_options(recovered, source, options)?;
-    Ok(brackets)
+    pretty_recovered_syntax_bracket_source_fragments_with_cancellation(
+        recovered,
+        source,
+        options,
+        &jbotci_interrupt::CancellationToken::never(),
+    )
+}
+
+/// The bracket fragments of a recovered tree. The tree walk reads `cancellation`.
+///
+/// The result is `Interrupted` only when that flag is set.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented() || !recovered.errors.is_empty())]
+#[ensures(!matches!(ret, Err(OutputError::Interrupted)) || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|fragments| !fragments.is_empty() || recovered.errors.is_empty()) || ret.is_err())]
+pub fn pretty_recovered_syntax_bracket_source_fragments_with_cancellation(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: BracketRenderOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Vec<crate::BracketSourceFragment>, OutputError> {
+    let value = recovered_flat_bracket_sexpr(recovered, source, options, cancellation)?;
+    Ok(sexpr::render_source_fragments_with_options(
+        &value,
+        sexpr::TextLayout::Groups,
+        options,
+    ))
 }
 
 #[requires(true)]
@@ -1223,7 +1247,12 @@ pub fn pretty_recovered_syntax_source_fragment_pair_with_options(
     ),
     OutputError,
 > {
-    let value = recovered_flat_bracket_sexpr(recovered, source, options)?;
+    let value = recovered_flat_bracket_sexpr(
+        recovered,
+        source,
+        options,
+        &jbotci_interrupt::CancellationToken::never(),
+    )?;
     Ok((
         sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Groups, options),
         sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Plain, options),
@@ -1264,24 +1293,29 @@ where
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!matches!(ret, Err(OutputError::Interrupted)) || cancellation.is_cancelled_uninstrumented())]
 fn recovered_flat_bracket_sexpr(
     recovered: &RecoveredSyntaxParse,
     source: &str,
     options: BracketRenderOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<sexpr::SExpr, OutputError> {
     let leaves = crate::budget::OutputBudget::unlimited();
-    let mut visitor = RecoveredBracketBuilder::new(
-        source,
-        &recovered.errors,
-        options,
-        &leaves,
-        &jbotci_interrupt::CancellationToken::never(),
-    );
-    let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
-        recovered.parse_tree.as_ref(),
-        &mut visitor,
-    );
+    let mut visitor =
+        RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves, cancellation);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.sexpr-build",
+        ));
+        let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
+            recovered.parse_tree.as_ref(),
+            &mut visitor,
+        );
+    }
+    // A walk that the flag stopped has no complete bracket tree.
+    if cancellation.is_cancelled_exit() {
+        return Err(OutputError::Interrupted);
+    }
     Ok(sexpr::flatten(visitor.finish()?))
 }
 

@@ -145,6 +145,27 @@ impl TestProcess {
         }
     }
 
+    /// Join every reader when all of them finish before `deadline`.
+    ///
+    /// `false` means that a reader still ran at the deadline.
+    /// Then no reader is joined, and later cleanup joins them.
+    /// A reader panic fails the caller, as in `join_readers_strict`.
+    #[requires(true)]
+    #[ensures(ret == self.readers.is_empty())]
+    pub(crate) fn join_readers_until(&mut self, deadline: Instant) -> bool {
+        loop {
+            if self.readers.iter().all(JoinHandle::is_finished) {
+                self.join_readers_strict();
+                return true;
+            }
+            let Some(remaining) = jbotci_interrupt::remaining_before(Instant::now(), deadline)
+            else {
+                return false;
+            };
+            thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+    }
+
     #[requires(true)]
     #[ensures(self.readers.is_empty())]
     pub(crate) fn join_readers_quiet(&mut self) {

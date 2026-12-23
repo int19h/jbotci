@@ -817,7 +817,9 @@ mod tests {
                 Poll::Ready(())
             })
             .await;
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the job to start", started_rx)
+                .await
+                .unwrap();
             release.send(()).unwrap();
             drain_blocking_thread().await;
             tokio::time::advance(execution.policy.deadline).await;
@@ -892,7 +894,9 @@ mod tests {
                     })
                     .await
             });
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the job to start", started_rx)
+                .await
+                .unwrap();
             caller.abort();
             let _ = caller.await;
             assert_eq!(execution.governor.snapshot().compute_active, 1);
@@ -1059,7 +1063,9 @@ mod memory_admission_tests {
                 Poll::Ready(())
             })
             .await;
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the job to start", started_rx)
+                .await
+                .unwrap();
             tokio::time::advance(execution.policy.deadline).await;
             release.send(()).unwrap();
             drain_blocking_thread().await;
@@ -1099,7 +1105,9 @@ mod memory_admission_tests {
                 Poll::Ready(())
             })
             .await;
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the job to start", started_rx)
+                .await
+                .unwrap();
             tokio::time::advance(execution.policy.deadline).await;
             assert!(matches!(result.await, Err(WorkError::TimedOut { .. })));
             drop(context);

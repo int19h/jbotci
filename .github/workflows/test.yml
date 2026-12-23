@@ -147,6 +147,9 @@ jobs:
           node --version
           npm --version
 
+      - name: Run Node tool tests
+        run: node --test 'tools/tests/*.mjs'
+
       - name: Mark the start of Cargo work
         run: python3 -m tools.cargo_inputs begin
 

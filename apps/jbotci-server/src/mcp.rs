@@ -1472,7 +1472,9 @@ mod budget_integration_tests {
                 Poll::Ready(())
             })
             .await;
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the job to start", started_rx)
+                .await
+                .unwrap();
             tokio::time::advance(context.deadline - tokio::time::Instant::now()).await;
             tokio::time::advance(execution.policy.error_delivery).await;
             assert!(matches!(
