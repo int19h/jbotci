@@ -6613,9 +6613,28 @@ pub mod generated_model {
         type Node = NodeRef<'tree>;
         type Atom = AtomRef<'tree>;
 
+        /// The warning anchor needs only the first token. A free modifier can hold a whole
+        /// text (`to ... toi`), so a walk that went on would visit every nested free modifier
+        /// again for each enclosing one (#1349).
         #[bityzba::requires(true)]
-        #[bityzba::ensures(true)]
+        #[bityzba::ensures(ret.is_break() == self.first.is_some())]
+        fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+            if self.first.is_some() {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        }
+
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(self.first.is_some())]
+        #[bityzba::ensures(old(self.first).is_none_or(|before| self
+            .first
+            .is_some_and(|after| std::ptr::eq(before, after))))]
         fn visit_atom(&mut self, atom: Self::Atom) {
+            // Count before the empty-cell test, so that a walk that does not stop is visible.
+            #[cfg(any(test, feature = "parser_work_counters"))]
+            crate::grammar::note_recovery_warning_first_token_atom_visit();
             if self.first.is_some() {
                 return;
             }
@@ -6642,9 +6661,28 @@ pub mod generated_model {
         type Node = recovered::NodeRef<'tree>;
         type Atom = recovered::AtomRef<'tree>;
 
+        /// The warning anchor needs only the first token. A free modifier can hold a whole
+        /// text (`to ... toi`), so a walk that went on would visit every nested free modifier
+        /// again for each enclosing one (#1349).
         #[bityzba::requires(true)]
-        #[bityzba::ensures(true)]
+        #[bityzba::ensures(ret.is_break() == self.first.is_some())]
+        fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+            if self.first.is_some() {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        }
+
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(self.first.is_some())]
+        #[bityzba::ensures(old(self.first).is_none_or(|before| self
+            .first
+            .is_some_and(|after| std::ptr::eq(before, after))))]
         fn visit_atom(&mut self, atom: Self::Atom) {
+            // Count before the empty-cell test, so that a walk that does not stop is visible.
+            #[cfg(any(test, feature = "parser_work_counters"))]
+            crate::grammar::note_recovery_warning_first_token_atom_visit();
             if self.first.is_some() {
                 return;
             }

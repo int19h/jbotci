@@ -16429,6 +16429,18 @@ mod tests {
         format!("mi {unit}")
     }
 
+    /// `depth` nested free modifiers in a placement that CLL prohibits. Each level is
+    /// `coi do'u to … toi`, so each outer `to` text holds the next level inside it.
+    #[requires(depth > 0)]
+    #[ensures(ret.len() == 16 * depth + 8)]
+    fn nested_prohibited_free_modifier_source(depth: usize) -> String {
+        let mut text = String::from("mi klama");
+        for _ in 0..depth {
+            text = format!("coi do'u to {text} toi");
+        }
+        text
+    }
+
     #[requires(!source.is_empty())]
     #[ensures(true)]
     fn measure_valid_warning_work(
@@ -16540,6 +16552,39 @@ mod tests {
             );
             assert!(warnings[0].anchor.is_cmavo(Cmavo::La), "{warnings:?}");
             assert_eq!(work.warning_first_token_atom_visits, 1, "{work:?}");
+        });
+    }
+
+    /// The anchor of a prohibited free-modifier placement is the first token of the
+    /// free modifier. A `to … toi` free modifier can hold further free modifiers, so this
+    /// search must also stop at its first token.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_prohibited_free_modifier_first_token_searches_stop_at_first_token() {
+        run_on_fixture_worker_stack(|| {
+            for depth in [1usize, 2, 4, 8, 16, 32] {
+                let source = nested_prohibited_free_modifier_source(depth);
+                let (warnings, work) =
+                    measure_valid_warning_work(&source, &ParseOptions::default());
+                let anchors = warnings
+                    .iter()
+                    .map(|warning| (warning.kind, warning.anchor_index))
+                    .collect::<Vec<_>>();
+                let expected = (0..depth)
+                    .map(|level| {
+                        (
+                            ExperimentalConstruct::CllProhibitedFreeModifierPlacement,
+                            3 * level + 2,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(anchors, expected, "depth {depth}");
+                assert_eq!(
+                    work.warning_first_token_atom_visits, depth as u64,
+                    "depth {depth}: each search must stop at its first token"
+                );
+            }
         });
     }
 
