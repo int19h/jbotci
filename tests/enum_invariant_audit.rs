@@ -3322,6 +3322,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "empty expectation sets and absent found tokens are valid parser error states",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/tokens.rs:ExperimentalCmavoContext::Selmaho",
+        "experimental cmavo context carries validated Selmaho values",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/tokens.rs:ExperimentalCmavoContext::WordCategory",
+        "every word category is a valid kind of terminal",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryEvent::Missing",
         "The test compares the location, error index, and byte with the expected tree order.",
     ),

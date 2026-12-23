@@ -174,7 +174,8 @@ pub(super) fn token_matching<'tokens>(
 /// selmaho terminal checks the experimental cmavo of its own selmaho. Each
 /// terminal parser gives its kind here as a typed value, so that no check
 /// depends on a label string.
-#[invariant(true)]
+#[invariant(::Selmaho(_) => true)]
+#[invariant(::WordCategory(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExperimentalCmavoContext {
     /// A terminal that matches one named cmavo, as `cmavo(...)` does.
