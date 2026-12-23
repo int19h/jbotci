@@ -1084,7 +1084,7 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                     self.output.push('\n');
                     if let Some(comment) = &line.comment {
                         self.output
-                            .push_str(&inline_plain_text_in_scope(comment, &scope));
+                            .push_str(&inline_plain_text_in_scope(&comment.inlines, &scope));
                         self.output.push('\n');
                     }
                 }
@@ -1094,6 +1094,11 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                     self.output
                         .push_str(&inline_plain_text_in_scope(&part.body, &scope));
                     self.output.push('\n');
+                    if let Some(comment) = &part.comment {
+                        self.output
+                            .push_str(&inline_plain_text_in_scope(&comment.inlines, &scope));
+                        self.output.push('\n');
+                    }
                 }
             }
             CllBlock::Ebnf { entries, .. } => {

@@ -8835,7 +8835,7 @@ fn cll_fixture_metadata_field_values(
                     .lines
                     .iter()
                     .filter(|line| line.kind == CllExampleLineKind::Natlang)
-                    .map(|line| line.text.as_str()),
+                    .map(|line| line.display_text()),
             );
             if let Some(value) = &example.translation_en {
                 push_unique_cll_fixture_metadata_value(&mut values, value);
@@ -8848,7 +8848,7 @@ fn cll_fixture_metadata_field_values(
                     .lines
                     .iter()
                     .filter(|line| line.kind == CllExampleLineKind::Gloss)
-                    .map(|line| line.text.as_str()),
+                    .map(|line| line.display_text()),
             );
             if let Some(value) = &example.gloss_en {
                 push_unique_cll_fixture_metadata_value(&mut values, value);
@@ -8860,17 +8860,22 @@ fn cll_fixture_metadata_field_values(
 
 #[requires(true)]
 #[ensures(true)]
-fn extend_unique_cll_fixture_metadata_values<'a>(
+fn extend_unique_cll_fixture_metadata_values<S: AsRef<str>>(
     values: &mut Vec<String>,
-    new_values: impl Iterator<Item = &'a str>,
+    new_values: impl Iterator<Item = S>,
 ) {
     let mut joined = Vec::new();
     for value in new_values {
+        push_unique_cll_fixture_metadata_value(values, value.as_ref());
         joined.push(value);
-        push_unique_cll_fixture_metadata_value(values, value);
     }
     if joined.len() > 1 {
-        push_unique_cll_fixture_metadata_value(values, &joined.join("\n"));
+        let joined = joined
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>()
+            .join("\n");
+        push_unique_cll_fixture_metadata_value(values, &joined);
     }
 }
 
@@ -17586,10 +17591,12 @@ const generatedWasmPath = "assets/missing.wasm";"#,
                 new!(CllExampleLine {
                     kind: CllExampleLineKind::Natlang,
                     text: "First translation.".to_owned(),
+                    comment: None,
                 }),
                 new!(CllExampleLine {
                     kind: CllExampleLineKind::Natlang,
                     text: "Second translation.".to_owned(),
+                    comment: None,
                 }),
             ],
             plain_text: String::new(),
