@@ -2247,20 +2247,36 @@ pub(super) fn gentufa_surface_output_view(
     script: GentufaScript,
     base_path: &str,
 ) -> PageFindNode {
+    let mut next_tooltip_id = 0;
+    let mut tooltips = Vec::new();
     let content = match output {
-        GentufaTextOutput::Groups => {
-            gentufa_bracket_fragments_view(&success.bracket_fragments, script, base_path)
-        }
-        GentufaTextOutput::Plain => {
-            gentufa_bracket_fragments_view(&success.plain_fragments, script, base_path)
-        }
+        GentufaTextOutput::Groups => gentufa_bracket_fragments_content_view(
+            &success.bracket_fragments,
+            script,
+            base_path,
+            &mut next_tooltip_id,
+            &mut tooltips,
+        ),
+        GentufaTextOutput::Plain => gentufa_bracket_fragments_content_view(
+            &success.plain_fragments,
+            script,
+            base_path,
+            &mut next_tooltip_id,
+            &mut tooltips,
+        ),
         // Every result holds a presentation or an error. The compute worker
         // imports the app module of its own page, and no result outlives the
         // page load, so the result and this view always come from one build.
         // The text below covers a result without either, which the type does
         // not exclude but no normal use produces.
         GentufaTextOutput::Mekso => match &success.mekso_presentation {
-            Some(presentation) => gentufa_mekso_presentation_view(presentation, script, base_path),
+            Some(presentation) => gentufa_mekso_presentation_view(
+                presentation,
+                script,
+                base_path,
+                &mut next_tooltip_id,
+                &mut tooltips,
+            ),
             None => page_find_text(
                 success
                     .mekso_error
@@ -2272,37 +2288,52 @@ pub(super) fn gentufa_surface_output_view(
     };
     let mode = output.query_value();
     let active_tab_id = output.tab_id();
-    page_find_wrap(content, move |children| {
+    let content = page_find_wrap(content, move |children| {
+        rsx! {
+            pre {
+                id: "gentufa-text-output",
+                class: "brackets-output compact-output",
+                role: "tabpanel",
+                tabindex: "0",
+                aria_labelledby: "{active_tab_id}",
+                "data-mode": "{mode}",
+                // Keyboard moves between a word and its external card stay
+                // inside this output.
+                "data-dictionary-tooltip-scope": "true",
+                oncopy: move |event| {
+                    if mode == "mekso" {
+                        event.prevent_default();
+                        mekso_copy_selection();
+                    }
+                },
+                span { class: "brackets-output-markup", {children} }
+            }
+        }
+    });
+    let tooltips = page_find_wrap(page_find_seq(tooltips), |children| {
+        rsx! { div { class: "bracket-tooltip-layer", {children} } }
+    });
+    page_find_wrap(page_find_seq(vec![content, tooltips]), |children| {
         rsx! {
             div { class: "brackets-section",
-                div { class: "brackets-output-stack",
-                    pre {
-                        id: "gentufa-text-output",
-                        class: "brackets-output compact-output",
-                        role: "tabpanel",
-                        tabindex: "0",
-                        aria_labelledby: "{active_tab_id}",
-                        "data-mode": "{mode}",
-                        oncopy: move |event| {
-                            if mode == "mekso" {
-                                event.prevent_default();
-                                mekso_copy_selection();
-                            }
-                        },
-                        span { class: "brackets-output-markup", {children} }
-                    }
-                }
+                div { class: "brackets-output-stack", {children} }
             }
         }
     })
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(*next_tooltip_id >= old(*next_tooltip_id))]
+#[ensures(
+    *next_tooltip_id + old(tooltips.len()) == old(*next_tooltip_id) + tooltips.len(),
+    "each new card takes the next identifier"
+)]
 fn gentufa_mekso_presentation_view(
     presentation: &GentufaMeksoPresentation,
     script: GentufaScript,
     base_path: &str,
+    next_tooltip_id: &mut usize,
+    tooltips: &mut Vec<PageFindNode>,
 ) -> PageFindNode {
     // One search run holds the words and the formulas, so a hit can cross
     // the edge of a formula into the words beside it.
@@ -2313,7 +2344,13 @@ fn gentufa_mekso_presentation_view(
             .enumerate()
             .map(|(index, run)| match run.as_data() {
                 data!(GentufaMeksoRun::Plain { fragments }) => {
-                    gentufa_bracket_fragments_view(fragments, script, base_path)
+                    gentufa_bracket_fragments_content_view(
+                        fragments,
+                        script,
+                        base_path,
+                        next_tooltip_id,
+                        tooltips,
+                    )
                 }
                 data!(GentufaMeksoRun::Formula {
                     space_before,
@@ -2355,15 +2392,21 @@ fn gentufa_mekso_presentation_view(
                             }
                         }
                     });
-                    let words = original.clone();
-                    let copy = gentufa_mekso_fragments_text(&words);
+                    // The cards of the words join the card layer of the
+                    // output, like the cards of the plain words.
+                    let words = gentufa_bracket_fragments_content_view(
+                        original,
+                        script,
+                        base_path,
+                        next_tooltip_id,
+                        tooltips,
+                    );
+                    let copy = gentufa_mekso_fragments_text(original);
                     let disclosure_id = format!("mekso-disclosure-{index}");
                     let linear = linear.clone();
-                    let base_path = base_path.to_owned();
                     // The words repeat the formula, so find skips them: the
                     // formula itself is searchable by its linear text.
                     let disclosure = page_find_excluded(PageFindExclusion::Chrome, move || {
-                        let words = gentufa_bracket_fragments_view(&words, script, &base_path);
                         let copy = copy.clone();
                         let id = disclosure_id.clone();
                         let hover_open = id.clone();
@@ -2578,28 +2621,48 @@ fn gentufa_mekso_fragment_text(fragment: &GentufaBracketFragment) -> String {
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn gentufa_bracket_fragments_view(
+#[ensures(*next_tooltip_id >= old(*next_tooltip_id))]
+#[ensures(
+    *next_tooltip_id + old(tooltips.len()) == old(*next_tooltip_id) + tooltips.len(),
+    "each new card takes the next identifier"
+)]
+pub(super) fn gentufa_bracket_fragments_content_view(
     fragments: &[GentufaBracketFragment],
     script: GentufaScript,
     base_path: &str,
+    next_tooltip_id: &mut usize,
+    tooltips: &mut Vec<PageFindNode>,
 ) -> PageFindNode {
     page_find_seq(
         fragments
             .iter()
-            .map(|fragment| gentufa_bracket_fragment_view(fragment, script, base_path))
+            .map(|fragment| {
+                gentufa_bracket_fragment_content_view(
+                    fragment,
+                    script,
+                    base_path,
+                    next_tooltip_id,
+                    tooltips,
+                )
+            })
             .collect(),
     )
 }
 
-/// One bracket fragment. A word links to its dictionary entry, and its
-/// tooltip card is drawn beside the link but not searched.
+/// One bracket fragment. A word links to its dictionary entry. Its card
+/// lives outside the selectable text and is not searched.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn gentufa_bracket_fragment_view(
+#[ensures(*next_tooltip_id >= old(*next_tooltip_id))]
+#[ensures(
+    *next_tooltip_id + old(tooltips.len()) == old(*next_tooltip_id) + tooltips.len(),
+    "each new card takes the next identifier"
+)]
+pub(super) fn gentufa_bracket_fragment_content_view(
     fragment: &GentufaBracketFragment,
     script: GentufaScript,
     base_path: &str,
+    next_tooltip_id: &mut usize,
+    tooltips: &mut Vec<PageFindNode>,
 ) -> PageFindNode {
     match fragment {
         GentufaBracketFragment::Text { text, role } => {
@@ -2624,7 +2687,13 @@ pub(super) fn gentufa_bracket_fragment_view(
                 .as_ref()
                 .map(|color| format!("color: {color};"))
                 .unwrap_or_default();
-            let content = gentufa_bracket_fragments_view(children, script, base_path);
+            let content = gentufa_bracket_fragments_content_view(
+                children,
+                script,
+                base_path,
+                next_tooltip_id,
+                tooltips,
+            );
             let Some(href) = href.clone() else {
                 return page_find_wrap(content, move |children| {
                     rsx! { span { class: "bracket-fragment", style: "{style}", {children} } }
@@ -2643,23 +2712,38 @@ pub(super) fn gentufa_bracket_fragment_view(
             };
             let base_path = base_path.to_owned();
             let link_href = href.clone();
-            let link = page_find_wrap(content, move |children| {
-                render_route_link_with_child(
-                    "bracket-word-link",
-                    &link_href,
-                    route.clone(),
-                    children,
-                )
+            let tooltip_id = format!("gentufa-bracket-tooltip-{next_tooltip_id}");
+            *next_tooltip_id += 1;
+            // The card is outside the copied text, so the word link names it
+            // as its description for assistive technology.
+            let described_by = tooltip_id.clone();
+            let link = page_find_wrap(content, move |children| match route.clone() {
+                Some(route) => rsx! {
+                    Link { class: "bracket-word-link", to: route, aria_describedby: "{described_by}", {children} }
+                },
+                None => rsx! {
+                    a { class: "bracket-word-link", href: "{link_href}", aria_describedby: "{described_by}", {children} }
+                },
             });
+            let tooltip_target = tooltip_id.clone();
             let tooltip = page_find_excluded(PageFindExclusion::Tooltip, move || {
                 let trigger = TooltipHeadwordTrigger::for_link(&base_path, &href, &card);
-                render_dictionary_tooltip(&card, trigger, &base_path, script)
+                rsx! {
+                    span {
+                        id: "{tooltip_id}",
+                        class: "bracket-dictionary-tooltip-external",
+                        { render_dictionary_tooltip(&card, trigger, &base_path, script) }
+                    }
+                }
             });
-            page_find_wrap(page_find_seq(vec![link, tooltip]), move |children| {
+            tooltips.push(tooltip);
+            page_find_wrap(link, move |children| {
                 rsx! {
                     span {
                         class: "bracket-fragment bracket-word dictionary-tooltip-host",
                         style: "{style}",
+                        "data-dictionary-tooltip-target": "{tooltip_target}",
+                        "data-dictionary-tooltip-preference": "below",
                         {children}
                     }
                 }
