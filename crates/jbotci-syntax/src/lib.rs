@@ -215,6 +215,7 @@ pub struct RecoveryWork {
     pub warnings_copied: u64,
     pub warning_anchor_candidates: u64,
     pub warning_duplicate_probes: u64,
+    pub warning_first_token_atom_visits: u64,
 }
 
 /// A result and its detailed recovery work.

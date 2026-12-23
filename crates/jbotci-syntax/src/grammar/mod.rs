@@ -7813,6 +7813,15 @@ fn note_recovery_warning_duplicate_probe() {
     update_recovery_work(|work| work.warning_duplicate_probes += 1);
 }
 
+/// Counts each token that a first-token search in the warning code receives. A search
+/// that stops at its first token adds exactly one for each search that finds a token.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_warning_first_token_atom_visit() {
+    update_recovery_work(|work| work.warning_first_token_atom_visits += 1);
+}
+
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
 #[ensures(true)]
@@ -9300,9 +9309,29 @@ impl<'tree> TreeVisitor<'tree> for FirstTokenVisitor<'tree> {
     type Node = generated::generated_model::NodeRef<'tree>;
     type Atom = generated::generated_model::AtomRef<'tree>;
 
+    /// The search needs only the first token, so the walk stops as soon as it has one.
+    /// Without this stop, each nested anchored construct would walk its whole subtree
+    /// again, and the work would grow with the square of the nesting depth (#1349).
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_break() == self.token.get().is_some())]
+    fn visit_status(&self) -> std::ops::ControlFlow<(), ()> {
+        if self.token.get().is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.token.get().is_some())]
+    #[ensures(old(self.token.get()).is_none_or(|before| self
+        .token
+        .get()
+        .is_some_and(|after| std::ptr::eq(before, after))))]
     fn visit_atom(&mut self, atom: Self::Atom) {
+        // Count before the empty-cell test, so that a walk that does not stop is visible.
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        note_recovery_warning_first_token_atom_visit();
         let generated::generated_model::AtomRef::Token(token) = atom;
         if self.token.get().is_none() {
             self.token.set(Some(token));
@@ -16345,7 +16374,23 @@ mod tests {
                         .all(|(index, warning)| warning.anchor_index == 4 * index),
                     "{size} vocatives: {warnings:?}"
                 );
-                assert!(measured.work.warning_anchor_candidates > 0);
+                // Lower bounds keep each counter honest: without them, a counter that
+                // stopped counting would pass the growth checks below as `0 <= 0`. The
+                // parser builds its anchor map over every token and looks up the anchor of
+                // each returned warning, and it tries to insert each returned warning into
+                // the duplicate set at least once.
+                let returned = warnings.len() as u64;
+                assert!(
+                    measured.work.warning_anchor_candidates >= words.len() as u64 + returned,
+                    "{size} vocatives: {} anchor candidates for {} tokens and {returned} warnings",
+                    measured.work.warning_anchor_candidates,
+                    words.len()
+                );
+                assert!(
+                    measured.work.warning_duplicate_probes >= returned,
+                    "{size} vocatives: {} duplicate probes for {returned} warnings",
+                    measured.work.warning_duplicate_probes
+                );
                 if let Some((previous_size, previous_work)) = previous
                     && size >= 4
                 {
@@ -16369,6 +16414,132 @@ mod tests {
                 }
                 previous = Some((size, measured.work));
             }
+        });
+    }
+
+    /// `mi` followed by `depth` nested preposed linkargs. Each level wraps the previous
+    /// unit as `be lo … ku be'o broda`, so each outer link holds the next unit inside it.
+    #[requires(depth > 0)]
+    #[ensures(ret.len() == 20 * depth + 1)]
+    fn nested_preposed_linkargs_source(depth: usize) -> String {
+        let mut unit = String::from("be ko'a be'o broda");
+        for _ in 1..depth {
+            unit = format!("be lo {unit} ku be'o broda");
+        }
+        format!("mi {unit}")
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn measure_valid_warning_work(
+        source: &str,
+        options: &ParseOptions,
+    ) -> (Vec<SyntaxWarning>, crate::RecoveryWork) {
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let measured = with_recovery_work(|| {
+            crate::parse_syntax_entry_with_recovery_indexed(
+                crate::SyntaxParseEntry::Text,
+                &words,
+                &jbotci_source::IndexedSource::borrowed(source),
+                options,
+            )
+        });
+        let data!(SyntaxRecoveryParse::Valid { parse }) = measured.result.result.into_data() else {
+            panic!("{source:?} should parse as a valid tree");
+        };
+        (parse.into_data().warnings, measured.work)
+    }
+
+    /// A first-token search for a warning anchor must stop at its first token. Each
+    /// preposed linkargs search would otherwise walk the whole nested unit inside its
+    /// link, and the visits would grow with the square of the depth (#1349).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_preposed_linkargs_first_token_searches_stop_at_first_token() {
+        run_on_fixture_worker_stack(|| {
+            let dialect = parse_dialect_definition("()").expect("valid dialect definition");
+            let options = ParseOptions::default().with_dialect_definition(&dialect);
+            let mut previous: Option<(usize, crate::RecoveryWork)> = None;
+            for depth in [1usize, 2, 4, 8, 16, 32] {
+                let source = nested_preposed_linkargs_source(depth);
+                let (warnings, work) = measure_valid_warning_work(&source, &options);
+                let anchors = warnings
+                    .iter()
+                    .map(|warning| (warning.kind, warning.anchor_index))
+                    .collect::<Vec<_>>();
+                let expected = (0..depth)
+                    .map(|level| {
+                        (
+                            ExperimentalConstruct::ExperimentalPreposedLinkargs,
+                            2 * level + 1,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(anchors, expected, "depth {depth}");
+                assert_eq!(
+                    work.warning_first_token_atom_visits, depth as u64,
+                    "depth {depth}: each search must stop at its first token"
+                );
+                // The generated warning path looks up the anchor of each warning and tries
+                // to insert each warning into the duplicate set.
+                assert!(
+                    work.warning_anchor_candidates >= depth as u64,
+                    "depth {depth}: {work:?}"
+                );
+                assert!(
+                    work.warning_duplicate_probes >= depth as u64,
+                    "depth {depth}: {work:?}"
+                );
+                if let Some((previous_depth, previous_work)) = previous
+                    && depth >= 4
+                {
+                    for (name, before, after) in [
+                        (
+                            "anchor candidates",
+                            previous_work.warning_anchor_candidates,
+                            work.warning_anchor_candidates,
+                        ),
+                        (
+                            "duplicate probes",
+                            previous_work.warning_duplicate_probes,
+                            work.warning_duplicate_probes,
+                        ),
+                    ] {
+                        assert!(
+                            after * 100 <= before * 225,
+                            "{name} grew superlinearly from depth {previous_depth} to {depth}: {before} -> {after}"
+                        );
+                    }
+                }
+                previous = Some((depth, work));
+            }
+        });
+    }
+
+    /// The CBM tail probe reads only the first tail token, and the warning stays on the
+    /// descriptor.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cbm_la_name_probe_reads_the_name_once() {
+        run_on_normal_stack(|| {
+            let dialect = parse_dialect_definition("(cbm)").expect("valid dialect definition");
+            let options = ParseOptions::default().with_dialect_definition(&dialect);
+            let (warnings, work) = measure_valid_warning_work("la .lojban.", &options);
+            let anchors = warnings
+                .iter()
+                .map(|warning| (warning.kind, warning.anchor_index))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                anchors,
+                [
+                    (ExperimentalConstruct::ExperimentalCbmLaNameAsDescriptor, 0),
+                    (ExperimentalConstruct::ExperimentalCbmCmevlaSelbriWord, 1),
+                ]
+            );
+            assert!(warnings[0].anchor.is_cmavo(Cmavo::La), "{warnings:?}");
+            assert_eq!(work.warning_first_token_atom_visits, 1, "{work:?}");
         });
     }
 
