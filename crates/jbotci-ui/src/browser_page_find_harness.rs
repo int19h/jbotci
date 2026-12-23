@@ -583,11 +583,11 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             );
             AppRoute::Gentufa
         }
-        "gentufa-mekso-quadratic" | "gentufa-mekso-long" => {
-            let source = if case == "gentufa-mekso-quadratic" {
-                "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu".to_owned()
-            } else {
-                format!("li {}", vec!["pa"; 64].join(" su'i "))
+        "gentufa-mekso-quadratic" | "gentufa-mekso-long" | "gentufa-mekso-division" => {
+            let source = match case {
+                "gentufa-mekso-quadratic" => "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu".to_owned(),
+                "gentufa-mekso-division" => "li pa fe'i re".to_owned(),
+                _ => format!("li {}", vec!["pa"; 64].join(" su'i ")),
             };
             let result = jbotci_web_core::parse_gentufa_indexed_for_web(
                 &IndexedSource::borrowed(&source),

@@ -1484,16 +1484,25 @@ body::-webkit-scrollbar-thumb:hover,
   cursor: pointer;
 }
 
-.parse-page .mekso-words {
+/* The open panel floats below its summary. Its width follows its content up
+   to the viewport less the 16px gutters, and the controller shifts it left
+   until it fits. Long linear text and long word runs wrap, and a tall panel
+   scrolls. */
+.parse-page .mekso-panel {
   position: absolute;
   z-index: 20;
-  min-width: max-content;
-  max-width: min(32rem, 90vw);
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 2rem));
+  max-height: 60vh;
+  overflow: auto;
   padding: 0.5rem;
   border: 1px solid var(--app-border-strong);
   border-radius: 4px;
   background: var(--brackets-bg);
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .parse-page .mekso-copy-words {

@@ -2300,12 +2300,6 @@ pub(super) fn gentufa_surface_output_view(
                 // Keyboard moves between a word and its external card stay
                 // inside this output.
                 "data-dictionary-tooltip-scope": "true",
-                oncopy: move |event| {
-                    if mode == "mekso" {
-                        event.prevent_default();
-                        mekso_copy_selection();
-                    }
-                },
                 span { class: "brackets-output-markup", {children} }
             }
         }
@@ -2365,6 +2359,11 @@ fn gentufa_mekso_presentation_view(
                     let search = linear.clone();
                     let accessible = linear.clone();
                     let linear_data = accessible.clone();
+                    let disclosure_id = format!("mekso-disclosure-{index}");
+                    let controls = disclosure_id.clone();
+                    // The formula and its disclosure form one pair with one
+                    // interaction state. The shell controller finds the pair
+                    // by `data-mekso-pair` and owns the state (spec §3).
                     let formula = page_find_searchable_math(search, move || {
                         // A browser that lays out no MathML shows the linear
                         // spelling instead. Each mount asks the probe again.
@@ -2374,8 +2373,10 @@ fn gentufa_mekso_presentation_view(
                                     class: "mekso-formula",
                                     tabindex: "0",
                                     aria_label: "{accessible}",
+                                    aria_controls: "{controls}",
+                                    "data-mekso-pair": "{index}",
                                     "data-mekso-linear": "{linear_data}",
-                                    onmounted: move |_| mekso_probe_mathml_support(),
+                                    onmounted: move |_| mekso_formula_mounted(),
                                     "{linear_data}"
                                 }
                             }
@@ -2385,8 +2386,10 @@ fn gentufa_mekso_presentation_view(
                                     class: "mekso-formula",
                                     tabindex: "0",
                                     aria_label: "{accessible}",
+                                    aria_controls: "{controls}",
+                                    "data-mekso-pair": "{index}",
                                     "data-mekso-linear": "{linear_data}",
-                                    onmounted: move |_| mekso_probe_mathml_support(),
+                                    onmounted: move |_| mekso_formula_mounted(),
                                     dangerous_inner_html: "{mathml}",
                                 }
                             }
@@ -2402,45 +2405,30 @@ fn gentufa_mekso_presentation_view(
                         tooltips,
                     );
                     let copy = gentufa_mekso_fragments_text(original);
-                    let disclosure_id = format!("mekso-disclosure-{index}");
                     let linear = linear.clone();
                     // The words repeat the formula, so find skips them: the
-                    // formula itself is searchable by its linear text.
+                    // formula itself is searchable by its linear text. The
+                    // shell controller opens and closes the disclosure, so it
+                    // has no handlers of its own.
                     let disclosure = page_find_excluded(PageFindExclusion::Chrome, move || {
                         let copy = copy.clone();
-                        let id = disclosure_id.clone();
-                        let hover_open = id.clone();
-                        let hover_close = id.clone();
-                        let escape = id.clone();
-                        let toggle = id.clone();
                         rsx! {
                             details {
-                                id: "{id}",
+                                id: "{disclosure_id}",
                                 class: "mekso-disclosure",
-                                onmouseenter: move |_| {
-                                    mekso_disclosure_action(&hover_open, MeksoDisclosureAction::HoverOpen)
-                                },
-                                onmouseleave: move |_| {
-                                    mekso_disclosure_action(&hover_close, MeksoDisclosureAction::HoverClose)
-                                },
-                                onkeydown: move |event| {
-                                    if event.key() == Key::Escape {
-                                        event.prevent_default();
-                                        mekso_disclosure_action(&escape, MeksoDisclosureAction::Escape);
-                                    }
-                                },
-                                ontoggle: move |_| mekso_disclosure_action(&toggle, MeksoDisclosureAction::Toggle),
-                                oncopy: move |event| event.stop_propagation(),
+                                "data-mekso-pair": "{index}",
                                 summary { "Show words" }
-                                div { class: "mekso-linear", "{linear}" }
-                                div { class: "mekso-words",
-                                    { render_page_find_node(&words, &PageFindPaint::default()) }
-                                }
-                                button {
-                                    class: "mekso-copy-words",
-                                    r#type: "button",
-                                    onclick: move |_| copy_text_to_clipboard(&copy),
-                                    "Copy words"
+                                div { class: "mekso-panel",
+                                    div { class: "mekso-linear", "{linear}" }
+                                    div { class: "mekso-words",
+                                        { render_page_find_node(&words, &PageFindPaint::default()) }
+                                    }
+                                    button {
+                                        class: "mekso-copy-words",
+                                        r#type: "button",
+                                        onclick: move |_| copy_text_to_clipboard(&copy),
+                                        "Copy words"
+                                    }
                                 }
                             }
                         }
@@ -2457,49 +2445,6 @@ fn gentufa_mekso_presentation_view(
             })
             .collect(),
     )
-}
-
-/// What the reader did to the word disclosure of a formula. Hover opens it
-/// for a moment, a toggle pins it open, and Escape closes it.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MeksoDisclosureAction {
-    HoverOpen,
-    HoverClose,
-    Escape,
-    Toggle,
-}
-
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
-#[requires(!id.is_empty())]
-#[ensures(true)]
-fn mekso_disclosure_action(id: &str, action: MeksoDisclosureAction) {
-    let statement = match action {
-        MeksoDisclosureAction::HoverOpen => "details.open = true;",
-        MeksoDisclosureAction::HoverClose => {
-            "if (!details.dataset.pinned) { details.open = false; }"
-        }
-        MeksoDisclosureAction::Escape => {
-            "details.open = false; details.dataset.pinned = ''; details.querySelector('summary').focus();"
-        }
-        MeksoDisclosureAction::Toggle => "details.dataset.pinned = details.open ? 'true' : '';",
-    };
-    let id = id.to_owned();
-    let statement = statement.to_owned();
-    spawn(async move {
-        let _ = eval_in_app_shell(&format!(
-            "(() => {{ const details = jbotciShell.querySelector('#{id}'); if (details) {{ {statement} }} }})();"
-        ))
-        .await;
-    });
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(!id.is_empty())]
-#[ensures(true)]
-fn mekso_disclosure_action(id: &str, action: MeksoDisclosureAction) {
-    // Hosts without a DOM have no disclosure to change.
-    let _ = (id, action);
 }
 
 /// Whether this browser lays out MathML: `None` until a formula mounts and
@@ -2555,51 +2500,204 @@ fn mekso_probe_mathml_support() {
 #[ensures(true)]
 fn mekso_probe_mathml_support() {}
 
+/// A formula mounted: install the shell controller and probe MathML layout.
+#[requires(true)]
+#[ensures(true)]
+fn mekso_formula_mounted() {
+    mekso_install_controller();
+    mekso_probe_mathml_support();
+}
+
+/// The shell controller for formulas, installed once per shell. Its native
+/// listeners run synchronously, so the copy listener decides on the spot
+/// whether the browser copies as usual.
+///
+/// Each formula and its disclosure share one state: closed, preview or
+/// pinned (spec §3). Hover or focus on the pair previews it. Enter on the
+/// formula, a tap or click on the formula, or activation of the summary pins
+/// it, and the same action again closes it. Leaving an unpinned pair with
+/// both pointer and focus closes it after a short delay, so the pointer can
+/// cross the gap between the formula and its panel. The card of a word in the
+/// panel counts as part of the pair. Escape closes the pair
+/// and puts focus back on the formula without a new preview. The open panel
+/// stays inside the width of the viewport.
+///
+/// Copying a selection that meets a formula copies that whole formula once,
+/// as its linear text, in document order with the selected prose around it.
+/// Cards and disclosures are left out. A selection inside one panel, or one
+/// that meets no formula, copies as usual. The rule reads the live selection
+/// endpoints, so it is the same with MathML or the linear fallback and with
+/// or without Find marks around a formula.
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+const MEKSO_CONTROLLER: &str = r#"(() => {
+    if (jbotciShell.__jbotciMeksoController) { return; }
+    jbotciShell.__jbotciMeksoController = true;
+    const elementOf = (node) => !node ? null : (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    // The formula, its disclosure, or the card of a word inside that
+    // disclosure: the card hangs in the card layer of the output, and the
+    // word names it by `data-dictionary-tooltip-target`.
+    const memberOf = (element) => {
+        const member = element.closest('.mekso-formula, .mekso-disclosure');
+        if (member) { return member; }
+        const card = element.closest('.bracket-dictionary-tooltip-external');
+        if (!card || !card.id) { return null; }
+        const word = jbotciShell.querySelector(`[data-dictionary-tooltip-target="${CSS.escape(card.id)}"]`);
+        return word ? word.closest('.mekso-disclosure') : null;
+    };
+    const pairOf = (node) => {
+        const element = elementOf(node);
+        const member = element && memberOf(element);
+        if (!member) { return null; }
+        const scope = member.closest('#gentufa-text-output') || jbotciShell;
+        const key = CSS.escape(member.dataset.meksoPair ?? '');
+        const formula = scope.querySelector(`.mekso-formula[data-mekso-pair="${key}"]`);
+        const disclosure = scope.querySelector(`.mekso-disclosure[data-mekso-pair="${key}"]`);
+        return formula && disclosure ? { formula, disclosure } : null;
+    };
+    const within = (pair, node) => pairOf(node)?.disclosure === pair.disclosure;
+    const hovered = new WeakSet();
+    const timers = new WeakMap();
+    let restoringFocus = false;
+    const place = (pair) => {
+        const panel = pair.disclosure.querySelector('.mekso-panel');
+        if (!panel) { return; }
+        panel.style.left = '0px';
+        const margin = 16;
+        const limit = document.documentElement.clientWidth - margin;
+        const rect = panel.getBoundingClientRect();
+        let shift = 0;
+        if (rect.right > limit) { shift = limit - rect.right; }
+        if (rect.left + shift < margin) { shift = margin - rect.left; }
+        panel.style.left = `${shift}px`;
+    };
+    const apply = (pair, state) => {
+        clearTimeout(timers.get(pair.disclosure));
+        pair.disclosure.dataset.meksoState = state;
+        const open = state !== 'closed';
+        pair.disclosure.open = open;
+        pair.formula.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) { place(pair); }
+    };
+    const stateOf = (pair) => pair.disclosure.dataset.meksoState || 'closed';
+    const preview = (pair) => { if (stateOf(pair) === 'closed') { apply(pair, 'preview'); } };
+    const togglePin = (pair) => apply(pair, stateOf(pair) === 'pinned' ? 'closed' : 'pinned');
+    const leave = (pair) => {
+        clearTimeout(timers.get(pair.disclosure));
+        timers.set(pair.disclosure, setTimeout(() => {
+            const focused = within(pair, document.activeElement);
+            if (stateOf(pair) === 'preview' && !hovered.has(pair.disclosure) && !focused) {
+                apply(pair, 'closed');
+            }
+        }, 150));
+    };
+    jbotciShell.addEventListener('mouseover', (event) => {
+        const pair = pairOf(event.target);
+        if (!pair || within(pair, event.relatedTarget)) { return; }
+        hovered.add(pair.disclosure);
+        clearTimeout(timers.get(pair.disclosure));
+        preview(pair);
+    });
+    jbotciShell.addEventListener('mouseout', (event) => {
+        const pair = pairOf(event.target);
+        if (!pair || within(pair, event.relatedTarget)) { return; }
+        hovered.delete(pair.disclosure);
+        leave(pair);
+    });
+    jbotciShell.addEventListener('focusin', (event) => {
+        const pair = pairOf(event.target);
+        if (!pair) { return; }
+        clearTimeout(timers.get(pair.disclosure));
+        if (!restoringFocus) { preview(pair); }
+    });
+    jbotciShell.addEventListener('focusout', (event) => {
+        const pair = pairOf(event.target);
+        if (!pair || within(pair, event.relatedTarget)) { return; }
+        leave(pair);
+    });
+    jbotciShell.addEventListener('keydown', (event) => {
+        const pair = pairOf(event.target);
+        // A card handles its own keys.
+        if (!pair || !elementOf(event.target).closest('.mekso-formula, .mekso-disclosure')) { return; }
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            apply(pair, 'closed');
+            restoringFocus = true;
+            try { pair.formula.focus(); } finally { restoringFocus = false; }
+        } else if (event.key === 'Enter' && pair.formula.contains(elementOf(event.target))) {
+            event.preventDefault();
+            togglePin(pair);
+        }
+    });
+    jbotciShell.addEventListener('click', (event) => {
+        const pair = pairOf(event.target);
+        if (!pair) { return; }
+        const element = elementOf(event.target);
+        if (pair.formula.contains(element)) {
+            togglePin(pair);
+        } else if (element.closest('summary') && element.closest('summary').parentElement === pair.disclosure) {
+            // The summary would toggle the details natively. The controller
+            // decides instead, so a native toggle never changes the state.
+            event.preventDefault();
+            togglePin(pair);
+        }
+    });
+    jbotciShell.addEventListener('copy', (event) => {
+        const selection = window.getSelection();
+        if (!selection || selection.isCollapsed || selection.rangeCount === 0) { return; }
+        const range = selection.getRangeAt(0);
+        const common = elementOf(range.commonAncestorContainer);
+        if (common && common.closest('.mekso-disclosure')) { return; }
+        const scope = jbotciShell instanceof Document ? jbotciShell.body : jbotciShell;
+        const meets = (formula) => {
+            const whole = document.createRange();
+            whole.selectNodeContents(formula);
+            const part = range.cloneRange();
+            if (part.compareBoundaryPoints(Range.START_TO_START, whole) < 0) {
+                part.setStart(whole.startContainer, whole.startOffset);
+            }
+            if (part.compareBoundaryPoints(Range.END_TO_END, whole) > 0) {
+                part.setEnd(whole.endContainer, whole.endOffset);
+            }
+            return !part.collapsed && part.toString().length > 0;
+        };
+        const formulas = Array.from(scope.querySelectorAll('.mekso-formula'))
+            .filter((formula) => range.intersectsNode(formula) && meets(formula));
+        if (formulas.length === 0) { return; }
+        const expanded = range.cloneRange();
+        for (const formula of formulas) {
+            if (formula.contains(range.startContainer)) { expanded.setStartBefore(formula); }
+            if (formula.contains(range.endContainer)) { expanded.setEndAfter(formula); }
+        }
+        const contents = expanded.cloneContents();
+        contents.querySelectorAll('.mekso-disclosure, .dictionary-tooltip-card, .reference-tooltip-card').forEach((node) => node.remove());
+        contents.querySelectorAll('.mekso-formula').forEach((formula) => {
+            formula.replaceWith(document.createTextNode(formula.dataset.meksoLinear));
+        });
+        const value = String(contents.textContent ?? '');
+        event.preventDefault();
+        if (event.clipboardData) {
+            event.clipboardData.setData('text/plain', value);
+        } else if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(value);
+        }
+    });
+})();"#;
+
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-fn mekso_copy_selection() {
+fn mekso_install_controller() {
     spawn(async move {
-        let _ = eval_in_app_shell(
-            r#"(() => {
-                const selection = window.getSelection();
-                if (!selection || selection.isCollapsed || selection.rangeCount === 0) { return; }
-                const range = selection.getRangeAt(0);
-                const container = range.commonAncestorContainer;
-                const element = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
-                if (element && element.closest('.mekso-disclosure')) { return; }
-                const contents = range.cloneContents();
-                contents.querySelectorAll('.mekso-disclosure, .dictionary-tooltip-card, .reference-tooltip-card').forEach(node => node.remove());
-                contents.querySelectorAll('.mekso-formula').forEach(formula => {
-                    formula.replaceWith(document.createTextNode(formula.dataset.meksoLinear));
-                });
-                const value = String(contents.textContent ?? '');
-                const fallback = () => {
-                    const textarea = document.createElement('textarea');
-                    textarea.value = value;
-                    textarea.setAttribute('readonly', '');
-                    textarea.style.position = 'fixed';
-                    textarea.style.left = '-10000px';
-                    textarea.style.top = '0';
-                    document.body.appendChild(textarea);
-                    textarea.select();
-                    try { document.execCommand('copy'); } finally { textarea.remove(); }
-                };
-                if (navigator.clipboard?.writeText) {
-                    navigator.clipboard.writeText(value).catch(fallback);
-                } else {
-                    fallback();
-                }
-            })();"#,
-        )
-        .await;
+        let _ = eval_in_app_shell(MEKSO_CONTROLLER).await;
     });
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
 #[requires(true)]
 #[ensures(true)]
-fn mekso_copy_selection() {}
+fn mekso_install_controller() {
+    // Hosts without a DOM have no formula to control.
+}
 
 #[requires(true)]
 #[ensures(true)]
