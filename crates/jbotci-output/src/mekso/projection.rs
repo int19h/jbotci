@@ -241,6 +241,10 @@ enum OperatorKind {
     RadixBase,
     /// `va'a`: a negation when it has one operand.
     Negate,
+    /// `ma'o` with a simple letter name, such as `ma'o fy`. It shows as a
+    /// named group, except as the head of a bare call, where the letter names
+    /// the function (§2.2).
+    LetterFunction,
     /// Any other operator, shown by its words.
     Named,
 }
@@ -274,13 +278,22 @@ impl OperatorKind {
             Self::Multiply => Some("×"),
             Self::Divide => Some("÷"),
             Self::Ratio => Some("∶"),
-            Self::Power | Self::Root | Self::RadixBase | Self::Negate | Self::Named => None,
+            Self::Power
+            | Self::Root
+            | Self::RadixBase
+            | Self::Negate
+            | Self::LetterFunction
+            | Self::Named => None,
         }
     }
 }
 
-/// A reduced operator: its kind, and its words as plain shows them.
+/// A reduced operator: its kind, and its words as plain shows them. A letter
+/// function shows as the named group of its MAhO around the letter name.
 #[invariant(word.words() == Some(*words))]
+#[invariant(*kind != OperatorKind::LetterFunction || matches!(word.as_data(),
+    data!(MeksoExpr::NamedGroup { body, .. }) if matches!(body.as_data(), data!(MeksoExpr::Identifier { .. }))),
+    "a letter function holds its letter name")]
 #[derive(Debug)]
 struct SpannedOperator {
     kind: OperatorKind,
@@ -300,24 +313,32 @@ impl SpannedOperator {
         }
     }
 
-    /// The head of a forethought call with `arity` arguments. Only `su'i`,
-    /// `vu'u`, `pi'i` and `fe'i` with at least two arguments show a symbol.
+    /// The head of a bare forethought call with `arity` arguments. Only
+    /// `su'i`, `vu'u`, `pi'i` and `fe'i` with at least two arguments show a
+    /// symbol, and only a MAhO letter function consumes its introducer: the
+    /// letter names the function and stands for the whole MAhO interval.
     /// Every other head keeps its words (§2.2).
     #[requires(arity > 0)]
     #[ensures(ret.words() == Some(old(self.words)))]
     fn into_call_head(self, arity: usize) -> MeksoExpr {
-        let symbolic = arity >= 2
-            && matches!(
-                self.kind,
-                OperatorKind::Add
-                    | OperatorKind::Subtract
-                    | OperatorKind::Multiply
-                    | OperatorKind::Divide
-            );
-        if symbolic {
-            self.into_display()
-        } else {
-            self.into_data().word
+        let data!(SpannedOperator { kind, word, words }) = self.into_data();
+        match kind {
+            OperatorKind::Add
+            | OperatorKind::Subtract
+            | OperatorKind::Multiply
+            | OperatorKind::Divide
+                if arity >= 2 =>
+            {
+                operator_symbol(
+                    kind.standalone_symbol().expect("an arithmetic symbol"),
+                    words,
+                )
+            }
+            OperatorKind::LetterFunction => match word.into_data() {
+                data!(MeksoExpr::NamedGroup { body, .. }) => body.with_words(words),
+                _ => unreachable!("the invariant gives a named group"),
+            },
+            _ => word,
         }
     }
 }
@@ -408,6 +429,31 @@ struct RoleVisit {
     first: Option<usize>,
 }
 
+/// The outcome of one formula attempt in plain mode.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    /// The subtree became a formula, or the projection stopped.
+    Done,
+    /// The candidate failed at a construct without a reduction.
+    Failed,
+    /// The candidate failed by interleaving: compact notation would swallow
+    /// or move a word that plain shows (§4).
+    Interleaved,
+}
+
+impl Attempt {
+    #[requires(true)]
+    #[ensures(ret == if interleaved { Attempt::Interleaved } else { Attempt::Failed })]
+    fn failed(interleaved: bool) -> Self {
+        if interleaved {
+            Self::Interleaved
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 /// The walker state. Its fields change on every event, so its consistency is
 /// stated on the methods that change it.
 #[invariant(true)]
@@ -435,6 +481,9 @@ struct Projection<'o> {
     values: Vec<Value>,
     /// The current candidate cannot become one formula.
     failed: bool,
+    /// The first failure of the current candidate was interleaving: compact
+    /// notation would swallow or move a word that plain shows (§4).
+    interleaved: bool,
     /// The build reads prose bodies from `prose_frames` instead of walking
     /// them: the second build of a successful candidate.
     reuse_prose: bool,
@@ -455,6 +504,12 @@ struct Projection<'o> {
     math_depth: usize,
     /// Plain-mode depth inside a chain that keeps its operator words (§4).
     operator_words: usize,
+    /// Plain-mode depth inside an expression that renders in source order:
+    /// one whose compact form failed by interleaving (§4). Show elided puts
+    /// every expression in source order. There only number and letter words
+    /// and simple operator symbols become formulas, so every structural word
+    /// and marker stays where plain shows it.
+    source_order: usize,
     /// Visited tokens and leftover skip records, for the work tests.
     #[cfg(test)]
     work: Work,
@@ -507,6 +562,7 @@ impl<'o> Projection<'o> {
             mode: Mode::Plain,
             values: Vec::new(),
             failed: false,
+            interleaved: false,
             reuse_prose: false,
             prose_placeholders: 0,
             open: Vec::new(),
@@ -515,6 +571,7 @@ impl<'o> Projection<'o> {
             doomed: Vec::new(),
             math_depth: 0,
             operator_words: 0,
+            source_order: 0,
             #[cfg(test)]
             work: Work::default(),
         }
@@ -563,6 +620,13 @@ impl<'o> Projection<'o> {
         self.unsafe_before[end] == self.unsafe_before[start]
     }
 
+    /// Whether the current expression renders in source order (§4).
+    #[requires(true)]
+    #[ensures(ret == (self.options.show_elided || self.source_order > 0))]
+    fn in_source_order(&self) -> bool {
+        self.options.show_elided || self.source_order > 0
+    }
+
     /// Consume one word, with the supplied terminators before it.
     #[requires(true)]
     #[ensures(self.error.is_some() || self.cursor > old(self.cursor))]
@@ -595,11 +659,11 @@ impl<'o> Projection<'o> {
                 WithIndicatorsData::Plain(_)
             )
         {
-            self.fail();
+            self.fail_interleaved(None);
         } else if self.has_pending_supplied() {
             // The supplied terminators lie before the token, so a node that
             // starts at the token does not hold them.
-            self.fail_with_gap(word);
+            self.fail_interleaved(word);
         }
         self.advance();
     }
@@ -616,25 +680,37 @@ impl<'o> Projection<'o> {
         self.mode == Mode::Build && !self.failed && self.error.is_none()
     }
 
-    /// Fail the current candidate. Every entry role that is open below its
-    /// root contains the failure.
+    /// Fail the current candidate: a construct without a reduction here.
+    /// Every entry role that is open below its root contains the failure.
     #[requires(true)]
     #[ensures(self.failed)]
     fn fail(&mut self) {
-        self.fail_with_gap(None);
+        self.fail_with_gap(None, false);
     }
 
-    /// Fail the current candidate at supplied terminators before the word
-    /// `gap`. An open entry role that starts at `gap` does not hold them, so
-    /// its own candidate can still succeed.
+    /// Fail the current candidate by interleaving: a word that compact
+    /// notation cannot hold, an indicator, a free modifier other than XI or
+    /// a supplied marker. With `gap`, the failure is supplied terminators
+    /// before that word.
     #[requires(true)]
     #[ensures(self.failed)]
-    #[ensures(old(self.failed) -> self.failed_chain.len() == old(self.failed_chain.len()))]
-    fn fail_with_gap(&mut self, gap: Option<usize>) {
+    fn fail_interleaved(&mut self, gap: Option<usize>) {
+        self.fail_with_gap(gap, true);
+    }
+
+    /// Fail the current candidate. With `gap`, the failure is supplied
+    /// terminators before that word: an open entry role that starts at `gap`
+    /// does not hold them, so its own candidate can still succeed. The first
+    /// failure decides whether the candidate failed by interleaving.
+    #[requires(true)]
+    #[ensures(self.failed)]
+    #[ensures(old(self.failed) -> self.failed_chain.len() == old(self.failed_chain.len()) && self.interleaved == old(self.interleaved))]
+    fn fail_with_gap(&mut self, gap: Option<usize>, interleaved: bool) {
         if self.failed {
             return;
         }
         self.failed = true;
+        self.interleaved = interleaved;
         if self.mode == Mode::Build {
             let open = self.open.get(self.scope..).unwrap_or_default();
             self.failed_chain.clear();
@@ -809,13 +885,14 @@ impl<'o> Projection<'o> {
     /// such as a MOhE sumti, starts outside every mekso again: its letters are
     /// words, and its chains do not inherit the outer operator words.
     #[requires(self.mode == Mode::Plain)]
-    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words))]
+    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words) && self.source_order == old(self.source_order))]
     fn outside_math(&mut self, descend: impl FnOnce(&mut Self)) {
-        let saved = (self.math_depth, self.operator_words);
+        let saved = (self.math_depth, self.operator_words, self.source_order);
         self.math_depth = 0;
         self.operator_words = 0;
+        self.source_order = 0;
         descend(self);
-        (self.math_depth, self.operator_words) = saved;
+        (self.math_depth, self.operator_words, self.source_order) = saved;
     }
 
     /// Plain-mode descent below an entry role whose compact form failed.
@@ -857,10 +934,25 @@ impl<'o> Projection<'o> {
             self.doomed.pop();
         }
         let mark = self.doomed.len();
-        if !doomed && allowed && self.try_formula(node) {
-            return;
+        let interleaved = if !doomed && allowed {
+            match self.try_formula(node) {
+                Attempt::Done => return,
+                Attempt::Failed => false,
+                Attempt::Interleaved => true,
+            }
+        } else {
+            false
+        };
+        // After interleaving, the expression renders in source order down to
+        // its operands. A doomed node lies inside the descent of the failed
+        // candidate that named it, which already decided this.
+        if interleaved {
+            self.source_order += 1;
+            descend(self);
+            self.source_order -= 1;
+        } else {
+            descend(self);
         }
-        descend(self);
         // The descent consumes every skip record of this node's failure, in
         // pre-order. A record left over names no later node, so it goes.
         if self.doomed.len() > mark {
@@ -883,45 +975,48 @@ impl<'o> Projection<'o> {
         self.open.pop();
     }
 
-    /// Try to replace the subtree at `node` with one formula. The result is
-    /// true when the subtree needs no further descent: it became a formula, or
-    /// the projection stopped with an error.
+    /// Try to replace the subtree at `node` with one formula. The subtree
+    /// needs no further descent when it became a formula, or when the
+    /// projection stopped with an error.
     #[requires(self.mode == Mode::Plain)]
     #[ensures(self.mode == Mode::Plain && self.values.len() == old(self.values.len()))]
     #[ensures(self.failed_chain.is_empty())]
-    #[ensures(!ret -> self.cursor == old(self.cursor) || old(self.next_word()) == Some(self.cursor))]
-    fn try_formula<T>(&mut self, node: &T) -> bool
+    #[ensures(ret != Attempt::Done -> self.cursor == old(self.cursor) || old(self.next_word()) == Some(self.cursor))]
+    fn try_formula<T>(&mut self, node: &T) -> Attempt
     where
         T: for<'tree> model::TreeWalkable<'tree>,
     {
         if self.error.is_some() {
-            return true;
+            return Attempt::Done;
         }
         if self.cancellation.is_cancelled() {
             self.error = Some(OutputError::Interrupted);
-            return true;
+            return Attempt::Done;
         }
         let Some(start) = self.next_word() else {
-            return false;
+            return Attempt::Failed;
         };
-        let (built, placeholders) = self.build_candidate(node, start, false);
+        let (built, placeholders, interleaved) = self.build_candidate(node, start, false);
         let chain = std::mem::take(&mut self.failed_chain);
         if self.error.is_some() {
-            return true;
+            return Attempt::Done;
         }
         let end = self.cursor;
-        let Some(mut expression) = built.filter(|_| self.range_is_safe(start, end)) else {
+        // A range with a word that compact notation cannot hold, such as a
+        // supplied marker or styled prose, fails by interleaving.
+        let safe = self.range_is_safe(start, end);
+        let Some(mut expression) = built.filter(|_| safe) else {
             self.cursor = start;
             // The plain descent meets the open roles in this order.
             self.doomed.extend(chain.into_iter().rev());
-            return false;
+            return Attempt::failed(interleaved || !safe);
         };
         if placeholders > 0 {
             // The first build stood in for its prose bodies. The second one
             // reads them back with their nested formulas, so no body is walked
             // twice. The reductions do not read prose words, so it succeeds
             // exactly when the first one did.
-            let (rebuilt, _) = self.build_candidate(node, start, true);
+            let (rebuilt, _, _) = self.build_candidate(node, start, true);
             self.failed_chain.clear();
             match rebuilt {
                 Some(rebuilt) if self.cursor == end => expression = rebuilt,
@@ -931,7 +1026,7 @@ impl<'o> Projection<'o> {
                             "mekso projection could not rebuild a formula with prose".to_owned(),
                         )
                     });
-                    return true;
+                    return Attempt::Done;
                 }
             }
         }
@@ -946,22 +1041,24 @@ impl<'o> Projection<'o> {
                 expression: expression.with_words(words),
             }),
         );
-        true
+        Attempt::Done
     }
 
     /// One build of the candidate at `node` from the word `start`: its
-    /// expression when the subtree reduces to exactly one value, and the
-    /// number of prose bodies that the build stood in for.
+    /// expression when the subtree reduces to exactly one value, the number
+    /// of prose bodies that the build stood in for, and whether it failed by
+    /// interleaving.
     #[requires(self.mode == Mode::Plain)]
     #[requires(start < self.occurrences.len())]
     #[ensures(self.mode == Mode::Plain && self.values.len() == old(self.values.len()))]
     #[ensures(ret.0.as_ref().is_none_or(|expression| expression.words().is_some()))]
+    #[ensures(ret.2 -> ret.0.is_none())]
     fn build_candidate<T>(
         &mut self,
         node: &T,
         start: usize,
         reuse: bool,
-    ) -> (Option<MeksoExpr>, usize)
+    ) -> (Option<MeksoExpr>, usize, bool)
     where
         T: for<'tree> model::TreeWalkable<'tree>,
     {
@@ -976,10 +1073,13 @@ impl<'o> Projection<'o> {
         self.cursor = start;
         self.mode = Mode::Build;
         self.failed = false;
+        self.interleaved = false;
         node.walk_with(self);
         let built = self.building() && self.values.len() == base + 1;
+        let interleaved = self.failed && self.interleaved;
         self.mode = Mode::Plain;
         self.failed = false;
+        self.interleaved = false;
         let value = if built { self.values.pop() } else { None };
         self.values.truncate(base);
         let placeholders = self.prose_placeholders;
@@ -992,6 +1092,7 @@ impl<'o> Projection<'o> {
         (
             expression.filter(|expression| expression.words().is_some()),
             placeholders,
+            interleaved,
         )
     }
 
@@ -1046,16 +1147,16 @@ impl<'o> Projection<'o> {
             // A candidate around this one walked the body already.
             Some(&end) => end,
             None => {
-                let saved = (self.math_depth, self.operator_words);
+                let saved = (self.math_depth, self.operator_words, self.source_order);
                 // The prose starts outside every mekso: its letters are words
-                // again, and its own chains do not inherit the outer operator
-                // words.
+                // again, and its own expressions decide their form afresh.
                 self.mode = Mode::Plain;
                 self.math_depth = 0;
                 self.operator_words = 0;
+                self.source_order = 0;
                 descend(self);
                 self.mode = Mode::Build;
-                (self.math_depth, self.operator_words) = saved;
+                (self.math_depth, self.operator_words, self.source_order) = saved;
                 if self.error.is_some() {
                     return;
                 }
@@ -1065,7 +1166,7 @@ impl<'o> Projection<'o> {
         };
         self.cursor = end;
         if !self.range_is_safe(start, end) {
-            return self.fail();
+            return self.fail_interleaved(None);
         }
         let Some(words) = try_new!(WordSpan { start, end }).ok() else {
             return self.fail();
@@ -1212,6 +1313,121 @@ impl<'tree> model::TreeWalker<'tree> for MeksoShape {
     }
 }
 
+/// Whether a letter string holds digits, which make it an identifier (§2.1).
+#[requires(true)]
+#[ensures(true)]
+fn has_pa_continuation(node: &model::LetterStringSyntax) -> bool {
+    node.continuations.iter().any(|continuation| {
+        matches!(
+            &**continuation,
+            model::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
+        )
+    })
+}
+
+/// Whether an atomic operator is one simple operator token with a standalone
+/// symbol: the operators that a source-order rendering shows as symbols (§4).
+#[requires(true)]
+#[ensures(true)]
+fn is_simple_symbol_operator(node: &model::AtomicMeksoOperatorSyntax) -> bool {
+    matches!(node, model::AtomicMeksoOperatorSyntax::PrimitiveMeksoOperator(primitive)
+        if OperatorKind::of_token(&primitive.0.value).standalone_symbol().is_some())
+}
+
+/// Whether the operand of a MAhO is a simple letter name: exactly one letter
+/// string operand with no subscript, and nothing else (§2.2). The walk reads
+/// the syntax and stops at the first construct that is not part of such a
+/// name, so it costs no more than the name.
+#[invariant(true)]
+struct SimpleLetterName {
+    letter_strings: usize,
+    other: bool,
+}
+
+impl SimpleLetterName {
+    #[requires(true)]
+    #[ensures(true)]
+    fn of(node: &model::MeksoSyntax) -> bool {
+        let mut name = Self {
+            letter_strings: 0,
+            other: false,
+        };
+        // The walk starts below `node`, because the walker stops at a mekso.
+        model::walk::mekso(&mut name, node);
+        name.letter_strings == 1 && !name.other
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn other(&mut self) {
+        self.other = true;
+    }
+}
+
+impl<'tree> model::TreeWalker<'tree> for SimpleLetterName {
+    #[requires(true)]
+    #[ensures(self.letter_strings >= old(self.letter_strings))]
+    fn walk_lerfu_string_mekso(&mut self, node: &'tree model::LerfuStringMeksoSyntax) {
+        if self.other || self.letter_strings > 0 || !node.free_modifiers.is_empty() {
+            return self.other();
+        }
+        self.letter_strings += 1;
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_atom(&mut self, _atom: model::AtomRef<'tree>) {
+        // Every word of the name lies inside its letter string, which is not
+        // walked.
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_mekso(&mut self, _node: &'tree model::MeksoSyntax) {
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_mekso_operator(&mut self, _node: &'tree model::MeksoOperatorSyntax) {
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_number_words(&mut self, _node: &'tree model::NumberWordsSyntax) {
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_parenthesized_mekso_operand(
+        &mut self,
+        _node: &'tree model::ParenthesizedMeksoOperandSyntax,
+    ) {
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_sumti(&mut self, _node: &'tree model::SumtiSyntax) {
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_selbri(&mut self, _node: &'tree model::SelbriSyntax) {
+        self.other();
+    }
+
+    #[requires(true)]
+    #[ensures(self.other)]
+    fn walk_free_modifier(&mut self, _node: &'tree model::FreeModifierSyntax) {
+        self.other();
+    }
+}
+
 impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[requires(true)]
     #[ensures(self.error.is_some() || self.abandoned() || self.cursor > old(self.cursor))]
@@ -1236,13 +1452,15 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         // Only an XI subscript belongs to notation. Any other free modifier
-        // keeps the source order (§4).
-        if self.mode == Mode::Build && !matches!(node, model::FreeModifierSyntax::XiFreeModifier(_))
-        {
-            self.fail();
-            return;
+        // keeps the source order, and an expression inside it is independent
+        // math with decisions of its own (§4).
+        if matches!(node, model::FreeModifierSyntax::XiFreeModifier(_)) {
+            return model::walk::free_modifier(self, node);
         }
-        model::walk::free_modifier(self, node);
+        match self.mode {
+            Mode::Build => self.fail_interleaved(None),
+            Mode::Plain => self.outside_math(|this| model::walk::free_modifier(this, node)),
+        }
     }
 
     #[requires(true)]
@@ -1277,7 +1495,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.mode == Mode::Build {
             return self.in_role(EntryRole::Mekso, |this| model::walk::mekso(this, node));
         }
-        let allowed = !self.options.show_elided;
+        let allowed = !self.in_source_order();
         self.visit_role(EntryRole::Mekso, allowed, node, |this| {
             let shape = MeksoShape::of(node);
             #[cfg(test)]
@@ -1379,9 +1597,10 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            // A bare number becomes a formula at the number words. Only an
-            // attached XI makes the quantifier itself the candidate.
-            let allowed = !self.options.show_elided && !node.free_modifiers.is_empty();
+            // An independent quantifier keeps its BOI outside the formula:
+            // the formula starts at the number words. Only an attached XI
+            // makes the quantifier itself the candidate (§4).
+            let allowed = !self.in_source_order() && !node.free_modifiers.is_empty();
             return self.visit_role(EntryRole::PaRunQuantifier, allowed, node, |this| {
                 model::walk::pa_run_quantifier(this, node)
             });
@@ -1401,7 +1620,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = !self.options.show_elided;
+            // An operand or an XI argument. The closing BOI of an XI argument
+            // belongs to the index (§4).
+            let allowed = !self.in_source_order();
             return self.visit_role(EntryRole::NumberMekso, allowed, node, |this| {
                 model::walk::number_mekso(this, node)
             });
@@ -1419,7 +1640,8 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = !self.options.show_elided;
+            // An operand or an XI argument, as for a number.
+            let allowed = !self.in_source_order();
             return self.visit_role(EntryRole::LerfuStringMekso, allowed, node, |this| {
                 this.descend_math(false, |this| model::walk::lerfu_string_mekso(this, node))
             });
@@ -1439,17 +1661,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            // A plain letter sumti stays a word. Digits or a subscript make it
-            // an identifier.
-            let has_numeric_continuation = node.words.continuations.iter().any(|continuation| {
-                matches!(
-                    &**continuation,
-                    model::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
-                )
-            });
-            let allowed = has_numeric_continuation || !node.free_modifiers.is_empty();
+            // An independent sumti keeps its BOI outside the formula, so only
+            // an attached XI makes the whole sumti the candidate (§4). Digits
+            // or a subscript make the letters an identifier, even outside
+            // LI. A pure letter anaphor such as `xy boi` stays words.
+            let indexed = !node.free_modifiers.is_empty();
+            let allowed = !self.in_source_order() && indexed;
+            let mathematical = indexed || has_pa_continuation(&node.words);
             return self.visit_role(EntryRole::LerfuStringSumti, allowed, node, |this| {
-                model::walk::lerfu_string_sumti(this, node)
+                if mathematical {
+                    this.descend_math(false, |this| model::walk::lerfu_string_sumti(this, node));
+                } else {
+                    model::walk::lerfu_string_sumti(this, node);
+                }
             });
         }
         self.in_role(EntryRole::LerfuStringSumti, |this| {
@@ -1467,7 +1691,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = !self.options.show_elided;
+            let allowed = !self.in_source_order();
             return self.visit_role(EntryRole::MeksoQuantifier, allowed, node, |this| {
                 this.descend_math(false, |this| model::walk::mekso_quantifier(this, node))
             });
@@ -1487,7 +1711,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = !self.options.show_elided;
+            let allowed = !self.in_source_order();
             return self.visit_role(EntryRole::ExpMeksoQuantifier, allowed, node, |this| {
                 this.descend_math(false, |this| model::walk::exp_mekso_quantifier(this, node))
             });
@@ -1508,7 +1732,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = !self.options.show_elided;
+            let allowed = !self.in_source_order();
             return self.visit_role(
                 EntryRole::ParenthesizedMeksoOperand,
                 allowed,
@@ -1535,7 +1759,11 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = self.operator_words == 0;
+            // The chain and BIhE safeguard keeps operator words (§4). In
+            // source order only a simple operator token becomes a symbol:
+            // every other operator keeps its words where plain shows them.
+            let allowed = self.operator_words == 0
+                && (!self.in_source_order() || is_simple_symbol_operator(node));
             return self.visit_role(EntryRole::AtomicMeksoOperator, allowed, node, |this| {
                 model::walk::atomic_mekso_operator(this, node)
             });
@@ -1553,7 +1781,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            let allowed = !self.options.show_elided;
+            let allowed = !self.in_source_order();
             return self.visit_role(EntryRole::ExpMex2, allowed, node, |this| {
                 this.descend_math(false, |this| model::walk::exp_mex2(this, node))
             });
@@ -2170,21 +2398,29 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         else {
             return;
         };
-        // `ma'o fy` names the function f, which absorbs the MAhO. Any other
-        // operand keeps its MAhO.
-        let display = if matches!(body.as_data(), data!(MeksoExpr::Identifier { .. })) {
-            body
-        } else {
-            let Some(introducer) = self.word_literals(words.start, body_words.start) else {
-                return;
-            };
-            new!(MeksoExpr::NamedGroup {
-                introducer: Box::new(introducer),
-                body: Box::new(body),
-                words,
-            })
+        // A MAhO operator shows as a named group around its operand (§2.2).
+        // A simple letter name, by its syntax, may name the function of a
+        // bare call: the call decides that when it takes its head.
+        let letter_name = matches!(body.as_data(), data!(MeksoExpr::Identifier { .. }))
+            && SimpleLetterName::of(&node.mekso);
+        let Some(introducer) = self.word_literals(words.start, body_words.start) else {
+            return;
         };
-        self.push_named_operator(words, display);
+        let display = new!(MeksoExpr::NamedGroup {
+            introducer: Box::new(introducer),
+            body: Box::new(body),
+            words,
+        });
+        let kind = if letter_name {
+            OperatorKind::LetterFunction
+        } else {
+            OperatorKind::Named
+        };
+        self.push(Value::Operator(new!(SpannedOperator {
+            kind,
+            word: display,
+            words,
+        })));
     }
 
     #[requires(true)]
@@ -2405,7 +2641,12 @@ impl Projection<'_> {
         self.push_expr(written_parentheses(words, body));
     }
 
-    /// Attach the XI subscripts that follow a number or letter string.
+    /// Attach the XI subscripts that follow a number or letter string (§2.1).
+    /// Only the XI children of this frame attach, and consecutive indices
+    /// nest to the right, so they fold from the right. Every attachment
+    /// fences its base when the base needs it, and each argument stays as it
+    /// was built: a cardinal, a radix numeral, a signed value or a group is
+    /// never taken apart.
     #[requires(true)]
     #[ensures(true)]
     fn reduce_subscripted(&mut self, frame: Frame) {
@@ -2413,17 +2654,32 @@ impl Projection<'_> {
             return;
         }
         let mut children = self.all_children(frame.base);
-        let Some(mut expression) = children.expr() else {
+        let Some(base) = children.expr() else {
             return self.fail();
         };
+        let mut scripts = Vec::with_capacity(children.values.len() + 1);
+        scripts.push(base);
         for value in children.values {
             let Value::Expr(index) = value else {
                 return self.fail();
             };
-            expression = attach_xi(expression, index);
+            scripts.push(index);
+        }
+        let Some(mut expression) = scripts.pop() else {
+            return self.fail();
+        };
+        while let Some(base) = scripts.pop() {
+            let words = span(&base, &expression);
+            expression = new!(MeksoExpr::Index {
+                kind: IndexKind::Subscript,
+                base: Box::new(script_base(base)),
+                index: Box::new(expression),
+                words,
+            });
         }
         // The result also stands for a BOI after the base or the last index
-        // (§3.3).
+        // (§4). A candidate rooted here has an index: without one, the plain
+        // walk leaves the BOI outside the formula.
         let Some(words) = self.frame_words(frame) else {
             return;
         };
@@ -2770,6 +3026,63 @@ impl RecoveredProjection<'_> {
         descend(self);
         self.inner.math_depth -= 1;
     }
+
+    /// The recovered counterpart of `Projection::outside_math`: a sumti, a
+    /// selbri or a free modifier other than XI starts outside every mekso.
+    #[requires(self.inner.mode == Mode::Plain)]
+    #[ensures(self.inner.math_depth == old(self.inner.math_depth) && self.inner.operator_words == old(self.inner.operator_words) && self.inner.source_order == old(self.inner.source_order))]
+    fn outside_math(&mut self, descend: impl FnOnce(&mut Self)) {
+        let saved = (
+            self.inner.math_depth,
+            self.inner.operator_words,
+            self.inner.source_order,
+        );
+        self.inner.math_depth = 0;
+        self.inner.operator_words = 0;
+        self.inner.source_order = 0;
+        descend(self);
+        (
+            self.inner.math_depth,
+            self.inner.operator_words,
+            self.inner.source_order,
+        ) = saved;
+    }
+}
+
+/// Whether a recovered letter sumti is mixed or indexed: its letter string
+/// holds a digit, or a free modifier follows it. The walk stops at the first
+/// free modifier, so it reads only the letter words.
+#[invariant(true)]
+#[derive(Default)]
+struct RecoveredLetterSumti {
+    mathematical: bool,
+}
+
+impl RecoveredLetterSumti {
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_mathematical(node: &recovered::LerfuStringSumtiSyntax) -> bool {
+        let mut shape = Self::default();
+        recovered::walk::lerfu_string_sumti(&mut shape, node);
+        shape.mathematical
+    }
+}
+
+impl<'tree> recovered::TreeWalker<'tree> for RecoveredLetterSumti {
+    #[requires(true)]
+    #[ensures(self.mathematical)]
+    fn walk_free_modifier(&mut self, _node: &'tree recovered::FreeModifierSyntax) {
+        self.mathematical = true;
+    }
+
+    #[requires(true)]
+    #[ensures(self.mathematical)]
+    fn walk_letter_string_pa_continuation(
+        &mut self,
+        _node: &'tree recovered::LetterStringPaContinuationSyntax,
+    ) {
+        self.mathematical = true;
+    }
 }
 
 #[contract_trait]
@@ -2814,21 +3127,13 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
     fn walk_sumti(&mut self, node: &'tree recovered::SumtiSyntax) {
-        let saved = (self.inner.math_depth, self.inner.operator_words);
-        self.inner.math_depth = 0;
-        self.inner.operator_words = 0;
-        recovered::walk::sumti(self, node);
-        (self.inner.math_depth, self.inner.operator_words) = saved;
+        self.outside_math(|this| recovered::walk::sumti(this, node));
     }
 
     #[requires(true)]
     #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
     fn walk_selbri(&mut self, node: &'tree recovered::SelbriSyntax) {
-        let saved = (self.inner.math_depth, self.inner.operator_words);
-        self.inner.math_depth = 0;
-        self.inner.operator_words = 0;
-        recovered::walk::selbri(self, node);
-        (self.inner.math_depth, self.inner.operator_words) = saved;
+        self.outside_math(|this| recovered::walk::selbri(this, node));
     }
 
     #[requires(true)]
@@ -2920,9 +3225,27 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_lerfu_string_sumti(&mut self, node: &'tree recovered::LerfuStringSumtiSyntax) {
+        // As in the strict walk, digits or a subscript give the letters
+        // mathematical context, and a pure letter anaphor stays words.
         self.visit(EntryRole::LerfuStringSumti, node, |this| {
-            recovered::walk::lerfu_string_sumti(this, node)
+            if RecoveredLetterSumti::is_mathematical(node) {
+                this.descend_math(|this| recovered::walk::lerfu_string_sumti(this, node));
+            } else {
+                recovered::walk::lerfu_string_sumti(this, node);
+            }
         });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_free_modifier(&mut self, node: &'tree recovered::FreeModifierSyntax) {
+        // An XI subscript stays part of its expression. Any other free
+        // modifier holds independent math (§4).
+        if matches!(node, recovered::FreeModifierSyntax::XiFreeModifier(_)) {
+            recovered::walk::free_modifier(self, node);
+        } else {
+            self.outside_math(|this| recovered::walk::free_modifier(this, node));
+        }
     }
 
     #[requires(true)]
@@ -3193,7 +3516,9 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
                 named_infix(left, word, right)
             }
         }
-        OperatorKind::Negate | OperatorKind::Named => named_infix(left, word, right),
+        OperatorKind::Negate | OperatorKind::LetterFunction | OperatorKind::Named => {
+            named_infix(left, word, right)
+        }
     }
 }
 
@@ -3344,56 +3669,6 @@ fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
     }
 }
 
-#[requires(expression.words().is_some_and(|base| index.words().is_some_and(|index| base.end <= index.start)))]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Index { kind: IndexKind::Subscript, .. })))]
-fn attach_xi(expression: MeksoExpr, index: MeksoExpr) -> MeksoExpr {
-    // A subscript on a subscripted base nests inside the innermost index.
-    // Each subscript stands for its base, its index and the XI between them.
-    let mut bases = Vec::new();
-    let mut current = expression;
-    loop {
-        match current.into_data() {
-            data!(MeksoExpr::Index {
-                kind: IndexKind::Subscript,
-                base,
-                index,
-                ..
-            }) => {
-                bases.push(base);
-                current = *index;
-            }
-            other => {
-                let current = MeksoExpr::from_data(other);
-                let words = span(&current, &index);
-                if bases.is_empty() {
-                    return new!(MeksoExpr::Index {
-                        kind: IndexKind::Subscript,
-                        base: Box::new(script_base(current)),
-                        index: Box::new(index),
-                        words,
-                    });
-                }
-                let mut nested = new!(MeksoExpr::Index {
-                    kind: IndexKind::Subscript,
-                    base: Box::new(current),
-                    index: Box::new(index),
-                    words,
-                });
-                for base in bases.into_iter().rev() {
-                    let words = span(&base, &nested);
-                    nested = new!(MeksoExpr::Index {
-                        kind: IndexKind::Subscript,
-                        base,
-                        index: Box::new(nested),
-                        words,
-                    });
-                }
-                return nested;
-            }
-        }
-    }
-}
-
 /// Parentheses for the base of a power or subscript.
 #[requires(true)]
 #[ensures(true)]
@@ -3536,8 +3811,17 @@ fn parse_unsigned_pa(
         prefix @ (Cmavo::Jihi | Cmavo::Suhe | Cmavo::Suho | Cmavo::Mehi | Cmavo::Zahu),
         rest @ ..,
     ] = items
-        && (rest.is_empty() || simple_decimal_items(rest))
     {
+        // `ji'i` takes a decimal integer or a decimal fraction with a point.
+        // The four inequality bounds take a decimal integer (§2.1). A bound
+        // word alone bounds a 1 that no word stands for (§3.3).
+        let body = if rest.is_empty() {
+            Some(supplied_numeral("1".to_owned()))
+        } else if *prefix == Cmavo::Jihi {
+            decimal_with_point(rest).map(|text| numeral(text, part(1..items.len())))
+        } else {
+            decimal_integer(rest).map(|text| numeral(text, part(1..items.len())))
+        };
         let operator = match prefix {
             Cmavo::Jihi => MeksoPrefix::Approximate,
             Cmavo::Suhe => MeksoPrefix::AtMost,
@@ -3546,230 +3830,288 @@ fn parse_unsigned_pa(
             Cmavo::Zahu => MeksoPrefix::GreaterThan,
             _ => unreachable!("matched bound prefix"),
         };
-        // A bound word alone bounds a 1 that no word stands for (§3.3).
-        let body = if rest.is_empty() {
-            supplied_numeral("1".to_owned())
-        } else {
-            numeral(decimal_text(rest, false)?, part(1..items.len()))
-        };
-        return Some(new!(MeksoExpr::Prefix {
-            operator,
-            body: Box::new(body),
-            words: all,
-        }));
+        return body.map(|body| {
+            new!(MeksoExpr::Prefix {
+                operator,
+                body: Box::new(body),
+                words: all,
+            })
+        });
     }
     if let Some(position) = items.iter().position(|item| *item == Cmavo::Fihu) {
+        // Decimal integers separated by one `fi'u`. `fi'u re` is 1/2 with a
+        // numerator that no word stands for.
         let (numerator, denominator) = items.split_at(position);
-        let denominator = &denominator[1..];
-        if decimal_digits(numerator) && decimal_digits(denominator) && !denominator.is_empty() {
-            // `fi'u re` is 1/2 with a numerator that no word stands for.
-            let numerator = if numerator.is_empty() {
-                supplied_numeral("1".to_owned())
-            } else {
-                numeral(decimal_text(numerator, false)?, part(0..position))
-            };
-            return Some(new!(MeksoExpr::Fraction {
-                kind: FractionKind::Literal,
-                numerator: Box::new(numerator),
-                denominator: Box::new(numeral(
-                    decimal_text(denominator, false)?,
-                    part(position + 1..items.len())
-                )),
-                words: all,
-            }));
-        }
-        return None;
+        let denominator = decimal_integer(&denominator[1..])?;
+        let numerator = if numerator.is_empty() {
+            supplied_numeral("1".to_owned())
+        } else {
+            numeral(decimal_integer(numerator)?, part(0..position))
+        };
+        return Some(new!(MeksoExpr::Fraction {
+            kind: FractionKind::Literal,
+            numerator: Box::new(numerator),
+            denominator: Box::new(numeral(denominator, part(position + 1..items.len()))),
+            words: all,
+        }));
     }
     // A repeating decimal is decimal digits, one `pi`, decimal digits, `ra'e`
     // and at least one decimal digit (§2.1). Without `pi`, or with a digit
     // A to F, the run stays literal.
     if let Some(position) = items.iter().position(|item| *item == Cmavo::Rahe) {
         let (prefix, period) = items.split_at(position);
-        let period = &period[1..];
-        let decimal =
-            |item: &Cmavo| decimal_digit(item).is_some_and(|digit| digit.is_ascii_digit());
-        if !period.is_empty()
-            && period.iter().all(decimal)
-            && prefix.iter().filter(|item| **item == Cmavo::Pi).count() == 1
-            && prefix
-                .iter()
-                .all(|item| decimal(item) || *item == Cmavo::Pi)
-        {
-            let prefix_text = prefix
-                .iter()
-                .map(|item| {
-                    if *item == Cmavo::Pi {
-                        Some('.')
-                    } else {
-                        decimal_digit(item)
-                    }
-                })
-                .collect::<Option<String>>()?;
-            return Some(new!(MeksoExpr::Repeat {
-                prefix: Box::new(numeral(prefix_text, part(0..position))),
-                period: decimal_text(period, false)?,
-                words: all,
-            }));
-        }
-        return None;
+        let period = decimal_integer(&period[1..])?;
+        let point = prefix.iter().position(|item| *item == Cmavo::Pi)?;
+        let mut prefix_text = decimal_run(&prefix[..point])?;
+        prefix_text.push('.');
+        prefix_text.push_str(&decimal_run(&prefix[point + 1..])?);
+        return Some(new!(MeksoExpr::Repeat {
+            prefix: Box::new(numeral(prefix_text, part(0..position))),
+            period,
+            words: all,
+        }));
     }
-    if items.contains(&Cmavo::Xo)
-        && items
-            .iter()
-            .all(|item| decimal_digit(item).is_some() || *item == Cmavo::Xo)
-    {
-        return Some(numeral(
-            items
-                .iter()
-                .map(|item| decimal_digit(item).unwrap_or('?'))
-                .collect(),
-            all,
-        ));
-    }
-    // A complex number `a ka'o b` keeps its word between two decimal parts.
-    if let Some(position) = items.iter().position(|item| *item == Cmavo::Kaho)
-        && position > 0
-        && simple_decimal_items(&items[..position])
-        && simple_decimal_items(&items[position + 1..])
-    {
-        return Some(row(vec![
-            numeral(decimal_text(&items[..position], false)?, part(0..position)),
-            new!(MeksoExpr::Space),
-            occurrence_literal(occurrences, first + position, first + position + 1)?,
-            new!(MeksoExpr::Space),
-            numeral(
-                decimal_text(&items[position + 1..], false)?,
-                part(position + 1..items.len()),
-            ),
-        ]));
-    }
-    decimal_text(items, true).map(|text| numeral(text, all))
-}
-
-#[requires(true)]
-#[ensures(ret -> !items.is_empty())]
-fn simple_decimal_items(items: &[Cmavo]) -> bool {
-    !items.is_empty()
-        && items
-            .iter()
-            .all(|item| decimal_digit(item).is_some() || *item == Cmavo::Pi)
-        && items.iter().filter(|item| **item == Cmavo::Pi).count() <= 1
-        && !items.ends_with(&[Cmavo::Pi])
-}
-
-#[requires(true)]
-#[ensures(ret == items.iter().all(|item| decimal_digit(item).is_some()))]
-fn decimal_digits(items: &[Cmavo]) -> bool {
-    items.iter().all(|item| decimal_digit(item).is_some())
-}
-
-#[requires(true)]
-#[ensures(items.is_empty() -> ret.as_deref() == Some(""))]
-fn decimal_text(items: &[Cmavo], grouping: bool) -> Option<String> {
-    if items.is_empty() {
-        return Some(String::new());
-    }
-    if !grouping || !items.contains(&Cmavo::Kiho) {
-        if !simple_decimal_items(items) {
-            return None;
-        }
+    // Digits with one or more `xo` slots. A digit here is any digit word,
+    // A to F included, as in an ordinary numeral.
+    if items.contains(&Cmavo::Xo) {
         return items
             .iter()
             .map(|item| {
-                if *item == Cmavo::Pi {
-                    Some('.')
+                if *item == Cmavo::Xo {
+                    Some('?')
                 } else {
-                    decimal_digit(item)
+                    Digit::of(item).map(Digit::character)
                 }
             })
-            .collect();
+            .collect::<Option<String>>()
+            .map(|text| numeral(text, all));
     }
-    let point = items.iter().position(|item| *item == Cmavo::Pi);
-    let integer = &items[..point.unwrap_or(items.len())];
-    let fraction = point.map(|position| &items[position + 1..]);
-    let mut output = grouped_digits(integer, false)?;
-    if let Some(fraction) = fraction {
-        let fraction = grouped_digits(fraction, true)?;
-        if fraction.is_empty() {
-            return None;
-        }
-        output.push('.');
-        output.push_str(&fraction);
+    // A complex number `a ka'o b` keeps its word between two decimal integer
+    // parts.
+    if let Some(position) = items.iter().position(|item| *item == Cmavo::Kaho) {
+        let real = decimal_integer(&items[..position])?;
+        let imaginary = decimal_integer(&items[position + 1..])?;
+        return Some(row(vec![
+            numeral(real, part(0..position)),
+            new!(MeksoExpr::Space),
+            occurrence_literal(occurrences, first + position, first + position + 1)?,
+            new!(MeksoExpr::Space),
+            numeral(imaginary, part(position + 1..items.len())),
+        ]));
     }
-    Some(output)
+    ordinary_numeral(items).map(|text| numeral(text, all))
 }
 
+/// One digit word of §2.1: 0 to 9, or A to F. Every rule classifies a word
+/// through this type, and a rule that takes decimal digits only reads
+/// `decimal`.
+#[invariant(character.is_ascii_digit() || ('A'..='F').contains(character))]
+#[derive(Debug, Clone, Copy)]
+struct Digit {
+    character: char,
+}
+
+impl Digit {
+    #[requires(true)]
+    #[ensures(true)]
+    fn of(item: &Cmavo) -> Option<Self> {
+        let character = match item {
+            Cmavo::No => '0',
+            Cmavo::Pa => '1',
+            Cmavo::Re => '2',
+            Cmavo::Ci => '3',
+            Cmavo::Vo => '4',
+            Cmavo::Mu => '5',
+            Cmavo::Xa => '6',
+            Cmavo::Ze => '7',
+            Cmavo::Bi => '8',
+            Cmavo::So => '9',
+            Cmavo::Dau => 'A',
+            Cmavo::Fei => 'B',
+            Cmavo::Gai => 'C',
+            Cmavo::Jau => 'D',
+            Cmavo::Rei => 'E',
+            Cmavo::Vai => 'F',
+            _ => return None,
+        };
+        Some(new!(Digit { character }))
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.character)]
+    fn character(self) -> char {
+        self.character
+    }
+
+    /// The digit when it is decimal.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|digit| digit.is_ascii_digit()))]
+    fn decimal(self) -> Option<char> {
+        self.character.is_ascii_digit().then_some(self.character)
+    }
+}
+
+/// Zero or more decimal digit words, and nothing else.
 #[requires(true)]
-#[ensures(true)]
-fn grouped_digits(items: &[Cmavo], fractional: bool) -> Option<String> {
-    if !items.contains(&Cmavo::Kiho) {
-        return decimal_text(items, false);
-    }
-    let groups = items.split(|item| *item == Cmavo::Kiho).collect::<Vec<_>>();
-    if groups.len() < 2 || groups.iter().any(|group| !decimal_digits(group)) {
+#[ensures(ret.as_ref().is_none_or(|text| text.len() == items.len() && text.chars().all(|digit| digit.is_ascii_digit())))]
+fn decimal_run(items: &[Cmavo]) -> Option<String> {
+    items
+        .iter()
+        .map(|item| Digit::of(item)?.decimal())
+        .collect()
+}
+
+/// A decimal integer: one or more decimal digit words.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty() && text.chars().all(|digit| digit.is_ascii_digit())))]
+fn decimal_integer(items: &[Cmavo]) -> Option<String> {
+    decimal_run(items).filter(|text| !text.is_empty())
+}
+
+/// Decimal digits with at most one `pi` and at least one digit after it, or a
+/// decimal integer: the body that `ji'i` takes (§2.1).
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|text| text.chars().any(|digit| digit.is_ascii_digit()) && !text.ends_with('.')))]
+fn decimal_with_point(items: &[Cmavo]) -> Option<String> {
+    let Some(point) = items.iter().position(|item| *item == Cmavo::Pi) else {
+        return decimal_integer(items);
+    };
+    let mut text = decimal_run(&items[..point])?;
+    text.push('.');
+    text.push_str(&decimal_integer(&items[point + 1..])?);
+    Some(text)
+}
+
+/// An ordinary numeral of §2.1: digit words, A to F included, with at most
+/// one `pi`. The point is validated once across the whole run, and each side
+/// goes to a routine that cannot read a point. A side with `ki'o` follows the
+/// thousands rule, the other side is a plain run of digits. The integer side
+/// can be empty only before a point, and the fractional side needs a written
+/// digit before any padding.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|text| text.chars().filter(|character| *character == '.').count() <= 1))]
+fn ordinary_numeral(items: &[Cmavo]) -> Option<String> {
+    let mut points = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| **item == Cmavo::Pi);
+    let point = points.next().map(|(position, _)| position);
+    if points.next().is_some() {
         return None;
     }
-    if !fractional && !(1..=3).contains(&groups[0].len()) {
+    let integer = &items[..point.unwrap_or(items.len())];
+    let mut text = if integer.contains(&Cmavo::Kiho) {
+        integer_groups(integer)?
+    } else {
+        digit_run(integer)?
+    };
+    let Some(point) = point else {
+        return (!text.is_empty()).then_some(text);
+    };
+    let fraction = &items[point + 1..];
+    if !fraction.iter().any(|item| Digit::of(item).is_some()) {
         return None;
     }
-    let mut output = String::new();
-    for (index, group) in groups.iter().enumerate() {
-        if fractional && index == 0 && group.is_empty() {
+    text.push('.');
+    if fraction.contains(&Cmavo::Kiho) {
+        text.push_str(&fraction_groups(fraction)?);
+    } else {
+        text.push_str(&digit_run(fraction)?);
+    }
+    Some(text)
+}
+
+/// Zero or more digit words, A to F included, and nothing else.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|text| text.len() == items.len()))]
+fn digit_run(items: &[Cmavo]) -> Option<String> {
+    items
+        .iter()
+        .map(|item| Digit::of(item).map(Digit::character))
+        .collect()
+}
+
+/// The integer side of a numeral with `ki'o`: one to three digits before the
+/// first separator, then groups of zero to three digits, each left-padded to
+/// three, with a narrow space at every boundary (§2.1).
+#[requires(items.contains(&Cmavo::Kiho))]
+#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
+fn integer_groups(items: &[Cmavo]) -> Option<String> {
+    let mut groups = items.split(|item| *item == Cmavo::Kiho);
+    let first = digit_run(groups.next()?)?;
+    if !(1..=3).contains(&first.len()) {
+        return None;
+    }
+    let mut text = first;
+    for group in groups {
+        let group = digit_run(group).filter(|group| group.len() <= 3)?;
+        text.push('\u{202f}');
+        text.extend(std::iter::repeat_n('0', 3 - group.len()));
+        text.push_str(&group);
+    }
+    Some(text)
+}
+
+/// The fractional side of a numeral with `ki'o`: groups of zero to three
+/// digits, every one left-padded to three and joined without gaps, except an
+/// empty first group before a leading separator, which is dropped (§2.1).
+#[requires(items.contains(&Cmavo::Kiho))]
+#[ensures(ret.as_ref().is_none_or(|text| text.len() % 3 == 0))]
+fn fraction_groups(items: &[Cmavo]) -> Option<String> {
+    let mut text = String::new();
+    for (index, group) in items.split(|item| *item == Cmavo::Kiho).enumerate() {
+        let group = digit_run(group).filter(|group| group.len() <= 3)?;
+        if index == 0 && group.is_empty() {
             continue;
         }
-        if !fractional && index > 0 {
-            output.push('\u{202f}');
-        }
-        let width = if index == 0 && !fractional {
-            group.len()
-        } else {
-            3
-        };
-        output.extend(std::iter::repeat_n('0', width.saturating_sub(group.len())));
-        for item in *group {
-            output.push(decimal_digit(item)?);
-        }
+        text.extend(std::iter::repeat_n('0', 3 - group.len()));
+        text.push_str(&group);
     }
-    Some(output)
+    Some(text)
 }
 
-#[requires(true)]
-#[ensures(ret.is_none_or(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_lowercase()))]
-fn decimal_digit(item: &Cmavo) -> Option<char> {
-    Some(match item {
-        Cmavo::No => '0',
-        Cmavo::Pa => '1',
-        Cmavo::Re => '2',
-        Cmavo::Ci => '3',
-        Cmavo::Vo => '4',
-        Cmavo::Mu => '5',
-        Cmavo::Xa => '6',
-        Cmavo::Ze => '7',
-        Cmavo::Bi => '8',
-        Cmavo::So => '9',
-        Cmavo::Dau => 'A',
-        Cmavo::Fei => 'B',
-        Cmavo::Gai => 'C',
-        Cmavo::Jau => 'D',
-        Cmavo::Rei => 'E',
-        Cmavo::Vai => 'F',
-        _ => return None,
-    })
-}
-
-/// A letter string as one identifier. `ga'e` and `to'a` shift every following
-/// letter up or down until another shift. `tau` is a LAU word, so it forms
-/// one lerfu word with the basic letter after it, and it changes the case of
-/// that letter only, relative to the active shift (CLL §17.3). The result is
-/// the text of the identifier. Anything else keeps the words.
+/// A letter string as one identifier (§2.1, CLL §17.3). `ga'e` and `to'a`
+/// shift the following letters of an uninterrupted series up or down. A
+/// shift needs a letter target before a digit, another shift or the end of
+/// the string, and a digit ends the series, so the case resets to lower.
+/// `tau` is a LAU word: it forms one lerfu word with the basic letter after
+/// it and changes the case of that letter only, relative to the active
+/// shift. Decimal digits may follow the letters. Anything else keeps the
+/// words.
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
 fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
-    let mut output = String::new();
-    let mut upper_shift = false;
-    // A shift word without a following letter has nothing to shift.
-    let mut dangling_shift = false;
-    let mut letter = |token: &model::LetterTokensSyntax, output: &mut String| -> Option<()> {
+    let mut series = LetterSeries::default();
+    series.letter(&node.first_letter)?;
+    for continuation in &node.continuations {
+        match &**continuation {
+            model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
+                series.letter(&part.0)?;
+            }
+            model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
+                series.digit(&part.0)?;
+            }
+        }
+    }
+    series.finish()
+}
+
+/// The state of a letter string while it is read: the text so far, the
+/// active case shift, and whether that shift still needs a letter target.
+#[invariant(true)]
+#[derive(Default)]
+struct LetterSeries {
+    output: String,
+    upper_shift: bool,
+    shift_pending: bool,
+}
+
+impl LetterSeries {
+    /// One lerfu word: a shift word, or a basic letter with an optional
+    /// `tau`.
+    #[requires(true)]
+    #[ensures(ret.is_some() -> self.output.len() >= old(self.output.len()))]
+    fn letter(&mut self, token: &model::LetterTokensSyntax) -> Option<()> {
         let (simple, toggle) = match token {
             model::LetterTokensSyntax::SimpleLerfuWord(simple) => (simple, false),
             model::LetterTokensSyntax::LauLerfuWord(part)
@@ -3783,52 +4125,44 @@ fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
             _ => return None,
         };
         match simple.0.cmavo() {
-            // `tau` applies to one basic letter, never to a shift word.
-            Some(Cmavo::Gahe | Cmavo::Toha) if toggle => return None,
-            Some(Cmavo::Gahe) => {
-                upper_shift = true;
-                dangling_shift = true;
-                return Some(());
-            }
-            Some(Cmavo::Toha) => {
-                upper_shift = false;
-                dangling_shift = true;
+            // `tau` applies to one basic letter, never to a shift word. A
+            // second shift before a target displaces the first one.
+            Some(Cmavo::Gahe | Cmavo::Toha) if toggle || self.shift_pending => return None,
+            Some(shift @ (Cmavo::Gahe | Cmavo::Toha)) => {
+                self.upper_shift = shift == Cmavo::Gahe;
+                self.shift_pending = true;
                 return Some(());
             }
             _ => {}
         }
         let letter = basic_letter_token(&simple.0)?;
-        let upper = upper_shift != toggle;
-        dangling_shift = false;
-        output.push(if upper {
+        self.shift_pending = false;
+        self.output.push(if self.upper_shift != toggle {
             letter.to_ascii_uppercase()
         } else {
             letter.to_ascii_lowercase()
         });
         Some(())
-    };
-    if letter(&*node.first_letter, &mut output).is_none() {
-        return None;
     }
-    for continuation in &node.continuations {
-        match &**continuation {
-            model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
-                if letter(&*part.0, &mut output).is_none() {
-                    return None;
-                }
-            }
-            model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
-                let Some(digit) = part.0.cmavo().and_then(|item| decimal_digit(&item)) else {
-                    return None;
-                };
-                output.push(digit);
-            }
+
+    /// One decimal digit after the letters. It ends the series, so a shift
+    /// without a target fails, and the case resets.
+    #[requires(true)]
+    #[ensures(ret.is_some() -> !self.upper_shift && self.output.len() == old(self.output.len()) + 1)]
+    fn digit(&mut self, token: &Token) -> Option<()> {
+        if self.shift_pending {
+            return None;
         }
+        self.output.push(Digit::of(&token.cmavo()?)?.decimal()?);
+        self.upper_shift = false;
+        Some(())
     }
-    if output.is_empty() || dangling_shift {
-        return None;
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
+    fn finish(self) -> Option<String> {
+        (!self.output.is_empty() && !self.shift_pending).then_some(self.output)
     }
-    Some(output)
 }
 
 #[requires(true)]
@@ -5491,6 +5825,273 @@ mod tests {
             ),
         ] {
             assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
+    /// The formula runs of `source` in show elided, outlined with their words.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn elided_outlines(source: &str) -> Vec<String> {
+        project(
+            source,
+            BracketRenderOptions {
+                show_elided: true,
+                ..acceptance_options()
+            },
+        )
+        .runs
+        .iter()
+        .filter_map(|run| match run.as_data() {
+            data!(MeksoRun::Formula { expression, .. }) => Some(outline(expression)),
+            data!(MeksoRun::Plain { .. }) => None,
+        })
+        .collect()
+    }
+
+    /// Replace an interval only when the grammar and the active view license
+    /// that exact replacement (§4). In normal view an independent sumti or
+    /// quantifier keeps its BOI outside the formula, unless an XI attaches
+    /// to it. Show elided and interleaving give a source-order rendering:
+    /// number and letter runs and simple operator symbols become formulas,
+    /// and every other word stays where plain shows it. A mixed or indexed
+    /// letter string is an identifier even outside LI, and a pure letter
+    /// anaphor stays words. The word ranges count from 0, and a supplied
+    /// marker counts as a word in show elided.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn views_replace_only_licensed_intervals() {
+        #[invariant(true)]
+        struct ViewRow {
+            source: &'static str,
+            normal: &'static str,
+            normal_outlines: &'static [&'static str],
+            linear: &'static str,
+            elided: &'static str,
+            elided_outlines: &'static [&'static str],
+        }
+        for row in [
+            // xy0 re1 boi2 klama3
+            ViewRow {
+                source: "xy re boi klama",
+                normal: "$\\mathrm{x2}$ boi klama",
+                normal_outlines: &["id x2 0..2"],
+                linear: "x2 boi klama",
+                elided: "$\\mathrm{x2}$ boi klama vau",
+                elided_outlines: &["id x2 0..2"],
+            },
+            // xy0 boi1 xi2 re3 boi4 klama5
+            ViewRow {
+                source: "xy boi xi re boi klama",
+                normal: "$x_{2}$ klama",
+                normal_outlines: &["index 0..5 (id x 0..1, num 2 3..5)"],
+                linear: "𝑥₂ klama",
+                elided: "$x$ boi xi $2$ boi klama vau",
+                elided_outlines: &["id x 0..1", "num 2 3..4"],
+            },
+            // xy0 re1 klama2. In show elided the supplied boi is word 2.
+            ViewRow {
+                source: "xy re klama",
+                normal: "$\\mathrm{x2}$ klama",
+                normal_outlines: &["id x2 0..2"],
+                linear: "x2 klama",
+                elided: "$\\mathrm{x2}$ boi klama vau",
+                elided_outlines: &["id x2 0..2"],
+            },
+            ViewRow {
+                source: "xy boi klama",
+                normal: "xy boi klama",
+                normal_outlines: &[],
+                linear: "xy boi klama",
+                elided: "xy boi klama vau",
+                elided_outlines: &[],
+            },
+            // re0 boi1 prenu2
+            ViewRow {
+                source: "re boi prenu",
+                normal: "$2$ boi prenu",
+                normal_outlines: &["num 2 0..1"],
+                linear: "2 boi prenu",
+                elided: "$2$ boi prenu ku vau",
+                elided_outlines: &["num 2 0..1"],
+            },
+            // li0 xy1 boi2 xi3 re4 boi5 lo'o6
+            ViewRow {
+                source: "li xy boi xi re boi lo'o",
+                normal: "li $x_{2}$ lo'o",
+                normal_outlines: &["index 1..6 (id x 1..2, num 2 4..6)"],
+                linear: "li 𝑥₂ lo'o",
+                elided: "li $x$ boi xi $2$ boi lo'o vau",
+                elided_outlines: &["id x 1..2", "num 2 4..5"],
+            },
+            // li0 pa1 boi2 su'i3 re4 boi5 pi'i6 ci7 boi8: the indicator
+            // belongs to the occurrence of its word. It forces source order,
+            // and the chain of two operations keeps its operator words.
+            ViewRow {
+                source: "li pa boi su'i re boi .ui pi'i ci boi",
+                normal: "li $1$ boi su'i $2$ boi .ui pi'i $3$ boi",
+                normal_outlines: &["num 1 1..2", "num 2 4..5", "num 3 7..8"],
+                linear: "li 1 boi su'i 2 boi .ui pi'i 3 boi",
+                elided: "li $1$ boi su'i $2$ boi .ui pi'i $3$ boi lo'o vau",
+                elided_outlines: &["num 1 1..2", "num 2 4..5", "num 3 7..8"],
+            },
+        ] {
+            let source = row.source;
+            assert_eq!(render(source), row.normal, "{source}");
+            assert_eq!(formula_outlines(source), row.normal_outlines, "{source}");
+            assert_eq!(render_linear(source), row.linear, "{source}");
+            assert_eq!(render_with_elision(source), row.elided, "{source}");
+            assert_eq!(elided_outlines(source), row.elided_outlines, "{source}");
+            for show_elided in [false, true] {
+                assert_eq!(
+                    project_like_the_cli(source, show_elided),
+                    Some(false),
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    /// The first two rows of `views_replace_only_licensed_intervals` with a
+    /// broken clause after them take the recovered projection. The first
+    /// clause renders exactly as in the strict tree, and the runs rebuild
+    /// plain, with its supplied markers and its dangling operator.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_text_keeps_the_strict_decisions() {
+        for (source, normal, elided) in [
+            (
+                "xy re boi klama .i li re su'i",
+                "$\\mathrm{x2}$ boi klama .i ",
+                "$\\mathrm{x2}$ boi klama vau .i ",
+            ),
+            (
+                "xy boi xi re boi klama .i li re su'i",
+                "$x_{2}$ klama .i ",
+                "$x$ boi xi $2$ boi klama vau .i ",
+            ),
+        ] {
+            for (show_elided, first_clause) in [(false, normal), (true, elided)] {
+                assert_eq!(
+                    project_like_the_cli(source, show_elided),
+                    Some(true),
+                    "{source}"
+                );
+                let markdown = render_recovered(source, show_elided);
+                assert!(
+                    markdown.starts_with(first_clause),
+                    "{source} elided={show_elided}: {markdown}"
+                );
+            }
+        }
+    }
+
+    /// The Markdown of the recovered projection of `source`.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn render_recovered(source: &str, show_elided: bool) -> String {
+        let words = segment_words_with_modifiers(source).expect("morphology");
+        let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default(),
+        )
+        .expect("recovered syntax");
+        let document = project_recovered_mekso(
+            &recovered,
+            source,
+            BracketRenderOptions {
+                show_elided,
+                ..acceptance_options()
+            },
+            ByteLimit::new(usize::MAX).unwrap(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("mekso projection");
+        assert_mathml(&document);
+        let mut output = Vec::new();
+        append_mekso_markdown(&document, &mut output).expect("Markdown");
+        String::from_utf8(output).expect("UTF-8")
+    }
+
+    /// Numbers and letters of §2.1. A digit is decimal or A to F, and each
+    /// rule decides which it takes. An ordinary numeral has at most one
+    /// point, and its fractional side needs a written digit. A letter shift
+    /// needs a letter target, a digit resets the case, and `tau` changes one
+    /// letter. Any failure keeps every word of the label.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn numbers_and_letters_follow_section_2_1() {
+        for (body, expected) in [
+            ("pa ki'o re pi pa pi re", "\\text{pa ki'o re pi pa pi re}"),
+            ("pi ki'o", "\\text{pi ki'o}"),
+            ("pa ki'o re ci ki'o vo", "1\\,023\\,004"),
+            ("pi ki'o re re", ".022"),
+            ("ci pi ra'e ci", "3.\\overline{3}"),
+            ("pa ra'e ci", "\\text{pa ra'e ci}"),
+            ("su'o pi mu", "\\text{su'o pi mu}"),
+            ("ji'i pi mu", "≈.5"),
+            ("ji'i dau", "\\text{ji'i dau}"),
+            ("pa ka'o pi re", "\\text{pa ka'o pi re}"),
+            ("dau fei gai ju'u pa xa", "{\\mathrm{ABC}}_{16}"),
+            ("by dau", "\\text{by dau}"),
+            ("ga'e by pa cy", "\\mathrm{B1c}"),
+            ("ga'e by re tau cy", "\\mathrm{B2C}"),
+            ("ga'e pa by", "\\text{ga'e pa by}"),
+            ("by ga'e to'a cy", "\\text{by ga'e to'a cy}"),
+            // The other decimal rules of the same class: a fraction, a
+            // repeat, a complex part and an approximation with two points.
+            ("dau fi'u re", "\\text{dau fi'u re}"),
+            ("ci pi ra'e dau", "\\text{ci pi ra'e dau}"),
+            ("dau ka'o re", "\\text{dau ka'o re}"),
+            ("ji'i pa pi re pi ci", "\\text{ji'i pa pi re pi ci}"),
+            // A shift at the end has no target, and `tau` never takes a
+            // shift word.
+            ("by ga'e", "\\text{by ga'e}"),
+        ] {
+            let source = format!("li {body}");
+            assert_eq!(render(&source), format!("li ${expected}$"), "{source}");
+        }
+    }
+
+    /// A MAhO with a simple letter name heads a bare call with that letter.
+    /// Every other use keeps the named group, and the formula keeps every
+    /// word of the source either way (§2.2).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn maho_letter_names_head_only_a_bare_call() {
+        for (body, expected) in [
+            ("ma'o fy te'u pa", "f(1)"),
+            ("pa ma'o fy te'u re", "1\\;\\text{ma'o}(f)\\;2"),
+            ("ma'o pai te'u re", "\\text{ma'o}(π)(2)"),
+            ("ma'o vei fy ve'o te'u pa", "\\text{ma'o}((f))(1)"),
+        ] {
+            let source = format!("li {body}");
+            assert_eq!(render(&source), format!("li ${expected}$"), "{source}");
+        }
+        // li0 ma'o1 fy2 te'u3 pa4: the letter stands for the whole MAhO.
+        assert_eq!(
+            formula_outlines("li ma'o fy te'u pa"),
+            ["call 1..5 (id f 1..4, num 1 4..5)"]
+        );
+    }
+
+    /// Consecutive indices nest to the right, and each attachment fences its
+    /// own base. An index argument stays as it was built (§2.1).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn xi_indices_fold_from_the_right() {
+        for (body, expected) in [
+            ("ci'i no boi xi pa", "(ℵ_{0})_{1}"),
+            ("xy boi xi ci'i no boi xi re", "x_{(ℵ_{0})_{2}}"),
+            ("xy boi xi by boi xi vo", "x_{b_{4}}"),
+        ] {
+            let source = format!("li {body}");
+            assert_eq!(render(&source), format!("li ${expected}$"), "{source}");
         }
     }
 }

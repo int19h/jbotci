@@ -1906,6 +1906,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the state of a test pseudo-random generator; every value is a valid state",
     ),
     (
+        "crates/jbotci-output/src/mekso/projection.rs:SimpleLetterName",
+        "walk counters for a MAhO operand; any count of letter strings with any flag is a reachable state, and of reads them together",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:LetterSeries",
+        "the state of a letter string while it is read; letter and digit keep the shift rules, and finish refuses a pending shift",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RecoveredLetterSumti",
+        "one flag set by a walk over a recovered letter sumti; both values are valid",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:ViewRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
         "crates/jbotci-output/src/mekso/projection.rs:Projection",
         "walker state changes on every event; the methods that change it state the stack, mode and cursor rules",
     ),

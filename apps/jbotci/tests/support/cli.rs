@@ -2215,6 +2215,53 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
     let _ = fs::remove_file(path);
 }
 
+/// A sumti before a broken clause renders as in the strict tree when the
+/// text goes through recovery. The broken clause keeps plain's supplied
+/// markers, its dangling operator and its error, with its number run as a
+/// formula. Both formats exit with status 1 and the same diagnostics.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
+    for (text, normal, elided) in [
+        (
+            "xy re boi klama .i li re su'i",
+            "$\\mathrm{x2}$ boi klama .i li $2$ su'i ‼‼\n",
+            "$\\mathrm{x2}$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+        ),
+        (
+            "xy boi xi re boi klama .i li re su'i",
+            "$x_{2}$ klama .i li $2$ su'i ‼‼\n",
+            "$x$ boi xi $2$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+        ),
+    ] {
+        for (show_elided, expected) in [(None, normal), (Some("--show-elided"), elided)] {
+            let run = |format: &str| {
+                let mut args = vec![
+                    "jbotci",
+                    "gentufa",
+                    "--format",
+                    format,
+                    "--mark-stress",
+                    "none",
+                    "--mark-glides",
+                    "none",
+                ];
+                args.extend(show_elided);
+                args.push(text);
+                run_cli_capture(&args, false)
+            };
+            let mekso = run("mekso");
+            let plain = run("plain");
+            assert_eq!(mekso.status, CliStatus::Failure, "{text}");
+            assert_eq!(plain.status, CliStatus::Failure, "{text}");
+            assert_eq!(mekso.stdout, expected, "{text} {show_elided:?}");
+            assert!(mekso.stderr.contains("syntax.incomplete-mekso"), "{text}");
+            assert_eq!(mekso.stderr, plain.stderr, "{text}");
+        }
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
