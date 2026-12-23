@@ -3566,10 +3566,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "draft stores independent text inputs and shared search choices. Every field combination is valid, including empty inputs and unnormalized URL values",
     ),
     (
-        "crates/jbotci-web-core/src/lib.rs:CuktaIndexEntry",
-        "web Cukta index entries are presentation DTOs projected from validated CLL site data",
-    ),
-    (
         "crates/jbotci-web-core/src/lib.rs:CuktaModeOption",
         "web Cukta mode options are fixed UI selector DTOs built by cukta_mode_options",
     ),
