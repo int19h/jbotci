@@ -15,6 +15,10 @@ use crate::cmavo_table::{
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
 use crate::visitor::walk_through_phrase_spans;
+use crate::xml_space::{
+    NO_BREAK_SPACE, collapse_xml_space, is_all_xml_space, is_xml_space, plain_text_projection,
+    split_xml_space, trim_xml_space, trim_xml_space_end, trim_xml_space_start,
+};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_cll.rs"));
 
@@ -136,7 +140,7 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
         let root = document.root_element();
         for node in root.descendants().filter(|node| node.has_tag_name("para")) {
             if attr_value(node, "role")
-                .is_some_and(|role| role.trim().eq_ignore_ascii_case("status-note"))
+                .is_some_and(|role| trim_xml_space(role).eq_ignore_ascii_case("status-note"))
             {
                 if let Some(condition) = attr_value(node, "condition") {
                     CllStatusCondition::parse(condition)
@@ -1269,7 +1273,7 @@ fn parse_example_block(
         .iter()
         .find(|line| line.kind == CllExampleLineKind::Natlang)
         .map(|line| line.text.clone());
-    let plain_text = if lines.is_empty() {
+    let shown_text = if lines.is_empty() {
         visible_text(node)
     } else {
         lines
@@ -1278,12 +1282,19 @@ fn parse_example_block(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    if blocks.is_empty() && !plain_text.trim().is_empty() {
+    // The plain text is search text and embedding input. It writes U+00A0
+    // as an ordinary space, line by line, so that lines stay apart.
+    let plain_text = shown_text
+        .split('\n')
+        .map(plain_text_projection)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if blocks.is_empty() && !is_all_xml_space(&shown_text) {
         blocks.push(CllBlock::Paragraph {
             anchor_id: None,
             role: None,
-            inlines: vec![CllInline::Text(plain_text.clone())],
-            text: normalized_plain_text(&plain_text),
+            inlines: vec![CllInline::Text(shown_text)],
+            text: plain_text_projection(&plain_text),
         });
     }
     let example = new!(CllExample {
@@ -1397,7 +1408,7 @@ fn parse_table_block(
         return None;
     }
     let mut classes: Vec<String> = attr_string(node, "class")
-        .map(|value| value.split_whitespace().map(str::to_owned).collect())
+        .map(|value| split_xml_space(&value).map(str::to_owned).collect())
         .unwrap_or_default();
     if table_is_simple_list_chart(&header_rows, &body_rows)
         && !classes.iter().any(|class| class == "simplelist-chart")
@@ -1703,7 +1714,7 @@ pub(crate) fn chrestomathy_area_label(area: CllTableRowArea) -> &'static str {
 }
 
 #[requires(group_rows.iter().all(|row| *row > 0))]
-#[ensures(ret.as_ref().is_none_or(|text| !text.trim().is_empty()))]
+#[ensures(ret.as_ref().is_none_or(|text| !is_all_xml_space(text)))]
 fn chrestomathy_group_text_from_rows(
     area_rows: &[Node<'_, '_>],
     group_rows: &[usize],
@@ -1712,7 +1723,7 @@ fn chrestomathy_group_text_from_rows(
     for row_index in group_rows {
         let row = area_rows.get(row_index.checked_sub(1)?)?;
         let text = chrestomathy_source_row_text(*row)?;
-        if !text.trim().is_empty() {
+        if !is_all_xml_space(&text) {
             lines.push(text);
         }
     }
@@ -1720,13 +1731,13 @@ fn chrestomathy_group_text_from_rows(
 }
 
 #[requires(row.is_element())]
-#[ensures(ret.as_ref().is_none_or(|text| !text.trim().is_empty()))]
+#[ensures(ret.as_ref().is_none_or(|text| !is_all_xml_space(text)))]
 fn chrestomathy_source_row_text(row: Node<'_, '_>) -> Option<String> {
     row.children()
         .filter(|cell| is_table_cell(*cell))
         .next()
         .map(visible_text)
-        .filter(|text| !text.trim().is_empty())
+        .filter(|text| !is_all_xml_space(text))
 }
 
 #[requires(true)]
@@ -1889,15 +1900,18 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
 
 /// One parsed inline list, with the separators that it could not place.
 ///
-/// A whitespace-only element reads as one space (#1241). A list places that
-/// space only between two pieces of visible content. When the element is at
-/// the start of a nested list, nothing in the list comes before it. When it
-/// is at the end, the wrapper would trim it away. So the list reports the
-/// space as an edge flag, and the enclosing list places it, or reports it
-/// again from its own edge. An anchor and whitespace text are not visible
-/// content: whitespace text such as the indentation before a closing tag
-/// can be trimmed away, so it does not place the space.
-#[invariant(
+/// A separator is ordinary whitespace that survives import, or an element
+/// that holds only whitespace, which reads as one space (#1241). Visible
+/// content is anything but an anchor and XML whitespace, so U+00A0 is
+/// visible content. A separator belongs to the innermost inline list that
+/// has visible content on both sides of it. That list writes one U+0020
+/// between the two items, outside every wrapper that encloses only one side
+/// (#1401). A list without visible content before a separator reports it as
+/// its leading separator, and a list without visible content after it
+/// reports it as its trailing separator. The enclosing list places them, or
+/// reports them again from its own edge. A flow, such as a paragraph, drops
+/// them, the same as edge whitespace.
+#[expensive_invariant(
     !trailing_separator || inlines.iter().any(is_visible_inline),
     "a trailing separator follows visible content"
 )]
@@ -1916,7 +1930,7 @@ struct SeparatorRequest {
     after: bool,
 }
 
-/// Which edge of an element to search.
+/// Which edge of an element or list to search.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EdgeSide {
@@ -1924,364 +1938,645 @@ enum EdgeSide {
     End,
 }
 
+/// Builds one inline list and places the separators between its items.
+///
+/// Each child adds its inlines and then calls `place` with its request. The
+/// builder keeps the index of the last visible item, so placing a separator
+/// looks only at the gap before the new item, never at the whole list.
+#[expensive_invariant(
+    last_visible.is_some() == inlines.iter().any(is_visible_inline),
+    "the builder knows whether the list has visible content"
+)]
+#[expensive_invariant(
+    last_visible.is_none_or(|index| {
+        index < inlines.len()
+            && is_visible_inline(&inlines[index])
+            && !inlines[index + 1..].iter().any(is_visible_inline)
+    }),
+    "last_visible is the index of the last visible item"
+)]
+#[expensive_invariant(!pending || last_visible.is_some(), "a pending separator follows visible content")]
+struct InlineListBuilder {
+    inlines: Vec<CllInline>,
+    last_visible: Option<usize>,
+    leading: bool,
+    pending: bool,
+}
+
+impl InlineListBuilder {
+    #[requires(true)]
+    #[ensures(ret.inlines.is_empty() && !ret.leading && !ret.pending)]
+    fn new() -> Self {
+        Self::from_data(data!(InlineListBuilder {
+            inlines: Vec::new(),
+            last_visible: None,
+            leading: false,
+            pending: false,
+        }))
+    }
+
+    /// Adds one child node of the source and places the separators that it
+    /// asks for. Comments, hidden elements and index terms add nothing.
+    #[requires(true)]
+    #[ensures(old(self.leading) -> ret.leading)]
+    #[ensures(old(self.last_visible.is_some()) -> ret.last_visible.is_some())]
+    fn add_child(self, child: Node<'_, '_>) -> Self {
+        if !(child.is_text() || child.is_element())
+            || (child.is_element()
+                && (is_display_none_element(child) || child.has_tag_name("indexterm")))
+        {
+            return self;
+        }
+        let mut data = self.into_data();
+        let emitted_before = data.inlines.len();
+        let request = if child.is_text() {
+            push_text_inline(&mut data.inlines, child.text().unwrap_or_default());
+            SeparatorRequest::default()
+        } else {
+            push_element_inlines(&mut data.inlines, child)
+        };
+        place_separators(&mut data, emitted_before, request);
+        Self::from_data(data)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn finish(self) -> InlineRun {
+        let data = self.into_data();
+        new!(InlineRun {
+            leading_separator: data.leading,
+            inlines: merge_adjacent_text_inlines(data.inlines),
+            trailing_separator: data.pending,
+        })
+    }
+}
+
+/// Places the separators that one child asked for. `builder.inlines` from
+/// `emitted_before` on holds what that child emitted.
+///
+/// A separator with no visible content before it in the list becomes the
+/// leading separator. Otherwise it waits until visible content follows.
+/// Whitespace text, anchors and other invisible items do not end the wait.
+/// When visible content follows, the gap gets exactly one space.
+#[requires(emitted_before <= builder.inlines.len())]
+#[requires(builder.last_visible.is_none_or(|index| index < emitted_before))]
+#[requires(!builder.pending || builder.last_visible.is_some())]
+#[ensures(old(builder.leading) -> builder.leading)]
+#[ensures(!builder.pending || builder.last_visible.is_some())]
+fn place_separators(
+    builder: &mut InlineListBuilderData,
+    emitted_before: usize,
+    request: SeparatorRequest,
+) {
+    if request.before {
+        if builder.last_visible.is_some() {
+            builder.pending = true;
+        } else {
+            builder.leading = true;
+        }
+    }
+    if let Some(offset) = builder.inlines[emitted_before..]
+        .iter()
+        .position(is_visible_inline)
+    {
+        let mut right = emitted_before + offset;
+        if builder.pending {
+            let left = builder
+                .last_visible
+                .expect("a pending separator follows visible content");
+            right = place_one_space_in_gap(&mut builder.inlines, left, right);
+            builder.pending = false;
+        }
+        builder.last_visible = Some(
+            right
+                + builder.inlines[right..]
+                    .iter()
+                    .rposition(is_visible_inline)
+                    .expect("the right item is visible"),
+        );
+    }
+    if request.after {
+        if builder.last_visible.is_some() {
+            builder.pending = true;
+        } else {
+            builder.leading = true;
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn parse_inline_run(nodes: &[Node<'_, '_>]) -> InlineRun {
-    let mut inlines = Vec::new();
-    let mut leading_separator = false;
-    let mut pending_separator = false;
-    for child in nodes {
-        let emitted_before = inlines.len();
-        let mut request = SeparatorRequest::default();
-        if child.is_text() {
-            push_text_inline(&mut inlines, child.text().unwrap_or_default());
-        } else if child.is_element() {
-            if is_display_none_element(*child) || child.has_tag_name("indexterm") {
-                continue;
-            }
-            match child.tag_name().name() {
-                "anchor" => {
-                    if let Some(id) = xml_id(*child) {
-                        inlines.push(CllInline::Anchor { id });
-                    }
-                }
-                "xref" => {
-                    if let Some(target) = attr_string(*child, "linkend") {
-                        let label =
-                            attr_string(*child, "xreflabel").unwrap_or_else(|| target.clone());
-                        inlines.push(CllInline::Link {
-                            target,
-                            inlines: vec![CllInline::Text(label)],
-                            kind: CllLinkKind::Section,
-                        });
-                    }
-                }
-                "ulink" | "link" => {
-                    let target = attr_string(*child, "href")
-                        .or_else(|| attr_string(*child, "url"))
-                        .or_else(|| attr_string(*child, "xlink:href"))
-                        .or_else(|| attr_string(*child, "linkend"));
-                    if let Some(target) = target {
-                        let body = trim_wrapper_inlines(
-                            take_nested_inlines(*child, &mut request),
-                            &mut request,
-                        );
-                        let body = if body.is_empty() {
-                            vec![CllInline::Text(target.clone())]
-                        } else {
-                            body
-                        };
-                        inlines.push(CllInline::Link {
-                            target,
-                            inlines: body,
-                            kind: CllLinkKind::External,
-                        });
-                    }
-                }
-                "quote" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::Quote {
-                            language: attr_string(*child, "lang"),
-                            inlines: nested,
-                        });
-                    }
-                }
-                "emphasis" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::Emphasis {
-                            language: attr_string(*child, "lang"),
-                            inlines: nested,
-                        });
-                    }
-                }
-                "citetitle" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::CiteTitle { inlines: nested });
-                    }
-                }
-                "foreignphrase" | "phrase"
-                    if child.has_tag_name("foreignphrase") || child.attribute("role").is_some() =>
-                {
-                    let role = child.attribute("role").map(|value| {
-                        CllPhraseRole::parse(value)
-                            .expect("phrase roles are validated before chapter import")
-                    });
-                    let (kind, nested) = if child.has_tag_name("foreignphrase") {
-                        (
-                            CllLanguageSpanKind::ForeignPhrase { role },
-                            trim_wrapper_inlines(
-                                take_nested_inlines(*child, &mut request),
-                                &mut request,
-                            ),
-                        )
-                    } else {
-                        (
-                            CllLanguageSpanKind::Phrase {
-                                role: role.expect("a marked phrase has a role"),
-                            },
-                            take_nested_inlines(*child, &mut request),
-                        )
-                    };
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::LanguageSpan {
-                            kind,
-                            language: attr_string(*child, "lang"),
-                            inlines: nested,
-                        });
-                    }
-                }
-                "jbophrase" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::LanguageSpan {
-                            kind: CllLanguageSpanKind::JboPhrase,
-                            language: attr_string(*child, "lang"),
-                            inlines: nested,
-                        });
-                    }
-                }
-                "subscript" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::Subscript { inlines: nested });
-                    }
-                }
-                "superscript" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    if !nested.is_empty() {
-                        inlines.push(CllInline::Superscript { inlines: nested });
-                    }
-                }
-                "valsi" => {
-                    request = leaf_edge_separators(*child);
-                    let text = visible_text(*child);
-                    if !text.is_empty() {
-                        // A paragraph valsi uses the raw spelling. Brackets
-                        // stay in that spelling. valid="false" and
-                        // valid="maybe" stay unlinked unless the text is one
-                        // bare lujvo. A lujvo keeps the vlacku link.
-                        // glossary="false" stays unlinked. An unlinked marked
-                        // word stays searchable.
-                        if matches!(
-                            tree_link_choice(*child, &text, TreeSpelling::Raw),
-                            MarkedWordLink::Unlinked
-                        ) {
-                            inlines.push(marked_valsi_span(&text));
-                        } else {
-                            inlines.push(CllInline::Link {
-                                target: normalize_valsis_query(&text),
-                                inlines: vec![CllInline::Text(text)],
-                                kind: CllLinkKind::Dictionary,
-                            });
-                        }
-                    }
-                }
-                "cmavo" | "gismu" | "cmevla" | "rafsi" => {
-                    request = leaf_edge_separators(*child);
-                    let text = visible_text(*child);
-                    if !text.is_empty() {
-                        let is_rafsi = child.has_tag_name("rafsi");
-                        inlines.push(CllInline::Link {
-                            target: normalize_valsis_query(&text),
-                            inlines: vec![CllInline::Text(text)],
-                            kind: if is_rafsi {
-                                CllLinkKind::Rafsi
-                            } else {
-                                CllLinkKind::Dictionary
-                            },
-                        });
-                    }
-                }
-                // DocBook's `filename` is set in monospace like `code`; colojban
-                // 1.3.5 uses it for the camxes grammar file's name.
-                "code" | "filename" | "literal" => {
-                    request = leaf_edge_separators(*child);
-                    let text = visible_text(*child);
-                    if !text.is_empty() {
-                        inlines.push(CllInline::Code(text));
-                    }
-                }
-                "elidable" => {
-                    let nested = trim_wrapper_inlines(
-                        take_nested_inlines(*child, &mut request),
-                        &mut request,
-                    );
-                    let shown = visible_text(*child);
-                    inlines.push(CllInline::Elidable {
-                        shown,
-                        forced: attr_string(*child, "elidable")
-                            .is_some_and(|value| value.eq_ignore_ascii_case("false")),
-                        inlines: nested,
-                    });
-                }
-                "dbmath" | "dbinlinemath" | "mmlmath" | "mmlinlinemath" | "math" => {
-                    let rendered = render_math_node(*child, CllMathDisplay::Inline).into_data();
-                    // The markup is never empty: an empty source still gives
-                    // `<math><mtext></mtext></math>`. Math with no text and no
-                    // TeX shows nothing, so it emits no inline.
-                    if !rendered.text.is_empty() || !rendered.latex.is_empty() {
-                        inlines.push(CllInline::InlineMath {
-                            text: rendered.text,
-                            latex: rendered.latex,
-                            markup: rendered.markup,
-                        });
-                    }
-                }
-                _ => {
-                    let nested = take_nested_inlines(*child, &mut request);
-                    if nested.is_empty() {
-                        push_text_inline(&mut inlines, &visible_text(*child));
-                    } else {
-                        inlines.extend(nested);
-                    }
-                }
-            }
-            // A handler drops an element whose content is only whitespace,
-            // because it trims that content to nothing. The source still
-            // reads as a space at that point, so ask for one. An element that
-            // emitted an inline of its own (an anchor, a cross-reference, a
-            // link that shows its target, an elidable marker) keeps that
-            // inline and gets no extra space.
-            if inlines.len() == emitted_before && has_only_whitespace_text(*child) {
-                request.before = true;
-            }
-        } else {
-            continue;
-        }
-        place_separators(
-            &mut inlines,
-            emitted_before,
-            request,
-            &mut leading_separator,
-            &mut pending_separator,
-        );
-    }
-    new!(InlineRun {
-        leading_separator,
-        inlines: merge_adjacent_text_inlines(inlines),
-        trailing_separator: pending_separator,
-    })
+    nodes
+        .iter()
+        .fold(InlineListBuilder::new(), |builder, child| {
+            builder.add_child(*child)
+        })
+        .finish()
 }
 
-/// Places the separators that one child asked for. `inlines[emitted_before..]`
-/// holds what that child emitted.
-///
-/// A separator with no visible content before it becomes the leading
-/// separator of the list. Otherwise it waits until visible content follows,
-/// and then becomes one space, unless a space is already there. Whitespace
-/// text does not end the wait, because a wrapper can trim it away. A
-/// separator that is still waiting at the end of the list is its trailing
-/// separator.
-#[requires(emitted_before <= inlines.len())]
+/// Adds the inlines of one visible element to `inlines` and returns the
+/// separators that it asks for around them.
+#[requires(node.is_element())]
+#[requires(!is_display_none_element(node) && !node.has_tag_name("indexterm"))]
 #[ensures(inlines.len() >= old(inlines.len()))]
-#[ensures(old(*leading_separator) -> *leading_separator)]
-#[ensures(!*pending_separator || inlines.iter().any(is_visible_inline))]
-fn place_separators(
-    inlines: &mut Vec<CllInline>,
-    emitted_before: usize,
-    request: SeparatorRequest,
-    leading_separator: &mut bool,
-    pending_separator: &mut bool,
-) {
-    if request.before {
-        if inlines[..emitted_before].iter().any(is_visible_inline) {
-            *pending_separator = true;
-        } else {
-            *leading_separator = true;
+fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> SeparatorRequest {
+    let emitted_before = inlines.len();
+    let mut request = SeparatorRequest::default();
+    match node.tag_name().name() {
+        // An anchor and a cross-reference never read their children, so a
+        // blank body asks for nothing.
+        "anchor" => {
+            if let Some(id) = xml_id(node) {
+                inlines.push(CllInline::Anchor { id });
+            }
+        }
+        "xref" => {
+            if let Some(target) = attr_string(node, "linkend") {
+                let label = attr_string(node, "xreflabel").unwrap_or_else(|| target.clone());
+                inlines.push(CllInline::Link {
+                    target,
+                    inlines: vec![CllInline::Text(label)],
+                    kind: CllLinkKind::Section,
+                });
+            }
+        }
+        "ulink" | "link" => {
+            let target = attr_string(node, "href")
+                .or_else(|| attr_string(node, "url"))
+                .or_else(|| attr_string(node, "xlink:href"))
+                .or_else(|| attr_string(node, "linkend"));
+            if let Some(target) = target {
+                let body = wrapper_body(node, &mut request);
+                let body = if body.is_empty() {
+                    // The link shows its target. That label is generated, so
+                    // it has no authored edge, and a blank body asks for
+                    // nothing.
+                    request = SeparatorRequest::default();
+                    vec![CllInline::Text(target.clone())]
+                } else {
+                    body
+                };
+                inlines.push(CllInline::Link {
+                    target,
+                    inlines: body,
+                    kind: CllLinkKind::External,
+                });
+            }
+        }
+        "quote" => {
+            let nested = wrapper_body(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(CllInline::Quote {
+                    language: attr_string(node, "lang"),
+                    inlines: nested,
+                });
+            }
+        }
+        "emphasis" => {
+            let nested = wrapper_body(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(CllInline::Emphasis {
+                    language: attr_string(node, "lang"),
+                    inlines: nested,
+                });
+            }
+        }
+        "citetitle" => {
+            let nested = wrapper_body(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(CllInline::CiteTitle { inlines: nested });
+            }
+        }
+        "foreignphrase" | "phrase"
+            if node.has_tag_name("foreignphrase") || node.attribute("role").is_some() =>
+        {
+            let role = node.attribute("role").map(|value| {
+                CllPhraseRole::parse(value)
+                    .expect("phrase roles are validated before chapter import")
+            });
+            let (kind, nested) = if node.has_tag_name("foreignphrase") {
+                (
+                    CllLanguageSpanKind::ForeignPhrase { role },
+                    wrapper_body(node, &mut request),
+                )
+            } else {
+                // An ordinary role span keeps its text in the surrounding
+                // run: the enclosing lists look through it, so its edge
+                // spaces stay until a separator is placed at that edge.
+                (
+                    CllLanguageSpanKind::Phrase {
+                        role: role.expect("a marked phrase has a role"),
+                    },
+                    take_nested_inlines(node, &mut request),
+                )
+            };
+            if !nested.is_empty() {
+                inlines.push(CllInline::LanguageSpan {
+                    kind,
+                    language: attr_string(node, "lang"),
+                    inlines: nested,
+                });
+            }
+        }
+        "jbophrase" => {
+            let nested = wrapper_body(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(CllInline::LanguageSpan {
+                    kind: CllLanguageSpanKind::JboPhrase,
+                    language: attr_string(node, "lang"),
+                    inlines: nested,
+                });
+            }
+        }
+        "subscript" => {
+            let nested = wrapper_body(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(CllInline::Subscript { inlines: nested });
+            }
+        }
+        "superscript" => {
+            let nested = wrapper_body(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(CllInline::Superscript { inlines: nested });
+            }
+        }
+        "valsi" => {
+            request = leaf_edge_separators(node);
+            let text = visible_text(node);
+            if !text.is_empty() {
+                // A paragraph valsi uses the raw spelling. Brackets stay in
+                // that spelling. valid="false" and valid="maybe" stay
+                // unlinked unless the text is one bare lujvo. A lujvo keeps
+                // the vlacku link. glossary="false" stays unlinked. An
+                // unlinked marked word stays searchable.
+                if matches!(
+                    tree_link_choice(node, &text, TreeSpelling::Raw),
+                    MarkedWordLink::Unlinked
+                ) {
+                    inlines.push(marked_valsi_span(&text));
+                } else {
+                    inlines.push(CllInline::Link {
+                        target: normalize_valsis_query(&text),
+                        inlines: vec![CllInline::Text(text)],
+                        kind: CllLinkKind::Dictionary,
+                    });
+                }
+            }
+        }
+        "cmavo" | "gismu" | "cmevla" | "rafsi" => {
+            request = leaf_edge_separators(node);
+            let text = visible_text(node);
+            if !text.is_empty() {
+                let is_rafsi = node.has_tag_name("rafsi");
+                inlines.push(CllInline::Link {
+                    target: normalize_valsis_query(&text),
+                    inlines: vec![CllInline::Text(text)],
+                    kind: if is_rafsi {
+                        CllLinkKind::Rafsi
+                    } else {
+                        CllLinkKind::Dictionary
+                    },
+                });
+            }
+        }
+        // DocBook's `filename` is set in monospace like `code`; colojban
+        // 1.3.5 uses it for the camxes grammar file's name.
+        "code" | "filename" | "literal" => {
+            request = leaf_edge_separators(node);
+            let text = visible_text(node);
+            if !text.is_empty() {
+                inlines.push(CllInline::Code(text));
+            }
+        }
+        "elidable" => {
+            let nested = wrapper_body(node, &mut request);
+            if nested.is_empty() {
+                // The marker of an empty elidable is generated, so it has no
+                // authored edge, and a blank body asks for nothing.
+                request = SeparatorRequest::default();
+            }
+            inlines.push(CllInline::Elidable {
+                shown: visible_text(node),
+                forced: attr_string(node, "elidable")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("false")),
+                inlines: nested,
+            });
+        }
+        "dbmath" | "dbinlinemath" | "mmlmath" | "mmlinlinemath" | "math" => {
+            let rendered = render_math_node(node, CllMathDisplay::Inline).into_data();
+            // The markup is never empty: an empty source still gives
+            // `<math><mtext></mtext></math>`. Math with no text and no TeX
+            // shows nothing, so it emits no inline.
+            if !rendered.text.is_empty() || !rendered.latex.is_empty() {
+                inlines.push(CllInline::InlineMath {
+                    text: rendered.text,
+                    latex: rendered.latex,
+                    markup: rendered.markup,
+                });
+            }
+        }
+        // A plain phrase and an unknown inline element splice their children
+        // into this list, so their interior stays in the same flow and their
+        // edge separators pass straight through.
+        _ => {
+            let nested = take_nested_inlines(node, &mut request);
+            if nested.is_empty() {
+                push_text_inline(inlines, &visible_text(node));
+            } else {
+                inlines.extend(nested);
+            }
         }
     }
-    if *pending_separator && inlines[emitted_before..].iter().any(is_visible_inline) {
-        // A space already before the new content counts, also when an anchor
-        // or whitespace text lies between it and the new content.
-        let spaced_before = inlines[..emitted_before]
+    // A handler drops an element whose content is only whitespace, because
+    // it trims that content to nothing. The source still reads as a space at
+    // that point, so ask for one. An element that emitted an inline of its
+    // own (an anchor, a cross-reference, a link that shows its target, an
+    // elidable marker) keeps that inline and gets no extra space.
+    if inlines.len() == emitted_before && has_only_whitespace_text(node) {
+        request.before = true;
+    }
+    request
+}
+
+/// Places exactly one space in the gap between the visible items at `left`
+/// and `right`, and returns the new index of the right item.
+///
+/// The gap is the end of the left item, the invisible items between the two
+/// and the start of the right item. The first space already in the gap stays
+/// and the others go. A space at the edge of an ordinary role span leaves
+/// the span first, because in HTML a space inside the span stays inside it.
+/// When the gap holds no space, one goes immediately before the right item,
+/// after any anchors in between.
+#[requires(left < right && right < inlines.len())]
+#[requires(is_visible_inline(&inlines[left]) && is_visible_inline(&inlines[right]))]
+#[requires(!inlines[left + 1..right].iter().any(is_visible_inline))]
+#[ensures(ret < inlines.len() && is_visible_inline(&inlines[ret]))]
+#[expensive_ensures(gap_has_exactly_one_space(&inlines[..=ret]))]
+fn place_one_space_in_gap(inlines: &mut Vec<CllInline>, left: usize, right: usize) -> usize {
+    let space_after_left = peel_item_edge(&mut inlines[left], EdgeSide::End);
+    let mut between = Vec::with_capacity(right - left);
+    let mut kept = space_after_left;
+    for mut item in inlines.drain(left + 1..right) {
+        if peel_invisible_item(&mut item) && !kept {
+            kept = true;
+            between.push(CllInline::Text(" ".to_owned()));
+        }
+        if !is_emptied_inline(&item) {
+            between.push(item);
+        }
+    }
+    let right = left + 1;
+    peel_item_edge(&mut inlines[right], EdgeSide::Start);
+    if space_after_left {
+        between.insert(0, CllInline::Text(" ".to_owned()));
+    } else if !kept {
+        between.push(CllInline::Text(" ".to_owned()));
+    }
+    let count = between.len();
+    inlines.splice(right..right, between);
+    right + count
+}
+
+/// Whether the last gap of `inlines`, before its last item, holds exactly
+/// one space, outside every item. Only contracts use this.
+#[requires(!inlines.is_empty())]
+#[ensures(true)]
+fn gap_has_exactly_one_space(inlines: &[CllInline]) -> bool {
+    let right = inlines.len() - 1;
+    let Some(left) = inlines[..right].iter().rposition(is_visible_inline) else {
+        return true;
+    };
+    let gap = &inlines[left + 1..right];
+    !edge_has_separator(std::slice::from_ref(&inlines[left]), EdgeSide::End)
+        && !edge_has_separator(std::slice::from_ref(&inlines[right]), EdgeSide::Start)
+        && gap
             .iter()
-            .rev()
-            .find(|inline| !matches!(inline, CllInline::Anchor { .. }))
-            .is_some_and(|inline| inlines_end_with_whitespace(std::slice::from_ref(inline)));
-        let spaced_after = matches!(
-            inlines.get(emitted_before),
-            Some(CllInline::Text(text)) if text.starts_with(char::is_whitespace)
-        );
-        if !spaced_before && !spaced_after {
-            inlines.insert(emitted_before, CllInline::Text(" ".to_owned()));
-        }
-        *pending_separator = false;
-    }
-    if request.after {
-        if inlines.iter().any(is_visible_inline) {
-            *pending_separator = true;
-        } else {
-            *leading_separator = true;
-        }
-    }
+            .filter(|inline| matches!(inline, CllInline::Text(text) if text == " "))
+            .count()
+            == 1
+        && gap.iter().all(|inline| {
+            matches!(inline, CllInline::Anchor { .. })
+                || matches!(inline, CllInline::Text(text) if text == " ")
+                || !inline_has_space_leaf(inline)
+        })
 }
 
-/// Whether `inline` is visible content for separator placement: anything but
-/// an anchor or whitespace text.
+/// Whether an invisible item holds XML whitespace anywhere. Only contracts
+/// use this.
 #[requires(true)]
-#[ensures(ret == !(matches!(inline, CllInline::Anchor { .. }) || inline_is_whitespace(inline)))]
-fn is_visible_inline(inline: &CllInline) -> bool {
-    !matches!(inline, CllInline::Anchor { .. }) && !inline_is_whitespace(inline)
-}
-
-/// Whether `inlines` end with whitespace text. An ordinary phrase span is
-/// searched too, because `trim_inline_runs` treats its text as part of the
-/// surrounding run.
-#[requires(true)]
-#[ensures(ret -> !inlines.is_empty())]
-fn inlines_end_with_whitespace(inlines: &[CllInline]) -> bool {
-    match inlines.last() {
-        Some(CllInline::Text(text)) => text.ends_with(char::is_whitespace),
-        Some(CllInline::LanguageSpan {
+#[ensures(true)]
+fn inline_has_space_leaf(inline: &CllInline) -> bool {
+    match inline {
+        CllInline::Text(text) => text.contains(is_xml_space),
+        CllInline::LanguageSpan {
             kind: CllLanguageSpanKind::Phrase { .. },
             inlines,
             ..
-        }) => inlines_end_with_whitespace(inlines),
+        } => inlines.iter().any(inline_has_space_leaf),
         _ => false,
     }
 }
 
-/// Trims a wrapper's nested list with `trim_inline_runs`. When a separator
-/// was requested after the list and the list still ends with whitespace
-/// after the trim, that whitespace already separates the wrapper from what
-/// follows, so the request is dropped and the space counts once. When the
-/// trim removed the whitespace, the request stays and the enclosing list
-/// places the space outside the wrapper.
-#[requires(true)]
-#[ensures(old(request.before) == request.before)]
-#[ensures(request.after -> old(request.after))]
-fn trim_wrapper_inlines(inlines: Vec<CllInline>, request: &mut SeparatorRequest) -> Vec<CllInline> {
-    let trimmed = trim_inline_runs(inlines);
-    if request.after && inlines_end_with_whitespace(&trimmed) {
-        request.after = false;
+/// Removes the XML whitespace of an item that has no visible content: a
+/// whitespace text becomes empty, and an ordinary role span loses its
+/// whitespace and keeps its anchors. Returns whether it removed anything.
+#[requires(!is_visible_inline(inline))]
+#[ensures(!is_visible_inline(inline))]
+#[expensive_ensures(!inline_has_space_leaf(inline))]
+fn peel_invisible_item(inline: &mut CllInline) -> bool {
+    match inline {
+        CllInline::Text(text) => {
+            let had_space = !text.is_empty();
+            text.clear();
+            had_space
+        }
+        CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { .. },
+            inlines,
+            ..
+        } => {
+            let mut removed = false;
+            inlines.retain_mut(|inline| {
+                removed |= peel_invisible_item(inline);
+                !is_emptied_inline(inline)
+            });
+            removed
+        }
+        _ => false,
     }
-    trimmed
 }
 
-/// Parses the children of a wrapper element as a nested list. The separators
-/// at the edges of that list go into `request`, so that the enclosing list
-/// places them outside the wrapper.
+/// Removes the separator at one edge of a visible item: the XML whitespace
+/// at that end of a text, or the whole separator run at that edge of an
+/// ordinary role span. Other items have no separator at their edges.
+/// Returns whether it removed anything.
+#[requires(is_visible_inline(inline))]
+#[ensures(is_visible_inline(inline))]
+#[expensive_ensures(!edge_has_separator(std::slice::from_ref(inline), side))]
+fn peel_item_edge(inline: &mut CllInline, side: EdgeSide) -> bool {
+    match inline {
+        CllInline::Text(text) => {
+            let kept = match side {
+                EdgeSide::Start => trim_xml_space_start(text),
+                EdgeSide::End => trim_xml_space_end(text),
+            };
+            if kept.len() == text.len() {
+                return false;
+            }
+            *text = kept.to_owned();
+            true
+        }
+        CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { .. },
+            inlines,
+            ..
+        } => peel_edge(inlines, side),
+        _ => false,
+    }
+}
+
+/// Removes the whole separator run at one edge of `inlines` and returns
+/// whether there was one.
+///
+/// The run is the XML whitespace before the first visible leaf (for
+/// `Start`) or after the last one (for `End`). The search looks through
+/// anchors and ordinary role spans, which stay in place; a role span that
+/// the removal empties goes. A semantic wrapper, such as an emphasis, is one
+/// visible item: its own edges were peeled when it was built.
+#[requires(true)]
+#[ensures(inlines.iter().filter(|inline| is_visible_inline(inline)).count() == old(inlines.iter().filter(|inline| is_visible_inline(inline)).count()))]
+#[expensive_ensures(!edge_has_separator(inlines, side))]
+fn peel_edge(inlines: &mut Vec<CllInline>, side: EdgeSide) -> bool {
+    let mut removed = false;
+    let mut index = match side {
+        EdgeSide::Start => 0,
+        EdgeSide::End => inlines.len(),
+    };
+    loop {
+        let current = match side {
+            EdgeSide::Start if index < inlines.len() => index,
+            EdgeSide::End if index > 0 => index - 1,
+            _ => break,
+        };
+        let visible = is_visible_inline(&inlines[current]);
+        if visible {
+            removed |= peel_item_edge(&mut inlines[current], side);
+        } else {
+            removed |= peel_invisible_item(&mut inlines[current]);
+        }
+        let emptied = is_emptied_inline(&inlines[current]);
+        if emptied {
+            inlines.remove(current);
+        }
+        match side {
+            EdgeSide::Start if !emptied => index += 1,
+            EdgeSide::Start => {}
+            EdgeSide::End => index -= 1,
+        }
+        if visible {
+            break;
+        }
+    }
+    removed
+}
+
+/// Whether `inlines` have a separator at one edge: XML whitespace before
+/// the first visible leaf or after the last one, looking through anchors and
+/// ordinary role spans. Contracts and tests use this.
+#[requires(true)]
+#[ensures(true)]
+fn edge_has_separator(inlines: &[CllInline], side: EdgeSide) -> bool {
+    let at_edge = |index: usize| match side {
+        EdgeSide::Start => &inlines[index],
+        EdgeSide::End => &inlines[inlines.len() - 1 - index],
+    };
+    for index in 0..inlines.len() {
+        match at_edge(index) {
+            CllInline::Anchor { .. } => {}
+            CllInline::Text(text) => {
+                let spaced = match side {
+                    EdgeSide::Start => text.starts_with(is_xml_space),
+                    EdgeSide::End => text.ends_with(is_xml_space),
+                };
+                if spaced || !text.is_empty() {
+                    return spaced;
+                }
+            }
+            inline @ CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase { .. },
+                inlines,
+                ..
+            } => {
+                if edge_has_separator(inlines, side) {
+                    return true;
+                }
+                if is_visible_inline(inline) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `inline` is visible content for separator placement: anything
+/// but an anchor, XML whitespace, and an ordinary role span that holds only
+/// those. U+00A0 is visible content.
+#[requires(true)]
+#[ensures(matches!(inline, CllInline::Anchor { .. }) -> !ret)]
+#[ensures(matches!(inline, CllInline::Text(text) if is_all_xml_space(text)) -> !ret)]
+fn is_visible_inline(inline: &CllInline) -> bool {
+    match inline {
+        CllInline::Anchor { .. } => false,
+        CllInline::Text(text) => !is_all_xml_space(text),
+        CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { .. },
+            inlines,
+            ..
+        } => inlines.iter().any(is_visible_inline),
+        _ => true,
+    }
+}
+
+/// Whether `inline` is an empty text or an ordinary role span with no
+/// children, which a removal of whitespace can leave behind.
+#[requires(true)]
+#[ensures(ret -> !is_visible_inline(inline))]
+fn is_emptied_inline(inline: &CllInline) -> bool {
+    match inline {
+        CllInline::Text(text) => text.is_empty(),
+        CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { .. },
+            inlines,
+            ..
+        } => inlines.is_empty(),
+        _ => false,
+    }
+}
+
+/// The body of a wrapper that writes delimiters or a tag, such as an
+/// emphasis, a quotation or a link: its children as a nested list, trimmed
+/// with `trim_inline_runs`, without the separators at either edge.
+///
+/// The separators at the edges go into `request`, so that the enclosing list
+/// places them outside the wrapper: the separators that the nested list
+/// could not place, and the whitespace that survived the trim at either
+/// edge. A request that the trim emptied stays set.
+#[requires(node.is_element())]
+#[ensures(old(request.before) -> request.before)]
+#[ensures(old(request.after) -> request.after)]
+#[expensive_ensures(!edge_has_separator(&ret, EdgeSide::Start) && !edge_has_separator(&ret, EdgeSide::End))]
+fn wrapper_body(node: Node<'_, '_>, request: &mut SeparatorRequest) -> Vec<CllInline> {
+    let mut body = trim_inline_runs(take_nested_inlines(node, request));
+    request.before |= peel_edge(&mut body, EdgeSide::Start);
+    request.after |= peel_edge(&mut body, EdgeSide::End);
+    body
+}
+
+/// Parses the children of an element as a nested list. The separators that
+/// list could not place go into `request`.
 #[requires(node.is_element())]
 #[ensures(old(request.before) -> request.before)]
 #[ensures(old(request.after) -> request.after)]
@@ -2325,12 +2620,7 @@ fn edge_is_whitespace_only_element(node: Node<'_, '_>, side: EdgeSide) -> bool {
             EdgeSide::End => child.prev_sibling(),
         };
         if child.is_text() {
-            if child
-                .text()
-                .unwrap_or_default()
-                .chars()
-                .all(char::is_whitespace)
-            {
+            if is_all_xml_space(child.text().unwrap_or_default()) {
                 continue;
             }
             return false;
@@ -2348,27 +2638,26 @@ fn edge_is_whitespace_only_element(node: Node<'_, '_>, side: EdgeSide) -> bool {
     false
 }
 
-/// Whether `node` holds text that is not whitespace outside hidden elements.
+/// Whether `node` holds text that is not XML whitespace outside hidden
+/// elements.
 #[requires(node.is_element())]
-#[expensive_ensures(ret == raw_text(node).chars().any(|ch| !ch.is_whitespace()))]
+#[expensive_ensures(ret == !is_all_xml_space(&raw_text(node)))]
 fn has_visible_text(node: Node<'_, '_>) -> bool {
     node.descendants().any(|descendant| {
         descendant.is_text()
-            && descendant
-                .text()
-                .unwrap_or_default()
-                .chars()
-                .any(|ch| !ch.is_whitespace())
+            && !is_all_xml_space(descendant.text().unwrap_or_default())
             && !descendant
                 .ancestors()
                 .any(|ancestor| ancestor.is_element() && is_display_none_element(ancestor))
     })
 }
 
+/// Whether `node` holds some text outside hidden elements, and all of it is
+/// XML whitespace.
 #[requires(node.is_element())]
 #[expensive_ensures(ret == {
     let text = raw_text(node);
-    !text.is_empty() && text.chars().all(char::is_whitespace)
+    !text.is_empty() && is_all_xml_space(&text)
 })]
 fn has_only_whitespace_text(node: Node<'_, '_>) -> bool {
     let mut saw_whitespace = false;
@@ -2381,7 +2670,7 @@ fn has_only_whitespace_text(node: Node<'_, '_>) -> bool {
         }
         if descendant.is_text() {
             let text = descendant.text().unwrap_or_default();
-            if !text.chars().all(char::is_whitespace) {
+            if !is_all_xml_space(text) {
                 return false;
             }
             saw_whitespace |= !text.is_empty();
@@ -2390,31 +2679,32 @@ fn has_only_whitespace_text(node: Node<'_, '_>) -> bool {
     saw_whitespace
 }
 
+/// Adds one text node of the source. XML whitespace becomes one space. The
+/// first piece of a list drops its leading whitespace, and a text of only
+/// whitespace is kept only after another piece.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(inlines.len() <= old(inlines.len()) + 1)]
 fn push_text_inline(inlines: &mut Vec<CllInline>, text: &str) {
     let normalized = normalize_text_fragment(text);
-    if normalized.trim().is_empty() {
+    if is_all_xml_space(&normalized) {
         if !inlines.is_empty() && !normalized.is_empty() {
             inlines.push(CllInline::Text(normalized));
         }
         return;
     }
     let piece = if inlines.is_empty() {
-        normalized.trim_start().to_owned()
+        trim_xml_space_start(&normalized).to_owned()
     } else {
         normalized
     };
-    if piece.is_empty() {
-        return;
-    }
     inlines.push(CllInline::Text(piece));
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.len() <= old(inlines.len()))]
+#[ensures(!ret.windows(2).any(|pair| matches!(pair, [CllInline::Text(_), CllInline::Text(_)])))]
 fn merge_adjacent_text_inlines(inlines: Vec<CllInline>) -> Vec<CllInline> {
-    let mut merged = Vec::new();
+    let mut merged = Vec::with_capacity(inlines.len());
     for inline in inlines {
         match (merged.last_mut(), inline) {
             (Some(CllInline::Text(existing)), CllInline::Text(next)) => {
@@ -2483,7 +2773,8 @@ fn is_admonition_element(node: Node<'_, '_>) -> bool {
 #[requires(node.is_element())]
 #[ensures(true)]
 fn is_display_none_element(node: Node<'_, '_>) -> bool {
-    attr_value(node, "role").is_some_and(|role| role.trim().eq_ignore_ascii_case("display-none"))
+    attr_value(node, "role")
+        .is_some_and(|role| trim_xml_space(role).eq_ignore_ascii_case("display-none"))
 }
 
 #[requires(node.is_element())]
@@ -2547,7 +2838,7 @@ fn synthetic_anchor_id(prefix: &str, context: &SectionParseContext, node: Node<'
 #[ensures(true)]
 fn attr_usize(node: Node<'_, '_>, name: &str) -> Option<usize> {
     attr_string(node, name)
-        .and_then(|value| value.trim().parse::<usize>().ok())
+        .and_then(|value| trim_xml_space(&value).parse::<usize>().ok())
         .filter(|value| *value > 1)
 }
 
@@ -2605,9 +2896,9 @@ fn retain_inline_leaf_range(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> matches!(inline, CllInline::Text(_)))]
 fn inline_is_whitespace(inline: &CllInline) -> bool {
-    matches!(inline, CllInline::Text(text) if text.chars().all(char::is_whitespace))
+    matches!(inline, CllInline::Text(text) if is_all_xml_space(text))
 }
 
 #[requires(true)]
@@ -2615,8 +2906,7 @@ fn inline_is_whitespace(inline: &CllInline) -> bool {
 pub(crate) fn normalize_valsis_query(text: &str) -> String {
     let normalized = normalize_lojban_input_text(text).unwrap_or_else(|| text.to_owned());
     normalized
-        .trim()
-        .trim_matches('.')
+        .trim_matches(|character| is_xml_space(character) || character == '.')
         .chars()
         .map(|character| normalize_latin_apostrophe(character).to_ascii_lowercase())
         .filter(|character| {
@@ -2625,6 +2915,12 @@ pub(crate) fn normalize_valsis_query(text: &str) -> String {
         .collect()
 }
 
+/// Lojban text with a dictionary link for each word.
+///
+/// XML whitespace separates words. U+00A0 is content, but it is not part of
+/// a Lojban word: the edition writes it where `--` binds two words into one
+/// layout cell. So it stays as text between the two links, and no link
+/// crosses it.
 #[requires(true)]
 #[ensures(true)]
 fn linked_jbo_text_inlines(text: &str) -> Vec<CllInline> {
@@ -2632,7 +2928,7 @@ fn linked_jbo_text_inlines(text: &str) -> Vec<CllInline> {
     let mut current = String::new();
     let mut in_space = None::<bool>;
     for character in text.chars() {
-        let character_is_space = character.is_whitespace();
+        let character_is_space = is_xml_space(character) || character == NO_BREAK_SPACE;
         if in_space.is_some_and(|value| value != character_is_space) && !current.is_empty() {
             push_jbo_run(&mut inlines, &current, in_space.unwrap_or(false));
             current.clear();
@@ -2756,13 +3052,17 @@ fn aligned_interlinear_rows(line_elements: &[Node<'_, '_>]) -> Option<Vec<CllInt
 fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
     let mut cells = Vec::new();
     let mut merge_with_previous = false;
+    // A separator that the previous element fragment could not place at its
+    // end. It stays until the cell is complete: a following fragment can
+    // join the same cell, and the separator then lies inside the cell.
+    let mut trailing_separator = false;
     for child in line.children() {
         if let Some(text) = child.text().filter(|_| child.is_text()) {
-            // The source uses -- to bind fragments within a cell. Its ASCII
-            // whitespace separators leave the resulting nonbreaking space intact.
+            // The source uses -- to bind fragments within a cell. Its XML
+            // whitespace separators leave the resulting nonbreaking space
+            // intact.
             let joined = text.replace("--", "\u{a0}");
-            let mut words = joined
-                .split_ascii_whitespace()
+            let mut words = split_xml_space(&joined)
                 .filter(|word| *word != "…")
                 .peekable();
             while let Some(word) = words.next() {
@@ -2781,7 +3081,13 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
                 } else {
                     vec![CllInline::Text(display.to_owned())]
                 };
-                append_interlinear_cell(&mut cells, body, merge_with_previous);
+                append_interlinear_cell(
+                    &mut cells,
+                    body,
+                    merge_with_previous,
+                    merge_with_previous && trailing_separator,
+                );
+                trailing_separator = false;
                 merge_with_previous = words.peek().is_none()
                     && child.next_sibling().is_some_and(|next| {
                         next.has_tag_name("subscript")
@@ -2792,7 +3098,12 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
             && !child.has_tag_name("indexterm")
             && !is_display_none_element(child)
         {
-            let inlines = trim_inline_runs(parse_inline_nodes(&[child]));
+            let data!(InlineRun {
+                leading_separator,
+                inlines,
+                trailing_separator: child_trailing_separator,
+            }) = parse_inline_run(&[child]).into_data();
+            let inlines = trim_inline_runs(inlines);
             let mut body = if line.has_tag_name("jbo") {
                 let mut linked = Vec::with_capacity(inlines.len());
                 for inline in inlines {
@@ -2808,7 +3119,9 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
             if body.is_empty() {
                 body.push(CllInline::Text(String::new()));
             }
-            append_interlinear_cell(&mut cells, body, merge_with_previous);
+            let separator = merge_with_previous && (trailing_separator || leading_separator);
+            append_interlinear_cell(&mut cells, body, merge_with_previous, separator);
+            trailing_separator = child_trailing_separator;
             merge_with_previous = child.next_sibling().is_some_and(|next| {
                 next.is_text()
                     && next.text().is_some_and(|text| {
@@ -2823,20 +3136,28 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
     cells
 }
 
+/// Appends one fragment of an interlinear line: as a new cell, or joined to
+/// the last cell. A joined fragment gets one space before it when the source
+/// has a separator there and both sides hold visible content.
 #[requires(!merge_with_previous || !cells.is_empty())]
 #[requires(!body.is_empty())]
+#[requires(!separator || merge_with_previous)]
 #[ensures(cells.last().is_some_and(|cell| !cell.is_empty()))]
 #[ensures(cells.len() == old(cells.len()) + usize::from(!merge_with_previous))]
 fn append_interlinear_cell(
     cells: &mut Vec<Vec<CllInline>>,
     body: Vec<CllInline>,
     merge_with_previous: bool,
+    separator: bool,
 ) {
     if merge_with_previous {
-        cells
+        let cell = cells
             .last_mut()
-            .expect("a continuation has a preceding alignment cell")
-            .extend(body);
+            .expect("a continuation has a preceding alignment cell");
+        if separator && cell.iter().any(is_visible_inline) && body.iter().any(is_visible_inline) {
+            cell.push(CllInline::Text(" ".to_owned()));
+        }
+        cell.extend(body);
     } else {
         cells.push(body);
     }
@@ -2981,10 +3302,8 @@ fn collect_interlinear_cell(
 /// pads each child, so `<gismu>[<valsi>jundi</valsi>]</gismu>` would become
 /// `[ jundi ]`. This helper keeps `[jundi]`.
 #[requires(cell.is_element())]
-#[ensures(ret.chars().next().is_none_or(|character| !character.is_whitespace()))]
-#[ensures(ret.chars().next_back().is_none_or(|character| !character.is_whitespace()))]
-#[ensures(ret.chars().all(|character| character == ' ' || !character.is_whitespace()))]
-#[ensures(!ret.contains("  "))]
+#[ensures(trim_xml_space(&ret) == ret)]
+#[ensures(!ret.contains(['\t', '\n', '\r']) && !ret.contains("  "))]
 pub(crate) fn cmavo_or_gismu_cell_text(cell: Node<'_, '_>) -> String {
     let mut text = String::new();
     append_cmavo_or_gismu_cell_text(cell, &mut text);
@@ -3350,10 +3669,10 @@ fn marked_word_link(node: Node<'_, '_>, text: &str) -> MarkedWordLink {
 /// only a cancellation flag. This importer has no flag, so the dialect is
 /// the same.
 #[requires(true)]
-#[ensures(text.trim().is_empty() -> !ret)]
-#[ensures(text.trim().chars().any(char::is_whitespace) -> !ret)]
+#[ensures(trim_xml_space(text).is_empty() -> !ret)]
+#[ensures(trim_xml_space(text).contains(is_xml_space) -> !ret)]
 fn single_bare_lujvo(text: &str) -> bool {
-    let text = text.trim();
+    let text = trim_xml_space(text);
     if text.is_empty() {
         return false;
     }
@@ -3436,7 +3755,7 @@ fn spelling_for_mark<'a>(text: &'a str, mode: TreeSpelling) -> &'a str {
 #[ensures(
     attr_value(node, "glossary") != Some("false")
         && matches!(attr_value(node, "valid"), Some("false" | "maybe"))
-        && (spelling.trim().is_empty() || spelling.trim().chars().any(char::is_whitespace))
+        && (trim_xml_space(spelling).is_empty() || trim_xml_space(spelling).contains(is_xml_space))
         -> matches!(ret, MarkedWordLink::Unlinked)
 )]
 #[bityzba::expensive_ensures(matches!(ret, MarkedWordLink::Lujvo) -> node.descendants().any(
@@ -3461,7 +3780,7 @@ fn tree_link_choice(node: Node<'_, '_>, spelling: &str, mode: TreeSpelling) -> M
 #[ensures(
     attr_value(root, "glossary") != Some("false")
         && matches!(attr_value(root, "valid"), Some("false" | "maybe"))
-        && (spelling.trim().is_empty() || spelling.trim().chars().any(char::is_whitespace))
+        && (trim_xml_space(spelling).is_empty() || trim_xml_space(spelling).contains(is_xml_space))
         -> matches!(ret, MarkedWordLink::Unlinked)
 )]
 #[bityzba::expensive_ensures(matches!(ret, MarkedWordLink::Lujvo) -> root.descendants().any(
@@ -3742,29 +4061,23 @@ pub(crate) fn raw_text(node: Node<'_, '_>) -> String {
     output
 }
 
+/// `text` with each run of XML whitespace written as one space. U+00A0 is
+/// content and stays.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.contains(['\t', '\n', '\r']) && !ret.contains("  "))]
 fn normalize_text_fragment(text: &str) -> String {
-    let mut output = String::new();
-    let mut previous_was_space = false;
-    for character in text.chars() {
-        if character.is_whitespace() {
-            if !previous_was_space {
-                output.push(' ');
-                previous_was_space = true;
-            }
-        } else {
-            output.push(character);
-            previous_was_space = false;
-        }
-    }
+    let mut output = String::with_capacity(text.len());
+    collapse_xml_space(text, &mut output);
     output
 }
 
+/// `text` with each run of XML whitespace written as one space and no XML
+/// whitespace at either end. U+00A0 is content and stays.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.contains(['\t', '\n', '\r']) && !ret.contains("  "))]
+#[ensures(trim_xml_space(&ret) == ret)]
 pub(crate) fn normalized_plain_text(text: &str) -> String {
-    normalize_text_fragment(text).trim().to_owned()
+    trim_xml_space(&normalize_text_fragment(text)).to_owned()
 }
 
 #[requires(true)]
@@ -3773,18 +4086,18 @@ pub(crate) fn normalized_plain_text(text: &str) -> String {
 fn preformatted_text(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines = text.split('\n').collect::<Vec<_>>();
-    let Some(start) = lines.iter().position(|line| !line.trim().is_empty()) else {
+    let Some(start) = lines.iter().position(|line| !is_all_xml_space(line)) else {
         return String::new();
     };
     let end = lines
         .iter()
-        .rposition(|line| !line.trim().is_empty())
+        .rposition(|line| !is_all_xml_space(line))
         .map(|index| index + 1)
         .expect("start proves at least one non-empty line is present");
     let body = &lines[start..end];
     let common_indent = body
         .iter()
-        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !is_all_xml_space(line))
         .map(|line| line.bytes().take_while(|byte| *byte == b' ').count())
         .min()
         .unwrap_or(0);
@@ -3793,7 +4106,7 @@ fn preformatted_text(text: &str) -> String {
     // margin while preserving the layout inside the block.
     body.iter()
         .map(|line| {
-            if line.trim().is_empty() {
+            if is_all_xml_space(line) {
                 String::new()
             } else {
                 line[common_indent..].to_owned()
@@ -5334,6 +5647,706 @@ mod tests {
         }
     }
 
+    /// Every output of one inline list: web HTML, plain-link HTML, GitHub
+    /// Markdown, Discord Markdown and `inline_plain_text`. The list renders
+    /// as the body of a paragraph. Only the paragraph tag and the two block
+    /// newlines of Markdown come off, so an edge space stays visible.
+    #[requires(true)]
+    #[ensures(true)]
+    fn inline_outputs(inlines: &[CllInline]) -> [String; 5] {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let block = CllBlock::Paragraph {
+            anchor_id: None,
+            role: None,
+            inlines: inlines.to_vec(),
+            text: inline_plain_text(inlines),
+        };
+        let html = |mode| {
+            let rendered = render::render_block_html(site, &block, mode);
+            rendered
+                .strip_prefix("<p class=\"cll-para\">")
+                .and_then(|body| body.strip_suffix("</p>"))
+                .unwrap_or_else(|| panic!("a paragraph renders as one p: {rendered:?}"))
+                .to_owned()
+        };
+        let markdown = |dialect| {
+            let rendered = markdown_of(site, &block, dialect);
+            rendered
+                .strip_suffix("\n\n")
+                .unwrap_or_else(|| panic!("a paragraph ends a Markdown block: {rendered:?}"))
+                .to_owned()
+        };
+        [
+            html(CllLinkRenderMode::Web),
+            html(CllLinkRenderMode::Plain),
+            markdown(CllMarkdownDialect::GitHub),
+            markdown(CllMarkdownDialect::Discord),
+            inline_plain_text(inlines),
+        ]
+    }
+
+    /// The XML of a probe written with the tokens of the spacing tables:
+    /// `{S}` is a blank phrase, `{I}` is a line feed with two spaces of
+    /// indentation and `{V}` is a word that links to the dictionary.
+    #[requires(true)]
+    #[ensures(!ret.contains('{'))]
+    fn spacing_probe_xml(template: &str) -> String {
+        template
+            .replace("{S}", "<phrase> </phrase>")
+            .replace("{I}", "\n  ")
+            .replace("{V}", "<valsi>broda</valsi>")
+    }
+
+    /// Expected web HTML or plain-link HTML written with the tokens of the
+    /// spacing tables. A plain-link rendering keeps the body of each link.
+    #[requires(true)]
+    #[ensures(!ret.contains('{'))]
+    fn spacing_expected_html(template: &str, mode: CllLinkRenderMode) -> String {
+        let link = |href: &str, class: &str, body: &str| match mode {
+            CllLinkRenderMode::Web => {
+                format!("<a href=\"{href}\" class=\"spa-cll-link spa-cll-link-{class}\">{body}</a>")
+            }
+            CllLinkRenderMode::Plain => body.to_owned(),
+        };
+        template
+            .replace("{D}", &link("../vlacku/broda", "dictionary", "broda"))
+            .replace("{H}", "<span id=\"probe\"></span>")
+            .replace("{L}", &link("probe", "external", "probe"))
+            .replace("{J}", &link("probe", "external", "broda"))
+            .replace("{X}", &link("#probe", "section", "probe"))
+    }
+
+    /// Checks one probe against one row of the spacing tables: the four
+    /// rendered outputs, the plain text, and the exact text of the tree.
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_spacing_row(
+        xml: &str,
+        inlines: &[CllInline],
+        [web, github, discord, plain]: [&str; 4],
+    ) {
+        let outputs = inline_outputs(inlines);
+        let expected = [
+            spacing_expected_html(web, CllLinkRenderMode::Web),
+            spacing_expected_html(web, CllLinkRenderMode::Plain),
+            github.to_owned(),
+            discord.to_owned(),
+            plain.to_owned(),
+        ];
+        for (name, (output, expected)) in ["web", "plain-link", "github", "discord", "plain"]
+            .into_iter()
+            .zip(outputs.iter().zip(&expected))
+        {
+            assert_eq!(output, expected, "{name} of {xml:?}: {inlines:?}");
+        }
+        // The tree holds the same words and spaces as the plain-link HTML
+        // without its tags. `flat_text` adds no separator of its own, so a
+        // lost or doubled space shows here even where the plain projection
+        // hides it.
+        let mut untagged = String::new();
+        let mut in_tag = false;
+        for ch in expected[1].chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => untagged.push(ch),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            flat_text(inlines),
+            untagged,
+            "flat text of {xml:?}: {inlines:?}"
+        );
+    }
+
+    /// Imports `<para>BODY</para>` with the spacing table tokens and checks
+    /// the row.
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_paragraph_spacing(body: &str, expected: [&str; 4]) {
+        let xml = format!("<para>{}</para>", spacing_probe_xml(body));
+        let (inlines, _) = imported_paragraph(&xml);
+        assert_spacing_row(&xml, &inlines, expected);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn every_pair_of_delimiters_writes_its_separators_outside() {
+        for (open, close, web, github, discord) in [
+            (
+                "<emphasis>",
+                "</emphasis>",
+                "A <em>broda</em> B",
+                "A *broda* B",
+                "A *broda* B",
+            ),
+            (
+                "<quote>",
+                "</quote>",
+                "A <q>broda</q> B",
+                "A \"broda\" B",
+                "A \"broda\" B",
+            ),
+            (
+                "<elidable>",
+                "</elidable>",
+                "A <span class=\"cll-elidable\">broda</span> B",
+                "A [broda] B",
+                "A [broda] B",
+            ),
+            (
+                "<elidable elidable=\"false\">",
+                "</elidable>",
+                "A <span class=\"cll-elidable cll-elidable-forced\">broda</span> B",
+                "A [broda] B",
+                "A [broda] B",
+            ),
+            (
+                "<subscript>",
+                "</subscript>",
+                "A <sub>broda</sub> B",
+                "A ~broda~ B",
+                "A broda B",
+            ),
+            (
+                "<superscript>",
+                "</superscript>",
+                "A <sup>broda</sup> B",
+                "A ^broda^ B",
+                "A broda B",
+            ),
+            (
+                "<jbophrase>",
+                "</jbophrase>",
+                "A <span class=\"spa-cll-jbophrase\">broda</span> B",
+                "A broda B",
+                "A *broda* B",
+            ),
+            (
+                "<foreignphrase>",
+                "</foreignphrase>",
+                "A <span class=\"spa-cll-foreignphrase\">broda</span> B",
+                "A broda B",
+                "A *broda* B",
+            ),
+            (
+                "<foreignphrase role=\"IPA\" xml:lang=\"jbo\">",
+                "</foreignphrase>",
+                "A <span class=\"spa-cll-foreignphrase IPA\" lang=\"jbo\">broda</span> B",
+                "A broda B",
+                "A *broda* B",
+            ),
+            (
+                "<citetitle>",
+                "</citetitle>",
+                "A <cite>broda</cite> B",
+                "A broda B",
+                "A *broda* B",
+            ),
+        ] {
+            let expected = [web, github, discord, "A broda B"];
+            for inner in ["{S}broda{S}{I}", "{S}broda ", "{S}broda{S}"] {
+                // The requests alone, and with existing outer spaces on
+                // either or both sides of them.
+                for (before, after) in [("A", "B"), ("A ", "B"), ("A", " B"), ("A ", " B")] {
+                    assert_paragraph_spacing(
+                        &format!("{before}{open}{inner}{close}{after}"),
+                        expected,
+                    );
+                }
+            }
+            assert_paragraph_spacing(&format!("A {open}broda{close} B"), expected);
+        }
+    }
+
+    /// The placement and control rows of the spacing table: the body of a
+    /// paragraph and its four outputs.
+    const PLACEMENT_ROWS: &[(&str, [&str; 4])] = &[
+        (
+            "Say <emphasis>broda{S}{I}</emphasis>now.",
+            [
+                "Say <em>broda</em> now.",
+                "Say *broda* now.",
+                "Say *broda* now.",
+                "Say broda now.",
+            ],
+        ),
+        (
+            "Say <quote>broda{S}{I}</quote>now.",
+            [
+                "Say <q>broda</q> now.",
+                "Say \"broda\" now.",
+                "Say \"broda\" now.",
+                "Say broda now.",
+            ],
+        ),
+        (
+            "A <emphasis>bro<!--x-->da </emphasis>B",
+            [
+                "A <em>broda</em> B",
+                "A *broda* B",
+                "A *broda* B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A<emphasis><anchor xml:id=\"probe\"/> broda</emphasis> B",
+            [
+                "A <em>{H}broda</em> B",
+                "A *broda* B",
+                "A *broda* B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A <emphasis>{V}{S}{I}</emphasis>B",
+            [
+                "A <em>{D}</em> B",
+                "A *broda* B",
+                "A *broda* B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A <quote>{V}{S}{I}</quote>B",
+            [
+                "A <q>{D}</q> B",
+                "A \"broda\" B",
+                "A \"broda\" B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A <emphasis><emphasis>{V}{S}{I}</emphasis>{I}</emphasis>B",
+            [
+                "A <em><em>{D}</em></em> B",
+                "A **broda** B",
+                "A **broda** B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A <quote><emphasis>broda </emphasis>now</quote>.",
+            [
+                "A <q><em>broda</em> now</q>.",
+                "A \"*broda* now\".",
+                "A \"*broda* now\".",
+                "A broda now .",
+            ],
+        ),
+        (
+            "A <quote><emphasis>broda </emphasis></quote>now.",
+            [
+                "A <q><em>broda</em></q> now.",
+                "A \"*broda*\" now.",
+                "A \"*broda*\" now.",
+                "A broda now.",
+            ],
+        ),
+        (
+            "A<phrase><emphasis> </emphasis>broda</phrase>.",
+            ["A broda.", "A broda.", "A broda.", "A broda."],
+        ),
+        (
+            "A<emphasis><emphasis>{S}</emphasis>broda</emphasis>.",
+            ["A <em>broda</em>.", "A *broda*.", "A *broda*.", "A broda ."],
+        ),
+        (
+            "A<valsi>{S}broda{S}{I}</valsi>B",
+            ["A {D} B", "A broda B", "A broda B", "A broda B"],
+        ),
+        (
+            "A<link linkend=\"probe\">{S}broda{S}{I}</link>B",
+            ["A {J} B", "A broda B", "A broda B", "A broda B"],
+        ),
+        (
+            "A<ulink url=\"probe\">{S}broda{S}{I}</ulink>B",
+            ["A {J} B", "A broda B", "A broda B", "A broda B"],
+        ),
+        (
+            "A<valsi glossary=\"false\">{S}broda{S}{I}</valsi>B",
+            [
+                "A <span class=\"spa-cll-jbophrase\" lang=\"jbo\">broda</span> B",
+                "A broda B",
+                "A *broda* B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A<code>{S}broda{S}{I}</code>B",
+            [
+                "A <code>broda</code> B",
+                "A `broda` B",
+                "A `broda` B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A <quote><phrase role=\"IPA\">broda </phrase></quote>B",
+            [
+                "A <q><span class=\"IPA\">broda</span></q> B",
+                "A \"broda\" B",
+                "A \"broda\" B",
+                "A broda B",
+            ],
+        ),
+        (
+            "A<phrase role=\"IPA\">x </phrase>{S}B",
+            ["A<span class=\"IPA\">x</span> B", "Ax B", "Ax B", "Ax B"],
+        ),
+        (
+            "A {S}<anchor xml:id=\"probe\"/>{S} B",
+            ["A {H}B", "A B", "A B", "A B"],
+        ),
+        (
+            "A<emphasis>bro{S}da</emphasis>.",
+            [
+                "A<em>bro da</em>.",
+                "A*bro da*.",
+                "A*bro da*.",
+                "A bro da .",
+            ],
+        ),
+        (
+            "{S}<emphasis>{S}broda{S}{I}</emphasis>{S}",
+            ["<em>broda</em>", "*broda*", "*broda*", "broda"],
+        ),
+        (
+            "of{I}<quote>{I}{V}{I}</quote>.",
+            [
+                "of <q>{D}</q>.",
+                "of \"broda\".",
+                "of \"broda\".",
+                "of broda .",
+            ],
+        ),
+        // Padding at the start of the first text and a space after a link
+        // go at input trim, as before.
+        (
+            "A<emphasis> broda</emphasis> B",
+            ["A<em>broda</em> B", "A*broda* B", "A*broda* B", "A broda B"],
+        ),
+        (
+            "A <emphasis>{V} </emphasis>B",
+            ["A <em>{D}</em>B", "A *broda*B", "A *broda*B", "A broda B"],
+        ),
+        ("A<emphasis> </emphasis>B", ["A B", "A B", "A B", "A B"]),
+        ("A<emphasis/>B", ["AB", "AB", "AB", "AB"]),
+        (
+            "A<anchor xml:id=\"probe\"> </anchor>B",
+            ["A{H}B", "AB", "AB", "A B"],
+        ),
+        (
+            "A<xref linkend=\"probe\"> </xref>B",
+            ["A{X}B", "AprobeB", "AprobeB", "A probe B"],
+        ),
+        (
+            "A<link linkend=\"probe\">{S}</link>B",
+            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
+        ),
+        (
+            "A<ulink url=\"probe\">{S}</ulink>B",
+            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
+        ),
+        (
+            "A<link linkend=\"probe\"> </link>B",
+            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
+        ),
+        (
+            "A<ulink url=\"probe\"> </ulink>B",
+            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
+        ),
+        (
+            "A<elidable>{S}</elidable>B",
+            [
+                "A<span class=\"cll-elidable\"></span>B",
+                "A[]B",
+                "A[]B",
+                "A B",
+            ],
+        ),
+        (
+            "A<elidable> </elidable>B",
+            [
+                "A<span class=\"cll-elidable\"></span>B",
+                "A[]B",
+                "A[]B",
+                "A B",
+            ],
+        ),
+    ];
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn separators_at_wrapper_edges_are_placed_once_outside() {
+        for (body, expected) in PLACEMENT_ROWS {
+            assert_paragraph_spacing(body, *expected);
+            // An indented request gives the same result without the
+            // indentation, with whitespace before the blank, and with the
+            // blank inside an element that splices its children.
+            if body.contains("{S}{I}") {
+                for variant in ["{S}", " {S}{I}", "<unknowninline>{S}</unknowninline>{I}"] {
+                    assert_paragraph_spacing(&body.replace("{S}{I}", variant), *expected);
+                }
+            }
+        }
+
+        // The first row has the space outside the emphasis in the tree. A
+        // space inside the emphasis gives the same flat text, so only this
+        // model check and the markup tell the two apart.
+        let (inlines, _) = imported_paragraph(&spacing_probe_xml(
+            "<para>Say <emphasis>broda{S}{I}</emphasis>now.</para>",
+        ));
+        assert_eq!(
+            inlines,
+            vec![
+                CllInline::Text("Say ".to_owned()),
+                CllInline::Emphasis {
+                    language: None,
+                    inlines: vec![CllInline::Text("broda".to_owned())],
+                },
+                CllInline::Text(" now.".to_owned()),
+            ]
+        );
+        assert_eq!(flat_text(&inlines), "Say broda now.");
+
+        // Chapter 19 writes a quoted word with indentation only. That layout
+        // asks for no space before the full stop.
+        let xml = "<para>of\n  <quote>\n    <valsi>cusku</valsi>\n  </quote>.</para>";
+        let (inlines, _) = imported_paragraph(xml);
+        let outputs = inline_outputs(&inlines);
+        assert_eq!(
+            outputs,
+            [
+                "of <q><a href=\"../vlacku/cusku\" class=\"spa-cll-link spa-cll-link-dictionary\">cusku</a></q>."
+                    .to_owned(),
+                "of <q>cusku</q>.".to_owned(),
+                "of \"cusku\".".to_owned(),
+                "of \"cusku\".".to_owned(),
+                "of cusku .".to_owned(),
+            ],
+            "{xml}"
+        );
+        assert_eq!(flat_text(&inlines), "of cusku.");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn blank_inline_elements_leave_one_space_in_every_output() {
+        // Each handler at the inline-list level, alone, nested, beside a
+        // hidden word, and next to other blanks.
+        for (tag, attributes) in [
+            ("quote", ""),
+            ("emphasis", ""),
+            ("citetitle", ""),
+            ("foreignphrase", ""),
+            ("phrase", " role=\"IPA\""),
+            ("phrase", ""),
+            ("jbophrase", ""),
+            ("subscript", ""),
+            ("superscript", ""),
+            ("valsi", ""),
+            ("cmavo", ""),
+            ("gismu", ""),
+            ("cmevla", ""),
+            ("rafsi", ""),
+            ("code", ""),
+            ("filename", ""),
+            ("literal", ""),
+            ("dbmath", ""),
+            ("dbinlinemath", ""),
+            ("mmlmath", ""),
+            ("mmlinlinemath", ""),
+            ("math", ""),
+            ("unknowninline", ""),
+            // Without an id or a target, these emit nothing of their own.
+            ("anchor", ""),
+            ("xref", ""),
+            ("ulink", ""),
+            ("link", ""),
+        ] {
+            let blank = format!("<{tag}{attributes}> \t\n</{tag}>");
+            let mut bodies = vec![
+                blank.clone(),
+                format!("<emphasis>{blank}</emphasis>"),
+                format!("{blank}{blank}<phrase> </phrase>{blank}"),
+            ];
+            // Math reads every character of its source, so a hidden word
+            // only means something outside math.
+            if !tag.contains("math") {
+                bodies.push(format!(
+                    "<{tag}{attributes}> <phrase role=\"display-none\">x</phrase> </{tag}>"
+                ));
+            }
+            for body in bodies {
+                let xml = format!("<para>A{body}B</para>");
+                let inlines = probe_inlines(&xml);
+                assert_eq!(inlines, vec![CllInline::Text("A B".to_owned())], "{xml}");
+                assert_spacing_row(&xml, &inlines, ["A B", "A B", "A B", "A B"]);
+            }
+        }
+        // An empty display formula holds no whitespace: no space.
+        let inlines = probe_inlines("<para>A<dbmath/>B</para>");
+        assert_eq!(inlines, vec![CllInline::Text("AB".to_owned())]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn heading_and_cell_place_separators_like_a_paragraph() {
+        let expected = vec![
+            CllInline::Text("Say ".to_owned()),
+            CllInline::Emphasis {
+                language: None,
+                inlines: vec![CllInline::Text("broda".to_owned())],
+            },
+            CllInline::Text(" now.".to_owned()),
+        ];
+        let body = spacing_probe_xml("Say <emphasis>broda{S}{I}</emphasis>now.");
+
+        let (blocks, _) = probe_blocks(&format!("<bridgehead>{body}</bridgehead>"));
+        let [CllBlock::Heading { inlines, .. }] = blocks.as_slice() else {
+            panic!("a bridgehead gives one heading: {blocks:?}");
+        };
+        assert_eq!(inlines, &expected);
+
+        let (blocks, _) = probe_blocks(&format!(
+            "<informaltable><tbody><tr><td>{body}</td></tr></tbody></informaltable>"
+        ));
+        let [CllBlock::Table { body_rows, .. }] = blocks.as_slice() else {
+            panic!("an informaltable gives one table: {blocks:?}");
+        };
+        let [CllBlock::Paragraph { inlines, .. }] = body_rows[0][0].blocks.as_slice() else {
+            panic!("the cell holds one paragraph: {body_rows:?}");
+        };
+        assert_eq!(inlines, &expected);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_joined_gloss_cell_keeps_its_separator_inside_the_cell() {
+        for (gloss, web, github, discord, plain) in [
+            (
+                "A<subscript>{S}broda</subscript>",
+                "A <sub>broda</sub>",
+                "A ~broda~",
+                "A broda",
+                "A broda",
+            ),
+            (
+                "A<subscript>broda</subscript>",
+                "A<sub>broda</sub>",
+                "A~broda~",
+                "Abroda",
+                "A broda",
+            ),
+        ] {
+            let xml = spacing_probe_xml(&format!(
+                "<interlinear-gloss><jbo>broda</jbo><gloss>{gloss}</gloss></interlinear-gloss>"
+            ));
+            let (blocks, _) = probe_blocks(&xml);
+            let [CllBlock::InterlinearGloss { rows, .. }] = blocks.as_slice() else {
+                panic!("{xml} gives one gloss: {blocks:?}");
+            };
+            let row = rows
+                .iter()
+                .find(|row| row.kind == CllInterlinearRowKind::Gloss)
+                .unwrap_or_else(|| panic!("{xml} has a gloss row: {rows:?}"));
+            let [cell] = row.cells.as_slice() else {
+                panic!("{xml} joins one gloss cell: {:?}", row.cells);
+            };
+            assert_spacing_row(&xml, cell, [web, github, discord, plain]);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_no_break_space_is_content_and_markdown_writes_a_space() {
+        // U+00A0 in the source stays in the tree and in HTML. Markdown and
+        // plain text write it as an ordinary space, and a run of spaces
+        // that holds it becomes one space.
+        let xml = "<para>using\u{a0} means\u{a0} x</para>";
+        let (inlines, _) = imported_paragraph(xml);
+        assert_eq!(
+            inlines,
+            vec![CllInline::Text("using\u{a0} means\u{a0} x".to_owned())]
+        );
+        assert_eq!(
+            inline_outputs(&inlines),
+            [
+                "using\u{a0} means\u{a0} x".to_owned(),
+                "using\u{a0} means\u{a0} x".to_owned(),
+                "using means x".to_owned(),
+                "using means x".to_owned(),
+                "using means x".to_owned(),
+            ]
+        );
+
+        // U+00A0 is visible content, so it is a neighbour of a separator and
+        // never discharges one.
+        let (inlines, _) = imported_paragraph(&spacing_probe_xml(
+            "<para>A<emphasis>broda{S}</emphasis>\u{a0}B</para>",
+        ));
+        assert_eq!(
+            inlines,
+            vec![
+                CllInline::Text("A".to_owned()),
+                CllInline::Emphasis {
+                    language: None,
+                    inlines: vec![CllInline::Text("broda".to_owned())],
+                },
+                CllInline::Text(" \u{a0}B".to_owned()),
+            ]
+        );
+        let (inlines, _) = imported_paragraph("<para>A<emphasis>\u{a0}</emphasis>B</para>");
+        assert_eq!(
+            inlines,
+            vec![
+                CllInline::Text("A".to_owned()),
+                CllInline::Emphasis {
+                    language: None,
+                    inlines: vec![CllInline::Text("\u{a0}".to_owned())],
+                },
+                CllInline::Text("B".to_owned()),
+            ]
+        );
+
+        // The importer joins `a--b` in a gloss cell with U+00A0. HTML keeps
+        // it, and Markdown writes an ordinary space.
+        let (blocks, _) = probe_blocks(
+            "<interlinear-gloss><jbo>mi do</jbo><gloss>a--b c</gloss></interlinear-gloss>",
+        );
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let html = render::render_block_html(site, &blocks[0], CllLinkRenderMode::Web);
+        assert!(html.contains("a\u{a0}b"), "{html}");
+        for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+            let markdown = markdown_of(site, &blocks[0], dialect);
+            assert!(
+                markdown.contains("a b") && !markdown.contains('\u{a0}'),
+                "{markdown:?}"
+            );
+        }
+
+        // A code block keeps each space, so each U+00A0 becomes one space.
+        let block = CllBlock::Code {
+            language: None,
+            text: "a\u{a0}\u{a0} b".to_owned(),
+        };
+        for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+            let markdown = markdown_of(site, &block, dialect);
+            assert!(
+                markdown.contains("a   b") && !markdown.contains('\u{a0}'),
+                "{markdown:?}"
+            );
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -6570,8 +7583,7 @@ mod tests {
     }
 
     #[requires(!text.is_empty())]
-    #[requires(!text.chars().next().is_some_and(char::is_whitespace))]
-    #[requires(!text.chars().next_back().is_some_and(char::is_whitespace))]
+    #[requires(!text.starts_with(is_xml_space) && !text.ends_with(is_xml_space))]
     #[requires(!text.contains(['\n', '\r']))]
     #[requires(target.is_none_or(|link| !link.is_empty() && crate::cmavo_table::is_dictionary_token(text)))]
     #[ensures(ret.text == text && ret.target == target)]
@@ -7835,7 +8847,7 @@ mod tests {
                 !single_bare_lujvo(sample),
                 "{sample:?} is not one written lujvo"
             );
-            if sample.trim().is_empty() {
+            if is_all_xml_space(sample) {
                 continue;
             }
             let paragraph = format!("<para><valsi valid=\"false\">{sample}</valsi></para>");

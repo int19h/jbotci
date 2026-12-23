@@ -6,6 +6,8 @@
 //! the printed edition must keep two pieces on one line, or to pad a phrase.
 //! Rust's `char::is_whitespace` and `str::trim` treat U+00A0 as whitespace, so
 //! code that reads book text uses the functions here instead.
+//! `xml_space_tests::book_text_uses_only_xml_space` checks the source of the
+//! crate for this.
 //!
 //! The plain-text projection (search text and embedding input) and both
 //! Markdown dialects are text outputs. They write U+00A0 as an ordinary
@@ -64,12 +66,40 @@ pub(crate) fn trim_xml_space_end(text: &str) -> &str {
     text.trim_end_matches(is_xml_space)
 }
 
+/// The words of `text`: the pieces between runs of XML whitespace. No piece
+/// is empty.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn split_xml_space(text: &str) -> impl Iterator<Item = &str> {
+    text.split(is_xml_space).filter(|word| !word.is_empty())
+}
+
 /// The words of `text` as a text output sees them: the pieces between runs
 /// of XML whitespace and U+00A0. No piece is empty.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn split_plain_space(text: &str) -> impl Iterator<Item = &str> {
     text.split(is_plain_space).filter(|word| !word.is_empty())
+}
+
+/// Appends `text` to `out` with each run of XML whitespace written as one
+/// U+0020. The ends are not trimmed.
+#[requires(true)]
+#[ensures(out.len() <= old(out.len()) + text.len())]
+#[ensures(!out[old(out.len())..].contains(['\t', '\n', '\r']))]
+pub(crate) fn collapse_xml_space(text: &str, out: &mut String) {
+    let mut previous_was_space = false;
+    for character in text.chars() {
+        if is_xml_space(character) {
+            if !previous_was_space {
+                out.push(' ');
+                previous_was_space = true;
+            }
+        } else {
+            out.push(character);
+            previous_was_space = false;
+        }
+    }
 }
 
 /// `text` as plain text: search text and embedding input. Each run of XML
@@ -161,9 +191,16 @@ mod xml_space_tests {
         assert_eq!(trim_xml_space_start(" \t\u{a0}a "), "\u{a0}a ");
         assert_eq!(trim_xml_space_end(" a\u{a0}\r\n"), " a\u{a0}");
         assert_eq!(
+            split_xml_space(" a\u{a0}b \n c ").collect::<Vec<_>>(),
+            ["a\u{a0}b", "c"]
+        );
+        assert_eq!(
             split_plain_space(" a\u{a0}b \n c ").collect::<Vec<_>>(),
             ["a", "b", "c"]
         );
+        let mut collapsed = String::new();
+        collapse_xml_space(" a \t\n\u{a0} b\u{2003}", &mut collapsed);
+        assert_eq!(collapsed, " a \u{a0} b\u{2003}");
         assert!(is_all_xml_space(""));
         assert!(!is_all_xml_space(" \u{a0} "));
     }
@@ -181,5 +218,130 @@ mod xml_space_tests {
         assert_eq!(plain_prose_text("a  b\nc"), "a  b\nc");
         assert!(matches!(plain_prose_text("a  b"), Cow::Borrowed(_)));
         assert_eq!(plain_preformatted_text("a\u{a0}\u{a0} b"), "a   b");
+    }
+
+    /// Book text must not use Rust's Unicode whitespace functions, which
+    /// treat U+00A0 as whitespace. Each allowed use is listed here with the
+    /// reason: it reads input that is not book text, or it states a rule of
+    /// another format.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_text_uses_only_xml_space() {
+        const FORBIDDEN: [&str; 10] = [
+            "char::is_whitespace",
+            ".is_whitespace()",
+            "is_ascii_whitespace",
+            ".trim()",
+            ".trim_start()",
+            ".trim_end()",
+            ".trim_left()",
+            ".trim_right()",
+            "trim_ascii",
+            "split_whitespace",
+        ];
+        // (file, exact line content after indentation, reason)
+        const ALLOWED: &[(&str, &str, &str)] = &[
+            (
+                "vendor_metadata.rs",
+                ".all(|(key, value)| !key.is_empty() && !value.is_empty() && value.trim() == value.as_str()))",
+                "the .env file of the edition is not book text",
+            ),
+            (
+                "vendor_metadata.rs",
+                "if line.trim().is_empty() || line.starts_with('#') {",
+                "the .env file of the edition is not book text",
+            ),
+            (
+                "vendor_metadata.rs",
+                "#[ensures(ret.as_ref().is_ok_and(|value| !value.is_empty() && value.trim() == value.as_str())",
+                "the .env file of the edition is not book text",
+            ),
+            (
+                "vendor_metadata.rs",
+                "if value.trim() != value {",
+                "the .env file of the edition is not book text",
+            ),
+            (
+                "render/discord.rs",
+                "#[ensures(ret == (character == '\\u{feff}' || (character.is_whitespace() && character != '\\u{0085}')))]",
+                "Discord's parser uses JavaScript whitespace",
+            ),
+            (
+                "render/discord.rs",
+                "character == '\\u{feff}' || (character.is_whitespace() && character != '\\u{0085}')",
+                "Discord's parser uses JavaScript whitespace",
+            ),
+            (
+                "render/discord.rs",
+                "character == '\\u{feff}' || (character.is_whitespace() && character != '\\u{0085}');",
+                "Discord's parser uses JavaScript whitespace",
+            ),
+            (
+                "search.rs",
+                "let query = query.trim().to_owned();",
+                "a search query is user input, not book text",
+            ),
+            (
+                "links.rs",
+                ".trim()",
+                "a reference is user input, and book ids, numbers and labels have no edge whitespace",
+            ),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut directories = vec![root.clone()];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(&directory).expect("source directory") {
+                let path = entry.expect("source entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut used = vec![false; ALLOWED.len()];
+        let mut offenders = Vec::new();
+        for path in files {
+            let relative = path
+                .strip_prefix(&root)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative == "xml_space.rs" {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("source file");
+            for (number, line) in source.lines().enumerate() {
+                if !FORBIDDEN.iter().any(|name| line.contains(name)) {
+                    continue;
+                }
+                let content = line.trim_matches(|character| character == ' ');
+                match ALLOWED
+                    .iter()
+                    .position(|(file, allowed, _)| *file == relative && *allowed == content)
+                {
+                    Some(index) => used[index] = true,
+                    None => offenders.push(format!("{relative}:{}: {content}", number + 1)),
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "book text must use the xml_space functions:\n{}",
+            offenders.join("\n")
+        );
+        let stale = ALLOWED
+            .iter()
+            .zip(&used)
+            .filter(|(_, used)| !**used)
+            .map(|((file, line, _), _)| format!("{file}: {line}"))
+            .collect::<Vec<_>>();
+        assert!(
+            stale.is_empty(),
+            "stale allow-list entries:\n{}",
+            stale.join("\n")
+        );
     }
 }
