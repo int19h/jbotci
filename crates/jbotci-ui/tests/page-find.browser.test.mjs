@@ -84,10 +84,17 @@ const PAGE_HELPERS = () => {
   };
 };
 
-// Non-overlapping occurrences of `query` in `text`, ignoring case.
+// The page-find fold of `text`: Unicode compatibility normalization (NFKC),
+// then the lowercase form of each character. It uses the browser's own
+// Unicode functions, so it checks the product fold instead of repeating it.
+function pageFindFold(text) {
+  return Array.from(text.normalize("NFKC"), (character) => character.toLowerCase()).join("");
+}
+
+// Non-overlapping occurrences of `query` in `text`, after the page-find fold.
 function occurrences(text, query) {
-  const haystack = text.toLowerCase();
-  const needle = query.toLowerCase();
+  const haystack = pageFindFold(text);
+  const needle = pageFindFold(query);
   let count = 0;
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + needle.length)) count += 1;
   return count;
@@ -177,7 +184,7 @@ function checkFound(state, query, expected = {}) {
     state.marks.filter((mark) => mark.index === index).map((mark) => mark.text).join(""),
   );
   for (const text of texts) {
-    if (!expected.wholeMarks) assert.equal(text.toLowerCase(), state.query.toLowerCase(), `${query}: marked text`);
+    if (!expected.wholeMarks) assert.equal(pageFindFold(text), pageFindFold(state.query), `${query}: marked text`);
   }
   if (expected.marks) assert.deepEqual(state.marks.map((mark) => mark.index), expected.marks, `${query}: marks`);
   if (expected.texts) assert.deepEqual(state.marks.map((mark) => mark.text), expected.texts, `${query}: mark texts`);
@@ -668,6 +675,19 @@ const HOST_CASES = [
     run: async (host) => {
       checkFound(await host.find("L"), "L", { count: 0 });
       checkFound(await host.find("L score"), "L score", { count: 1, marks: [0, 0], wholeMarks: true });
+    },
+  },
+  {
+    case: "cukta-compatibility",
+    run: async (host) => {
+      checkFound(await host.find("x"), "x", { count: 2, texts: ["𝑥", "x"] });
+      checkFound(await host.find("li x"), "li x", { count: 2, texts: ["li 𝑥", "li x"] });
+      checkFound(await host.find("x2"), "x2", { count: 1, texts: ["𝑥²"] });
+      checkFound(await host.find("fi"), "fi", { count: 1, texts: ["ﬁ"] });
+      checkFound(await host.find("i"), "i", { count: 3, texts: ["i", "ﬁ", "i"], wholeMarks: true });
+      checkFound(await host.find("ab"), "ab", { count: 1, texts: ["ＡＢ"] });
+      checkFound(await host.find("a"), "a", { count: 1, texts: ["Ａ"] });
+      checkFound(await host.find("á"), "á", { count: 1, texts: ["á"] });
     },
   },
   {
