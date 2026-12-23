@@ -403,7 +403,8 @@ impl<'o> Projection<'o> {
         if let Some(error) = self.error {
             return Err(error);
         }
-        if self.cancellation.is_cancelled() {
+        // A walk that the flag stopped planned only part of the text.
+        if self.cancellation.is_cancelled_exit() {
             return Err(OutputError::Interrupted);
         }
         // Supplied terminators after the last word close the text.

@@ -1284,7 +1284,8 @@ where
     if let Some(error) = visitor.render_error {
         return Err(error);
     }
-    if cancellation.is_cancelled() {
+    // A walk that the flag stopped has only part of the occurrences.
+    if cancellation.is_cancelled_exit() {
         return Err(OutputError::Interrupted);
     }
     Ok(visitor
