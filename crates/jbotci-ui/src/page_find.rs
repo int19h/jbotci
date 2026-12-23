@@ -406,9 +406,9 @@ enum PageFindRouteQueryUpdate {
 fn build_page_find_index(query: &str, content: PageFindContent) -> PageFindIndex {
     let mut matches = Vec::<PageFindMatch>::new();
     let mut pieces_by_leaf = vec![Vec::<PageFindMatch>::new(); content.leaves.len()];
-    if !query.is_empty() {
+    if let Some(folded_query) = fold_page_find_query(query) {
         for run in content.leaves.chunk_by(|_, next| next.joins_previous) {
-            index_page_find_run(run, query, &mut matches, &mut pieces_by_leaf);
+            index_page_find_run(run, &folded_query, &mut matches, &mut pieces_by_leaf);
         }
     }
     new!(PageFindIndex {
@@ -430,7 +430,7 @@ fn build_page_find_index(query: &str, content: PageFindContent) -> PageFindIndex
 #[expensive_ensures(run.iter().all(|leaf| pieces_by_leaf[leaf.id.0].windows(2).all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)))]
 fn index_page_find_run(
     run: &[PageFindLeafEntry],
-    query: &str,
+    query: &FoldedPageFindQuery,
     matches: &mut Vec<PageFindMatch>,
     pieces_by_leaf: &mut [Vec<PageFindMatch>],
 ) {
@@ -529,37 +529,34 @@ fn index_page_find_run(
 
 #[requires(true)]
 #[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
-fn page_find_match_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
+fn page_find_match_ranges(text: &str, query: &FoldedPageFindQuery) -> Vec<PageFindTextRange> {
     page_find_match_ranges_where(text, query, |_| true)
 }
 
 #[requires(true)]
 #[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
 #[expensive_ensures(ret.iter().all(|range| text.is_char_boundary(range.byte_start) && text.is_char_boundary(range.byte_end)))]
+#[expensive_ensures(ret.windows(2).all(|pair| pair[0].byte_end <= pair[1].byte_start))]
 fn page_find_match_ranges_where(
     text: &str,
-    query: &str,
+    query: &FoldedPageFindQuery,
     accept: impl Fn(PageFindTextRange) -> bool,
 ) -> Vec<PageFindTextRange> {
     count_page_find_work!(matcher_calls += 1);
-    if text.is_empty() || query.is_empty() {
+    if text.is_empty() {
         return Vec::new();
     }
     let normalized_text = normalized_page_find_text(text);
-    let normalized_query = lowercase_page_find_text(query);
-    if normalized_text.text.is_empty() || normalized_query.is_empty() {
-        return Vec::new();
-    }
+    let query = query.folded.as_str();
 
     let mut ranges = Vec::<PageFindTextRange>::new();
     let mut search_start = 0;
     while search_start <= normalized_text.text.len() {
-        let Some(relative_start) = normalized_text.text[search_start..].find(&normalized_query)
-        else {
+        let Some(relative_start) = normalized_text.text[search_start..].find(query) else {
             break;
         };
         let normalized_start = search_start + relative_start;
-        let normalized_end = normalized_start + normalized_query.len();
+        let normalized_end = normalized_start + query.len();
         if let Some(range) = original_range_for_normalized_match(
             &normalized_text.spans,
             normalized_start,
@@ -582,16 +579,49 @@ fn page_find_match_ranges_where(
     ranges
 }
 
-#[expensive_invariant(spans.iter().all(|span| span.normalized_end <= text.len()))]
-#[expensive_invariant(spans.windows(2).all(|pair| pair[0].normalized_end <= pair[1].normalized_start))]
+/// A find query after the page-find fold. Only `fold_page_find_query` makes
+/// one, so a query always goes through the same fold as the page text. An
+/// empty query finds nothing, so it has no folded form.
+#[invariant(!folded.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FoldedPageFindQuery {
+    folded: String,
+}
+
+#[requires(true)]
+#[ensures(ret.is_some() == !query.is_empty())]
+#[expensive_ensures(ret.as_ref().is_none_or(|ret| ret.folded == normalized_page_find_text(query).text))]
+fn fold_page_find_query(query: &str) -> Option<FoldedPageFindQuery> {
+    let folded = normalized_page_find_text(query).into_data().text;
+    (!folded.is_empty()).then(|| new!(FoldedPageFindQuery { folded }))
+}
+
+/// Page text after the page-find fold, with a map from each folded
+/// character back to the source characters that it came from.
+///
+/// The spans tile the folded text one character at a time. In the source
+/// text, the spans tile it one fold segment at a time: the characters that
+/// one segment folds to all map to the whole segment.
+#[expensive_invariant(spans.first().is_none_or(|span| span.normalized_start == 0 && span.original_start == 0))]
+#[expensive_invariant(spans.last().map_or(0, |span| span.normalized_end) == text.len())]
+#[expensive_invariant(spans.iter().all(|span| {
+    text.get(span.normalized_start..span.normalized_end)
+        .is_some_and(|character| character.chars().count() == 1)
+}))]
+#[expensive_invariant(spans.windows(2).all(|pair| {
+    pair[0].normalized_end == pair[1].normalized_start
+        && (pair[0].original_end == pair[1].original_start
+            || (pair[0].original_start, pair[0].original_end)
+                == (pair[1].original_start, pair[1].original_end))
+}))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NormalizedPageFindText {
     text: String,
     spans: Vec<NormalizedPageFindCharSpan>,
 }
 
-#[invariant(normalized_start <= normalized_end)]
-#[invariant(original_start <= original_end)]
+#[invariant(normalized_start < normalized_end)]
+#[invariant(original_start < original_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NormalizedPageFindCharSpan {
     normalized_start: usize,
@@ -600,20 +630,54 @@ struct NormalizedPageFindCharSpan {
     original_end: usize,
 }
 
+/// Folds text for page find: Unicode compatibility normalization (NFKC),
+/// then lowercase. This is the only fold. The page text and the query both
+/// go through it, so they cannot fold differently.
+///
+/// NFKC maps compatibility variants to their plain form: `𝑥` to `x`, `²` to
+/// `2`, `ﬁ` to `fi`, and a fullwidth `Ａ` to `A`. It also composes a letter
+/// and its combining marks, so `á` stays one character and a plain `a` does
+/// not find it, whether the source spells `á` as one code point or as `a`
+/// with a combining acute.
+///
+/// NFKC can join neighbouring characters, so the fold works on segments,
+/// and a segment starts where NFKC cannot join a character to the text
+/// before it (see `starts_page_find_fold_segment`). NFKC of the whole text
+/// is then the concatenation of NFKC of each segment. The expensive
+/// postcondition checks this against NFKC of the whole text. Every folded
+/// character of a segment maps back to the whole segment, so a hit
+/// highlights each source character that it covers in full.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.text.is_empty() == text.is_empty())]
+#[ensures(ret.spans.last().map_or(0, |span| span.original_end) == text.len())]
+#[expensive_ensures({
+    use unicode_normalization::UnicodeNormalization;
+    ret.text == text.nfkc().flat_map(char::to_lowercase).collect::<String>()
+})]
 fn normalized_page_find_text(text: &str) -> NormalizedPageFindText {
-    let mut normalized = String::new();
-    let mut spans = Vec::new();
-    for (original_start, character) in text.char_indices() {
-        let original_end = original_start + character.len_utf8();
-        for lower in character.to_lowercase() {
+    use unicode_normalization::UnicodeNormalization;
+
+    let mut normalized = String::with_capacity(text.len());
+    let mut spans = Vec::with_capacity(text.len());
+    let mut segment_starts = text
+        .char_indices()
+        .filter(|(index, character)| *index == 0 || starts_page_find_fold_segment(*character))
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .peekable();
+    while let Some(original_start) = segment_starts.next() {
+        let Some(&original_end) = segment_starts.peek() else {
+            break;
+        };
+        for folded in text[original_start..original_end]
+            .nfkc()
+            .flat_map(char::to_lowercase)
+        {
             let normalized_start = normalized.len();
-            normalized.push(lower);
-            let normalized_end = normalized.len();
+            normalized.push(folded);
             spans.push(new!(NormalizedPageFindCharSpan {
                 normalized_start,
-                normalized_end,
+                normalized_end: normalized.len(),
                 original_start,
                 original_end,
             }));
@@ -625,14 +689,31 @@ fn normalized_page_find_text(text: &str) -> NormalizedPageFindText {
     })
 }
 
+/// Tells whether a fold segment can start before `character`: NFKC never
+/// joins it to the text before it. That holds when the first character of
+/// its compatibility decomposition has combining class 0 and NFKC quick
+/// check other than `Maybe`. Combining class 0 means that canonical
+/// reordering never moves a mark across it, and it blocks every later mark
+/// from composing with an earlier character. Quick check `Maybe` marks
+/// exactly the characters that can come second in a composition (UAX #15,
+/// "Detecting Normalization Forms"), so any other value means that it does
+/// not compose with the character before it.
+///
+/// The test is on the decomposition, not on `character` itself, so that a
+/// compatibility variant such as `𝑥`, whose own quick check is `No`, still
+/// starts its own segment and a hit on it does not spread to its
+/// neighbours.
 #[requires(true)]
-#[ensures(true)]
-fn lowercase_page_find_text(text: &str) -> String {
-    let mut normalized = String::new();
-    for character in text.chars() {
-        normalized.extend(character.to_lowercase());
-    }
-    normalized
+#[ensures(character.is_ascii() -> ret)]
+fn starts_page_find_fold_segment(character: char) -> bool {
+    let mut first = None;
+    unicode_normalization::char::decompose_compatible(character, |decomposed| {
+        first.get_or_insert(decomposed);
+    });
+    let first = first.expect("a decomposition is never empty");
+    unicode_normalization::char::canonical_combining_class(first) == 0
+        && unicode_normalization::is_nfkc_quick(std::iter::once(first))
+            != unicode_normalization::IsNormalized::Maybe
 }
 
 #[requires(normalized_start < normalized_end)]
