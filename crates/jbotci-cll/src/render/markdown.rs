@@ -270,7 +270,11 @@ pub(crate) fn render_block_markdown_to(
                     output.push_str(&render_inlines_markdown(&line.body, dialect, &scope));
                     if let Some(comment) = &line.comment {
                         output.push_str(" — ");
-                        output.push_str(&render_inlines_markdown(comment, dialect, &scope));
+                        output.push_str(&render_inlines_markdown(
+                            &comment.inlines,
+                            dialect,
+                            &scope,
+                        ));
                     }
                     output.push('\n');
                 }
@@ -283,6 +287,10 @@ pub(crate) fn render_block_markdown_to(
                 output.push_str(part.kind.as_str());
                 output.push_str("**: ");
                 output.push_str(&render_inlines_markdown(&part.body, dialect, &scope));
+                if let Some(comment) = &part.comment {
+                    output.push_str(" — ");
+                    output.push_str(&render_inlines_markdown(&comment.inlines, dialect, &scope));
+                }
                 output.push('\n');
             }
             output.push('\n');
@@ -335,7 +343,8 @@ pub(crate) fn render_example_markdown_to(
         for line in &example.lines {
             match dialect {
                 CllMarkdownDialect::GitHub => {
-                    let text = plain_prose_text(&line.text);
+                    let display = line.display_text();
+                    let text = plain_prose_text(&display);
                     if line.kind == CllExampleLineKind::Text {
                         output.push_str(&text);
                     } else {
@@ -353,7 +362,7 @@ pub(crate) fn render_example_markdown_to(
                         output.push_str(line.kind.as_str());
                         output.push_str("**: ");
                     }
-                    push_text(output, &line.text, dialect);
+                    push_text(output, &line.display_text(), dialect);
                 }
             }
             output.push('\n');
@@ -1306,10 +1315,10 @@ fn render_lojbanization_markdown(
                 &scope,
             ),
             line.comment
-                .as_deref()
+                .as_ref()
                 .map(|comment| {
                     markdown_table_cell_text(
-                        &render_inlines_markdown(comment, dialect, &scope),
+                        &render_inlines_markdown(&comment.inlines, dialect, &scope),
                         &scope,
                     )
                 })

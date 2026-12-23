@@ -497,11 +497,34 @@ impl CllExampleLineKind {
     }
 }
 
-#[invariant(!text.is_empty())]
+/// One line of an example, as plain text.
+///
+/// `text` is the line without its `<comment>`, so the text of a Lojban line
+/// holds only Lojban. `comment` is the comment's plain text. The line as the
+/// book prints it is [`CllExampleLine::display_text`].
+#[invariant(!text.is_empty() || comment.is_some())]
+#[invariant(comment.as_ref().is_none_or(|comment| !comment.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllExampleLine {
     pub kind: CllExampleLineKind,
     pub text: String,
+    pub comment: Option<String>,
+}
+
+impl CllExampleLine {
+    /// The line as the book prints it: the text, then the comment after one
+    /// space.
+    #[requires(true)]
+    #[ensures(self.comment.is_none() -> ret == self.text.as_str())]
+    #[ensures(ret.starts_with(self.text.as_str()))]
+    #[ensures(self.comment.as_ref().is_none_or(|comment| ret.ends_with(comment.as_str())))]
+    pub fn display_text(&self) -> std::borrow::Cow<'_, str> {
+        match &self.comment {
+            None => std::borrow::Cow::Borrowed(&self.text),
+            Some(comment) if self.text.is_empty() => std::borrow::Cow::Borrowed(comment),
+            Some(comment) => std::borrow::Cow::Owned(format!("{} {comment}", self.text)),
+        }
+    }
 }
 
 #[requires(true)]
@@ -912,12 +935,28 @@ impl CllLojbanizationLineKind {
     }
 }
 
-#[invariant(!body.is_empty() || comment.as_ref().is_some_and(|line| !line.is_empty()))]
+/// The `<comment>` of one lojbanization or lujvo-making line.
+///
+/// A comment annotates its line. It is not part of the line's body, so a
+/// comment on a Lojban line is never read or linked as Lojban. `language` is
+/// the comment's own `xml:lang`, when the book gives one.
+#[invariant(!inlines.is_empty(), "a comment has visible content")]
+#[invariant(
+    language.as_ref().is_none_or(|language| !language.is_empty()),
+    "a stated language is not empty"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CllLineComment {
+    pub language: Option<String>,
+    pub inlines: Vec<CllInline>,
+}
+
+#[invariant(!body.is_empty() || comment.is_some())]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllLojbanizationLine {
     pub kind: CllLojbanizationLineKind,
     pub body: Vec<CllInline>,
-    pub comment: Option<Vec<CllInline>>,
+    pub comment: Option<CllLineComment>,
 }
 
 #[invariant(true)]
@@ -972,11 +1011,12 @@ impl CllLujvoPartKind {
     }
 }
 
-#[invariant(!body.is_empty())]
+#[invariant(!body.is_empty() || comment.is_some())]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllLujvoPart {
     pub kind: CllLujvoPartKind,
     pub body: Vec<CllInline>,
+    pub comment: Option<CllLineComment>,
 }
 
 use crate::ebnf::CllEbnfEntry;

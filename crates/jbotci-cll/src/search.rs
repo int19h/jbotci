@@ -588,7 +588,7 @@ fn example_lines_plain_text(lines: &[CllExampleLine]) -> String {
         if !output.is_empty() {
             output.push('\n');
         }
-        output.push_str(&plain_text_projection(&line.text));
+        output.push_str(&plain_text_projection(&line.display_text()));
     }
     output
 }
