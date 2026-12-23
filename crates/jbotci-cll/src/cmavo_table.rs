@@ -11,6 +11,8 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, invariant, new, requires, try_new};
 
+use crate::xml_space::{is_xml_space, trim_xml_space};
+
 use super::*;
 
 /// One cmavo or gismu cell that holds a single dictionary word.
@@ -178,8 +180,7 @@ pub(crate) fn cmavo_word_cell(inlines: &[CllInline]) -> Option<CllCmavoWordCell<
 /// dictionary headword when the part links. The spelling of a link is one
 /// dictionary token. An empty target is not a part.
 #[invariant(!text.is_empty())]
-#[invariant(!text.chars().next().is_some_and(char::is_whitespace))]
-#[invariant(!text.chars().next_back().is_some_and(char::is_whitespace))]
+#[invariant(!text.starts_with(is_xml_space) && !text.ends_with(is_xml_space))]
 #[invariant(!text.contains(['\n', '\r']))]
 #[invariant(target.as_ref().is_none_or(|link| {
     !link.is_empty() && is_dictionary_token(text)
@@ -367,7 +368,7 @@ pub(crate) fn bracketed_dictionary_word(text: &str) -> Option<&str> {
 /// word that does not link is one text node. A token that does not link is one
 /// Lojban span, so its script does not depend on the dictionary. An empty
 /// target is one text node for both shapes.
-#[requires(text == text.trim())]
+#[requires(text == trim_xml_space(text))]
 #[expensive_ensures(cmavo_cell_joined_text(&ret) == text)]
 #[ensures(ret.iter().filter(|inline| matches!(inline, CllInline::Link { .. })).count() <= 1)]
 #[ensures(ret.iter().all(|inline| match inline {
@@ -412,7 +413,7 @@ pub(crate) fn cmavo_or_gismu_cell_inlines_from<'word>(
 }
 
 /// The inlines for one cmavo or gismu cell in the shipped dictionary.
-#[requires(text == text.trim())]
+#[requires(text == trim_xml_space(text))]
 #[expensive_ensures(cmavo_cell_joined_text(&ret) == text)]
 pub(crate) fn cmavo_or_gismu_cell_inlines(text: &str) -> Vec<CllInline> {
     cmavo_or_gismu_cell_inlines_from(text, |candidate| shipped_dictionary_link_target(candidate))
@@ -447,7 +448,7 @@ pub(crate) fn lujvo_word_inline(text: &str) -> CllInline {
 /// The inlines for a cell whose mark is one bare lujvo.
 ///
 /// A bracketed word keeps its brackets outside the link or marked span.
-#[requires(text == text.trim())]
+#[requires(text == trim_xml_space(text))]
 #[expensive_ensures(cmavo_cell_joined_text(&ret) == text)]
 #[ensures(ret.iter().filter(|inline| matches!(inline, CllInline::Link { .. })).count() <= 1)]
 #[ensures(word_cell_shape(&ret))]
@@ -531,7 +532,7 @@ pub(crate) fn marked_valsi_span(text: &str) -> CllInline {
 /// A dictionary token becomes one marked span, so the word stays searchable.
 /// A bracketed word keeps `[` and `]` outside that span. Any other text stays
 /// one text node. `-----` is that text node. The cell does not gain a link.
-#[requires(text == text.trim())]
+#[requires(text == trim_xml_space(text))]
 #[expensive_ensures(cmavo_cell_joined_text(&ret) == text)]
 #[ensures(word_cell_shape(&ret))]
 #[ensures(ret.iter().all(|inline| !matches!(inline, CllInline::Link { .. })))]

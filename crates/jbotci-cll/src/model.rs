@@ -8,6 +8,8 @@ use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::xml_space::{is_all_xml_space, is_xml_space, trim_xml_space};
+
 /// An earlier edition in the vendored book's lineage, named as that edition
 /// named itself.
 #[invariant(!title.is_empty(), "an ancestor edition is identified by its own title")]
@@ -642,7 +644,7 @@ fn cll_site_example_references_are_consistent(
 /// generic designation. Conditioned notes preserve the stated authority and date.
 #[invariant(::StatusNoteWithCondition => true, "the condition type enforces its own constraints")]
 #[invariant(
-    ::Presentation { name } => name.trim() == name.as_str()
+    ::Presentation { name } => trim_xml_space(name) == name.as_str()
         && !name.is_empty()
         && !name.eq_ignore_ascii_case("status-note"),
     "a presentational role is canonical (already trimmed), non-empty, and never shadows the typed status-note designation, including through serde"
@@ -663,9 +665,9 @@ impl CllParagraphRole {
     /// Interprets a DocBook `role` attribute value. An attribute that is absent
     /// or blank designates nothing and yields `None`.
     #[requires(true)]
-    #[ensures(ret.is_none() == value.trim().is_empty())]
+    #[ensures(ret.is_none() == trim_xml_space(value).is_empty())]
     pub fn parse(value: &str) -> Option<Self> {
-        let value = value.trim();
+        let value = trim_xml_space(value);
         if value.is_empty() {
             return None;
         }
@@ -750,7 +752,7 @@ pub struct CllTableParseGroup {
 #[invariant(!section.is_empty())]
 #[invariant(!area.is_empty())]
 #[invariant(!group_id.is_empty())]
-#[invariant(!text.trim().is_empty())]
+#[invariant(!is_all_xml_space(text))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CllChrestomathyGroupText {
     pub(crate) section: String,
@@ -762,7 +764,7 @@ pub(crate) struct CllChrestomathyGroupText {
 #[invariant(!section_id.is_empty())]
 #[invariant(!section_title.is_empty())]
 #[invariant(!source_path.is_empty())]
-#[invariant(!text.trim().is_empty())]
+#[invariant(!is_all_xml_space(text))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CllChrestomathySectionText {
     pub section_id: String,
@@ -1397,7 +1399,7 @@ impl CllPhraseRole {
 
     /// The DocBook role value and its class name in HTML.
     #[requires(true)]
-    #[ensures(!ret.is_empty() && !ret.chars().any(char::is_whitespace))]
+    #[ensures(!ret.is_empty() && !ret.contains(is_xml_space))]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ipa => "IPA",

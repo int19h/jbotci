@@ -25,6 +25,9 @@ const PARAGRAPH_SEARCH_MIN_CHARS: usize = 200;
 #[cfg(test)]
 mod vendor_metadata;
 
+mod xml_space;
+use xml_space::{is_all_xml_space, split_plain_space};
+
 mod import;
 #[cfg(test)]
 use import::{
@@ -115,7 +118,7 @@ pub fn cll_lookup_section<'a>(site: &'a CllSite, section_id: &str) -> Option<&'a
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|section| !section.text.trim().is_empty()))]
+#[ensures(ret.iter().all(|section| !is_all_xml_space(&section.text)))]
 pub fn chrestomathy_section_texts(site: &CllSite) -> Vec<CllChrestomathySectionText> {
     chrestomathy_metadata()
         .section
@@ -127,7 +130,7 @@ pub fn chrestomathy_section_texts(site: &CllSite) -> Vec<CllChrestomathySectionT
                 .map(|group| group.into_data().text)
                 .collect::<Vec<_>>()
                 .join("\n");
-            (!text.trim().is_empty()).then(|| {
+            (!is_all_xml_space(&text)).then(|| {
                 new!(CllChrestomathySectionText {
                     section_id: section.section_id.clone(),
                     section_title: section.title.clone(),
@@ -267,11 +270,11 @@ fn chrestomathy_table_group_texts(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|text| !text.trim().is_empty()))]
+#[ensures(ret.as_ref().is_none_or(|text| !is_all_xml_space(text)))]
 fn chrestomathy_table_source_cell_text(site: &CllSite, row: &[CllTableCell]) -> Option<String> {
     row.first()
         .map(|cell| normalized_plain_text(&blocks_plain_text(site, &cell.blocks)))
-        .filter(|text| !text.trim().is_empty())
+        .filter(|text| !is_all_xml_space(text))
 }
 
 #[requires(true)]
@@ -777,8 +780,11 @@ pub(crate) fn render_search_output_in_scope(
                 ));
                 match dialect {
                     CllMarkdownDialect::GitHub => {
-                        rendered
-                            .push_str(&scope.format(format_args!("### {title}\n\n{place}\n\n")));
+                        rendered.push_str(&scope.format(format_args!(
+                            "### {}\n\n{}\n\n",
+                            xml_space::plain_prose_text(&title),
+                            xml_space::plain_prose_text(&place)
+                        )));
                     }
                     CllMarkdownDialect::Discord => {
                         rendered.push_str(&scope.format(format_args!(
@@ -834,6 +840,9 @@ pub fn cll_section_chapter_title(site: &CllSite, section_id: &str) -> Option<Str
         .map(|chapter| chapter.chapter_title.clone())
 }
 
+/// The plain text of `inlines`: search text, embedding input and table
+/// cells in Markdown. Each run of XML whitespace and U+00A0 becomes one
+/// space, because plain text writes U+00A0 as an ordinary space.
 #[requires(true)]
 #[ensures(true)]
 fn inline_plain_text_in_scope(inlines: &[CllInline], scope: &jbotci_budget::TextScope) -> String {
@@ -841,7 +850,7 @@ fn inline_plain_text_in_scope(inlines: &[CllInline], scope: &jbotci_budget::Text
         output: scope.buffer(),
     };
     visitor.visit_inline_run(inlines);
-    scope.join(visitor.output.split_whitespace(), " ")
+    scope.join(split_plain_space(&visitor.output), " ")
 }
 
 /// The letters of adjacent valsi parts, with no space added between parts.
@@ -925,6 +934,7 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
     }
 }
 
+/// The plain text of `blocks`, with the spaces of `inline_plain_text_in_scope`.
 #[requires(true)]
 #[ensures(true)]
 fn blocks_plain_text_in_scope(
@@ -937,7 +947,7 @@ fn blocks_plain_text_in_scope(
         output: scope.buffer(),
     };
     visitor.visit_blocks(blocks);
-    scope.join(visitor.output.split_whitespace(), " ")
+    scope.join(split_plain_space(&visitor.output), " ")
 }
 
 #[invariant(true)]
@@ -1348,9 +1358,10 @@ mod tests {
                 .filter(|node| {
                     node.is_element()
                         && node.has_tag_name("para")
-                        && node
-                            .attribute("role")
-                            .is_some_and(|role| role.trim().eq_ignore_ascii_case("status-note"))
+                        && node.attribute("role").is_some_and(|role| {
+                            crate::xml_space::trim_xml_space(role)
+                                .eq_ignore_ascii_case("status-note")
+                        })
                 })
                 .count();
         }
@@ -1918,7 +1929,7 @@ mod tests {
             ),
             (
                 "9.6",
-                "0f19f7f13c62421c8e5fea965fc288baae638909c6f598f21d3ce5bac63dccc8",
+                "8e2dba0ecc8464ef9ff7f13864b6eb984166eec9428a7b992f2aee39fb650e43",
             ),
             (
                 "section-EBNF",
@@ -4065,10 +4076,7 @@ mod tests {
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
         );
         assert!(place_conversion_plain.contains("gloss: The market - is-a-[swap--x~1~/x~2~]"));
-        assert!(
-            place_conversion_plain
-                .contains("| You | [swap\u{a0}x~1~\u{a0}and\u{a0}x~2~] | love | me. |")
-        );
+        assert!(place_conversion_plain.contains("| You | [swap x~1~ and x~2~] | love | me. |"));
         assert!(!place_conversion_plain.contains("\\["));
         assert!(!place_conversion_plain.contains("\\]"));
 
@@ -4593,8 +4601,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn is_hidden_xml(node: roxmltree::Node<'_, '_>) -> bool {
-        node.attribute("role")
-            .is_some_and(|role| role.trim().eq_ignore_ascii_case("display-none"))
+        node.attribute("role").is_some_and(|role| {
+            crate::xml_space::trim_xml_space(role).eq_ignore_ascii_case("display-none")
+        })
     }
 
     #[requires(true)]

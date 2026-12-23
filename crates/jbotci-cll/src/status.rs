@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 use bityzba::{ensures, invariant, requires};
 use serde::{Deserialize, Serialize};
 
+use crate::xml_space::trim_xml_space;
+
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -128,7 +130,7 @@ impl CllStatusCondition {
             let (key, value) = component
                 .split_once(':')
                 .ok_or_else(|| format!("invalid status component `{component}`"))?;
-            let (key, value) = (key.trim(), value.trim());
+            let (key, value) = (trim_xml_space(key), trim_xml_space(value));
             if key.is_empty() || value.is_empty() || !keys.insert(key) {
                 return Err(format!("empty or duplicate status key `{key}`"));
             }
@@ -137,7 +139,7 @@ impl CllStatusCondition {
                 "also" => {
                     also = value
                         .split(',')
-                        .map(|token| CllRuleStatus::parse(token.trim()))
+                        .map(|token| CllRuleStatus::parse(trim_xml_space(token)))
                         .collect::<Result<_, _>>()?
                 }
                 "date" => date = Some(CllStatusDate::parse(value)?),
