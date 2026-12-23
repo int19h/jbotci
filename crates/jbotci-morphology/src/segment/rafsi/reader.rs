@@ -3,6 +3,7 @@
 use super::name::NameJointConvention;
 use super::*;
 use bityzba::contract_trait;
+use std::collections::HashSet;
 
 #[cfg(test)]
 thread_local! {
@@ -287,17 +288,6 @@ struct NameLayoutId {
     index: usize,
 }
 
-/// What the qualified search knows about a nonfinal layout.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NameLayoutMark {
-    /// The policy accepts the piece. Its continuations are not yet tried.
-    Accepted,
-    /// The policy refuses the piece, or no continuation after it reaches an
-    /// accepted final piece. Both facts depend on the layout alone.
-    Dead,
-}
-
 /// One state of the qualified search: the proposals at `start` and the
 /// next one to try. `entered_by` is the layout that ends at `start`, or
 /// `None` at the root.
@@ -320,7 +310,13 @@ fn find_qualified_name_plan<P: NamePiecePolicy, T>(
 ) -> Result<Option<T>, crate::MorphologyError> {
     let session = &search.session;
     let chars = session.phonemes();
-    let mut marks = HashMap::<NameLayoutId, NameLayoutMark>::new();
+    // The dead nonfinal layouts: the policy refuses the piece, or no
+    // continuation after it reaches an accepted final piece. Both facts
+    // depend on the layout alone. An accepted layout needs no mark: its
+    // child frame is the only frame at its end, and the starts of the
+    // frames on the stack only increase, so the search cannot meet the
+    // layout again before that frame is exhausted and the layout is dead.
+    let mut dead = HashSet::<NameLayoutId>::new();
     // `path[i]` entered `frames[i + 1]`, so `frames.len() == path.len() + 1`
     // between steps, and the last piece of `path` is the left piece of every
     // joint that the top frame tries.
@@ -342,7 +338,7 @@ fn find_qualified_name_plan<P: NamePiecePolicy, T>(
             // reaches the same layout fails the same way.
             if let Some(id) = frame.entered_by {
                 path.pop();
-                marks.insert(id, NameLayoutMark::Dead);
+                dead.insert(id);
             }
             continue;
         };
@@ -356,17 +352,12 @@ fn find_qualified_name_plan<P: NamePiecePolicy, T>(
         #[cfg(test)]
         NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
         let final_piece = proposal.hyphen_end == chars.len();
-        let mark = if final_piece {
-            None
-        } else {
-            marks.get(&id).copied()
-        };
-        if mark == Some(NameLayoutMark::Dead) {
+        if !final_piece && dead.contains(&id) {
             continue;
         }
-        if mark.is_none() && !policy.admits(chars, &proposal) {
+        if !policy.admits(chars, &proposal) {
             if !final_piece {
-                marks.insert(id, NameLayoutMark::Dead);
+                dead.insert(id);
             }
             continue;
         }
@@ -374,21 +365,11 @@ fn find_qualified_name_plan<P: NamePiecePolicy, T>(
         else {
             continue;
         };
-        if !final_piece && mark.is_none() {
-            // The decision reads the piece alone. Any joint that recognizes
-            // the piece gives the same answer, so it is kept for the layout.
-            let accepted = policy.accepts_nonfinal(chars, &proposal, &evidence)?;
-            marks.insert(
-                id,
-                if accepted {
-                    NameLayoutMark::Accepted
-                } else {
-                    NameLayoutMark::Dead
-                },
-            );
-            if !accepted {
-                continue;
-            }
+        // The decision reads the piece alone. Any joint that recognizes the
+        // piece gives the same answer, so a refusal is kept for the layout.
+        if !final_piece && !policy.accepts_nonfinal(chars, &proposal, &evidence)? {
+            dead.insert(id);
+            continue;
         }
         if final_piece {
             let Some(decision) = policy.accepts_final(chars, &proposal, &evidence)? else {
