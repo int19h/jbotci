@@ -145,12 +145,12 @@ pub(crate) fn render_block_html_in_scope(
                 CllLinkRenderMode::Plain => {
                     if !alt.is_empty() {
                         output.push_str("<p class=\"cll-media-alt\">");
-                        output.push_str(&escape_html_in_scope(alt, &scope));
+                        output.push_str(&escape_html_in_scope(alt, scope));
                         output.push_str("</p>");
                     }
                     if let Some(diagram) = text_diagram {
                         output.push_str("<pre class=\"cll-media-text-diagram\">");
-                        output.push_str(&escape_html_in_scope(diagram, &scope));
+                        output.push_str(&escape_html_in_scope(diagram, scope));
                         output.push_str("</pre>");
                     }
                 }
@@ -395,7 +395,7 @@ pub(crate) fn render_optional_lang(
         .map(|value| {
             scope.format(format_args!(
                 " lang=\"{}\"",
-                escape_html_in_scope(value.as_str(), &scope)
+                escape_html_in_scope(value.as_str(), scope)
             ))
         })
         .unwrap_or_default()

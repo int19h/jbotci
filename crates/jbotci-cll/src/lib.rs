@@ -596,16 +596,16 @@ pub(crate) fn render_index_in_scope(
                                         "<a href=\"{}\">{}</a>",
                                         escape_html_in_scope(
                                             &section_href(&section.section_id),
-                                            &scope
+                                            scope
                                         ),
                                         escape_html_in_scope(
                                             &cll_section_index_label(section),
-                                            &scope
+                                            scope
                                         )
                                     )),
                                     CllLinkRenderMode::Plain => escape_html_in_scope(
                                         &cll_section_index_label(section),
-                                        &scope,
+                                        scope,
                                     ),
                                 }),
                             ", ",
@@ -649,7 +649,7 @@ pub(crate) fn render_index_in_scope(
                                 .map(cll_section_index_label),
                             ", ",
                         );
-                        render::dialect_text_in_scope(&refs, dialect, &scope).into_owned()
+                        render::dialect_text_in_scope(&refs, dialect, scope).into_owned()
                     }
                     data!(CllIndexEntry::See { target, .. }) => scope.format(format_args!(
                         "see {}",

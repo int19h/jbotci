@@ -425,7 +425,7 @@ fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'inp
                 ));
             }
             if name == "comment"
-                && !node.ancestors().skip(2).next().is_some_and(|line_owner| {
+                && !node.ancestors().nth(2).is_some_and(|line_owner| {
                     line_owner.has_tag_name("lojbanization")
                         || line_owner.has_tag_name("lujvo-making")
                 })

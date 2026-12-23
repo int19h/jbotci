@@ -412,16 +412,12 @@ fn render_inlines_markdown_in(
             CllInline::Text(text) => push_text(&mut output, text, dialect),
             CllInline::Emphasis { inlines, .. } => {
                 output.push('*');
-                output.push_str(&render_inlines_markdown_in(
-                    inlines, dialect, lojban, &scope,
-                ));
+                output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
                 output.push('*');
             }
             CllInline::Quote { inlines, .. } => {
                 output.push('"');
-                output.push_str(&render_inlines_markdown_in(
-                    inlines, dialect, lojban, &scope,
-                ));
+                output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
                 output.push('"');
             }
             CllInline::LanguageSpan {
@@ -433,7 +429,7 @@ fn render_inlines_markdown_in(
                     inlines,
                     dialect,
                     cll_lojban_context(lojban, kind, language.as_ref()),
-                    &scope,
+                    scope,
                 );
                 match dialect {
                     CllMarkdownDialect::GitHub => output.push_str(&body),
@@ -447,7 +443,7 @@ fn render_inlines_markdown_in(
                 }
             }
             CllInline::CiteTitle { inlines } => {
-                let body = render_inlines_markdown_in(inlines, dialect, lojban, &scope);
+                let body = render_inlines_markdown_in(inlines, dialect, lojban, scope);
                 match dialect {
                     CllMarkdownDialect::GitHub => output.push_str(&body),
                     // The web reader sets cited titles in italics; Discord can
@@ -462,29 +458,21 @@ fn render_inlines_markdown_in(
             CllInline::Subscript { inlines } => match dialect {
                 CllMarkdownDialect::GitHub => {
                     output.push('~');
-                    output.push_str(&render_inlines_markdown_in(
-                        inlines, dialect, lojban, &scope,
-                    ));
+                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
                     output.push('~');
                 }
                 CllMarkdownDialect::Discord => {
-                    output.push_str(&render_inlines_markdown_in(
-                        inlines, dialect, lojban, &scope,
-                    ));
+                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
                 }
             },
             CllInline::Superscript { inlines } => match dialect {
                 CllMarkdownDialect::GitHub => {
                     output.push('^');
-                    output.push_str(&render_inlines_markdown_in(
-                        inlines, dialect, lojban, &scope,
-                    ));
+                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
                     output.push('^');
                 }
                 CllMarkdownDialect::Discord => {
-                    output.push_str(&render_inlines_markdown_in(
-                        inlines, dialect, lojban, &scope,
-                    ));
+                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
                 }
             },
             CllInline::Link {
@@ -492,7 +480,7 @@ fn render_inlines_markdown_in(
                 inlines,
                 kind,
             } => {
-                let text = render_inlines_markdown_in(inlines, dialect, lojban, &scope);
+                let text = render_inlines_markdown_in(inlines, dialect, lojban, scope);
                 let text = if text.is_empty() {
                     dialect_text_in_scope(target, dialect, &scope)
                 } else {
@@ -515,7 +503,7 @@ fn render_inlines_markdown_in(
                 }
             }
             CllInline::Elidable { shown, inlines, .. } => {
-                let text = render_inlines_markdown_in(inlines, dialect, lojban, &scope);
+                let text = render_inlines_markdown_in(inlines, dialect, lojban, scope);
                 output.push('[');
                 if text.is_empty() {
                     push_text(&mut output, shown, dialect);
@@ -762,6 +750,14 @@ fn table_cell_markdown_text(
     )
 }
 
+/// A Markdown table of an interlinear gloss that a later continuation row
+/// can still extend: its `jbo` rows, then its `gloss` rows.
+#[invariant(true)]
+struct PendingGlossTable {
+    jbo: Vec<Vec<String>>,
+    gloss: Vec<Vec<String>>,
+}
+
 /// GitHub Markdown for an interlinear gloss, laid out the way the book's
 /// Markdown build lays it out (`render_gloss_group` in
 /// `scripts/docbook_to_gfm.rb`, tag v1.5.0): lines keep source order. In an
@@ -810,11 +806,10 @@ fn render_interlinear_markdown(
         return;
     }
 
-    // The pending table: its `jbo` rows, then its `gloss` rows.
-    let mut pending: Option<(Vec<Vec<String>>, Vec<Vec<String>>)> = None;
-    let flush = |pending: &mut Option<(Vec<Vec<String>>, Vec<Vec<String>>)>,
+    let mut pending: Option<PendingGlossTable> = None;
+    let flush = |pending: &mut Option<PendingGlossTable>,
                  output: &mut jbotci_budget::TextBuffer| {
-        if let Some((jbo, gloss)) = pending.take() {
+        if let Some(PendingGlossTable { jbo, gloss }) = pending.take() {
             let rows = jbo.into_iter().chain(gloss).collect::<Vec<_>>();
             let width = rows.iter().map(Vec::len).max().unwrap_or(0);
             render_markdown_table_rows(rows, output, width);
@@ -840,7 +835,10 @@ fn render_interlinear_markdown(
                     }
                 }
                 match pending.as_mut() {
-                    Some((pending_jbo, pending_gloss)) if continuation => {
+                    Some(PendingGlossTable {
+                        jbo: pending_jbo,
+                        gloss: pending_gloss,
+                    }) if continuation => {
                         for (pending_rows, rows) in [(pending_jbo, jbo), (pending_gloss, gloss)] {
                             for (position, row) in rows.into_iter().enumerate() {
                                 match pending_rows.get_mut(position) {
@@ -852,7 +850,7 @@ fn render_interlinear_markdown(
                     }
                     _ => {
                         flush(&mut pending, output);
-                        pending = Some((jbo, gloss));
+                        pending = Some(PendingGlossTable { jbo, gloss });
                     }
                 }
             }
