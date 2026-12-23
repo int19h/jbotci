@@ -4563,7 +4563,7 @@ mod tests {
             if *bihe {
                 let run = runs.last_mut().expect("a run");
                 run.0.push(operands[index + 1]);
-                run.1.push(operator);
+                run.1.push(*operator);
             } else {
                 joins.push(*operator);
                 runs.push((vec![operands[index + 1]], Vec::new()));
