@@ -6943,6 +6943,113 @@ mod tests {
         );
     }
 
+    /// The cells of every `jbo` and `gloss` line of an aligned interlinear
+    /// gloss equal the cells that the book's own build makes with
+    /// `table_row_by_words` (`scripts/gloss-cells.rb`). The test runs
+    /// `scripts/gloss-cells-parity.rb` on the vendored book, so it needs Ruby
+    /// with Nokogiri. Run it by hand when the vendored book changes:
+    /// `cargo test -r -p jbotci-cll -- --ignored gloss_cells_match_the_book_script`.
+    ///
+    /// The script copies element children as they are written, so the test
+    /// compares cell text with runs of XML whitespace written as one space.
+    /// A no-break space (U+00A0) stays as it is: it never breaks a cell.
+    #[test]
+    #[ignore = "needs Ruby with Nokogiri; run by hand when the vendored book changes"]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gloss_cells_match_the_book_script() {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = std::process::Command::new("ruby")
+            .arg(crate_dir.join("scripts/gloss-cells-parity.rb"))
+            .arg(crate_dir.join("../../vendor/cll"))
+            .output()
+            .expect("ruby should start");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let normalize = |text: &str| split_xml_space(text).collect::<Vec<_>>().join(" ");
+        let mut expected = BTreeMap::new();
+        for line in String::from_utf8(output.stdout).expect("UTF-8").lines() {
+            let row: serde_json::Value = serde_json::from_str(line).expect("JSON line");
+            let key = (
+                row["file"].as_str().expect("file").to_owned(),
+                row["line"].as_u64().expect("line"),
+                row["kind"].as_str().expect("kind").to_owned(),
+            );
+            let cells = row["cells"]
+                .as_array()
+                .expect("cells")
+                .iter()
+                .map(|cell| normalize(cell.as_str().expect("cell text")))
+                .collect::<Vec<_>>();
+            assert!(expected.insert(key.clone(), cells).is_none(), "{key:?}");
+        }
+
+        let mut actual = BTreeMap::new();
+        for (source_path, _, compressed) in EMBEDDED_CLL_CHAPTERS {
+            let file = source_path
+                .rsplit('/')
+                .next()
+                .expect("file name")
+                .to_owned();
+            let xml = decode_chapter_xml(compressed).expect("embedded chapter should decompress");
+            let xml = sanitize_xml_entities(&xml);
+            let document = Document::parse(&xml)
+                .unwrap_or_else(|error| panic!("{source_path} should parse: {error}"));
+            for gloss in document
+                .descendants()
+                .filter(|node| node.has_tag_name("interlinear-gloss"))
+                .filter(|node| {
+                    interlinear_line_elements(*node)
+                        .iter()
+                        .any(|line| line.has_tag_name("gloss"))
+                })
+            {
+                for line in interlinear_line_elements(gloss)
+                    .into_iter()
+                    .filter(|line| line.has_tag_name("jbo") || line.has_tag_name("gloss"))
+                {
+                    let key = (
+                        file.clone(),
+                        u64::from(document.text_pos_at(line.range().start).row),
+                        line.tag_name().name().to_owned(),
+                    );
+                    let cells = interlinear_source_cells(line)
+                        .iter()
+                        .map(|cell| normalize(&flat_text(cell)))
+                        .collect::<Vec<_>>();
+                    assert!(actual.insert(key.clone(), cells).is_none(), "{key:?}");
+                }
+            }
+        }
+
+        assert_eq!(
+            expected.keys().collect::<Vec<_>>(),
+            actual.keys().collect::<Vec<_>>(),
+            "the script and the importer see the same lines"
+        );
+        let mismatches = expected
+            .iter()
+            .filter(|(key, cells)| actual[*key] != **cells)
+            .map(|(key, cells)| {
+                format!(
+                    "{key:?}\n  script:   {cells:?}\n  importer: {:?}",
+                    actual[key]
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            mismatches.is_empty(),
+            "{} of {} lines differ:\n{}",
+            mismatches.len(),
+            expected.len(),
+            mismatches.join("\n")
+        );
+        println!("gloss cell parity: {} lines equal", expected.len());
+    }
+
     /// The parse link of an example reads the foreign text that the Lojban
     /// quotes (a `<phrase>` in another language with no role), and leaves
     /// out the labels and comments, which are not part of the utterance.
