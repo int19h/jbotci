@@ -314,7 +314,8 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
         "msqrt" => render_sqrt(node),
         "mroot" => render_root(node),
         "msub" | "munder" => render_scripted(node, ScriptForm::Sub),
-        "msup" | "mover" => render_scripted(node, ScriptForm::Sup),
+        "msup" => render_scripted(node, ScriptForm::Sup),
+        "mover" => render_mover(node),
         "msubsup" | "munderover" => render_scripted(node, ScriptForm::SubSup),
         "mfenced" => render_mfenced(node),
         "mtable" => render_table(node),
@@ -347,8 +348,8 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
 /// DocBook `superscript` and `subscript` name only the script.
 ///
 /// The base is the preceding sibling. MathML `msup` carries both, so the two
-/// shapes stay separate. `mover` stays a superscript here. Cukta does not
-/// turn it into an overline.
+/// shapes stay separate. A `mover` with an overbar accent (`¯`, `‾` or `ˉ`)
+/// is an overline. Other `mover` elements stay superscripts.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DocbookScript {
@@ -404,6 +405,38 @@ fn append_script_base(tex: &mut String, base: &TexPiece) {
         tex.push('}');
     } else {
         append_tex(tex, &base.tex);
+    }
+}
+
+#[requires(node.is_element())]
+#[ensures(ret.height != MathHeight::Line)]
+fn render_mover(node: Node<'_, '_>) -> TexPiece {
+    let children = math_latex_child_elements(node);
+    if children.get(1).is_some_and(|accent| {
+        matches!(
+            normalized_plain_text(&raw_text(*accent)).as_str(),
+            "¯" | "‾" | "ˉ"
+        )
+    }) {
+        let base = child_piece(&children, 0);
+        let mut tex = String::new();
+        if base.tex.is_empty() {
+            // KaTeX gives `\overline{}` no width. An empty base is a bare
+            // overbar, the same as the flat character.
+            append_tex(&mut tex, "\\bar{\\enspace}");
+        } else {
+            append_tex(&mut tex, "\\overline{");
+            append_tex(&mut tex, &base.tex);
+            tex.push('}');
+        }
+        new!(TexPiece {
+            tex,
+            height: base.height.add_layer(),
+            atoms: 1,
+            scripted: false,
+        })
+    } else {
+        render_scripted(node, ScriptForm::Sup)
     }
 }
 
@@ -1047,6 +1080,11 @@ fn authored_char_tex(ch: char) -> Option<&'static str> {
         // U+2236 RATIO. ASCII ':' is not in this table and stays a colon.
         '∶' => Some("\\mathbin{:}"),
         '√' => Some("\\surd"),
+        // An overbar: U+00AF MACRON, U+203E OVERLINE (`&OverBar;`) and
+        // U+02C9 MODIFIER LETTER MACRON. Strict KaTeX rejects all three. The
+        // `\enspace` base gives the accent a width, so it does not clip or
+        // overlap the next character.
+        '¯' | '‾' | 'ˉ' => Some("\\bar{\\enspace}"),
         '%' => Some("\\%"),
         '{' => Some("\\{"),
         '}' => Some("\\}"),
@@ -1078,18 +1116,24 @@ struct LatexRun {
 /// MathJax 3 draws it as text. ASCII `:` stays a colon. The literal specials
 /// `{ } $ % & # _` stay commands because the raw character is TeX syntax.
 /// A bare `√` is `\surd`. A root with a radicand is `msqrt` or `mroot`, not
-/// this function. U+2062 is invisible times and contributes nothing.
+/// this function. A flat overbar (`¯`, `‾` or `ˉ`) is `\bar{\enspace}`
+/// because strict KaTeX rejects the raw characters and MathJax's base packages
+/// do not evaluate text accents. An empty base would give the bar no width.
+/// U+2062 is invisible times and contributes nothing.
 #[requires(true)]
 #[ensures(ret.atoms <= 2)]
 #[ensures(ret.tex.chars().next().is_none_or(|ch| {
-    ch != '\u{2062}' && ch != '√' && ch != '×' && ch != '÷' && ch != '∶'
+    ch != '\u{2062}' && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
 }))]
 #[ensures(ret.tex.chars().next_back().is_none_or(|ch| {
-    ch != '\u{2062}' && ch != '√' && ch != '×' && ch != '÷' && ch != '∶'
+    ch != '\u{2062}' && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
 }))]
 #[expensive_ensures(
     !ret.tex.contains('\u{2062}')
         && !ret.tex.contains('√')
+        && !ret.tex.contains('¯')
+        && !ret.tex.contains('‾')
+        && !ret.tex.contains('ˉ')
         && !ret.tex.contains('×')
         && !ret.tex.contains('÷')
         && !ret.tex.contains('∶')
@@ -1411,7 +1455,7 @@ mod tests {
         );
         assert_eq!(
             latex_of("<mrow><mo>(</mo><mover><mi>x</mi><mo>¯</mo></mover><mo>)</mo></mrow>"),
-            "(x^{¯})"
+            "(\\overline{x})"
         );
         assert_eq!(
             latex_of(
@@ -1652,10 +1696,32 @@ mod tests {
         );
         // A bare radical has no radicand, so it is `\surd` and not `\sqrt`.
         assert_eq!(latex_of("√5"), "\\surd5");
-        // Cukta keeps `mover` as a superscript. The repeat bar is not
-        // `\overline`, and a bare macron does not take the next character.
-        assert_eq!(latex_of("<mover><mi>x</mi><mo>¯</mo></mover>"), "x^{¯}");
-        assert_eq!(latex_of("¯x"), "¯x");
+        // U+00AF MACRON, U+203E OVERLINE and U+02C9 MODIFIER LETTER MACRON
+        // are all an overbar. Over a base, `\overline` covers the whole base.
+        // With no base, and in flat text, `\bar{\enspace}` gives the bar a
+        // width and does not take the next character as its argument.
+        for bar in ['¯', '‾', 'ˉ'] {
+            assert_eq!(
+                latex_of(&format!("<mover><mi>x</mi><mo>{bar}</mo></mover>")),
+                "\\overline{x}"
+            );
+            assert_eq!(
+                latex_of(&format!(
+                    "<mover><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><mo>{bar}</mo></mover>"
+                )),
+                "\\overline{x+y}"
+            );
+            assert_eq!(
+                latex_of(&format!("<mover><mrow></mrow><mo>{bar}</mo></mover>")),
+                "\\bar{\\enspace}"
+            );
+            assert_eq!(latex_of(&bar.to_string()), "\\bar{\\enspace}");
+            assert_eq!(latex_of(&format!("{bar}x")), "\\bar{\\enspace}x");
+            assert_eq!(
+                latex_of(&format!("<msup><mn>3</mn><mo>{bar}</mo></msup>")),
+                "3^{\\bar{\\enspace}}"
+            );
+        }
     }
 
     #[test]
@@ -1708,8 +1774,8 @@ mod tests {
             "{x^{2}}_{i}^{j}"
         );
         assert_eq!(
-            latex_of("<mover><msup><mi>x</mi><mn>2</mn></msup><mo>¯</mo></mover>"),
-            "{x^{2}}^{¯}"
+            latex_of("<mover><msup><mi>x</mi><mn>2</mn></msup><mi>j</mi></mover>"),
+            "{x^{2}}^{j}"
         );
         assert_eq!(
             latex_of("<munder><msub><mi>x</mi><mi>i</mi></msub><mi>j</mi></munder>"),
