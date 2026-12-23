@@ -1058,12 +1058,23 @@ fn enum_variant_invariant_pattern(
     let variant_ident = &variant.ident;
     let tail = &variant_arm.tail;
     let expr = &variant_arm.expr;
+    // rustc reports a pattern that does not fit the variant (for example
+    // E0532) at the span of the variant path. Place every token of that path
+    // at the variant name in the attribute arm, so the error points at the arm
+    // and not at the first `#[invariant]` attribute (the call site) or at the
+    // declaration. `located_at` keeps each identifier's own hygiene, so name
+    // resolution does not change.
+    let arm_span = variant_arm.variant_ident.span();
+    let mut path_data_ident = data_ident.clone();
+    path_data_ident.set_span(data_ident.span().located_at(arm_span));
+    let mut path_variant_ident = variant_ident.clone();
+    path_variant_ident.set_span(variant_ident.span().located_at(arm_span));
+    let variant_path = quote_spanned!(arm_span=> #path_data_ident::#path_variant_ident);
     if tail.is_empty() {
         return match &variant.fields {
-            Fields::Named(_) if matches!(expr, Expr::Lit(_)) => Ok((
-                quote!(#data_ident::#variant_ident { .. }),
-                TokenStream::new(),
-            )),
+            Fields::Named(_) if matches!(expr, Expr::Lit(_)) => {
+                Ok((quote!(#variant_path { .. }), TokenStream::new()))
+            }
             Fields::Named(fields) => {
                 let field_idents = fields
                     .named
@@ -1073,7 +1084,7 @@ fn enum_variant_invariant_pattern(
                 Ok((
                     // Force a binding even if an unqualified field name refers to
                     // an enclosing constant. Rust diagnoses illegal shadowing.
-                    quote! { #data_ident::#variant_ident { #(#field_idents: #field_idents @ _,)* } },
+                    quote! { #variant_path { #(#field_idents: #field_idents @ _,)* } },
                     quote! { let _ = (#(&#field_idents,)*); },
                 ))
             }
@@ -1085,11 +1096,11 @@ fn enum_variant_invariant_pattern(
                     "tuple variant invariant requires an explicit tuple pattern, such as `::{variant_ident}(..)`"
                 ),
             )),
-            Fields::Unit => Ok((quote! { #data_ident::#variant_ident }, quote! {})),
+            Fields::Unit => Ok((variant_path, quote! {})),
         };
     }
 
-    let pattern_tokens = quote! { #data_ident::#variant_ident #tail };
+    let pattern_tokens = quote! { #variant_path #tail };
     syn::Pat::parse_single
         .parse2(pattern_tokens.clone())
         .map(|_| (pattern_tokens, quote! {}))
