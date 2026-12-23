@@ -154,11 +154,10 @@ pub struct PlainOccurrence {
 
 #[invariant(::Plain { occurrences } => !occurrences.is_empty())]
 #[invariant(::Formula { original, expression } => !original.is_empty()
+    && original.windows(2).all(|pair| pair[0].id + 1 == pair[1].id)
     && expression.words().is_some_and(|words| words.start == original[0].id
         && words.end == original[original.len() - 1].id + 1),
-    "the expression stands for exactly the words of the formula")]
-#[expensive_invariant(::Formula { original, .. } => original.windows(2).all(|pair| pair[0].id + 1 == pair[1].id),
-    "the words of a formula are contiguous")]
+    "the words of a formula are contiguous, and the expression stands for exactly those words")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeksoRun {
     Plain {
@@ -233,16 +232,17 @@ pub struct MeksoDocument {
     && !part.ends_with(char::is_whitespace)
     && !part.contains("  ")))]
 #[invariant(::Operator { text, .. } => !text.is_empty())]
-#[invariant(::Row { items, .. } => items.len() >= 2)]
+#[invariant(::Row { items, words } => items.len() >= 2 && nest(*words, items))]
 #[invariant(::Group { origin, body, .. } => match origin {
     NotationOrigin::Written { words } => body.words().is_some_and(|inner| words.contains(inner)),
     NotationOrigin::Supplied => body.words().is_some(),
 }, "written parentheses enclose the words of their body, and supplied ones enclose words")]
 #[invariant(::Signed { body, words, .. } => nest(*words, [&**body]))]
 #[invariant(::Prefix { body, words, .. } => nest(*words, [&**body]))]
-#[invariant(::Chain { links, .. } => !links.is_empty()
+#[invariant(::Chain { first, links, words } => !links.is_empty()
     && links.iter().all(|link| link.operator.level() == links[0].operator.level())
-    && (links[0].operator != HorizontalOperator::Ratio || links.len() == 1))]
+    && (links[0].operator != HorizontalOperator::Ratio || links.len() == 1)
+    && nest(*words, std::iter::once(&**first).chain(links.iter().map(|link| &link.operand))))]
 #[invariant(::Fraction { numerator, denominator, words, .. } => nest(*words, [&**numerator, &**denominator]))]
 #[invariant(::Power { base, exponent, words } => nest(*words, [&**base, &**exponent]))]
 #[invariant(::Root { radicand, index, words } => nest(*words, std::iter::once(&**radicand).chain(index.as_deref())))]
@@ -251,16 +251,12 @@ pub struct MeksoDocument {
     && period.chars().all(|character| character.is_ascii_digit())
     && nest(*words, [&**prefix]))]
 #[invariant(::Overline { body, words } => nest(*words, [&**body]))]
-#[invariant(::Call { arguments, .. } => !arguments.is_empty())]
-#[invariant(::Vector { elements, .. } => !elements.is_empty())]
+#[invariant(::Call { function, arguments, words } => !arguments.is_empty()
+    && nest(*words, std::iter::once(&**function).chain(arguments)))]
+#[invariant(::Vector { elements, words } => !elements.is_empty() && nest(*words, elements))]
 #[invariant(::Postfix { left, right, operator, words } => nest(*words, [&**left, &**right, &**operator]))]
 #[invariant(::NamedGroup { introducer, body, words } => nest(*words, [&**introducer, &**body]))]
 #[invariant(::Space => true)]
-#[expensive_invariant(::Row { items, words } => nest(*words, items))]
-#[expensive_invariant(::Chain { first, links, words } => nest(*words,
-    std::iter::once(&**first).chain(links.iter().map(|link| &link.operand))))]
-#[expensive_invariant(::Call { function, arguments, words } => nest(*words, std::iter::once(&**function).chain(arguments)))]
-#[expensive_invariant(::Vector { elements, words } => nest(*words, elements))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeksoExpr {
     Numeral {

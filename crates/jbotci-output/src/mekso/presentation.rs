@@ -230,7 +230,6 @@ mod tests {
     use bityzba::{contract_trait, ensures, invariant, new, requires};
 
     use super::*;
-    use crate::mekso::model::WordSpanData;
     use crate::mekso::{NotationOrigin, WordSpan};
 
     /// A writer that records each event as a short line.

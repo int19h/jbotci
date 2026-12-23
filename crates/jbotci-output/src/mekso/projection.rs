@@ -24,7 +24,7 @@ use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered
 use jbotci_syntax::{Token, WithIndicatorsData};
 
 use crate::budget::{ByteLimit, RequestOutput};
-use crate::mekso::model::{MeksoExprData, MeksoRunData, WordSpanData};
+use crate::mekso::model::{MeksoExprData, MeksoRunData};
 use crate::mekso::{
     ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign,
     MeksoPrefix, NotationOrigin, WordSpan,

@@ -3,7 +3,7 @@ use bityzba::{data, ensures, requires, try_new};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::model::{MeksoExprData, MeksoRunData, WordSpanData};
+use super::model::{MeksoExprData, MeksoRunData};
 use super::{
     ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoDocument, MeksoExpr,
     MeksoNumberSign, MeksoPrefix, MeksoRun, NotationOrigin, PlainOccurrence, WordSpan,
@@ -619,11 +619,9 @@ fn words_from_json(value: Option<Value>) -> Result<WordSpan, String> {
             .and_then(|bound| usize::try_from(bound).ok())
             .ok_or_else(|| "a word bound must be an unsigned integer".to_owned())
     };
-    try_new!(WordSpan {
-        start: bound(&bounds[0])?,
-        end: bound(&bounds[1])?,
-    })
-    .map_err(|error| error.to_string())
+    let start = bound(&bounds[0])?;
+    let end = bound(&bounds[1])?;
+    try_new!(WordSpan { start, end }).map_err(|error| error.to_string())
 }
 
 /// The origin of a numeral or a group: its words, or `null` when the notation

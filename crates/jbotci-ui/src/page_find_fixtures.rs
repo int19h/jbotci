@@ -2,7 +2,7 @@
 // page-find harness inject the same states, so both build them here.
 use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
-use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan, WordSpanData};
+use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan};
 use jbotci_web_core::{GentufaCell, GentufaMeksoRun, GentufaMeksoRunData};
 
 #[requires(true)]

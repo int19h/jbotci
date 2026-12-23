@@ -1134,11 +1134,8 @@ mod tests {
     use roxmltree::Document;
 
     use super::*;
-    use crate::mekso::model::{
-        MeksoDocumentData, PlainLeafData, PlainOccurrenceData, WordSpanData,
-    };
     use crate::mekso::{
-        ChainLink, IndexKind, NotationOrigin, PlainLeaf, PlainOccurrence, WordSpan,
+        ChainLink, IndexKind, MeksoRun, NotationOrigin, PlainLeaf, PlainOccurrence, WordSpan,
     };
 
     // The writers ignore word spans. Each leaf here takes an explicit word
