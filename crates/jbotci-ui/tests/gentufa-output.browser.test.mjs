@@ -1,0 +1,483 @@
+// Serve a debug web build and set JBOTCI_TEST_URL to its address.
+// Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its module path.
+// Set JBOTCI_TEST_BROWSER and JBOTCI_TEST_EXECUTABLE for the browser under test.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const baseUrl = process.env.JBOTCI_TEST_URL;
+const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+
+async function launch() {
+  const require = createRequire(import.meta.url);
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  return drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+}
+
+async function openOutput(browser, options) {
+  const { text = "mi klama", viewport = { width: 1200, height: 1000 }, ...routeOptions } = options;
+  const context = await browser.newContext({ viewport });
+  if (engine === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const page = await context.newPage();
+  const url = new URL("/gentufa", baseUrl);
+  url.search = new URLSearchParams({ text, dialect: "()", ...routeOptions });
+  await page.goto(url.href);
+  await page.waitForSelector("#gentufa-text-output", { timeout: 120000 });
+  await page.evaluate(() => document.fonts.ready);
+  return { context, page };
+}
+
+async function selectOutput(page) {
+  return page.evaluate(() => {
+    const output = document.getElementById("gentufa-text-output");
+    const range = document.createRange();
+    range.selectNodeContents(output);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return { selected: selection.toString(), visible: output.innerText };
+  });
+}
+
+async function firstWordCard(page) {
+  const link = page.locator("#gentufa-text-output .bracket-word-link").first();
+  await link.hover();
+  await page.waitForFunction(() => {
+    const host = document.querySelector("#gentufa-text-output .dictionary-tooltip-host");
+    const target = host?.getAttribute("data-dictionary-tooltip-target");
+    const card = target
+      ? document.getElementById(target)?.querySelector(".rich-dictionary-tooltip")
+      : host?.querySelector(":scope > .rich-dictionary-tooltip");
+    return card?.hasAttribute("data-jbotci-position-ready");
+  });
+  await page.waitForTimeout(100);
+  return page.evaluate(() => {
+    const host = document.querySelector("#gentufa-text-output .dictionary-tooltip-host");
+    const target = host.getAttribute("data-dictionary-tooltip-target");
+    const card = target
+      ? document.getElementById(target).querySelector(".rich-dictionary-tooltip")
+      : host.querySelector(":scope > .rich-dictionary-tooltip");
+    const hostRect = host.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    return {
+      side: cardRect.bottom <= hostRect.top ? "above" : cardRect.top >= hostRect.bottom ? "below" : "overlap",
+      visibility: getComputedStyle(card).visibility,
+      rect: cardRect.toJSON(),
+      outsideOutput: !document.getElementById("gentufa-text-output").contains(card),
+    };
+  });
+}
+
+test("gentufa text selection and clipboard match the visible output", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain", "ipa"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, { output: mode });
+      try {
+        const { selected, visible } = await selectOutput(page);
+        assert.equal(selected, visible);
+        assert.equal(selected.includes("\n"), false);
+        if (mode !== "ipa") {
+          assert.equal(await page.locator("#gentufa-text-output .bracket-word-link").count(), 2);
+          const hrefs = await page.locator("#gentufa-text-output .bracket-word-link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+          assert.ok(hrefs.every((href) => href?.startsWith("/vlacku/")));
+        }
+        if (engine === "chromium") {
+          await page.keyboard.press("Control+c");
+          await page.waitForTimeout(100);
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), visible);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("gentufa text cards prefer below and fall back above", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, { output: mode });
+      try {
+        const below = await firstWordCard(page);
+        assert.equal(below.side, "below");
+        assert.equal(below.visibility, "visible");
+        assert.equal(below.outsideOutput, true);
+        await page.mouse.move(below.rect.x + below.rect.width / 2, below.rect.y + below.rect.height / 2);
+        await page.waitForTimeout(100);
+        assert.equal(await page.locator(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip").first().evaluate((card) => getComputedStyle(card).visibility), "visible");
+        const withOpenCard = await selectOutput(page);
+        assert.equal(withOpenCard.selected, withOpenCard.visible);
+        if (engine === "chromium") {
+          await page.keyboard.press("Control+c");
+          await page.waitForTimeout(100);
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), withOpenCard.visible);
+        }
+        await page.setViewportSize({ width: 1200, height: 240 });
+        await page.waitForTimeout(500);
+        const above = await firstWordCard(page);
+        assert.equal(above.side, "above");
+        assert.equal(above.visibility, "visible");
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("gentufa page find covers words and skips external cards", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, { output: mode });
+      try {
+        await page.locator(".page-find-input").fill("kláma");
+        await page.waitForFunction(() => document.querySelector("#gentufa-text-output mark[data-page-find-match-index]"));
+        const counts = await page.evaluate(() => ({
+          output: document.querySelectorAll("#gentufa-text-output mark[data-page-find-match-index]").length,
+          cards: document.querySelectorAll(".bracket-dictionary-tooltip-external mark[data-page-find-match-index]").length,
+        }));
+        assert.ok(counts.output > 0);
+        assert.equal(counts.cards, 0);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+const DRAG_TEXT = "zgadi fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo ka ce'u xendo je cnikansa ro lo jmive kei ta'i lo racli";
+
+test("drag selection never opens or copies a card", { skip: !baseUrl || engine !== "chromium" }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, {
+        text: DRAG_TEXT,
+        output: mode,
+        viewport: { width: 620, height: 900 },
+      });
+      try {
+        const output = page.locator("#gentufa-text-output");
+        const box = await output.boundingBox();
+        assert.ok(box);
+        const visible = await output.evaluate((element) => element.innerText);
+        await page.mouse.move(box.x + 2, box.y + 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 20, box.y + box.height + 4, { steps: 16 });
+        const openDuringDrag = await page.locator(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip:visible").count();
+        await page.mouse.up();
+        await page.keyboard.press("Control+c");
+        await page.waitForTimeout(100);
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        assert.equal(copied, `${visible}\n`);
+        assert.equal(openDuringDrag, 0);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("an open block label card never enters the selection or the clipboard", { skip: !baseUrl || engine !== "chromium" }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { view: "blocks" });
+  t.after(() => context.close());
+  const host = page.locator(".block-label-tooltip.dictionary-tooltip-host").first();
+  await host.hover();
+  await page.waitForFunction(() => {
+    const card = document.querySelector(".block-label-tooltip.dictionary-tooltip-host > .rich-dictionary-tooltip");
+    return card?.hasAttribute("data-jbotci-position-ready") && getComputedStyle(card).visibility === "visible";
+  });
+  const definition = await page.evaluate(() => document
+    .querySelector(".block-label-tooltip.dictionary-tooltip-host > .rich-dictionary-tooltip .tooltip-copy")
+    ?.textContent.trim());
+  const label = await host.locator(".block-label-link").innerText();
+  assert.ok(definition);
+  assert.ok(label);
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(100);
+  const selected = await page.evaluate(() => window.getSelection().toString());
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.ok(copied.includes(label));
+  assert.equal(selected.includes(definition), false);
+  assert.equal(copied.includes(definition), false);
+});
+
+async function wordCard(page, index) {
+  await page.waitForFunction((index) => {
+    const host = document.querySelectorAll("#gentufa-text-output [data-dictionary-tooltip-target]")[index];
+    const card = document.getElementById(host.getAttribute("data-dictionary-tooltip-target"))
+      .querySelector(".rich-dictionary-tooltip");
+    return card.hasAttribute("data-jbotci-position-ready") && getComputedStyle(card).visibility === "visible";
+  }, index);
+  return page.evaluate((index) => {
+    const host = document.querySelectorAll("#gentufa-text-output [data-dictionary-tooltip-target]")[index];
+    const card = document.getElementById(host.getAttribute("data-dictionary-tooltip-target"))
+      .querySelector(".rich-dictionary-tooltip");
+    return {
+      host: host.getBoundingClientRect().toJSON(),
+      card: card.getBoundingClientRect().toJSON(),
+      scrolls: card.scrollHeight > card.clientHeight,
+    };
+  }, index);
+}
+
+async function cardVisible(page, index) {
+  return page.evaluate((index) => {
+    const host = document.querySelectorAll("#gentufa-text-output [data-dictionary-tooltip-target]")[index];
+    const card = document.getElementById(host.getAttribute("data-dictionary-tooltip-target"))
+      .querySelector(".rich-dictionary-tooltip");
+    return getComputedStyle(card).visibility === "visible";
+  }, index);
+}
+
+async function focusOwner(page) {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    const card = active.closest(".bracket-dictionary-tooltip-external");
+    if (card) return { card: card.id };
+    const host = active.closest("[data-dictionary-tooltip-target]");
+    return { word: host ? Array.from(document.querySelectorAll("#gentufa-text-output [data-dictionary-tooltip-target]")).indexOf(host) : -1 };
+  });
+}
+
+test("a card that does not fit either side never covers its word", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, {
+        text: "mi klama le zarci",
+        output: mode,
+        viewport: { width: 1200, height: 430 },
+      });
+      try {
+        const word = page.locator("#gentufa-text-output .bracket-word-link").nth(1);
+        const box = await word.boundingBox();
+        assert.ok(box);
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        const placed = await wordCard(page, 1);
+        // The card's natural height fits neither side, so it scrolls.
+        assert.equal(placed.scrolls, true);
+        assert.ok(placed.card.bottom <= placed.host.top || placed.card.top >= placed.host.bottom);
+        await page.mouse.click(x, y);
+        await page.waitForURL(/\/vlacku\/klama/);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("keyboard moves from a word into its card and back out", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, { text: "mi klaklama le zarci", output: mode });
+      try {
+        const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(1)
+          .getAttribute("data-dictionary-tooltip-target");
+        const word = page.locator("#gentufa-text-output .bracket-word-link").nth(1);
+        assert.equal(await word.getAttribute("aria-describedby"), cardId);
+        await word.focus();
+        await wordCard(page, 1);
+        if (engine === "chromium") {
+          const cdp = await context.newCDPSession(page);
+          const { root } = await cdp.send("DOM.getDocument");
+          const { nodeId } = await cdp.send("DOM.querySelector", {
+            nodeId: root.nodeId,
+            selector: `[aria-describedby="${cardId}"]`,
+          });
+          const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+          const description = nodes[0].description?.value ?? "";
+          assert.ok(description.includes("klama"), description);
+        }
+
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await focusOwner(page), { card: cardId });
+        const firstInCard = await page.evaluate(() => document.activeElement.getAttribute("href"));
+        let steps = 0;
+        while ((await focusOwner(page)).card === cardId) {
+          assert.ok(steps++ < 100);
+          await page.keyboard.press("Tab");
+        }
+        assert.deepEqual(await focusOwner(page), { word: 2 });
+
+        await page.keyboard.press("Shift+Tab");
+        assert.deepEqual(await focusOwner(page), { word: 1 });
+        await wordCard(page, 1);
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await focusOwner(page), { card: cardId });
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute("href")), firstInCard);
+        await page.keyboard.press("Shift+Tab");
+        assert.deepEqual(await focusOwner(page), { word: 1 });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("a focused word keeps its card until another card takes over", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, { text: "mi klaklama le zarci", output: mode });
+      try {
+        const words = page.locator("#gentufa-text-output .bracket-word-link");
+        await words.nth(1).focus();
+        await wordCard(page, 1);
+        await words.nth(1).hover();
+        await page.mouse.move(2, 2);
+        await page.waitForTimeout(700);
+        assert.equal(await cardVisible(page, 1), true);
+        await words.nth(3).hover();
+        await wordCard(page, 3);
+        assert.equal(await cardVisible(page, 1), false);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("a card that another card replaces gives focus back to its word", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    for (const [hovered, key, expected] of [[0, "Tab", 2], [3, "Shift+Tab", 0]]) {
+      await t.test(`${mode} hover ${hovered} then ${key}`, async () => {
+        const { context, page } = await openOutput(browser, { text: "mi klaklama le zarci", output: mode });
+        try {
+          const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(1)
+            .getAttribute("data-dictionary-tooltip-target");
+          const words = page.locator("#gentufa-text-output .bracket-word-link");
+          await words.nth(1).focus();
+          await wordCard(page, 1);
+          await page.keyboard.press("Tab");
+          assert.deepEqual(await focusOwner(page), { card: cardId });
+          await words.nth(hovered).hover();
+          await wordCard(page, hovered);
+          assert.deepEqual(await focusOwner(page), { word: 1 });
+          assert.equal(await cardVisible(page, 1), false);
+          await page.keyboard.press(key);
+          assert.deepEqual(await focusOwner(page), { word: expected });
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
+});
+
+test("an inline block card that another card replaces gives focus back to its label", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "mi klaklama le zarci", view: "blocks" });
+  t.after(() => context.close());
+  const hosts = page.locator(".block-label-tooltip.dictionary-tooltip-host");
+  const withLinks = await hosts.evaluateAll((elements) => elements.findIndex(
+    (host) => host.querySelector(":scope > .rich-dictionary-tooltip a[href]"),
+  ));
+  assert.ok(withLinks >= 0);
+  const other = withLinks === 0 ? 1 : 0;
+  await hosts.nth(withLinks).locator(".block-label-link").focus();
+  await page.waitForFunction((index) => {
+    const card = document.querySelectorAll(".block-label-tooltip.dictionary-tooltip-host")[index]
+      .querySelector(":scope > .rich-dictionary-tooltip");
+    return getComputedStyle(card).visibility === "visible";
+  }, withLinks);
+  await page.keyboard.press("Tab");
+  const insideCard = () => page.evaluate((index) => {
+    const host = document.querySelectorAll(".block-label-tooltip.dictionary-tooltip-host")[index];
+    const card = host.querySelector(":scope > .rich-dictionary-tooltip");
+    const active = document.activeElement;
+    return { inCard: card.contains(active), onLabel: host.contains(active) && !card.contains(active) };
+  }, withLinks);
+  assert.deepEqual(await insideCard(), { inCard: true, onLabel: false });
+  await hosts.nth(other).hover();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await insideCard(), { inCard: false, onLabel: true });
+});
+
+test("the keyboard scrolls an open card that overflows and has no links", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const mode of ["groups", "plain"]) {
+    await t.test(mode, async () => {
+      const { context, page } = await openOutput(browser, {
+        text: "mi nelci lo mlatu",
+        output: mode,
+        viewport: { width: 1200, height: 250 },
+      });
+      try {
+        const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(2)
+          .getAttribute("data-dictionary-tooltip-target");
+        const words = page.locator("#gentufa-text-output .bracket-word-link");
+        await words.nth(2).focus();
+        const opened = await wordCard(page, 2);
+        assert.equal(opened.scrolls, true, "the card must overflow for this test");
+        const cardState = () => page.evaluate((id) => {
+          const card = document.getElementById(id).querySelector(".rich-dictionary-tooltip");
+          const last = card.lastElementChild.getBoundingClientRect();
+          const box = card.getBoundingClientRect();
+          return {
+            links: card.querySelectorAll("a[href], button").length,
+            focused: document.activeElement === card,
+            atEnd: card.scrollTop > 0 && card.scrollTop + card.clientHeight >= card.scrollHeight - 1,
+            lastVisible: last.bottom <= box.bottom + 1,
+          };
+        }, cardId);
+        const before = await cardState();
+        assert.equal(before.links, 0);
+        assert.equal(before.lastVisible, false);
+        await page.keyboard.press("Tab");
+        assert.equal((await cardState()).focused, true);
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("End");
+        await page.waitForFunction((id) => {
+          const card = document.getElementById(id).querySelector(".rich-dictionary-tooltip");
+          return card.scrollTop + card.clientHeight >= card.scrollHeight - 1;
+        }, cardId);
+        const after = await cardState();
+        assert.deepEqual(after, { links: 0, focused: true, atEnd: true, lastVisible: true });
+        await page.keyboard.press("Shift+Tab");
+        assert.deepEqual(await focusOwner(page), { word: 2 });
+        await wordCard(page, 2);
+        await page.keyboard.press("Tab");
+        assert.equal((await cardState()).focused, true);
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await focusOwner(page), { word: 3 });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("Tab skips an open card that fits and has no links", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "mi nelci lo mlatu", output: "plain" });
+  t.after(() => context.close());
+  const words = page.locator("#gentufa-text-output .bracket-word-link");
+  await words.nth(2).focus();
+  assert.equal((await wordCard(page, 2)).scrolls, false);
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await focusOwner(page), { word: 3 });
+});

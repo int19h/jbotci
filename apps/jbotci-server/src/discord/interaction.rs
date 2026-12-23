@@ -2601,52 +2601,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    #[requires(true)]
-    #[ensures(true)]
-    async fn discord_port_scan_reports_permission_denied() {
-        let mut calls = 0_u32;
-        let error = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
-            calls += 1;
-            async move {
-                assert_eq!(port, 18800);
-                Err::<(), _>(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "injected permission",
-                ))
-            }
-        })
-        .await
-        .expect_err("permission denied is not a missing port");
-        assert_eq!(calls, 1);
-        assert!(error.contains("127.0.0.1:18800"), "{error}");
-        assert!(error.contains("injected permission"), "{error}");
-    }
-
-    #[tokio::test]
-    #[requires(true)]
-    #[ensures(true)]
-    async fn discord_port_scan_retries_the_same_port_after_an_interrupt() {
-        let mut calls = 0_u32;
-        let port = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
-            calls += 1;
-            async move {
-                if calls == 1 {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        "injected interrupt",
-                    ))
-                } else {
-                    Ok(port)
-                }
-            }
-        })
-        .await
-        .expect("an interrupt retries the same port");
-        assert_eq!(port, 18800);
-        assert_eq!(calls, 2);
-    }
-
     const DISCORD_STUB_LABEL: &str = "the discord stub server";
 
     #[tokio::test]
@@ -2807,11 +2761,14 @@ mod tests {
                 .layer(tower_http::catch_panic::CatchPanicLayer::custom(
                     failures.on_panic(),
                 ));
-            let listener = xtask_common::stub_io::scan_local_port_async(0, 0, |port| {
-                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
-            })
-            .await
-            .expect("bind the Discord stub to a free loopback port");
+            let listener = xtask_common::stub_io::bind_loopback(std::net::TcpListener::bind)
+                .expect("bind the Discord stub to a free loopback port");
+            // Tokio needs a nonblocking socket.
+            listener
+                .set_nonblocking(true)
+                .expect("the Discord stub socket accepts nonblocking mode");
+            let listener = tokio::net::TcpListener::from_std(listener)
+                .expect("Tokio accepts the Discord stub listener");
             let address = listener.local_addr().expect("an address");
             *state.base_url.lock().expect("state") = format!("http://{address}{prefix}");
             let server = tokio::spawn(async move {
@@ -3238,14 +3195,17 @@ mod tests {
             lane: WorkLane::Compute,
         }));
         let started = Instant::now();
-        wait_for_worker(service.publish_failure(
-            &failure_target(),
-            Arc::new(malformed_jvozba_request()),
-            error,
-            Instant::now() + Duration::from_secs(3600),
-            None,
-            None,
-        ))
+        wait_for_worker(
+            "the failure publication",
+            service.publish_failure(
+                &failure_target(),
+                Arc::new(malformed_jvozba_request()),
+                error,
+                Instant::now() + Duration::from_secs(3600),
+                None,
+                None,
+            ),
+        )
         .await;
         assert_eq!(
             Instant::now(),
@@ -3367,7 +3327,7 @@ mod tests {
                 None
             };
             assert_eq!(
-                wait_for_worker(script.first_send(Method::PATCH))
+                wait_for_worker("the first PATCH send", script.first_send(Method::PATCH))
                     .await
                     .timeout,
                 budget,
@@ -3394,7 +3354,9 @@ mod tests {
             for expired in [false, true] {
                 if expired {
                     tokio::time::advance(budget).await;
-                    let followup = wait_for_worker(script.first_send(Method::POST)).await;
+                    let followup =
+                        wait_for_worker("the first POST send", script.first_send(Method::POST))
+                            .await;
                     assert_eq!(
                         followup.content.as_deref(),
                         Some(crate::error::ServerErrorCode::Deadline.message())
@@ -3408,14 +3370,16 @@ mod tests {
                 assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
             }
             release_patch.send(()).unwrap();
-            wait_for_worker(async {
+            wait_for_worker("the compute lane to become idle", async {
                 while service.tools.execution.governor.snapshot().compute_active != 0 {
                     tokio::task::yield_now().await;
                 }
             })
             .await;
             if let Some(delivery) = delivery {
-                wait_for_worker(delivery).await.unwrap();
+                wait_for_worker("the delivery task", delivery)
+                    .await
+                    .unwrap();
             }
             assert_eq!(request().await.status(), axum::http::StatusCode::OK);
             assert_eq!(script.sends(&Method::PATCH).len(), 1);
@@ -3522,15 +3486,18 @@ mod tests {
             )
             .await;
         assert!(script.sends(&Method::POST).is_empty());
-        wait_for_worker(service.report_rest_error(
-            &failure_target(),
-            "typed read failure",
-            &RestError::Lane(WorkError::TimedOut {
-                lane: WorkLane::Fetch,
-            }),
-            original,
-            None,
-        ))
+        wait_for_worker(
+            "the REST error report",
+            service.report_rest_error(
+                &failure_target(),
+                "typed read failure",
+                &RestError::Lane(WorkError::TimedOut {
+                    lane: WorkLane::Fetch,
+                }),
+                original,
+                None,
+            ),
+        )
         .await;
         let sends = script.sends(&Method::POST);
         assert_eq!(sends.len(), 1);
@@ -3592,20 +3559,21 @@ mod tests {
             })
         };
         assert_eq!(
-            wait_for_worker(script.first_send(Method::PATCH))
+            wait_for_worker("the first PATCH send", script.first_send(Method::PATCH))
                 .await
                 .timeout,
             operation_time
         );
         tokio::time::advance(operation_time).await;
-        let followup = wait_for_worker(script.first_send(Method::POST)).await;
+        let followup =
+            wait_for_worker("the first POST send", script.first_send(Method::POST)).await;
         assert_eq!(followup.timeout, delivery_time);
         assert_eq!(
             followup.content.as_deref(),
             Some(crate::error::ServerErrorCode::Deadline.message())
         );
         tokio::time::advance(delivery_time).await;
-        wait_for_worker(write_task).await.unwrap();
+        wait_for_worker("the write task", write_task).await.unwrap();
         assert_eq!(script.sends(&Method::PATCH).len(), 1);
 
         service
@@ -3868,18 +3836,21 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn quiet(discord: &FakeDiscord, service: &DiscordService) {
-        xtask_common::stub_io::try_wait_for_worker(service.recent.wait_until_idle())
-            .await
-            .unwrap_or_else(|message| {
-                panic!(
-                    "{message}; deliveries did not finish: {:?}",
-                    discord
-                        .requests()
-                        .iter()
-                        .map(|(what, _)| what)
-                        .collect::<Vec<_>>()
-                )
-            });
+        xtask_common::stub_io::try_wait_for_worker(
+            "the recent deliveries to finish",
+            service.recent.wait_until_idle(),
+        )
+        .await
+        .unwrap_or_else(|message| {
+            panic!(
+                "{message}; deliveries did not finish: {:?}",
+                discord
+                    .requests()
+                    .iter()
+                    .map(|(what, _)| what)
+                    .collect::<Vec<_>>()
+            )
+        });
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4434,19 +4405,22 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let admission = service.tools.execution.admit(None).await.unwrap();
-        wait_for_worker(service.publish_failure(
-            &target,
-            Arc::new(published.clone()),
-            ResultError::Operation {
-                error: OperationError::Internal {
-                    message: "operation failed".to_owned(),
+        wait_for_worker(
+            "the failure publication",
+            service.publish_failure(
+                &target,
+                Arc::new(published.clone()),
+                ResultError::Operation {
+                    error: OperationError::Internal {
+                        message: "operation failed".to_owned(),
+                    },
+                    context: admission,
                 },
-                context: admission,
-            },
-            Instant::now() + Duration::from_secs(3600),
-            None,
-            None,
-        ))
+                Instant::now() + Duration::from_secs(3600),
+                None,
+                None,
+            ),
+        )
         .await;
         settle(&discord, &service, 1).await;
 
@@ -4497,19 +4471,22 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let admission = service.tools.execution.admit(None).await.unwrap();
-        wait_for_worker(service.publish_failure(
-            &target,
-            Arc::new(published.clone()),
-            ResultError::Operation {
-                error: OperationError::Work(WorkError::MemoryLimit {
-                    lane: WorkLane::Compute,
-                }),
-                context: admission,
-            },
-            Instant::now() + Duration::from_secs(3600),
-            None,
-            None,
-        ))
+        wait_for_worker(
+            "the failure publication",
+            service.publish_failure(
+                &target,
+                Arc::new(published.clone()),
+                ResultError::Operation {
+                    error: OperationError::Work(WorkError::MemoryLimit {
+                        lane: WorkLane::Compute,
+                    }),
+                    context: admission,
+                },
+                Instant::now() + Duration::from_secs(3600),
+                None,
+                None,
+            ),
+        )
         .await;
         let message = discord.original().expect("a refusal");
         assert!(
@@ -4641,16 +4618,19 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let writes = discord.count("PATCH");
-        wait_for_worker(service.publish_failure(
-            &target,
-            Arc::new(state.clone()),
-            ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
-                lane: WorkLane::Compute,
-            })),
-            Instant::now() + Duration::from_secs(3600),
-            None,
-            None,
-        ))
+        wait_for_worker(
+            "the failure publication",
+            service.publish_failure(
+                &target,
+                Arc::new(state.clone()),
+                ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
+                    lane: WorkLane::Compute,
+                })),
+                Instant::now() + Duration::from_secs(3600),
+                None,
+                None,
+            ),
+        )
         .await;
         quiet(&discord, &service).await;
         assert_eq!(discord.count("PATCH"), writes, "nothing was written");
@@ -5623,7 +5603,7 @@ mod tests {
         service
             .handle(&command("500", "vlacku", vec![option("query", "kla*")]))
             .await;
-        wait_for_worker(patch_applied).await;
+        wait_for_worker("the applied PATCH", patch_applied).await;
         let first = discord.original().expect("the visible page");
         assert_eq!(
             service.tools.execution.governor.snapshot().compute_active,
@@ -6197,7 +6177,7 @@ mod tests {
                     })
                     .await
             });
-            wait_for_worker(start_rx)
+            wait_for_worker("the write to start", start_rx)
                 .await
                 .expect("the write starts before the deadline");
             tokio::time::advance(Duration::from_secs(2)).await;
@@ -6280,7 +6260,7 @@ mod tests {
                     })
                     .await
             });
-            wait_for_worker(start_rx)
+            wait_for_worker("the work to start", start_rx)
                 .await
                 .expect("the work starts before the deadline");
             tokio::time::advance(Duration::from_secs(2)).await;

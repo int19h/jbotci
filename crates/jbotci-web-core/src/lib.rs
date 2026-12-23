@@ -702,22 +702,37 @@ fn assemble_gentufa_diagnostics_for_parse(
 }
 
 /// Convert a syntax diagnostic batch against an indexed document.
+///
+/// The parse uses `cancellation`. The result is `Interrupted` only when that
+/// flag is set.
 #[requires(morphology.morphology.errors.is_empty())]
-#[bityzba::expensive_ensures(ret.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax))]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[bityzba::expensive_ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|diagnostics| diagnostics.iter().all(|diagnostic| diagnostic.phase == DiagnosticPhase::Syntax)))]
 pub fn analyze_gentufa_indexed_syntax_diagnostics_for_words(
     entry: SyntaxParseEntry,
     source: &IndexedSource<'_>,
     options: &GentufaWebOptions,
     morphology: &GentufaMorphologyAnalysis,
     words: &[WordLike],
-) -> Vec<Diagnostic> {
+    cancellation: &CancellationToken,
+) -> Result<Vec<Diagnostic>, jbotci_interrupt::Interrupted> {
     let source_id = Some(SourceId("<web-input>".to_owned()));
     let parse_options = ParseOptions::default()
         .with_dialect_definition(&morphology.dialect)
-        .with_error_context_depth(options.error_context_depth);
+        .with_error_context_depth(options.error_context_depth)
+        .with_cancellation(cancellation);
     let parse =
         parse_syntax_entry_with_recovery_indexed(entry, words, source, &parse_options).result;
-    assemble_gentufa_diagnostics_for_parse(&parse, source_id, source, Vec::new())
+    // This parse used `cancellation`, so the flag is set.
+    if matches!(parse.as_data(), data!(SyntaxRecoveryParse::Interrupted)) {
+        return Err(jbotci_interrupt::Interrupted);
+    }
+    Ok(assemble_gentufa_diagnostics_for_parse(
+        &parse,
+        source_id,
+        source,
+        Vec::new(),
+    ))
 }
 
 /// Parse and render the indexed document without a render limit.
@@ -8917,7 +8932,9 @@ mod tests {
             &options,
             &morphology,
             &morphology.morphology.words,
-        );
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("a never token does not stop the parse");
         assert_eq!(
             syntax_only
                 .iter()
@@ -8968,8 +8985,10 @@ mod tests {
                 &jbotci_source::IndexedSource::borrowed(SOURCE),
                 &options,
                 &morphology,
-                &morphology.morphology.words
+                &morphology.morphology.words,
+                &jbotci_interrupt::CancellationToken::never(),
             )
+            .expect("a never token does not stop the parse")
             .is_empty()
         );
 
@@ -9015,7 +9034,9 @@ mod tests {
             &options,
             &morphology,
             &morphology.morphology.words,
-        );
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("a never token does not stop the parse");
         let syntax_warning_index = syntax_only
             .iter()
             .position(|diagnostic| diagnostic.code == "syntax.warning.experimental-zoh-oi-quote")
