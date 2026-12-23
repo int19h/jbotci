@@ -49,8 +49,6 @@ pub(crate) enum Slot {
     RootIndex,
     /// The digits before a repeating part.
     RepeatPrefix,
-    /// The body of an overline.
-    Overlined,
     Function,
     /// An argument of a call. `first` tells whether it opens the list.
     Argument {
@@ -117,7 +115,8 @@ pub(crate) fn present(root: &MeksoExpr, writer: &mut impl PresentationWriter) ->
 
 /// Push the children of `node` so that the first child opens first.
 #[requires(true)]
-#[ensures(pending.len() >= old(pending.len()))]
+#[ensures(pending[old(pending.len())..].iter().all(|step| matches!(step,
+    Step::Open(child, _) if node.words().zip(child.words()).is_none_or(|(outer, inner)| outer.contains(inner)))))]
 fn push_children_reversed<'a>(
     node: &'a MeksoExpr,
     root_index_first: bool,
@@ -187,7 +186,6 @@ fn push_children_reversed<'a>(
             push(base, Slot::ScriptBase);
         }
         data!(MeksoExpr::Repeat { prefix, .. }) => push(prefix, Slot::RepeatPrefix),
-        data!(MeksoExpr::Overline { body, .. }) => push(body, Slot::Overlined),
         data!(MeksoExpr::Call {
             function,
             arguments,

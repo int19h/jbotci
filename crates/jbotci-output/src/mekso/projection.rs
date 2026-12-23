@@ -11,9 +11,16 @@
 //!
 //! Embedded prose (a MOhE sumti, or a NIhE or NAhU selbri) is walked in plain
 //! mode inside a build, so its own numbers become nested formulas in the same
-//! pass. A recovered tree uses the same reductions: the recovered walker locates
-//! the candidates, and a candidate without recovery items converts to the strict
-//! model and runs through this walker.
+//! pass. A recovered tree uses the same reductions: a pre-pass marks the entry
+//! roles without recovery items, and each largest such subtree converts to the
+//! strict model once and runs through this walker.
+//!
+//! The work stays linear in the occurrences (the review of round 1, B2). Each
+//! prose body is walked once: a failed candidate leaves the body's end and its
+//! nested formulas for the plain descent, and a successful candidate with prose
+//! rebuilds once with the bodies it already walked. A failed candidate records
+//! the entry roles that contain its failure, and the plain descent does not try
+//! them again. Range checks read prefix sums.
 
 #[allow(unused_imports)]
 use bityzba::{
@@ -31,6 +38,7 @@ use crate::mekso::{
 };
 use crate::{BracketRenderOptions, BracketSourceFragmentRole, OutputError};
 
+use super::model::literal_part_is_valid;
 use super::{MeksoDocument, MeksoExpr, MeksoRun, PlainOccurrence};
 
 #[requires(true)]
@@ -99,9 +107,12 @@ pub fn project_recovered_mekso(
         cancellation,
     )?;
     let formulas = {
+        let mut roles = RecoveredRoles::default();
+        recovered::TreeWalkable::walk_with(recovered.parse_tree.as_ref(), &mut roles);
         let mut projection = RecoveredProjection {
             inner: Projection::new(&occurrences, options, cancellation),
-            recovery: jbotci_tree::RecoveryProjection::default(),
+            roles: roles.records,
+            next_role: 0,
         };
         recovered::TreeWalkable::walk_with(recovered.parse_tree.as_ref(), &mut projection);
         projection.inner.finish()?
@@ -167,6 +178,22 @@ fn assemble(occurrences: Vec<PlainOccurrence>, formulas: Vec<PlannedFormula>) ->
     new!(MeksoDocument { runs })
 }
 
+/// Whether compact notation can hold the occurrence: words of the source on
+/// one line that a literal can show (§4). A supplied terminator, a recovery
+/// marker or a hard break keeps the source order. TeX `\text{...}` and MathML
+/// `mtext` cannot carry a backslash, a caret or a tilde. Only a word that a
+/// formula keeps as a literal can hold such text, so a check per occurrence
+/// equals a check per literal.
+#[requires(true)]
+#[ensures(ret -> occurrence.leaves.iter().all(|leaf| leaf.role == BracketSourceFragmentRole::Normal))]
+fn notation_safe(occurrence: &PlainOccurrence) -> bool {
+    occurrence.leaves.iter().all(|leaf| {
+        leaf.role == BracketSourceFragmentRole::Normal
+            && literal_part_is_valid(&leaf.text)
+            && !leaf.text.contains(['\\', '^', '~'])
+    })
+}
+
 /// A supplied terminator: every leaf of the occurrence is elided.
 #[requires(true)]
 #[ensures(ret == occurrence.leaves.iter().all(|leaf| leaf.role == BracketSourceFragmentRole::Elided))]
@@ -197,97 +224,100 @@ struct PlannedFormula {
     expression: MeksoExpr,
 }
 
-/// The identity of an operator, decided from its cmavo and never from its
-/// spelling. The words keep the spelling of the plain projection.
-#[invariant(::Power { .. } => true, "any word of the operator token")]
-#[invariant(::Root { .. } => true, "any word of the operator token")]
-#[invariant(::RadixBase { .. } => true, "any word of the operator token")]
-#[invariant(::Negate { .. } => true, "any word of the operator token")]
-#[invariant(::Named { .. } => true, "any operator display")]
-#[derive(Debug)]
-enum Operator {
+/// The kind of a reduced operator (§2.2).
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperatorKind {
     Add,
     Subtract,
     Multiply,
     Divide,
     Ratio,
     /// `te'a`: a power.
-    Power {
-        word: MeksoExpr,
-    },
+    Power,
     /// `fe'a`: a root. Binary with an index, unary as a square root.
-    Root {
-        word: MeksoExpr,
-    },
+    Root,
     /// `ju'u`: a numeral base.
-    RadixBase {
-        word: MeksoExpr,
-    },
+    RadixBase,
     /// `va'a`: a negation when it has one operand.
-    Negate {
-        word: MeksoExpr,
-    },
+    Negate,
     /// Any other operator, shown by its words.
-    Named {
-        display: MeksoExpr,
-    },
+    Named,
 }
 
-impl Operator {
-    /// The operator of one token. `word` shows the token as plain does. Only
-    /// an operator that keeps its word asks for it, and a missing word gives
-    /// no operator.
+impl OperatorKind {
     #[requires(true)]
     #[ensures(true)]
-    fn from_token(token: &Token, word: impl FnOnce() -> Option<MeksoExpr>) -> Option<Self> {
-        Some(match token.cmavo() {
+    fn of_token(token: &Token) -> Self {
+        match token.cmavo() {
             Some(Cmavo::Suhi) => Self::Add,
             Some(Cmavo::Vuhu) => Self::Subtract,
             Some(Cmavo::Pihi) => Self::Multiply,
             Some(Cmavo::Fehi) => Self::Divide,
             Some(Cmavo::Pahi) => Self::Ratio,
-            Some(Cmavo::Teha) => Self::Power { word: word()? },
-            Some(Cmavo::Feha) => Self::Root { word: word()? },
-            Some(Cmavo::Juhu) => Self::RadixBase { word: word()? },
-            Some(Cmavo::Vaha) => Self::Negate { word: word()? },
-            _ => Self::Named { display: word()? },
-        })
+            Some(Cmavo::Teha) => Self::Power,
+            Some(Cmavo::Feha) => Self::Root,
+            Some(Cmavo::Juhu) => Self::RadixBase,
+            Some(Cmavo::Vaha) => Self::Negate,
+            _ => Self::Named,
+        }
+    }
+
+    /// The symbol of an operator without its arguments in the same display
+    /// node (§2.2).
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self, Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Ratio))]
+    fn standalone_symbol(self) -> Option<&'static str> {
+        match self {
+            Self::Add => Some("+"),
+            Self::Subtract => Some("−"),
+            Self::Multiply => Some("×"),
+            Self::Divide => Some("÷"),
+            Self::Ratio => Some("∶"),
+            Self::Power | Self::Root | Self::RadixBase | Self::Negate | Self::Named => None,
+        }
     }
 }
 
-/// A reduced operator and the words that it stands for. A shown operator
-/// stands for the same words.
-#[invariant(match operator {
-    Operator::Add | Operator::Subtract | Operator::Multiply | Operator::Divide | Operator::Ratio => true,
-    Operator::Power { word }
-    | Operator::Root { word }
-    | Operator::RadixBase { word }
-    | Operator::Negate { word }
-    | Operator::Named { display: word } => word.words() == Some(*words),
-})]
+/// A reduced operator: its kind, and its words as plain shows them.
+#[invariant(word.words() == Some(*words))]
 #[derive(Debug)]
 struct SpannedOperator {
-    operator: Operator,
+    kind: OperatorKind,
+    word: MeksoExpr,
     words: WordSpan,
 }
 
 impl SpannedOperator {
-    /// The notation for the operator on its own.
+    /// The notation for the operator on its own: its symbol, or its words.
     #[requires(true)]
     #[ensures(ret.words() == Some(old(self.words)))]
     fn into_display(self) -> MeksoExpr {
-        let data!(SpannedOperator { operator, words }) = self.into_data();
-        match operator {
-            Operator::Add => operator_symbol("+", words),
-            Operator::Subtract => operator_symbol("−", words),
-            Operator::Multiply => operator_symbol("×", words),
-            Operator::Divide => operator_symbol("÷", words),
-            Operator::Ratio => operator_symbol("∶", words),
-            Operator::Power { word }
-            | Operator::Root { word }
-            | Operator::RadixBase { word }
-            | Operator::Negate { word }
-            | Operator::Named { display: word } => word,
+        let data!(SpannedOperator { kind, word, words }) = self.into_data();
+        match kind.standalone_symbol() {
+            Some(symbol) => operator_symbol(symbol, words),
+            None => word,
+        }
+    }
+
+    /// The head of a forethought call with `arity` arguments. Only `su'i`,
+    /// `vu'u`, `pi'i` and `fe'i` with at least two arguments show a symbol.
+    /// Every other head keeps its words (§2.2).
+    #[requires(arity > 0)]
+    #[ensures(ret.words() == Some(old(self.words)))]
+    fn into_call_head(self, arity: usize) -> MeksoExpr {
+        let symbolic = arity >= 2
+            && matches!(
+                self.kind,
+                OperatorKind::Add
+                    | OperatorKind::Subtract
+                    | OperatorKind::Multiply
+                    | OperatorKind::Divide
+            );
+        if symbolic {
+            self.into_display()
+        } else {
+            self.into_data().word
         }
     }
 }
@@ -349,16 +379,55 @@ struct Frame {
     start: usize,
 }
 
+/// An entry role of §1: a node kind at which the plain walk tries a formula.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryRole {
+    Mekso,
+    NumberWords,
+    LetterString,
+    NumberOrLetterWords,
+    PaRunQuantifier,
+    NumberMekso,
+    LerfuStringMekso,
+    LerfuStringSumti,
+    MeksoQuantifier,
+    ExpMeksoQuantifier,
+    ParenthesizedMeksoOperand,
+    AtomicMeksoOperator,
+    ExpMex2,
+}
+
+/// One entry-role node, named by its role and its first word. Two nodes of
+/// one role that start at the same word are nested, so the plain walk meets
+/// them in a fixed order.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RoleVisit {
+    role: EntryRole,
+    first: Option<usize>,
+}
+
 /// The walker state. Its fields change on every event, so its consistency is
 /// stated on the methods that change it.
 #[invariant(true)]
 struct Projection<'o> {
     occurrences: &'o [PlainOccurrence],
+    /// `next_words[index]` is the first occurrence at or after `index` that
+    /// is not a supplied terminator, or the occurrence count.
+    next_words: Vec<usize>,
+    /// `unsafe_before[index]` counts the occurrences before `index` that
+    /// compact notation cannot hold (see `notation_safe`).
+    unsafe_before: Vec<usize>,
     /// The next unconsumed occurrence.
     cursor: usize,
-    /// Accepted formulas in source order. An embedded frame takes back the ones
-    /// that it planned.
-    formulas: Vec<PlannedFormula>,
+    /// Accepted formulas by start occurrence. Prose that a failed candidate
+    /// walked keeps its nested formulas here for the plain descent. A
+    /// successful candidate takes back the ones inside its prose.
+    formulas: std::collections::BTreeMap<usize, PlannedFormula>,
+    /// Prose bodies that a candidate walked and no later walk consumed yet:
+    /// first word to end cursor.
+    prose_frames: std::collections::BTreeMap<usize, usize>,
     options: BracketRenderOptions,
     cancellation: jbotci_interrupt::CancellationToken,
     error: Option<OutputError>,
@@ -366,33 +435,88 @@ struct Projection<'o> {
     values: Vec<Value>,
     /// The current candidate cannot become one formula.
     failed: bool,
+    /// The build reads prose bodies from `prose_frames` instead of walking
+    /// them: the second build of a successful candidate.
+    reuse_prose: bool,
+    /// Prose bodies that the current build stood in for without words.
+    prose_placeholders: usize,
+    /// Entry roles that the current build entered and did not leave yet.
+    open: Vec<RoleVisit>,
+    /// The first entry of `open` below the root of the current candidate.
+    scope: usize,
+    /// The open entry roles at the failure of the current candidate. Each one
+    /// contains the failure, so its own candidate fails too.
+    failed_chain: Vec<RoleVisit>,
+    /// Entry roles that a failed candidate proved to fail, deepest first, so
+    /// the next one in pre-order is last. The plain descent skips them.
+    doomed: Vec<RoleVisit>,
     /// Plain-mode depth inside a mekso whose compact form failed. A letter
     /// string there is mathematical.
     math_depth: usize,
     /// Plain-mode depth inside a chain that keeps its operator words (§4).
     operator_words: usize,
+    /// Visited tokens and leftover skip records, for the work tests.
+    #[cfg(test)]
+    work: Work,
+}
+
+/// What a projection did, for the tests that bound its cost.
+#[cfg(test)]
+#[invariant(true)]
+#[derive(Debug, Default, Clone, Copy)]
+struct Work {
+    /// Token visits by every walk, the shape walks included.
+    tokens: usize,
+    /// Skip records that no plain walk consumed.
+    stale_doomed: usize,
 }
 
 impl<'o> Projection<'o> {
     #[requires(true)]
     #[ensures(ret.cursor == 0 && ret.formulas.is_empty() && ret.mode == Mode::Plain && ret.values.is_empty())]
+    #[ensures(ret.next_words.len() == occurrences.len() + 1 && ret.unsafe_before.len() == occurrences.len() + 1)]
     fn new(
         occurrences: &'o [PlainOccurrence],
         options: BracketRenderOptions,
         cancellation: &jbotci_interrupt::CancellationToken,
     ) -> Self {
+        let mut next_words = vec![occurrences.len(); occurrences.len() + 1];
+        for index in (0..occurrences.len()).rev() {
+            next_words[index] = if is_supplied(&occurrences[index]) {
+                next_words[index + 1]
+            } else {
+                index
+            };
+        }
+        let mut unsafe_before = Vec::with_capacity(occurrences.len() + 1);
+        unsafe_before.push(0);
+        for occurrence in occurrences {
+            let count = unsafe_before.last().copied().unwrap_or(0);
+            unsafe_before.push(count + usize::from(!notation_safe(occurrence)));
+        }
         Self {
             occurrences,
+            next_words,
+            unsafe_before,
             cursor: 0,
-            formulas: Vec::new(),
+            formulas: std::collections::BTreeMap::new(),
+            prose_frames: std::collections::BTreeMap::new(),
             options,
             cancellation: cancellation.clone(),
             error: None,
             mode: Mode::Plain,
             values: Vec::new(),
             failed: false,
+            reuse_prose: false,
+            prose_placeholders: 0,
+            open: Vec::new(),
+            scope: 0,
+            failed_chain: Vec::new(),
+            doomed: Vec::new(),
             math_depth: 0,
             operator_words: 0,
+            #[cfg(test)]
+            work: Work::default(),
         }
     }
 
@@ -408,36 +532,35 @@ impl<'o> Projection<'o> {
             return Err(OutputError::Interrupted);
         }
         // Supplied terminators after the last word close the text.
-        while self.occurrences.get(self.cursor).is_some_and(is_supplied) {
-            self.cursor += 1;
-        }
+        self.cursor = self.next_words[self.cursor];
         if self.cursor != self.occurrences.len() {
             return Err(OutputError::Render(
                 "mekso projection did not consume every plain occurrence".to_owned(),
             ));
         }
-        Ok(self.formulas)
+        Ok(self.formulas.into_values().collect())
     }
 
     /// The next occurrence that is not a supplied terminator.
-    #[requires(true)]
+    #[requires(self.cursor <= self.occurrences.len())]
     #[ensures(ret.is_none_or(|index| index >= self.cursor && index < self.occurrences.len() && !is_supplied(&self.occurrences[index])))]
     fn next_word(&self) -> Option<usize> {
-        let mut index = self.cursor;
-        while let Some(occurrence) = self.occurrences.get(index) {
-            if !is_supplied(occurrence) {
-                return Some(index);
-            }
-            index += 1;
-        }
-        None
+        let index = self.next_words[self.cursor];
+        (index < self.occurrences.len()).then_some(index)
     }
 
     /// Whether supplied terminators wait before the next word.
-    #[requires(true)]
-    #[ensures(true)]
+    #[requires(self.cursor <= self.occurrences.len())]
+    #[ensures(ret == self.occurrences.get(self.cursor).is_some_and(is_supplied))]
     fn has_pending_supplied(&self) -> bool {
         self.occurrences.get(self.cursor).is_some_and(is_supplied)
+    }
+
+    /// Whether compact notation can hold every occurrence of `start..end`.
+    #[requires(start <= end && end <= self.occurrences.len())]
+    #[ensures(ret == (self.unsafe_before[end] == self.unsafe_before[start]))]
+    fn range_is_safe(&self, start: usize, end: usize) -> bool {
+        self.unsafe_before[end] == self.unsafe_before[start]
     }
 
     /// Consume one word, with the supplied terminators before it.
@@ -459,16 +582,24 @@ impl<'o> Projection<'o> {
     #[ensures(self.error.is_some() || self.cursor > old(self.cursor))]
     #[ensures(!self.failed -> self.cursor == old(self.cursor) + 1)]
     fn advance_token(&mut self, token: &Token) {
-        // Compact notation cannot hold an attached indicator or emphasis, or a
-        // supplied terminator (§4). Failing here instead of at the end of the
-        // candidate keeps tokens and occurrences one to one while a candidate
-        // builds, so the occurrence of a token is the cursor before it.
-        if !matches!(
-            token.as_indicators().as_data(),
-            WithIndicatorsData::Plain(_)
-        ) || self.has_pending_supplied()
+        // Compact notation cannot hold an attached indicator or emphasis, a
+        // supplied terminator, or a word that it cannot write (§4). Failing
+        // here instead of at the end of the candidate keeps tokens and
+        // occurrences one to one while a candidate builds, so the occurrence
+        // of a token is the cursor before it.
+        let word = self.next_word();
+        let writable = word.is_some_and(|index| self.range_is_safe(index, index + 1));
+        if !writable
+            || !matches!(
+                token.as_indicators().as_data(),
+                WithIndicatorsData::Plain(_)
+            )
         {
-            self.failed = true;
+            self.fail();
+        } else if self.has_pending_supplied() {
+            // The supplied terminators lie before the token, so a node that
+            // starts at the token does not hold them.
+            self.fail_with_gap(word);
         }
         self.advance();
     }
@@ -485,10 +616,34 @@ impl<'o> Projection<'o> {
         self.mode == Mode::Build && !self.failed && self.error.is_none()
     }
 
+    /// Fail the current candidate. Every entry role that is open below its
+    /// root contains the failure.
     #[requires(true)]
     #[ensures(self.failed)]
     fn fail(&mut self) {
+        self.fail_with_gap(None);
+    }
+
+    /// Fail the current candidate at supplied terminators before the word
+    /// `gap`. An open entry role that starts at `gap` does not hold them, so
+    /// its own candidate can still succeed.
+    #[requires(true)]
+    #[ensures(self.failed)]
+    #[ensures(old(self.failed) -> self.failed_chain.len() == old(self.failed_chain.len()))]
+    fn fail_with_gap(&mut self, gap: Option<usize>) {
+        if self.failed {
+            return;
+        }
         self.failed = true;
+        if self.mode == Mode::Build {
+            let open = self.open.get(self.scope..).unwrap_or_default();
+            self.failed_chain.clear();
+            self.failed_chain.extend(
+                open.iter()
+                    .filter(|visit| gap.is_none() || visit.first != gap)
+                    .copied(),
+            );
+        }
     }
 
     /// The build stack and the cursor before a node.
@@ -605,7 +760,8 @@ impl<'o> Projection<'o> {
     fn push_named_operator(&mut self, words: WordSpan, display: MeksoExpr) {
         let display = display.with_words(words);
         self.push(Value::Operator(new!(SpannedOperator {
-            operator: Operator::Named { display },
+            kind: OperatorKind::Named,
+            word: display,
             words,
         })));
     }
@@ -632,7 +788,7 @@ impl<'o> Projection<'o> {
     fn children(&mut self, base: usize, count: usize) -> Option<Children> {
         if self.values.len() != base + count {
             self.values.truncate(base);
-            self.failed = true;
+            self.fail();
             return None;
         }
         Some(Children {
@@ -677,13 +833,63 @@ impl<'o> Projection<'o> {
         self.math_depth -= 1;
     }
 
+    /// Plain-mode visit of an entry role. A skip record of a failed candidate
+    /// for this node, or a context that does not allow a formula here, sends
+    /// the walk straight to `descend`. Otherwise the node tries one formula,
+    /// and `descend` runs when it fails.
+    #[requires(self.mode == Mode::Plain)]
+    #[ensures(self.mode == Mode::Plain && self.values.len() == old(self.values.len()))]
+    fn visit_role<T>(
+        &mut self,
+        role: EntryRole,
+        allowed: bool,
+        node: &T,
+        descend: impl FnOnce(&mut Self),
+    ) where
+        T: for<'tree> model::TreeWalkable<'tree>,
+    {
+        let visit = RoleVisit {
+            role,
+            first: self.next_word(),
+        };
+        let doomed = self.doomed.last() == Some(&visit);
+        if doomed {
+            self.doomed.pop();
+        }
+        let mark = self.doomed.len();
+        if !doomed && allowed && self.try_formula(node) {
+            return;
+        }
+        descend(self);
+        // The descent consumes every skip record of this node's failure, in
+        // pre-order. A record left over names no later node, so it goes.
+        if self.doomed.len() > mark {
+            #[cfg(test)]
+            {
+                self.work.stale_doomed += self.doomed.len() - mark;
+            }
+            self.doomed.truncate(mark);
+        }
+    }
+
+    /// Build-mode walk of an entry role: the role stays open while `build`
+    /// walks and reduces the node.
+    #[requires(self.mode == Mode::Build)]
+    #[ensures(self.open.len() == old(self.open.len()))]
+    fn in_role(&mut self, role: EntryRole, build: impl FnOnce(&mut Self)) {
+        let first = self.next_word();
+        self.open.push(RoleVisit { role, first });
+        build(self);
+        self.open.pop();
+    }
+
     /// Try to replace the subtree at `node` with one formula. The result is
     /// true when the subtree needs no further descent: it became a formula, or
     /// the projection stopped with an error.
     #[requires(self.mode == Mode::Plain)]
     #[ensures(self.mode == Mode::Plain && self.values.len() == old(self.values.len()))]
-    #[ensures(!ret -> self.formulas.len() == old(self.formulas.len()))]
-    #[ensures(ret && self.error.is_none() -> self.formulas.len() == old(self.formulas.len()) + 1)]
+    #[ensures(self.failed_chain.is_empty())]
+    #[ensures(!ret -> self.cursor == old(self.cursor) || old(self.next_word()) == Some(self.cursor))]
     fn try_formula<T>(&mut self, node: &T) -> bool
     where
         T: for<'tree> model::TreeWalkable<'tree>,
@@ -698,7 +904,75 @@ impl<'o> Projection<'o> {
         let Some(start) = self.next_word() else {
             return false;
         };
+        let (built, placeholders) = self.build_candidate(node, start, false);
+        let chain = std::mem::take(&mut self.failed_chain);
+        if self.error.is_some() {
+            return true;
+        }
+        let end = self.cursor;
+        let Some(mut expression) = built.filter(|_| self.range_is_safe(start, end)) else {
+            self.cursor = start;
+            // The plain descent meets the open roles in this order.
+            self.doomed.extend(chain.into_iter().rev());
+            return false;
+        };
+        if placeholders > 0 {
+            // The first build stood in for its prose bodies. The second one
+            // reads them back with their nested formulas, so no body is walked
+            // twice. The reductions do not read prose words, so it succeeds
+            // exactly when the first one did.
+            let (rebuilt, _) = self.build_candidate(node, start, true);
+            self.failed_chain.clear();
+            match rebuilt {
+                Some(rebuilt) if self.cursor == end => expression = rebuilt,
+                _ => {
+                    self.error.get_or_insert_with(|| {
+                        OutputError::Render(
+                            "mekso projection could not rebuild a formula with prose".to_owned(),
+                        )
+                    });
+                    return true;
+                }
+            }
+        }
+        let words = new!(WordSpan { start, end });
+        // The formula stands for every word of its range, including the
+        // delimiters of a node that passed its child through.
+        self.formulas.insert(
+            start,
+            new!(PlannedFormula {
+                start,
+                end,
+                expression: expression.with_words(words),
+            }),
+        );
+        true
+    }
+
+    /// One build of the candidate at `node` from the word `start`: its
+    /// expression when the subtree reduces to exactly one value, and the
+    /// number of prose bodies that the build stood in for.
+    #[requires(self.mode == Mode::Plain)]
+    #[requires(start < self.occurrences.len())]
+    #[ensures(self.mode == Mode::Plain && self.values.len() == old(self.values.len()))]
+    #[ensures(ret.0.as_ref().is_none_or(|expression| expression.words().is_some()))]
+    fn build_candidate<T>(
+        &mut self,
+        node: &T,
+        start: usize,
+        reuse: bool,
+    ) -> (Option<MeksoExpr>, usize)
+    where
+        T: for<'tree> model::TreeWalkable<'tree>,
+    {
         let base = self.values.len();
+        // The root of the candidate is not part of its own skip records:
+        // the plain descent never visits it again.
+        let saved = (
+            std::mem::replace(&mut self.scope, self.open.len() + 1),
+            std::mem::replace(&mut self.prose_placeholders, 0),
+            std::mem::replace(&mut self.reuse_prose, reuse),
+        );
         self.cursor = start;
         self.mode = Mode::Build;
         self.failed = false;
@@ -708,80 +982,124 @@ impl<'o> Projection<'o> {
         self.failed = false;
         let value = if built { self.values.pop() } else { None };
         self.values.truncate(base);
-        if self.error.is_some() {
-            return true;
-        }
-        let end = self.cursor;
+        let placeholders = self.prose_placeholders;
+        (self.scope, self.prose_placeholders, self.reuse_prose) = saved;
         let expression = match value {
             Some(Value::Expr(expression)) => Some(expression),
             Some(Value::Operator(operator)) => Some(operator.into_display()),
             Some(Value::Prose(_)) | None => None,
         };
-        let words = try_new!(WordSpan { start, end }).ok();
-        match (expression, words) {
-            (Some(expression), Some(words))
-                if self.range_is_compact(start, end)
-                    && expression_literals_supported(&expression) =>
-            {
-                // The formula stands for every word of its range, including
-                // the delimiters of a node that passed its child through.
-                self.formulas.push(new!(PlannedFormula {
-                    start,
-                    end,
-                    expression: expression.with_words(words),
-                }));
-                true
-            }
-            _ => {
-                self.cursor = start;
-                false
-            }
+        (
+            expression.filter(|expression| expression.words().is_some()),
+            placeholders,
+        )
+    }
+
+    /// Plain-mode visit of a sumti or selbri. A body that a failed candidate
+    /// already walked as prose keeps its words and formulas, so the walk only
+    /// moves past it.
+    #[requires(self.mode == Mode::Plain)]
+    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words))]
+    fn plain_body(&mut self, descend: impl FnOnce(&mut Self)) {
+        if let Some(end) = self
+            .next_word()
+            .and_then(|first| self.prose_frames.remove(&first))
+        {
+            self.cursor = end;
+            return;
         }
+        self.outside_math(descend);
     }
 
-    /// Compact notation needs written words on one line: a supplied
-    /// terminator, a recovery marker or a hard break inside it keeps the
-    /// source order (§4).
-    #[requires(start <= end && end <= self.occurrences.len())]
-    #[ensures(true)]
-    fn range_is_compact(&self, start: usize, end: usize) -> bool {
-        self.occurrences[start..end].iter().all(|occurrence| {
-            occurrence.leaves.iter().all(|leaf| {
-                leaf.role == BracketSourceFragmentRole::Normal && !leaf.text.contains(['\n', '\r'])
-            })
-        })
-    }
-
-    /// Walk embedded prose in plain mode inside a candidate, then push its
-    /// words and nested formulas as one prose value.
+    /// Walk embedded prose in plain mode inside a candidate, then push one
+    /// prose value. The first build walks a body once and keeps its end; its
+    /// nested formulas stay with the other formulas. The value then only
+    /// stands for the words. The second build reads the body back and pushes
+    /// its words and nested formulas as one row.
     #[requires(self.mode == Mode::Build)]
     #[ensures(self.mode == Mode::Build)]
     #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words))]
-    #[ensures(self.formulas.len() == old(self.formulas.len()))]
     fn embedded_prose(&mut self, descend: impl FnOnce(&mut Self)) {
         if self.abandoned() {
             return;
         }
         let start = self.cursor;
-        let formulas = self.formulas.len();
-        let saved = (self.math_depth, self.operator_words);
-        // The prose starts outside every mekso: its letters are words again,
-        // and its own chains do not inherit the outer operator words.
-        self.mode = Mode::Plain;
-        self.math_depth = 0;
-        self.operator_words = 0;
-        descend(self);
-        self.mode = Mode::Build;
-        (self.math_depth, self.operator_words) = saved;
-        let nested = self.formulas.split_off(formulas);
-        if self.error.is_some() {
+        let Some(first) = self.next_word() else {
+            return self.fail();
+        };
+        if self.reuse_prose {
+            let Some(end) = self.prose_frames.remove(&first) else {
+                self.error = Some(OutputError::Render(
+                    "mekso projection lost a prose body between two builds".to_owned(),
+                ));
+                return;
+            };
+            let nested = self.take_formulas(start, end);
+            self.cursor = end;
+            match prose_expression(self.occurrences, start, end, nested) {
+                Some(prose) => self.push(Value::Prose(prose)),
+                None => self.fail(),
+            }
             return;
         }
-        match prose_expression(self.occurrences, start, self.cursor, nested) {
-            Some(prose) => self.push(Value::Prose(prose)),
-            None => self.fail(),
+        let end = match self.prose_frames.get(&first) {
+            // A candidate around this one walked the body already.
+            Some(&end) => end,
+            None => {
+                let saved = (self.math_depth, self.operator_words);
+                // The prose starts outside every mekso: its letters are words
+                // again, and its own chains do not inherit the outer operator
+                // words.
+                self.mode = Mode::Plain;
+                self.math_depth = 0;
+                self.operator_words = 0;
+                descend(self);
+                self.mode = Mode::Build;
+                (self.math_depth, self.operator_words) = saved;
+                if self.error.is_some() {
+                    return;
+                }
+                self.prose_frames.insert(first, self.cursor);
+                self.cursor
+            }
+        };
+        self.cursor = end;
+        if !self.range_is_safe(start, end) {
+            return self.fail();
         }
+        let Some(words) = try_new!(WordSpan { start, end }).ok() else {
+            return self.fail();
+        };
+        self.prose_placeholders += 1;
+        self.push(Value::Prose(prose_placeholder(words)));
     }
+
+    /// Take the planned formulas that start inside `start..end`, in order.
+    #[requires(start <= end)]
+    #[ensures(ret.windows(2).all(|pair| pair[0].end <= pair[1].start))]
+    #[ensures(ret.iter().all(|formula| start <= formula.start && formula.start < end))]
+    fn take_formulas(&mut self, start: usize, end: usize) -> Vec<PlannedFormula> {
+        let mut taken = Vec::new();
+        while let Some(&key) = self.formulas.range(start..end).next().map(|(key, _)| key) {
+            if let Some(formula) = self.formulas.remove(&key) {
+                taken.push(formula);
+            }
+        }
+        taken
+    }
+}
+
+/// The stand-in for a prose body in the first build of a candidate. It
+/// stands for the words of the body, which is all that the reductions read.
+/// The first build never becomes a formula when it holds one: the second
+/// build replaces it with the real row.
+#[requires(true)]
+#[ensures(ret.words() == Some(words))]
+fn prose_placeholder(words: WordSpan) -> MeksoExpr {
+    new!(MeksoExpr::Literal {
+        parts: vec!["prose".to_owned()],
+        words,
+    })
 }
 
 /// Words and nested formulas of embedded prose as one row.
@@ -830,12 +1148,16 @@ fn prose_expression(
 }
 
 /// The plain shape of a mekso that decides whether a source-order rendering
-/// keeps its operator words (§4).
+/// keeps its operator words (§4). It counts the operations of this mekso's own
+/// chain: a nested mekso and an embedded prose body hold chains of their own.
+/// The walk stops at them, so each failed mekso walks only its own nodes.
 #[invariant(true)]
 #[derive(Default)]
 struct MeksoShape {
     operations: usize,
     bihe: bool,
+    #[cfg(test)]
+    tokens: usize,
 }
 
 impl MeksoShape {
@@ -843,7 +1165,8 @@ impl MeksoShape {
     #[ensures(true)]
     fn of(node: &model::MeksoSyntax) -> Self {
         let mut shape = Self::default();
-        node.walk_with(&mut shape);
+        // The walk starts below `node`, because the walker stops at a mekso.
+        model::walk::mekso(&mut shape, node);
         shape
     }
 
@@ -855,6 +1178,18 @@ impl MeksoShape {
 }
 
 impl<'tree> model::TreeWalker<'tree> for MeksoShape {
+    #[requires(true)]
+    #[ensures(self.operations == old(self.operations) && self.bihe == old(self.bihe))]
+    fn walk_mekso(&mut self, _node: &'tree model::MeksoSyntax) {}
+
+    #[requires(true)]
+    #[ensures(self.operations == old(self.operations) && self.bihe == old(self.bihe))]
+    fn walk_sumti(&mut self, _node: &'tree model::SumtiSyntax) {}
+
+    #[requires(true)]
+    #[ensures(self.operations == old(self.operations) && self.bihe == old(self.bihe))]
+    fn walk_selbri(&mut self, _node: &'tree model::SelbriSyntax) {}
+
     #[requires(true)]
     #[ensures(self.operations >= old(self.operations) + node.continuations.len())]
     fn walk_infix_mekso(&mut self, node: &'tree model::InfixMeksoSyntax) {
@@ -868,6 +1203,13 @@ impl<'tree> model::TreeWalker<'tree> for MeksoShape {
         self.bihe = true;
         model::walk::mekso_precedence_tail(self, node);
     }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(self.tokens == old(self.tokens) + 1)]
+    fn walk_atom(&mut self, _atom: model::AtomRef<'tree>) {
+        self.tokens += 1;
+    }
 }
 
 impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
@@ -875,6 +1217,10 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[ensures(self.error.is_some() || self.abandoned() || self.cursor > old(self.cursor))]
     fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
         let model::AtomRef::Token(token) = atom;
+        #[cfg(test)]
+        {
+            self.work.tokens += 1;
+        }
         match self.mode {
             Mode::Plain => self.advance(),
             Mode::Build if self.abandoned() => {}
@@ -903,7 +1249,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[ensures(self.math_depth == old(self.math_depth))]
     fn walk_sumti(&mut self, node: &'tree model::SumtiSyntax) {
         match self.mode {
-            Mode::Plain => self.outside_math(|this| model::walk::sumti(this, node)),
+            Mode::Plain => self.plain_body(|this| model::walk::sumti(this, node)),
             Mode::Build => self.embedded_prose(|this| model::walk::sumti(this, node)),
         }
     }
@@ -912,12 +1258,14 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[ensures(self.math_depth == old(self.math_depth))]
     fn walk_selbri(&mut self, node: &'tree model::SelbriSyntax) {
         match self.mode {
-            Mode::Plain => self.outside_math(|this| model::walk::selbri(this, node)),
+            Mode::Plain => self.plain_body(|this| model::walk::selbri(this, node)),
             Mode::Build => self.embedded_prose(|this| model::walk::selbri(this, node)),
         }
     }
 
     // Entry roles (§1). In plain mode each tries a formula, then descends.
+    // In build mode each stays open while it reduces, so a failure inside it
+    // can name it for the plain descent.
 
     #[requires(true)]
     #[ensures(self.mode == old(self.mode))]
@@ -927,14 +1275,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Build {
-            model::walk::mekso(self, node);
-            return;
+            return self.in_role(EntryRole::Mekso, |this| model::walk::mekso(this, node));
         }
-        if !self.options.show_elided && self.try_formula(node) {
-            return;
-        }
-        let retain = MeksoShape::of(node).retain_operator_words();
-        self.descend_math(retain, |this| model::walk::mekso(this, node));
+        let allowed = !self.options.show_elided;
+        self.visit_role(EntryRole::Mekso, allowed, node, |this| {
+            let shape = MeksoShape::of(node);
+            #[cfg(test)]
+            {
+                this.work.tokens += shape.tokens;
+            }
+            this.descend_math(shape.retain_operator_words(), |this| {
+                model::walk::mekso(this, node)
+            });
+        });
     }
 
     #[requires(true)]
@@ -945,28 +1298,29 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !self.try_formula(node) {
-                model::walk::number_words(self, node);
+            return self.visit_role(EntryRole::NumberWords, true, node, |this| {
+                model::walk::number_words(this, node)
+            });
+        }
+        self.in_role(EntryRole::NumberWords, |this| {
+            // A number reads its tokens directly. Values inside a composite
+            // letter word are not separate operands.
+            let frame = this.frame();
+            model::walk::number_words(this, node);
+            if !this.building() {
+                return;
             }
-            return;
-        }
-        // A number reads its tokens directly. Values inside a composite
-        // letter word are not separate operands.
-        let frame = self.frame();
-        model::walk::number_words(self, node);
-        if !self.building() {
-            return;
-        }
-        self.values.truncate(frame.base);
-        let Some(words) = self.frame_words(frame) else {
-            return;
-        };
-        let parsed = number_tokens(node)
-            .and_then(|tokens| number_expression(&tokens, words, self.occurrences));
-        let Some(expression) = parsed.or_else(|| self.literal(words.start, words.end)) else {
-            return;
-        };
-        self.push_reduced(words, expression);
+            this.values.truncate(frame.base);
+            let Some(words) = this.frame_words(frame) else {
+                return;
+            };
+            let parsed = number_tokens(node)
+                .and_then(|tokens| number_expression(&tokens, words, this.occurrences));
+            let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
+                return;
+            };
+            this.push_reduced(words, expression);
+        });
     }
 
     #[requires(true)]
@@ -977,25 +1331,27 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !(self.math_depth > 0 && self.try_formula(node)) {
-                model::walk::letter_string(self, node);
+            let allowed = self.math_depth > 0;
+            return self.visit_role(EntryRole::LetterString, allowed, node, |this| {
+                model::walk::letter_string(this, node)
+            });
+        }
+        self.in_role(EntryRole::LetterString, |this| {
+            let frame = this.frame();
+            model::walk::letter_string(this, node);
+            if !this.building() {
+                return;
             }
-            return;
-        }
-        let frame = self.frame();
-        model::walk::letter_string(self, node);
-        if !self.building() {
-            return;
-        }
-        self.values.truncate(frame.base);
-        let Some(words) = self.frame_words(frame) else {
-            return;
-        };
-        let parsed = parse_letter_string(node).map(|text| identifier(text, false, words));
-        let Some(expression) = parsed.or_else(|| self.literal(words.start, words.end)) else {
-            return;
-        };
-        self.push_reduced(words, expression);
+            this.values.truncate(frame.base);
+            let Some(words) = this.frame_words(frame) else {
+                return;
+            };
+            let parsed = parse_letter_string(node).map(|text| identifier(text, false, words));
+            let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
+                return;
+            };
+            this.push_reduced(words, expression);
+        });
     }
 
     #[requires(true)]
@@ -1005,10 +1361,14 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        if self.mode == Mode::Plain && self.try_formula(node) {
-            return;
+        if self.mode == Mode::Plain {
+            return self.visit_role(EntryRole::NumberOrLetterWords, true, node, |this| {
+                model::walk::number_or_letter_words(this, node)
+            });
         }
-        model::walk::number_or_letter_words(self, node);
+        self.in_role(EntryRole::NumberOrLetterWords, |this| {
+            model::walk::number_or_letter_words(this, node)
+        });
     }
 
     #[requires(true)]
@@ -1021,15 +1381,16 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.mode == Mode::Plain {
             // A bare number becomes a formula at the number words. Only an
             // attached XI makes the quantifier itself the candidate.
-            if self.options.show_elided || node.free_modifiers.is_empty() || !self.try_formula(node)
-            {
-                model::walk::pa_run_quantifier(self, node);
-            }
-            return;
+            let allowed = !self.options.show_elided && !node.free_modifiers.is_empty();
+            return self.visit_role(EntryRole::PaRunQuantifier, allowed, node, |this| {
+                model::walk::pa_run_quantifier(this, node)
+            });
         }
-        let frame = self.frame();
-        model::walk::pa_run_quantifier(self, node);
-        self.reduce_subscripted(frame);
+        self.in_role(EntryRole::PaRunQuantifier, |this| {
+            let frame = this.frame();
+            model::walk::pa_run_quantifier(this, node);
+            this.reduce_subscripted(frame);
+        });
     }
 
     #[requires(true)]
@@ -1039,10 +1400,15 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        if self.mode == Mode::Plain && !self.options.show_elided && self.try_formula(node) {
-            return;
+        if self.mode == Mode::Plain {
+            let allowed = !self.options.show_elided;
+            return self.visit_role(EntryRole::NumberMekso, allowed, node, |this| {
+                model::walk::number_mekso(this, node)
+            });
         }
-        model::walk::number_mekso(self, node);
+        self.in_role(EntryRole::NumberMekso, |this| {
+            model::walk::number_mekso(this, node)
+        });
     }
 
     #[requires(true)]
@@ -1053,15 +1419,16 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !self.options.show_elided && self.try_formula(node) {
-                return;
-            }
-            self.descend_math(false, |this| model::walk::lerfu_string_mekso(this, node));
-            return;
+            let allowed = !self.options.show_elided;
+            return self.visit_role(EntryRole::LerfuStringMekso, allowed, node, |this| {
+                this.descend_math(false, |this| model::walk::lerfu_string_mekso(this, node))
+            });
         }
-        let frame = self.frame();
-        model::walk::lerfu_string_mekso(self, node);
-        self.reduce_subscripted(frame);
+        self.in_role(EntryRole::LerfuStringMekso, |this| {
+            let frame = this.frame();
+            model::walk::lerfu_string_mekso(this, node);
+            this.reduce_subscripted(frame);
+        });
     }
 
     #[requires(true)]
@@ -1080,16 +1447,16 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
                     model::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
                 )
             });
-            if !((has_numeric_continuation || !node.free_modifiers.is_empty())
-                && self.try_formula(node))
-            {
-                model::walk::lerfu_string_sumti(self, node);
-            }
-            return;
+            let allowed = has_numeric_continuation || !node.free_modifiers.is_empty();
+            return self.visit_role(EntryRole::LerfuStringSumti, allowed, node, |this| {
+                model::walk::lerfu_string_sumti(this, node)
+            });
         }
-        let frame = self.frame();
-        model::walk::lerfu_string_sumti(self, node);
-        self.reduce_subscripted(frame);
+        self.in_role(EntryRole::LerfuStringSumti, |this| {
+            let frame = this.frame();
+            model::walk::lerfu_string_sumti(this, node);
+            this.reduce_subscripted(frame);
+        });
     }
 
     #[requires(true)]
@@ -1100,29 +1467,16 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !self.options.show_elided && self.try_formula(node) {
-                return;
-            }
-            self.descend_math(false, |this| model::walk::mekso_quantifier(this, node));
-            return;
+            let allowed = !self.options.show_elided;
+            return self.visit_role(EntryRole::MeksoQuantifier, allowed, node, |this| {
+                this.descend_math(false, |this| model::walk::mekso_quantifier(this, node))
+            });
         }
-        let frame = self.frame();
-        model::walk::mekso_quantifier(self, node);
-        if !self.building() {
-            return;
-        }
-        let Some(body) = self
-            .children(frame.base, 1)
-            .and_then(|mut children| children.expr())
-        else {
-            return self.fail();
-        };
-        let Some(words) = self.frame_words(frame) else {
-            return;
-        };
-        // The pair replaces `vei` and a written `ve'o`. It stays even when
-        // the body needs no grouping (§2).
-        self.push_expr(written_parentheses(words, body));
+        self.in_role(EntryRole::MeksoQuantifier, |this| {
+            let frame = this.frame();
+            model::walk::mekso_quantifier(this, node);
+            this.reduce_written_group(frame);
+        });
     }
 
     #[requires(true)]
@@ -1133,13 +1487,14 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !self.options.show_elided && self.try_formula(node) {
-                return;
-            }
-            self.descend_math(false, |this| model::walk::exp_mekso_quantifier(this, node));
-            return;
+            let allowed = !self.options.show_elided;
+            return self.visit_role(EntryRole::ExpMeksoQuantifier, allowed, node, |this| {
+                this.descend_math(false, |this| model::walk::exp_mekso_quantifier(this, node))
+            });
         }
-        model::walk::exp_mekso_quantifier(self, node);
+        self.in_role(EntryRole::ExpMeksoQuantifier, |this| {
+            model::walk::exp_mekso_quantifier(this, node)
+        });
     }
 
     #[requires(true)]
@@ -1153,31 +1508,23 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !self.options.show_elided && self.try_formula(node) {
-                return;
-            }
-            self.descend_math(false, |this| {
-                model::walk::parenthesized_mekso_operand(this, node)
-            });
-            return;
+            let allowed = !self.options.show_elided;
+            return self.visit_role(
+                EntryRole::ParenthesizedMeksoOperand,
+                allowed,
+                node,
+                |this| {
+                    this.descend_math(false, |this| {
+                        model::walk::parenthesized_mekso_operand(this, node)
+                    })
+                },
+            );
         }
-        let frame = self.frame();
-        model::walk::parenthesized_mekso_operand(self, node);
-        if !self.building() {
-            return;
-        }
-        let Some(body) = self
-            .children(frame.base, 1)
-            .and_then(|mut children| children.expr())
-        else {
-            return self.fail();
-        };
-        let Some(words) = self.frame_words(frame) else {
-            return;
-        };
-        // The pair replaces `vei` and a written `ve'o`. It stays even when
-        // the body needs no grouping (§2).
-        self.push_expr(written_parentheses(words, body));
+        self.in_role(EntryRole::ParenthesizedMeksoOperand, |this| {
+            let frame = this.frame();
+            model::walk::parenthesized_mekso_operand(this, node);
+            this.reduce_written_group(frame);
+        });
     }
 
     #[requires(true)]
@@ -1187,10 +1534,15 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        if self.mode == Mode::Plain && self.operator_words == 0 && self.try_formula(node) {
-            return;
+        if self.mode == Mode::Plain {
+            let allowed = self.operator_words == 0;
+            return self.visit_role(EntryRole::AtomicMeksoOperator, allowed, node, |this| {
+                model::walk::atomic_mekso_operator(this, node)
+            });
         }
-        model::walk::atomic_mekso_operator(self, node);
+        self.in_role(EntryRole::AtomicMeksoOperator, |this| {
+            model::walk::atomic_mekso_operator(this, node)
+        });
     }
 
     #[requires(true)]
@@ -1201,13 +1553,12 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return;
         }
         if self.mode == Mode::Plain {
-            if !self.options.show_elided && self.try_formula(node) {
-                return;
-            }
-            self.descend_math(false, |this| model::walk::exp_mex2(this, node));
-            return;
+            let allowed = !self.options.show_elided;
+            return self.visit_role(EntryRole::ExpMex2, allowed, node, |this| {
+                this.descend_math(false, |this| model::walk::exp_mex2(this, node))
+            });
         }
-        model::walk::exp_mex2(self, node);
+        self.in_role(EntryRole::ExpMex2, |this| model::walk::exp_mex2(this, node));
     }
 
     // Reductions. In plain mode each only descends.
@@ -1705,12 +2056,11 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         let Some(words) = self.frame_words(frame) else {
             return;
         };
-        let Some(operator) =
-            Operator::from_token(&node.0.value, || self.literal(words.start, words.end))
-        else {
+        let Some(word) = self.literal(words.start, words.end) else {
             return;
         };
-        self.push(Value::Operator(new!(SpannedOperator { operator, words })));
+        let kind = OperatorKind::of_token(&node.0.value);
+        self.push(Value::Operator(new!(SpannedOperator { kind, word, words })));
     }
 
     #[requires(true)]
@@ -2035,6 +2385,26 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
 }
 
 impl Projection<'_> {
+    /// `vei ... ve'o`: the pair of parentheses replaces `vei` and a written
+    /// `ve'o`. It stays even when the body needs no grouping (§2).
+    #[requires(true)]
+    #[ensures(true)]
+    fn reduce_written_group(&mut self, frame: Frame) {
+        if !self.building() {
+            return;
+        }
+        let Some(body) = self
+            .children(frame.base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        self.push_expr(written_parentheses(words, body));
+    }
+
     /// Attach the XI subscripts that follow a number or letter string.
     #[requires(true)]
     #[ensures(true)]
@@ -2189,60 +2559,215 @@ impl Projection<'_> {
     }
 }
 
-/// The recovered walker locates candidates and keeps recovery items as
-/// barriers. A candidate without recovery items converts to the strict model
-/// and runs through the shared reductions.
+/// One entry-role node of a recovered tree, in pre-order: whether its subtree
+/// holds no recovery item, and how many entry-role nodes lie inside it.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy)]
+struct RoleRecord {
+    role: EntryRole,
+    clean: bool,
+    descendants: usize,
+}
+
+/// The pre-pass over a recovered tree. One walk records every entry role, so
+/// the projection converts each largest clean subtree once instead of trying
+/// a copy of every candidate.
+#[invariant(true)]
+#[derive(Default)]
+struct RecoveredRoles {
+    records: Vec<RoleRecord>,
+    /// Recovery items seen so far.
+    items: usize,
+}
+
+impl RecoveredRoles {
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn record(&mut self, role: EntryRole, descend: impl FnOnce(&mut Self)) {
+        let index = self.records.len();
+        let items = self.items;
+        self.records.push(RoleRecord {
+            role,
+            clean: true,
+            descendants: 0,
+        });
+        descend(self);
+        let descendants = self.records.len() - index - 1;
+        self.records[index] = RoleRecord {
+            role,
+            clean: self.items == items,
+            descendants,
+        };
+    }
+}
+
+impl<'tree> recovered::TreeWalker<'tree> for RecoveredRoles {
+    #[requires(true)]
+    #[ensures(self.items == old(self.items) + 1)]
+    fn walk_recovered_error(&mut self, _item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
+        self.items += 1;
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_mekso(&mut self, node: &'tree recovered::MeksoSyntax) {
+        self.record(EntryRole::Mekso, |this| recovered::walk::mekso(this, node));
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_number_words(&mut self, node: &'tree recovered::NumberWordsSyntax) {
+        self.record(EntryRole::NumberWords, |this| {
+            recovered::walk::number_words(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_letter_string(&mut self, node: &'tree recovered::LetterStringSyntax) {
+        self.record(EntryRole::LetterString, |this| {
+            recovered::walk::letter_string(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_number_or_letter_words(&mut self, node: &'tree recovered::NumberOrLetterWordsSyntax) {
+        self.record(EntryRole::NumberOrLetterWords, |this| {
+            recovered::walk::number_or_letter_words(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_pa_run_quantifier(&mut self, node: &'tree recovered::PaRunQuantifierSyntax) {
+        self.record(EntryRole::PaRunQuantifier, |this| {
+            recovered::walk::pa_run_quantifier(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_number_mekso(&mut self, node: &'tree recovered::NumberMeksoSyntax) {
+        self.record(EntryRole::NumberMekso, |this| {
+            recovered::walk::number_mekso(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_lerfu_string_mekso(&mut self, node: &'tree recovered::LerfuStringMeksoSyntax) {
+        self.record(EntryRole::LerfuStringMekso, |this| {
+            recovered::walk::lerfu_string_mekso(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_lerfu_string_sumti(&mut self, node: &'tree recovered::LerfuStringSumtiSyntax) {
+        self.record(EntryRole::LerfuStringSumti, |this| {
+            recovered::walk::lerfu_string_sumti(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_mekso_quantifier(&mut self, node: &'tree recovered::MeksoQuantifierSyntax) {
+        self.record(EntryRole::MeksoQuantifier, |this| {
+            recovered::walk::mekso_quantifier(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_exp_mekso_quantifier(&mut self, node: &'tree recovered::ExpMeksoQuantifierSyntax) {
+        self.record(EntryRole::ExpMeksoQuantifier, |this| {
+            recovered::walk::exp_mekso_quantifier(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_parenthesized_mekso_operand(
+        &mut self,
+        node: &'tree recovered::ParenthesizedMeksoOperandSyntax,
+    ) {
+        self.record(EntryRole::ParenthesizedMeksoOperand, |this| {
+            recovered::walk::parenthesized_mekso_operand(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_atomic_mekso_operator(&mut self, node: &'tree recovered::AtomicMeksoOperatorSyntax) {
+        self.record(EntryRole::AtomicMeksoOperator, |this| {
+            recovered::walk::atomic_mekso_operator(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_exp_mex2(&mut self, node: &'tree recovered::ExpMex2Syntax) {
+        self.record(EntryRole::ExpMex2, |this| {
+            recovered::walk::exp_mex2(this, node)
+        });
+    }
+}
+
+/// The recovered walker. Outside a clean entry role it moves over the words
+/// and recovery items in plain mode. At the first entry role without recovery
+/// items it converts that subtree to the strict model once, and the strict
+/// walker projects all of it. Its fields change on every event, so the bound
+/// on `next_role` is stated on `visit`.
 #[invariant(true)]
 struct RecoveredProjection<'o> {
     inner: Projection<'o>,
-    recovery: jbotci_tree::RecoveryProjection,
+    roles: Vec<RoleRecord>,
+    /// The record of the next entry role in pre-order.
+    next_role: usize,
 }
 
 impl RecoveredProjection<'_> {
-    /// Supplied terminators before a word are non-recovery items for the
-    /// marker deduplication, exactly as in the plain projection.
-    #[requires(true)]
-    #[ensures(true)]
-    fn separate_pending_supplied(&mut self) {
-        if self.inner.has_pending_supplied() {
-            self.recovery.separate();
-        }
-    }
-
-    #[requires(self.inner.mode == Mode::Plain)]
-    #[ensures(self.inner.mode == Mode::Plain)]
-    fn try_valid<T: RecoveredMeksoNode>(&mut self, node: &T) -> bool {
-        self.separate_pending_supplied();
-        let Ok(valid) = node.clone().into_valid() else {
-            return false;
+    /// Visit one entry role. A clean subtree goes to the strict walker, which
+    /// tries a formula and descends exactly as for a strict tree. Any other
+    /// subtree runs `descend`.
+    #[requires(self.inner.mode == Mode::Plain && self.next_role <= self.roles.len())]
+    #[ensures(self.inner.mode == Mode::Plain && self.next_role <= self.roles.len())]
+    fn visit<T: RecoveredMeksoNode>(
+        &mut self,
+        role: EntryRole,
+        node: &T,
+        descend: impl FnOnce(&mut Self),
+    ) {
+        let Some(record) = self
+            .roles
+            .get(self.next_role)
+            .copied()
+            .filter(|record| record.role == role)
+        else {
+            self.inner.error.get_or_insert_with(|| {
+                OutputError::Render(
+                    "mekso projection lost its place in the recovered tree".to_owned(),
+                )
+            });
+            return;
         };
-        self.try_converted(&valid)
-    }
-
-    #[requires(self.inner.mode == Mode::Plain)]
-    #[ensures(self.inner.mode == Mode::Plain)]
-    fn try_converted<T>(&mut self, valid: &T) -> bool
-    where
-        T: for<'tree> model::TreeWalkable<'tree>,
-    {
-        let replaced = self.inner.try_formula(valid);
-        if replaced {
-            self.recovery.separate();
+        if record.clean
+            && let Ok(valid) = node.clone().into_valid()
+        {
+            self.next_role += 1 + record.descendants;
+            model::TreeWalkable::walk_with(&valid, &mut self.inner);
+            return;
         }
-        replaced
+        self.next_role += 1;
+        descend(self);
     }
 
     #[requires(self.inner.mode == Mode::Plain)]
     #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
-    fn descend_math(&mut self, retain_operator_words: bool, descend: impl FnOnce(&mut Self)) {
+    fn descend_math(&mut self, descend: impl FnOnce(&mut Self)) {
         self.inner.math_depth += 1;
-        if retain_operator_words {
-            self.inner.operator_words += 1;
-        }
         descend(self);
-        if retain_operator_words {
-            self.inner.operator_words -= 1;
-        }
         self.inner.math_depth -= 1;
     }
 }
@@ -2273,17 +2798,17 @@ macro_rules! recovered_mekso_node {
 
 recovered_mekso_node!(MeksoSyntax);
 recovered_mekso_node!(NumberWordsSyntax);
+recovered_mekso_node!(LetterStringSyntax);
 recovered_mekso_node!(NumberOrLetterWordsSyntax);
 recovered_mekso_node!(PaRunQuantifierSyntax);
-recovered_mekso_node!(MeksoQuantifierSyntax);
-recovered_mekso_node!(ExpMeksoQuantifierSyntax);
 recovered_mekso_node!(NumberMeksoSyntax);
 recovered_mekso_node!(LerfuStringMeksoSyntax);
 recovered_mekso_node!(LerfuStringSumtiSyntax);
+recovered_mekso_node!(MeksoQuantifierSyntax);
+recovered_mekso_node!(ExpMeksoQuantifierSyntax);
 recovered_mekso_node!(ParenthesizedMeksoOperandSyntax);
 recovered_mekso_node!(AtomicMeksoOperatorSyntax);
 recovered_mekso_node!(ExpMex2Syntax);
-recovered_mekso_node!(LetterStringSyntax);
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
@@ -2307,131 +2832,113 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
-    fn walk_atom(&mut self, atom: recovered::AtomRef<'tree>) {
-        let recovered::AtomRef::Token(_token) = atom;
-        self.recovery.separate();
+    #[ensures(self.inner.error.is_some() || self.inner.cursor > old(self.inner.cursor))]
+    fn walk_atom(&mut self, _atom: recovered::AtomRef<'tree>) {
+        #[cfg(test)]
+        {
+            self.inner.work.tokens += 1;
+        }
         self.inner.advance();
     }
 
+    /// A recovery item takes the next occurrence when plain wrote it as a
+    /// recovery occurrence. Plain keeps only one of several equal zero-width
+    /// markers in a row, and nothing but supplied terminators lies between
+    /// such markers, so reading plain's record keeps the two walks in step.
     #[requires(true)]
-    #[ensures(true)]
-    fn walk_recovered_error(&mut self, item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
-        if self.recovery.include(item) {
-            self.separate_pending_supplied();
+    #[ensures(self.inner.cursor >= old(self.inner.cursor))]
+    fn walk_recovered_error(&mut self, _item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
+        if self
+            .inner
+            .next_word()
+            .is_some_and(|index| self.inner.occurrences[index].is_recovery_item())
+        {
             self.inner.advance();
         }
     }
 
+    // A recovery item inside a mekso fails its compact form, so the walk
+    // descends with a letter string counted as mathematical. Such a mekso
+    // keeps no operator words (§4): the shape of a chain with recovery items
+    // is unknown.
     #[requires(true)]
     #[ensures(true)]
     fn walk_mekso(&mut self, node: &'tree recovered::MeksoSyntax) {
-        let valid = node.clone().into_valid().ok();
-        if let Some(valid) = &valid
-            && !self.inner.options.show_elided
-        {
-            self.separate_pending_supplied();
-            if self.try_converted(valid) {
-                return;
-            }
-        }
-        let retain = valid
-            .as_ref()
-            .is_some_and(|valid| MeksoShape::of(valid).retain_operator_words());
-        self.descend_math(retain, |this| recovered::walk::mekso(this, node));
+        self.visit(EntryRole::Mekso, node, |this| {
+            this.descend_math(|this| recovered::walk::mekso(this, node))
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_number_words(&mut self, node: &'tree recovered::NumberWordsSyntax) {
-        if !self.try_valid(node) {
-            recovered::walk::number_words(self, node);
-        }
+        self.visit(EntryRole::NumberWords, node, |this| {
+            recovered::walk::number_words(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_letter_string(&mut self, node: &'tree recovered::LetterStringSyntax) {
+        self.visit(EntryRole::LetterString, node, |this| {
+            recovered::walk::letter_string(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_number_or_letter_words(&mut self, node: &'tree recovered::NumberOrLetterWordsSyntax) {
-        if !self.try_valid(node) {
-            recovered::walk::number_or_letter_words(self, node);
-        }
+        self.visit(EntryRole::NumberOrLetterWords, node, |this| {
+            recovered::walk::number_or_letter_words(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_pa_run_quantifier(&mut self, node: &'tree recovered::PaRunQuantifierSyntax) {
-        if self.inner.options.show_elided
-            || node.free_modifiers.payload().is_empty()
-            || !self.try_valid(node)
-        {
-            recovered::walk::pa_run_quantifier(self, node);
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_mekso_quantifier(&mut self, node: &'tree recovered::MeksoQuantifierSyntax) {
-        if !self.inner.options.show_elided && self.try_valid(node) {
-            return;
-        }
-        self.descend_math(false, |this| recovered::walk::mekso_quantifier(this, node));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_exp_mekso_quantifier(&mut self, node: &'tree recovered::ExpMeksoQuantifierSyntax) {
-        if !self.inner.options.show_elided && self.try_valid(node) {
-            return;
-        }
-        self.descend_math(false, |this| {
-            recovered::walk::exp_mekso_quantifier(this, node)
+        self.visit(EntryRole::PaRunQuantifier, node, |this| {
+            recovered::walk::pa_run_quantifier(this, node)
         });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_number_mekso(&mut self, node: &'tree recovered::NumberMeksoSyntax) {
-        if !self.inner.options.show_elided && self.try_valid(node) {
-            return;
-        }
-        recovered::walk::number_mekso(self, node);
+        self.visit(EntryRole::NumberMekso, node, |this| {
+            recovered::walk::number_mekso(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_lerfu_string_mekso(&mut self, node: &'tree recovered::LerfuStringMeksoSyntax) {
-        if !self.inner.options.show_elided && self.try_valid(node) {
-            return;
-        }
-        self.descend_math(false, |this| {
-            recovered::walk::lerfu_string_mekso(this, node)
+        self.visit(EntryRole::LerfuStringMekso, node, |this| {
+            this.descend_math(|this| recovered::walk::lerfu_string_mekso(this, node))
         });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_lerfu_string_sumti(&mut self, node: &'tree recovered::LerfuStringSumtiSyntax) {
-        let has_numeric_continuation = match &**node.words.payload() {
-            recovered::Recovered::Valid(words) => {
-                words.continuations.payload().iter().any(|continuation| {
-                    matches!(
-                        &**continuation,
-                        recovered::Recovered::Valid(continuation)
-                            if matches!(
-                                &**continuation,
-                                recovered::LetterStringContinuationSyntax::LetterStringPaContinuation(_)
-                            )
-                    )
-                })
-            }
-            recovered::Recovered::Error(_) => false,
-        };
-        if (has_numeric_continuation || !node.free_modifiers.payload().is_empty())
-            && self.try_valid(node)
-        {
-            return;
-        }
-        recovered::walk::lerfu_string_sumti(self, node);
+        self.visit(EntryRole::LerfuStringSumti, node, |this| {
+            recovered::walk::lerfu_string_sumti(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_mekso_quantifier(&mut self, node: &'tree recovered::MeksoQuantifierSyntax) {
+        self.visit(EntryRole::MeksoQuantifier, node, |this| {
+            this.descend_math(|this| recovered::walk::mekso_quantifier(this, node))
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_mekso_quantifier(&mut self, node: &'tree recovered::ExpMeksoQuantifierSyntax) {
+        self.visit(EntryRole::ExpMeksoQuantifier, node, |this| {
+            this.descend_math(|this| recovered::walk::exp_mekso_quantifier(this, node))
+        });
     }
 
     #[requires(true)]
@@ -2440,39 +2947,25 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
         &mut self,
         node: &'tree recovered::ParenthesizedMeksoOperandSyntax,
     ) {
-        if !self.inner.options.show_elided && self.try_valid(node) {
-            return;
-        }
-        self.descend_math(false, |this| {
-            recovered::walk::parenthesized_mekso_operand(this, node)
+        self.visit(EntryRole::ParenthesizedMeksoOperand, node, |this| {
+            this.descend_math(|this| recovered::walk::parenthesized_mekso_operand(this, node))
         });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_atomic_mekso_operator(&mut self, node: &'tree recovered::AtomicMeksoOperatorSyntax) {
-        if self.inner.operator_words == 0 && self.try_valid(node) {
-            return;
-        }
-        recovered::walk::atomic_mekso_operator(self, node);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_letter_string(&mut self, node: &'tree recovered::LetterStringSyntax) {
-        if self.inner.math_depth > 0 && self.try_valid(node) {
-            return;
-        }
-        recovered::walk::letter_string(self, node);
+        self.visit(EntryRole::AtomicMeksoOperator, node, |this| {
+            recovered::walk::atomic_mekso_operator(this, node)
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_exp_mex2(&mut self, node: &'tree recovered::ExpMex2Syntax) {
-        if !self.inner.options.show_elided && self.try_valid(node) {
-            return;
-        }
-        self.descend_math(false, |this| recovered::walk::exp_mex2(this, node));
+        self.visit(EntryRole::ExpMex2, node, |this| {
+            this.descend_math(|this| recovered::walk::exp_mex2(this, node))
+        });
     }
 }
 
@@ -2657,90 +3150,6 @@ fn operator_symbol(text: &str, words: WordSpan) -> MeksoExpr {
     })
 }
 
-/// Whether every literal can go into TeX `\text{...}` and MathML `mtext`.
-#[requires(true)]
-#[ensures(true)]
-fn expression_literals_supported(root: &MeksoExpr) -> bool {
-    let mut pending = vec![root];
-    while let Some(expression) = pending.pop() {
-        match expression.as_data() {
-            data!(MeksoExpr::Literal { parts, .. }) => {
-                if parts.iter().flat_map(|part| part.chars()).any(|character| {
-                    matches!(character, '\\' | '^' | '~') || character.is_control()
-                }) {
-                    return false;
-                }
-            }
-            data!(MeksoExpr::Numeral { .. })
-            | data!(MeksoExpr::Identifier { .. })
-            | data!(MeksoExpr::Operator { .. })
-            | data!(MeksoExpr::Space) => {}
-            data!(MeksoExpr::Row { items, .. }) => pending.extend(items),
-            data!(MeksoExpr::Group { body, .. })
-            | data!(MeksoExpr::Signed { body, .. })
-            | data!(MeksoExpr::Prefix { body, .. }) => pending.push(body),
-            data!(MeksoExpr::Chain { first, links, .. }) => {
-                pending.push(first);
-                pending.extend(links.iter().map(|link| &link.operand));
-            }
-            data!(MeksoExpr::Fraction {
-                numerator,
-                denominator,
-                ..
-            }) => {
-                pending.push(numerator);
-                pending.push(denominator);
-            }
-            data!(MeksoExpr::Power { base, exponent, .. }) => {
-                pending.push(base);
-                pending.push(exponent);
-            }
-            data!(MeksoExpr::Root {
-                radicand,
-                index,
-                ..
-            }) => {
-                pending.push(radicand);
-                pending.extend(index.as_deref());
-            }
-            data!(MeksoExpr::Index { base, index, .. }) => {
-                pending.push(base);
-                pending.push(index);
-            }
-            data!(MeksoExpr::Repeat { prefix, .. })
-            | data!(MeksoExpr::Overline { body: prefix, .. }) => pending.push(prefix),
-            data!(MeksoExpr::Call {
-                function,
-                arguments,
-                ..
-            }) => {
-                pending.push(function);
-                pending.extend(arguments);
-            }
-            data!(MeksoExpr::Vector { elements, .. }) => pending.extend(elements),
-            data!(MeksoExpr::Postfix {
-                left,
-                right,
-                operator,
-                ..
-            }) => {
-                pending.push(left);
-                pending.push(right);
-                pending.push(operator);
-            }
-            data!(MeksoExpr::NamedGroup {
-                introducer,
-                body,
-                ..
-            }) => {
-                pending.push(introducer);
-                pending.push(body);
-            }
-        }
-    }
-    true
-}
-
 /// One infix operation of the left fold (§2).
 #[requires(left.words().is_some_and(|left| right.words().is_some_and(|right| left.end <= right.start)))]
 #[ensures(ret.words().is_some_and(|words| Some(words.start) == old(left.words().map(|left| left.start))
@@ -2749,31 +3158,31 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
     // The operation stands for its operands and the operator word between
     // them.
     let words = span(&left, &right);
-    let data!(SpannedOperator { operator, .. }) = operator.into_data();
-    match operator {
-        Operator::Add => chain(left, HorizontalOperator::Add, right),
-        Operator::Subtract => chain(left, HorizontalOperator::Subtract, right),
-        Operator::Multiply => chain(left, HorizontalOperator::Multiply, right),
-        Operator::Ratio => chain(left, HorizontalOperator::Ratio, right),
-        Operator::Divide => new!(MeksoExpr::Fraction {
+    let data!(SpannedOperator { kind, word, .. }) = operator.into_data();
+    match kind {
+        OperatorKind::Add => chain(left, HorizontalOperator::Add, right),
+        OperatorKind::Subtract => chain(left, HorizontalOperator::Subtract, right),
+        OperatorKind::Multiply => chain(left, HorizontalOperator::Multiply, right),
+        OperatorKind::Ratio => chain(left, HorizontalOperator::Ratio, right),
+        OperatorKind::Divide => new!(MeksoExpr::Fraction {
             kind: FractionKind::Division,
             numerator: Box::new(left),
             denominator: Box::new(right),
             words,
         }),
-        Operator::Power { .. } => new!(MeksoExpr::Power {
+        OperatorKind::Power => new!(MeksoExpr::Power {
             base: Box::new(script_base(left)),
             exponent: Box::new(right),
             words,
         }),
         // `a fe'a b` is the b-th root of a.
-        Operator::Root { .. } => new!(MeksoExpr::Root {
+        OperatorKind::Root => new!(MeksoExpr::Root {
             radicand: Box::new(left),
             index: Some(Box::new(right)),
             words,
         }),
-        Operator::RadixBase { word } => {
-            if is_decimal_numeral(&left) && is_unsigned_decimal(&right) {
+        OperatorKind::RadixBase => {
+            if is_digit_numeral(&left) && is_unsigned_decimal(&right) {
                 new!(MeksoExpr::Index {
                     kind: IndexKind::Base,
                     base: Box::new(script_base(left)),
@@ -2784,8 +3193,7 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
                 named_infix(left, word, right)
             }
         }
-        Operator::Negate { word } => named_infix(left, word, right),
-        Operator::Named { display } => named_infix(left, display, right),
+        OperatorKind::Negate | OperatorKind::Named => named_infix(left, word, right),
     }
 }
 
@@ -2865,13 +3273,13 @@ fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr 
     let words = WordSpan::through(function.words, last);
     if arguments.len() == 1 {
         let argument = arguments.into_iter().next().expect("one argument");
-        return if matches!(function.operator, Operator::Root { .. }) {
+        return if function.kind == OperatorKind::Root {
             new!(MeksoExpr::Root {
                 radicand: Box::new(argument),
                 index: None,
                 words,
             })
-        } else if matches!(function.operator, Operator::Negate { .. }) {
+        } else if function.kind == OperatorKind::Negate {
             new!(MeksoExpr::Signed {
                 sign: MeksoNumberSign::Negative,
                 body: Box::new(signed_body(argument)),
@@ -2879,14 +3287,15 @@ fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr 
             })
         } else {
             new!(MeksoExpr::Call {
-                function: Box::new(function.into_display()),
+                function: Box::new(function.into_call_head(1)),
                 arguments: vec![argument],
                 words,
             })
         };
     }
+    let arity = arguments.len();
     new!(MeksoExpr::Call {
-        function: Box::new(function.into_display()),
+        function: Box::new(function.into_call_head(arity)),
         arguments,
         words,
     })
@@ -2998,17 +3407,19 @@ fn script_base(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Row { .. })
         | data!(MeksoExpr::Postfix { .. })
         | data!(MeksoExpr::Fraction { .. })
-        | data!(MeksoExpr::Repeat { .. })
-        | data!(MeksoExpr::Overline { .. }) => parenthesized(expression),
+        | data!(MeksoExpr::Repeat { .. }) => parenthesized(expression),
         data!(MeksoExpr::Literal { parts, .. }) if parts.len() > 1 => parenthesized(expression),
         _ => expression,
     }
 }
 
+/// A numeral of digits, A to F included, with an optional radix point: the
+/// left operand that `ju'u` writes as a subscripted base (§2.2).
 #[requires(true)]
 #[ensures(ret -> matches!(expression.as_data(), data!(MeksoExpr::Numeral { .. })))]
-fn is_decimal_numeral(expression: &MeksoExpr) -> bool {
-    matches!(expression.as_data(), data!(MeksoExpr::Numeral { text, .. }) if text.chars().all(|character| character.is_ascii_digit() || character == '.'))
+fn is_digit_numeral(expression: &MeksoExpr) -> bool {
+    matches!(expression.as_data(), data!(MeksoExpr::Numeral { text, .. })
+        if text.chars().all(|character| matches!(character, '0'..='9' | 'A'..='F' | '.')))
 }
 
 #[requires(true)]
@@ -3169,31 +3580,34 @@ fn parse_unsigned_pa(
         }
         return None;
     }
+    // A repeating decimal is decimal digits, one `pi`, decimal digits, `ra'e`
+    // and at least one decimal digit (§2.1). Without `pi`, or with a digit
+    // A to F, the run stays literal.
     if let Some(position) = items.iter().position(|item| *item == Cmavo::Rahe) {
         let (prefix, period) = items.split_at(position);
         let period = &period[1..];
+        let decimal =
+            |item: &Cmavo| decimal_digit(item).is_some_and(|digit| digit.is_ascii_digit());
         if !period.is_empty()
-            && decimal_digits(period)
+            && period.iter().all(decimal)
+            && prefix.iter().filter(|item| **item == Cmavo::Pi).count() == 1
             && prefix
                 .iter()
-                .all(|item| decimal_digit(item).is_some() || *item == Cmavo::Pi)
-            && prefix.iter().filter(|item| **item == Cmavo::Pi).count() <= 1
+                .all(|item| decimal(item) || *item == Cmavo::Pi)
         {
-            let period_text = decimal_text(period, false)?;
-            if prefix.is_empty() {
-                return Some(new!(MeksoExpr::Overline {
-                    body: Box::new(numeral(period_text, part(position + 1..items.len()))),
-                    words: all,
-                }));
-            }
-            let prefix_text = if prefix == [Cmavo::Pi] {
-                ".".to_owned()
-            } else {
-                decimal_text(prefix, true)?
-            };
+            let prefix_text = prefix
+                .iter()
+                .map(|item| {
+                    if *item == Cmavo::Pi {
+                        Some('.')
+                    } else {
+                        decimal_digit(item)
+                    }
+                })
+                .collect::<Option<String>>()?;
             return Some(new!(MeksoExpr::Repeat {
                 prefix: Box::new(numeral(prefix_text, part(0..position))),
-                period: period_text,
+                period: decimal_text(period, false)?,
                 words: all,
             }));
         }
@@ -3432,6 +3846,8 @@ fn basic_letter_token(token: &Token) -> Option<char> {
                 Cmavo::I => 'i',
                 Cmavo::O => 'o',
                 Cmavo::U => 'u',
+                // `.ybu` is the letter y (§17.2).
+                Cmavo::Y => 'y',
                 _ => return None,
             })
         }
@@ -3616,12 +4032,6 @@ mod tests {
                 expected_text_element("mn", "", period, output);
                 expected_text_element("mo", " stretchy=\"true\"", "¯", output);
                 output.push_str("</mover></mrow>");
-            }
-            data!(MeksoExpr::Overline { body, .. }) => {
-                output.push_str("<mover accent=\"true\">");
-                expected_mathml_body(body, output);
-                expected_text_element("mo", " stretchy=\"true\"", "¯", output);
-                output.push_str("</mover>");
             }
             data!(MeksoExpr::Call {
                 function,
@@ -4371,7 +4781,6 @@ mod tests {
                 ("index".to_owned(), vec![&**base, &**index])
             }
             data!(MeksoExpr::Repeat { prefix, .. }) => ("repeat".to_owned(), vec![&**prefix]),
-            data!(MeksoExpr::Overline { body, .. }) => ("overline".to_owned(), vec![&**body]),
             data!(MeksoExpr::Call {
                 function,
                 arguments,
@@ -4488,6 +4897,9 @@ mod tests {
             r#"[{"kind":"numeral","text":"1","words":[2,2]}]"#,
             r#"[{"kind":"identifier","text":"x","upright":false}]"#,
             r#"[{"kind":"literal","parts":[],"words":[0,1]}]"#,
+            // Text that a writer would copy into TeX must stay in its set.
+            r#"[{"kind":"numeral","text":"1}","words":[0,1]}]"#,
+            r#"[{"kind":"identifier","text":"x}","upright":false,"words":[0,1]}]"#,
             // A power must lie inside its own words.
             r#"[{"kind":"power","words":[0,2]},{"kind":"numeral","text":"1","words":[0,1]},{"kind":"numeral","text":"2","words":[2,3]}]"#,
         ] {
@@ -4778,5 +5190,307 @@ mod tests {
         assert_eq!(recovered, CLL_18_RECOVERED);
         assert_eq!(without_formula, CLL_18_WITHOUT_FORMULA);
         assert_eq!(formulas, 205);
+    }
+
+    /// One row per number, letter and call form that spec §2 names. Each
+    /// expected text comes from the spec rules, not from the output.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn renders_every_spec_section_2_form() {
+        for (source, expected) in [
+            // §2.1 Digits: digits before the point, a mixed A to F run, and a
+            // single point that falls through to the literal rule.
+            ("li pa pi mu", "li $1.5$"),
+            ("li pa dau", "li $1\\mathrm{A}$"),
+            ("li pi", "li $\\text{pi}$"),
+            // §2.1 Repetition needs one `pi` (M3).
+            ("li ci pi ra'e ci", "li $3.\\overline{3}$"),
+            ("li pa ra'e ci", "li $\\text{pa ra'e ci}$"),
+            ("li ra'e ci", "li $\\text{ra'e ci}$"),
+            ("li pi ra'e dau", "li $\\text{pi ra'e dau}$"),
+            // §2.1 Fractions: a numerator with no denominator stays literal.
+            ("li re fi'u", "li $\\text{re fi'u}$"),
+            // §2.1 Signs and percentages.
+            ("li ni'u", "li $\\text{ni'u}$"),
+            ("li ma'u pai", "li $+π$"),
+            ("li ni'u ci ce'i", "li $-3\\%$"),
+            // §2.1 Questions and bounds.
+            ("li ji'i pi mu", "li $≈.5$"),
+            ("li pa ji'i", "li $\\text{pa ji'i}$"),
+            // §2.1 Letters: vowel + BU, `.ybu` and `.y'y.` (M1, M2).
+            ("li .ebu", "li $e$"),
+            ("li .ybu", "li $y$"),
+            ("li y'y", "li $\\text{'}$"),
+            // §2.2 `ju'u`: a digit numeral with A to F or a point gets a
+            // subscript base (M4). Any other left side keeps the name.
+            ("li dau fei gai ju'u pa xa", "li ${\\mathrm{ABC}}_{16}$"),
+            ("li pa pi mu ju'u re", "li ${1.5}_{2}$"),
+            ("li xy ju'u re", "li $x\\;\\text{ju'u}\\;2$"),
+            // §2.2 Forethought: symbol heads only for su'i, vu'u, pi'i and
+            // fe'i with at least two arguments (M5).
+            ("li pe'o vu'u pa", "li $\\text{vu'u}(1)$"),
+            ("li pe'o su'i pa", "li $\\text{su'i}(1)$"),
+            ("li pe'o pa'i pa boi re", "li $\\text{pa'i}(1,2)$"),
+            ("li pe'o pi'i re boi ci", "li $\\times(2,3)$"),
+            ("li pe'o fe'i re boi ci", "li $\\div(2,3)$"),
+            // §2.2 One-argument forethought.
+            ("li va'a ny", "li $-n$"),
+            ("li cu'a ny", "li $\\text{cu'a}(n)$"),
+            // §2.2 Standalone symbols.
+            ("mi nu'a vu'u do", "mi nu'a $-$ do"),
+            ("mi nu'a pi'i do", "mi nu'a $\\times$ do"),
+            ("mi nu'a fe'i do", "mi nu'a $\\div$ do"),
+            ("mi nu'a pa'i do", "mi nu'a $\\mathbin{:}$ do"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
+    /// A script that a pair of parentheses already delimits keeps one pair in
+    /// linear text (M6). A digit script stays compact.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_scripts_count_a_vei_pair_as_delimiters() {
+        assert_eq!(
+            render_linear("li xy boi xi vei ny su'i pa ve'o"),
+            "li 𝑥_(𝑛 + 1)"
+        );
+        assert_eq!(
+            render_linear("li xy te'a vei ny su'i pa ve'o"),
+            "li 𝑥^(𝑛 + 1)"
+        );
+        assert_eq!(render_linear("li xy te'a re"), "li 𝑥²");
+        assert_eq!(render_linear("li xy te'a ny"), "li 𝑥^(𝑛)");
+    }
+
+    /// A tiny deterministic generator for the fuzz-style sets.
+    #[invariant(true)]
+    struct Lcg(u64);
+
+    impl Lcg {
+        #[requires(bound > 0)]
+        #[ensures(ret < bound)]
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % bound
+        }
+    }
+
+    /// The words of the review's fuzz script.
+    const FUZZ_WORDS: &str = "li li li me'o pa re ci no pi ki'o ra'e fi'u ni'u ma'u ce'i ka'o pai ci'i xo ji'i su'o su'i su'i vu'u pi'i pi'i fe'i te'a fe'a pa'i ju'u gei va'a ne'o bi'e bi'e vei vei ve'o ve'o pe'o ku'e fu'a boi boi xi xi by cy xy .abu ga'e tau ma'o te'u mo'e ni'e na'u jo'i la'e lu'u na'e bo se je .e gi ga gu'e ke ke'e nu'a lo'o du mi klama lo prenu cu moi roi mai .ui bu zei zo si lu li'u to toi sei se'u ba'e da ro so'i tu'o dau fei mei .i ni'o ko'a ce'o joi bi'i ku vau kei nu broda sa su lo'u le'u ba ca'o ny me me'u";
+
+    /// Project `source` as the CLI does: the strict tree when it parses, else
+    /// the recovered tree. The runs must reconstruct plain. The result is
+    /// whether the recovered projection ran, or nothing when morphology
+    /// rejects the text.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn project_like_the_cli(source: &str, show_elided: bool) -> Option<bool> {
+        let words = segment_words_with_modifiers(source).ok()?;
+        let options = BracketRenderOptions {
+            show_elided,
+            ..acceptance_options()
+        };
+        let unlimited = ByteLimit::new(usize::MAX).unwrap();
+        let never = jbotci_interrupt::CancellationToken::never();
+        if let Ok(tree) = parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default(),
+        ) {
+            let document = project_mekso(tree.as_ref(), source, options, unlimited, &never)
+                .unwrap_or_else(|error| panic!("{source:?} elided={show_elided}: {error}"));
+            let plain = crate::brackets::generated_model_plain_occurrences(
+                tree.as_ref(),
+                options,
+                &crate::budget::OutputBudget::unlimited(),
+                &never,
+            )
+            .expect("plain");
+            assert!(
+                reconstructs(&document, &plain),
+                "{source:?} elided={show_elided}"
+            );
+            return Some(false);
+        }
+        let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default(),
+        )
+        .ok()?;
+        let document = project_recovered_mekso(&recovered, source, options, unlimited, &never)
+            .unwrap_or_else(|error| panic!("{source:?} elided={show_elided}: {error}"));
+        let plain = crate::recovered::recovered_plain_occurrences(
+            recovered.parse_tree.as_ref(),
+            &recovered.errors,
+            source,
+            options,
+            &crate::budget::OutputBudget::unlimited(),
+            &never,
+        )
+        .expect("plain");
+        assert!(
+            reconstructs(&document, &plain),
+            "{source:?} elided={show_elided}"
+        );
+        Some(true)
+    }
+
+    /// B1: recovered text with supplied terminators renders, and its runs
+    /// reconstruct plain. The recovered walker reads plain's record of which
+    /// occurrences are recovery items.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_text_with_elided_terminators_renders() {
+        for source in [
+            "pa ku",
+            "vu'u so'i",
+            "ra'e la'e bu ku",
+            "pa ku me'u si ki'o ra'e",
+            "ni'o si ba ke'e ku me'u ro li'u fe'i su'i ve'o",
+            "no ji'i pa'i kei moi boi mai ve'o ni'o to .ui ma'u vau pi'i",
+        ] {
+            for show_elided in [false, true] {
+                assert_eq!(
+                    project_like_the_cli(source, show_elided),
+                    Some(true),
+                    "{source}"
+                );
+            }
+        }
+        let words = FUZZ_WORDS.split(' ').collect::<Vec<_>>();
+        let mut random = Lcg(1385);
+        let (mut recovered, mut strict) = (0, 0);
+        for _ in 0..400 {
+            let count = 2 + random.below(13);
+            let source = (0..count)
+                .map(|_| words[random.below(words.len())])
+                .collect::<Vec<_>>()
+                .join(" ");
+            for show_elided in [false, true] {
+                match project_like_the_cli(&source, show_elided) {
+                    Some(true) => recovered += 1,
+                    Some(false) => strict += 1,
+                    None => {}
+                }
+            }
+        }
+        // The set exercises both projections.
+        assert!(
+            recovered > 200 && strict > 20,
+            "recovered={recovered} strict={strict}"
+        );
+    }
+
+    /// The cost of one strict projection: token visits per occurrence, with
+    /// the leftover state that a linear walk must not leave.
+    #[requires(!source.is_empty())]
+    #[ensures(ret.1 > 0)]
+    fn projection_work(source: &str) -> (Work, usize) {
+        let words = segment_words_with_modifiers(source).expect("morphology");
+        let tree = parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default(),
+        )
+        .unwrap_or_else(|error| panic!("syntax for {source:?}: {error:?}"));
+        let never = jbotci_interrupt::CancellationToken::never();
+        let occurrences = crate::brackets::generated_model_plain_occurrences(
+            tree.as_ref(),
+            acceptance_options(),
+            &crate::budget::OutputBudget::unlimited(),
+            &never,
+        )
+        .expect("plain");
+        let mut projection = Projection::new(&occurrences, acceptance_options(), &never);
+        tree.as_ref().walk_with(&mut projection);
+        assert!(
+            projection.prose_frames.is_empty(),
+            "{source}: prose frames left"
+        );
+        assert!(projection.doomed.is_empty(), "{source}: skip records left");
+        let work = projection.work;
+        projection.finish().expect("projection");
+        (work, occurrences.len())
+    }
+
+    /// B2: each generator nests `n` levels. The token visits per occurrence
+    /// stay bounded as `n` grows, so the work is linear.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_bodies_cost_linear_work() {
+        let generators: [(&str, fn(usize) -> String); 4] = [
+            ("mo'e", |depth| {
+                let mut body = "pa".to_owned();
+                for _ in 0..depth {
+                    body = format!("mo'e li {body} te'u su'i pa boi .ui");
+                }
+                format!("li {body}")
+            }),
+            ("ni'e", |depth| {
+                let mut body = "pa".to_owned();
+                for _ in 0..depth {
+                    body = format!("ni'e ni li {body} du kei te'u su'i pa boi .ui");
+                }
+                format!("li {body}")
+            }),
+            ("na'u", |depth| {
+                let mut body = "pa".to_owned();
+                for _ in 0..depth {
+                    body = format!("pa na'u ni li {body} du kei te'u pa boi .ui");
+                }
+                format!("li {body}")
+            }),
+            ("vei", |depth| {
+                format!("li {}pa .ui{}", "vei ".repeat(depth), " ve'o".repeat(depth))
+            }),
+        ];
+        for (name, generator) in generators {
+            let ratios = [8usize, 16, 32].map(|depth| {
+                let (work, occurrences) = projection_work(&generator(depth));
+                assert_eq!(work.stale_doomed, 0, "{name} depth={depth}");
+                work.tokens as f64 / occurrences as f64
+            });
+            println!("{name}: token visits per occurrence at depth 8, 16, 32: {ratios:?}");
+            assert!(
+                ratios.iter().all(|ratio| *ratio <= WORK_PER_OCCURRENCE),
+                "{name}: {ratios:?}"
+            );
+            assert!(ratios[2] <= ratios[0] * 1.25, "{name}: {ratios:?}");
+        }
+    }
+
+    /// The bound on token visits per occurrence for the nesting tests. A
+    /// linear walk visits each token a fixed number of times: the plain walk,
+    /// one shape walk, and the two builds of one candidate. The generators
+    /// measure between 2 and 3.
+    const WORK_PER_OCCURRENCE: f64 = 4.0;
+
+    /// The generators at depth 2 keep the output of round 1, apart from the
+    /// outer chain, which now counts only its own operations (§4).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_bodies_keep_their_output() {
+        for (source, expected) in [
+            (
+                "li mo'e li mo'e li pa te'u su'i pa boi .ui te'u su'i pa boi .ui",
+                "li mo'e li mo'e li $1$ te'u $+$ $1$ boi .ui te'u $+$ $1$ boi .ui",
+            ),
+            (
+                "li ni'e ni li ni'e ni li pa du kei te'u su'i pa boi .ui du kei te'u su'i pa boi .ui",
+                "li ni'e ni li ni'e ni li $1$ du kei te'u $+$ $1$ boi .ui du kei te'u $+$ $1$ boi .ui",
+            ),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
     }
 }

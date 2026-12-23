@@ -29,7 +29,7 @@ pub fn write_tex_body_with_ascii(
         fences: Vec::new(),
     };
     present(expression, &mut writer)?;
-    debug_assert!(writer.fences.is_empty(), "every TeX fence closes");
+    writer.finish();
     Ok(())
 }
 
@@ -40,6 +40,13 @@ struct TexWriter<'o, W: Write> {
     output: &'o mut W,
     ascii: bool,
     fences: Vec<(&'static str, &'static str)>,
+}
+
+impl<W: Write> TexWriter<'_, W> {
+    /// The end of a complete event stream: every group closed its fence.
+    #[requires(self.fences.is_empty(), "every TeX fence closes")]
+    #[ensures(true)]
+    fn finish(self) {}
 }
 
 #[contract_trait]
@@ -128,7 +135,6 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             } else {
                 b"\\sqrt"
             }),
-            data!(MeksoExpr::Overline { .. }) => output.write_all(b"\\overline{"),
             data!(MeksoExpr::Call { arguments, .. }) => {
                 self.fences.push(group_tex(
                     GroupKind::Parentheses,
@@ -166,9 +172,7 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 let (_, close) = self.fences.pop().expect("the node opened its fence");
                 output.write_all(close.as_bytes())?
             }
-            data!(MeksoExpr::Fraction { .. }) | data!(MeksoExpr::Overline { .. }) => {
-                output.write_all(b"}")?
-            }
+            data!(MeksoExpr::Fraction { .. }) => output.write_all(b"}")?,
             data!(MeksoExpr::Repeat { period, .. }) => {
                 output.write_all(b"\\overline{")?;
                 write_tex_numeral(period, output)?;
@@ -186,7 +190,7 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
 }
 
 #[requires(height <= 2)]
-#[ensures(true)]
+#[ensures((height == 2) == ret.0.starts_with("\\left") && (height == 2) == ret.1.starts_with("\\right"))]
 fn group_tex(kind: GroupKind, height: u8) -> (&'static str, &'static str) {
     match (kind, height) {
         (GroupKind::Parentheses, 2) => ("\\left(", "\\right)"),
@@ -197,7 +201,7 @@ fn group_tex(kind: GroupKind, height: u8) -> (&'static str, &'static str) {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> matches!(base.as_data(), data!(MeksoExpr::Identifier { .. }) | data!(MeksoExpr::Numeral { .. }) | data!(MeksoExpr::Group { .. }) | data!(MeksoExpr::Operator { .. })))]
 fn bare_script_base(base: &MeksoExpr) -> bool {
     matches!(
         base.as_data(),
@@ -248,8 +252,7 @@ fn structural_height(root: &MeksoExpr) -> u8 {
                 pending.push((index, scripts + 1));
                 scripts + 1
             }
-            data!(MeksoExpr::Repeat { prefix, .. })
-            | data!(MeksoExpr::Overline { body: prefix, .. }) => {
+            data!(MeksoExpr::Repeat { prefix, .. }) => {
                 pending.push((prefix, scripts + 1));
                 scripts + 1
             }
@@ -302,7 +305,7 @@ fn structural_height_of_slice(expressions: &[MeksoExpr]) -> u8 {
     expressions.iter().map(structural_height).max().unwrap_or(0)
 }
 
-#[requires(!text.is_empty())]
+#[requires(!text.is_empty() && text.chars().all(|character| matches!(character, '0'..='9' | 'A'..='F' | '.' | '?' | '\u{202f}')))]
 #[ensures(true)]
 fn write_tex_numeral(text: &str, output: &mut impl Write) -> io::Result<()> {
     let mut hexadecimal = String::new();
@@ -330,7 +333,8 @@ fn write_tex_hexadecimal_run(run: &mut String, output: &mut impl Write) -> io::R
     Ok(())
 }
 
-#[requires(!text.is_empty())]
+#[requires(!text.is_empty()
+    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'π' | 'φ' | 'ℵ')))]
 #[ensures(true)]
 fn write_tex_identifier(
     text: &str,
@@ -344,14 +348,15 @@ fn write_tex_identifier(
         "ℵ" if ascii => output.write_all(b"\\aleph"),
         "π" | "φ" | "ℵ" => output.write_all(text.as_bytes()),
         "e" | "i" if upright => write!(output, "\\mathrm{{{text}}}"),
-        _ if text.chars().count() == 1 => output.write_all(text.as_bytes()),
+        // The apostrophe letter would be a prime in math mode, also alone.
         _ if text.contains('\'') => write_tex_literal(text.chars(), output),
+        _ if text.chars().count() == 1 => output.write_all(text.as_bytes()),
         _ => write!(output, "\\mathrm{{{text}}}"),
     }
 }
 
 /// The characters of literal words, separated by single spaces.
-#[requires(true)]
+#[requires(parts.iter().all(|part| !part.is_empty()))]
 #[ensures(true)]
 fn literal_characters(parts: &[String]) -> impl Iterator<Item = char> + '_ {
     parts
@@ -453,7 +458,7 @@ struct MathmlWriter<'o, W: Write> {
 
 impl<W: Write> MathmlWriter<'_, W> {
     /// One element with escaped text.
-    #[requires(true)]
+    #[requires(open.starts_with('<') && open.ends_with('>') && close.starts_with("</") && close.ends_with('>'))]
     #[ensures(true)]
     fn element(&mut self, open: &str, text: &str, close: &str) -> io::Result<()> {
         self.output.write_all(open.as_bytes())?;
@@ -549,7 +554,6 @@ impl<W: Write> PresentationWriter for MathmlWriter<'_, W> {
                 b"<msqrt>"
             }),
             data!(MeksoExpr::Index { .. }) => self.output.write_all(b"<msub>"),
-            data!(MeksoExpr::Overline { .. }) => self.output.write_all(b"<mover accent=\"true\">"),
             data!(MeksoExpr::Row { .. })
             | data!(MeksoExpr::Chain { .. })
             | data!(MeksoExpr::Repeat { .. })
@@ -593,9 +597,6 @@ impl<W: Write> PresentationWriter for MathmlWriter<'_, W> {
                 self.output
                     .write_all("<mo stretchy=\"true\">¯</mo></mover></mrow>".as_bytes())?
             }
-            data!(MeksoExpr::Overline { .. }) => self
-                .output
-                .write_all("<mo stretchy=\"true\">¯</mo></mover>".as_bytes())?,
             data!(MeksoExpr::Row { .. })
             | data!(MeksoExpr::Signed { .. })
             | data!(MeksoExpr::Prefix { .. })
@@ -672,7 +673,7 @@ pub fn append_mekso_markdown_with_ascii(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_err() || *at_line_start == text.ends_with(['\n', '\r']))]
 fn write_markdown_prose(
     text: &str,
     output: &mut impl Write,
@@ -724,7 +725,7 @@ fn write_markdown_prose(
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
+#[ensures(!ret.is_empty() && ret.iter().map(|(line, ending)| line.len() + ending.len()).sum::<usize>() == text.len())]
 fn commonmark_lines(text: &str) -> Vec<(&str, &str)> {
     let bytes = text.as_bytes();
     let mut lines = Vec::new();
@@ -754,7 +755,7 @@ fn commonmark_lines(text: &str) -> Vec<(&str, &str)> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> !line.is_empty())]
 fn commonmark_line_has_text(line: &str) -> bool {
     line.bytes().any(|byte| byte != b' ' && byte != b'\t')
 }
@@ -788,7 +789,7 @@ fn push_github_inline(output: &mut impl Write, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[requires(!marker.is_empty())]
+#[requires(marker.len() == 1 || marker.strip_suffix('.').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())))]
 #[ensures(true)]
 fn push_github_marker(output: &mut impl Write, marker: &str) -> io::Result<()> {
     if let Some(digits) = marker.strip_suffix('.') {
@@ -856,7 +857,7 @@ fn github_thematic_break_bytes(tail: &str) -> Option<usize> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> tail.starts_with(['=', '-']))]
 fn github_setext_underline(tail: &str) -> bool {
     let bytes = tail.as_bytes();
     let Some(&marker) = bytes.first() else {
@@ -873,7 +874,7 @@ fn github_setext_underline(tail: &str) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> tail.starts_with([':', '-']) && tail.contains('-'))]
 fn github_one_column_delimiter(tail: &str) -> bool {
     tail.as_bytes()
         .first()
@@ -968,10 +969,19 @@ fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
 /// chain after its operator, and any chain around a literal `/` keep their
 /// grouping with parentheses (§3).
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::Numerator(_) | Slot::Denominator(_)))]
 fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
     match (slot, node.as_data()) {
         (Slot::Operand(HorizontalOperator::Multiply), data!(MeksoExpr::Fraction { .. })) => true,
+        // A pair of parentheses around a script, such as a VEI group, already
+        // delimits it (§3).
+        (
+            Slot::Exponent | Slot::Index(_),
+            data!(MeksoExpr::Group {
+                kind: GroupKind::Parentheses,
+                ..
+            }),
+        ) => false,
         (Slot::Exponent | Slot::Index(_), _) => !is_unsigned_decimal(node),
         (Slot::Numerator(kind), data!(MeksoExpr::Chain { links, .. })) => {
             kind == FractionKind::Literal || links[0].operator != HorizontalOperator::Multiply
@@ -1079,7 +1089,6 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             } else {
                 "√(".as_bytes()
             }),
-            data!(MeksoExpr::Overline { .. }) => output.write_all(b"repeat("),
             data!(MeksoExpr::Vector { .. }) => output.write_all(b"["),
             data!(MeksoExpr::Row { .. })
             | data!(MeksoExpr::Chain { .. })
@@ -1101,7 +1110,6 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
                 ..
             })
             | data!(MeksoExpr::Root { .. })
-            | data!(MeksoExpr::Overline { .. })
             | data!(MeksoExpr::Call { .. }) => output.write_all(b")")?,
             data!(MeksoExpr::Group {
                 kind: GroupKind::Brackets,
@@ -1122,7 +1130,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret -> matches!(expression.as_data(), data!(MeksoExpr::Numeral { text, .. }) if !text.is_empty()))]
 fn is_unsigned_decimal(expression: &MeksoExpr) -> bool {
     matches!(expression.as_data(), data!(MeksoExpr::Numeral { text, .. }) if !text.is_empty() && text.chars().all(|character| character.is_ascii_digit()))
 }
@@ -1256,11 +1264,11 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn overline(body: MeksoExpr) -> MeksoExpr {
-        let words = between(&body, &body);
-        new!(MeksoExpr::Overline {
-            body: Box::new(body),
-            words,
+    fn repeat(period: &str, at: usize) -> MeksoExpr {
+        new!(MeksoExpr::Repeat {
+            prefix: Box::new(numeral(".", at)),
+            period: period.to_owned(),
+            words: words(at, at + 2),
         })
     }
 
@@ -1426,10 +1434,7 @@ mod tests {
             "(x^{2}+y_{3})"
         );
         assert_eq!(tex(&group(half(0))), "\\left(\\frac{1}{2}\\right)");
-        assert_eq!(
-            tex(&group(overline(numeral("123", 0)))),
-            "(\\overline{123})"
-        );
+        assert_eq!(tex(&group(repeat("123", 0))), "(.\\overline{123})");
         assert_eq!(
             tex(&group(root(identifier("x", 0), None))),
             "\\left(\\sqrt{x}\\right)"
@@ -1457,11 +1462,8 @@ mod tests {
             "\\left(x_{b_{4}}\\right)"
         );
         assert_eq!(
-            tex(&group(power(
-                identifier("x", 0),
-                overline(numeral("12", 3)),
-            ))),
-            "\\left(x^{\\overline{12}}\\right)"
+            tex(&group(power(identifier("x", 0), repeat("12", 3),))),
+            "\\left(x^{.\\overline{12}}\\right)"
         );
         assert_eq!(
             tex(&call(

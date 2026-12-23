@@ -1883,7 +1883,27 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-output/src/mekso/projection.rs:RecoveredProjection",
-        "recovered projection state is governed by occurrence order and recovery barriers",
+        "walker state changes on every event; visit states the bound of the next role record",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RoleVisit",
+        "an entry role and the first word of its node; every pair names a possible node",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RoleRecord",
+        "a pre-order record of one entry role; record fills the descendant count and the clean flag after the walk of its subtree",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RecoveredRoles",
+        "an accumulator of role records and a recovery item count; record keeps each record consistent with its subtree",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Work",
+        "test counters of token visits and leftover skip records; every count is a reachable state",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Lcg",
+        "the state of a test pseudo-random generator; every value is a valid state",
     ),
     (
         "crates/jbotci-output/src/mekso/projection.rs:Projection",

@@ -145,9 +145,6 @@ fn node_record(expression: &MeksoExpr) -> Value {
                 ("words", words_to_json(words)),
             ],
         ),
-        data!(MeksoExpr::Overline { words, .. }) => {
-            json("overline", [("words", words_to_json(words))])
-        }
         data!(MeksoExpr::Call {
             arguments,
             words,
@@ -205,8 +202,7 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
         data!(MeksoExpr::Row { items, .. }) => pending.extend(items.iter().rev()),
         data!(MeksoExpr::Group { body, .. })
         | data!(MeksoExpr::Signed { body, .. })
-        | data!(MeksoExpr::Prefix { body, .. })
-        | data!(MeksoExpr::Overline { body, .. }) => pending.push(body),
+        | data!(MeksoExpr::Prefix { body, .. }) => pending.push(body),
         data!(MeksoExpr::Chain { first, links, .. }) => {
             pending.extend(links.iter().rev().map(|link| &link.operand));
             pending.push(first);
@@ -252,8 +248,8 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
     }
 }
 
-#[requires(true)]
-#[ensures(true)]
+#[requires(fields.iter().enumerate().all(|(index, (key, _))| *key != "kind" && fields[..index].iter().all(|(other, _)| other != key)))]
+#[ensures(matches!(&ret, Value::Object(object) if object.len() == N + 1 && object.get("kind").and_then(Value::as_str) == Some(kind)))]
 fn json<const N: usize>(kind: &'static str, fields: [(&'static str, Value); N]) -> Value {
     let mut object = Map::new();
     object.insert("kind".to_owned(), kind.into());
@@ -264,7 +260,7 @@ fn json<const N: usize>(kind: &'static str, fields: [(&'static str, Value); N]) 
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_str().is_some_and(|text| !text.is_empty()))]
 fn kind_to_json(kind: &GroupKind) -> Value {
     match kind {
         GroupKind::Parentheses => "parentheses",
@@ -274,7 +270,7 @@ fn kind_to_json(kind: &GroupKind) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_str().is_some_and(|text| !text.is_empty()))]
 fn sign_to_json(sign: &MeksoNumberSign) -> Value {
     match sign {
         MeksoNumberSign::Positive => "positive",
@@ -284,7 +280,7 @@ fn sign_to_json(sign: &MeksoNumberSign) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_str().is_some_and(|text| !text.is_empty()))]
 fn prefix_to_json(prefix: &MeksoPrefix) -> Value {
     match prefix {
         MeksoPrefix::Approximate => "approximate",
@@ -297,7 +293,7 @@ fn prefix_to_json(prefix: &MeksoPrefix) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_str().is_some_and(|text| !text.is_empty()))]
 fn horizontal_to_json(operator: &HorizontalOperator) -> Value {
     match operator {
         HorizontalOperator::Add => "add",
@@ -309,7 +305,7 @@ fn horizontal_to_json(operator: &HorizontalOperator) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_str().is_some_and(|text| !text.is_empty()))]
 fn fraction_to_json(kind: &FractionKind) -> Value {
     match kind {
         FractionKind::Literal => "literal",
@@ -319,7 +315,7 @@ fn fraction_to_json(kind: &FractionKind) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_str().is_some_and(|text| !text.is_empty()))]
 fn index_to_json(kind: &IndexKind) -> Value {
     match kind {
         IndexKind::Subscript => "subscript",
@@ -332,7 +328,7 @@ fn index_to_json(kind: &IndexKind) -> Value {
 /// record finds the nodes of its children already built on top of the stack,
 /// the first child on top.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_err() || old(matches!(&value, Value::Array(records) if !records.is_empty())))]
 fn expression_from_json(value: Value) -> Result<MeksoExpr, String> {
     let Value::Array(records) = value else {
         return Err("a formula must be a JSON array of node records".to_owned());
@@ -486,11 +482,6 @@ fn node_from_record(
                 words
             })
         }
-        "overline" => {
-            let words = words_field(object)?;
-            let body = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::Overline { body, words })
-        }
         "call" => {
             let count = count_field(object)?;
             let words = words_field(object)?;
@@ -554,7 +545,7 @@ fn take_children(built: &mut Vec<MeksoExpr>, count: usize) -> Result<Vec<MeksoEx
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("count"))]
 fn count_field(object: &mut Map<String, Value>) -> Result<usize, String> {
     object
         .remove("count")
@@ -564,7 +555,7 @@ fn count_field(object: &mut Map<String, Value>) -> Result<usize, String> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|operators| !operators.is_empty()) || ret.is_err())]
+#[ensures(!object.contains_key("operators") && (ret.as_ref().is_ok_and(|operators| !operators.is_empty()) || ret.is_err()))]
 fn operators_field(object: &mut Map<String, Value>) -> Result<Vec<HorizontalOperator>, String> {
     let Some(Value::Array(operators)) = object.remove("operators") else {
         return Err("a chain needs an operators array".to_owned());
@@ -585,13 +576,13 @@ fn operators_field(object: &mut Map<String, Value>) -> Result<Vec<HorizontalOper
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key(key))]
 fn expression_field(object: &mut Map<String, Value>, key: &str) -> Result<MeksoExpr, String> {
     expression_from_json(object.remove(key).ok_or_else(|| format!("missing {key}"))?)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key(key))]
 fn text_field(object: &mut Map<String, Value>, key: &str) -> Result<String, String> {
     match object.remove(key) {
         Some(Value::String(text)) => Ok(text),
@@ -601,13 +592,13 @@ fn text_field(object: &mut Map<String, Value>, key: &str) -> Result<String, Stri
 
 /// The words of a node as `[start, end]`.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("words"))]
 fn words_field(object: &mut Map<String, Value>) -> Result<WordSpan, String> {
     words_from_json(object.remove("words"))
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_err() || old(matches!(&value, Some(Value::Array(bounds)) if bounds.len() == 2)))]
 fn words_from_json(value: Option<Value>) -> Result<WordSpan, String> {
     let bounds = match value {
         Some(Value::Array(bounds)) if bounds.len() == 2 => bounds,
@@ -627,7 +618,7 @@ fn words_from_json(value: Option<Value>) -> Result<WordSpan, String> {
 /// The origin of a numeral or a group: its words, or `null` when the notation
 /// supplies it.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("words"))]
 fn origin_field(object: &mut Map<String, Value>) -> Result<NotationOrigin, String> {
     match object.remove("words") {
         Some(Value::Null) => Ok(NotationOrigin::Supplied),
@@ -638,7 +629,7 @@ fn origin_field(object: &mut Map<String, Value>) -> Result<NotationOrigin, Strin
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|parts| !parts.is_empty()) || ret.is_err())]
+#[ensures(!object.contains_key("parts") && (ret.as_ref().is_ok_and(|parts| !parts.is_empty()) || ret.is_err()))]
 fn parts_field(object: &mut Map<String, Value>) -> Result<Vec<String>, String> {
     let Some(Value::Array(parts)) = object.remove("parts") else {
         return Err("a literal needs a parts array".to_owned());
@@ -656,7 +647,7 @@ fn parts_field(object: &mut Map<String, Value>) -> Result<Vec<String>, String> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key(key))]
 fn bool_field(object: &mut Map<String, Value>, key: &str) -> Result<bool, String> {
     match object.remove(key) {
         Some(Value::Bool(value)) => Ok(value),
@@ -665,7 +656,7 @@ fn bool_field(object: &mut Map<String, Value>, key: &str) -> Result<bool, String
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("group-kind"))]
 fn group_kind_field(object: &mut Map<String, Value>) -> Result<GroupKind, String> {
     match text_field(object, "group-kind")?.as_str() {
         "parentheses" => Ok(GroupKind::Parentheses),
@@ -675,7 +666,7 @@ fn group_kind_field(object: &mut Map<String, Value>) -> Result<GroupKind, String
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("sign"))]
 fn sign_field(object: &mut Map<String, Value>) -> Result<MeksoNumberSign, String> {
     match text_field(object, "sign")?.as_str() {
         "positive" => Ok(MeksoNumberSign::Positive),
@@ -685,7 +676,7 @@ fn sign_field(object: &mut Map<String, Value>) -> Result<MeksoNumberSign, String
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("operator"))]
 fn prefix_field(object: &mut Map<String, Value>) -> Result<MeksoPrefix, String> {
     match text_field(object, "operator")?.as_str() {
         "approximate" => Ok(MeksoPrefix::Approximate),
@@ -698,7 +689,7 @@ fn prefix_field(object: &mut Map<String, Value>) -> Result<MeksoPrefix, String> 
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("fraction-kind"))]
 fn fraction_kind_field(object: &mut Map<String, Value>) -> Result<FractionKind, String> {
     match text_field(object, "fraction-kind")?.as_str() {
         "literal" => Ok(FractionKind::Literal),
@@ -708,7 +699,7 @@ fn fraction_kind_field(object: &mut Map<String, Value>) -> Result<FractionKind, 
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!object.contains_key("index-kind"))]
 fn index_kind_field(object: &mut Map<String, Value>) -> Result<IndexKind, String> {
     match text_field(object, "index-kind")?.as_str() {
         "subscript" => Ok(IndexKind::Subscript),
@@ -734,7 +725,10 @@ impl<'de> Deserialize<'de> for MeksoExpr {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(matches!(&ret, Value::Object(object) if match run.as_data() {
+    data!(MeksoRun::Plain { .. }) => object.contains_key("occurrences"),
+    data!(MeksoRun::Formula { .. }) => object.contains_key("original") && object.contains_key("expression"),
+}))]
 fn run_to_json(run: &MeksoRun) -> Value {
     match run.as_data() {
         data!(MeksoRun::Plain { occurrences }) => json(
@@ -761,7 +755,7 @@ fn run_to_json(run: &MeksoRun) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_err() || old(value.is_object()))]
 fn run_from_json(value: Value) -> Result<MeksoRun, String> {
     let Value::Object(mut object) = value else {
         return Err("a mekso run must be a JSON object".to_owned());
@@ -807,7 +801,7 @@ impl<'de> Deserialize<'de> for MeksoRun {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.get("runs").and_then(Value::as_array).is_some_and(|runs| runs.len() == document.runs.len()))]
 fn document_to_json(document: &MeksoDocument) -> Value {
     json(
         "document",
@@ -819,7 +813,7 @@ fn document_to_json(document: &MeksoDocument) -> Value {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_err() || ret.as_ref().ok().map(|document| document.runs.len()) == old(value.get("runs").and_then(Value::as_array).map(Vec::len)))]
 fn document_from_json(value: Value) -> Result<MeksoDocument, String> {
     let Value::Object(mut object) = value else {
         return Err("a mekso document must be a JSON object".to_owned());

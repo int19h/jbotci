@@ -152,6 +152,33 @@ pub struct PlainOccurrence {
     pub leaves: Vec<PlainLeaf>,
 }
 
+impl PlainOccurrence {
+    /// Whether the occurrence shows a recovery item. The plain projection
+    /// writes each recovery item that it keeps as one occurrence of error
+    /// leaves, and no other occurrence holds an error leaf.
+    #[requires(true)]
+    #[ensures(ret == self.leaves.iter().any(|leaf| leaf.role == BracketSourceFragmentRole::Error))]
+    pub fn is_recovery_item(&self) -> bool {
+        self.leaves
+            .iter()
+            .any(|leaf| leaf.role == BracketSourceFragmentRole::Error)
+    }
+}
+
+/// Whether `part` can be one part of a literal: written text on one line,
+/// without control characters, padding or a double space. The model
+/// invariant of a literal and the notation check of the projection both use
+/// this rule.
+#[requires(true)]
+#[ensures(ret -> !part.is_empty())]
+pub(crate) fn literal_part_is_valid(part: &str) -> bool {
+    !part.is_empty()
+        && !part.chars().any(char::is_control)
+        && !part.starts_with(char::is_whitespace)
+        && !part.ends_with(char::is_whitespace)
+        && !part.contains("  ")
+}
+
 #[invariant(::Plain { occurrences } => !occurrences.is_empty())]
 #[invariant(::Formula { original, expression } => !original.is_empty()
     && original.windows(2).all(|pair| pair[0].id + 1 == pair[1].id)
@@ -224,13 +251,13 @@ pub struct MeksoDocument {
     pub runs: Vec<MeksoRun>,
 }
 
-#[invariant(::Numeral { text, .. } => !text.is_empty())]
-#[invariant(::Identifier { text, .. } => !text.is_empty())]
-#[invariant(::Literal { parts, .. } => !parts.is_empty() && parts.iter().all(|part| !part.is_empty()
-    && !part.chars().any(char::is_control)
-    && !part.starts_with(char::is_whitespace)
-    && !part.ends_with(char::is_whitespace)
-    && !part.contains("  ")))]
+#[invariant(::Numeral { text, .. } => !text.is_empty()
+    && text.chars().all(|character| matches!(character, '0'..='9' | 'A'..='F' | '.' | '?' | '\u{202f}')),
+    "digits, a radix point, question slots and narrow thousands gaps")]
+#[invariant(::Identifier { text, .. } => !text.is_empty()
+    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'π' | 'φ' | 'ℵ')),
+    "letters, digits, the apostrophe letter and the named constants")]
+#[invariant(::Literal { parts, .. } => !parts.is_empty() && parts.iter().all(|part| literal_part_is_valid(part)))]
 #[invariant(::Operator { text, .. } => !text.is_empty())]
 #[invariant(::Row { items, words } => items.len() >= 2 && nest(*words, items))]
 #[invariant(::Group { origin, body, .. } => match origin {
@@ -250,7 +277,6 @@ pub struct MeksoDocument {
 #[invariant(::Repeat { prefix, period, words } => !period.is_empty()
     && period.chars().all(|character| character.is_ascii_digit())
     && nest(*words, [&**prefix]))]
-#[invariant(::Overline { body, words } => nest(*words, [&**body]))]
 #[invariant(::Call { function, arguments, words } => !arguments.is_empty()
     && nest(*words, std::iter::once(&**function).chain(arguments)))]
 #[invariant(::Vector { elements, words } => !elements.is_empty() && nest(*words, elements))]
@@ -334,10 +360,6 @@ pub enum MeksoExpr {
         period: String,
         words: WordSpan,
     },
-    Overline {
-        body: Box<MeksoExpr>,
-        words: WordSpan,
-    },
     Call {
         function: Box<MeksoExpr>,
         arguments: Vec<MeksoExpr>,
@@ -403,7 +425,6 @@ impl MeksoExpr {
                 | data!(MeksoExpr::Root { words, .. })
                 | data!(MeksoExpr::Index { words, .. })
                 | data!(MeksoExpr::Repeat { words, .. })
-                | data!(MeksoExpr::Overline { words, .. })
                 | data!(MeksoExpr::Call { words, .. })
                 | data!(MeksoExpr::Vector { words, .. })
                 | data!(MeksoExpr::Postfix { words, .. })
@@ -490,7 +511,6 @@ fn set_words(mut data: MeksoExprData, span: WordSpan) -> MeksoExprData {
         | data!(MeksoExpr::Root { words, .. })
         | data!(MeksoExpr::Index { words, .. })
         | data!(MeksoExpr::Repeat { words, .. })
-        | data!(MeksoExpr::Overline { words, .. })
         | data!(MeksoExpr::Call { words, .. })
         | data!(MeksoExpr::Vector { words, .. })
         | data!(MeksoExpr::Postfix { words, .. })
