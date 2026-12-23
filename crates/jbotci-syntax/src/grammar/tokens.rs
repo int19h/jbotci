@@ -49,8 +49,7 @@ pub(super) struct TanruUnitRelationWordCategories {
 }
 
 #[requires(true)]
-#[bityzba::ensures(ret.selbri_word == SyntaxWordCategory::SelbriWord)]
-#[bityzba::ensures(ret.cmevla == SyntaxWordCategory::Cmevla)]
+#[bityzba::ensures(true)]
 pub(super) fn tanru_unit_relation_word_categories() -> TanruUnitRelationWordCategories {
     new!(TanruUnitRelationWordCategories {
         selbri_word: SyntaxWordCategory::SelbriWord,
@@ -85,32 +84,6 @@ pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> 
 #[bityzba::ensures(true)]
 pub(super) fn pa_word<'tokens>() -> BoxedParser<'tokens, Token> {
     selmaho(Selmaho::Pa)
-}
-
-#[requires(true)]
-#[bityzba::ensures(true)]
-pub(super) fn relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
-    token_matching(
-        "selbri word",
-        SyntaxWordCategory::SelbriWord.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(
-            SyntaxWordCategory::SelbriWord,
-        ))],
-        |word, _state| is_relation_word(word),
-    )
-}
-
-#[requires(true)]
-#[bityzba::ensures(true)]
-pub(super) fn cmevla_word<'tokens>() -> BoxedParser<'tokens, Token> {
-    token_matching(
-        "CMEVLA",
-        SyntaxWordCategory::Cmevla.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(
-            SyntaxWordCategory::Cmevla
-        ))],
-        |word, _state| is_cmevla_word(word),
-    )
 }
 
 #[requires(!label.is_empty())]

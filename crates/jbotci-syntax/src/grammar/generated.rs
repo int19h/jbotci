@@ -7,8 +7,8 @@ use super::parser_core::{
     Input, InputRef, MapExtra, Parser, RecursiveFamily, SimpleSpan, custom, end,
 };
 use super::tokens::{
-    cmavo, cmevla_word, pa_word, relation_word, render_located_syntax_error,
-    select_located_syntax_error, selmaho, spanned_tokens, syntax_error_with_diagnostic_candidate,
+    cmavo, pa_word, render_located_syntax_error, select_located_syntax_error, selmaho,
+    spanned_tokens, syntax_error_with_diagnostic_candidate,
 };
 use super::{
     BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
@@ -1267,7 +1267,7 @@ pub mod generated_model {
     }
 
     alias "term" term_guard =
-        (relation_word(), cmavo(Bu).not()).not();
+        (word_category(SelbriWord), cmavo(Bu).not()).not();
 
     // camxes-exp keeps a loose term continuation from consuming a connective plus the tag that
     // belongs to a following BO/KE bridi tail or BO-led subsentence (camxes-exp.peg:138-140).
@@ -3245,7 +3245,7 @@ pub mod generated_model {
         /// The optional relative clauses component.
         field relative_clauses <- opt(relative_clause_list(subbridi, normal_term));
         /// Non-empty ordered sequence of names components.
-        field names <- [one_or_more cmevla_word()].wf();
+        field names <- [one_or_more word_category(Cmevla)].wf();
     }
 
     /// Transparent product node for descriptor; preserves the `description` component.
@@ -3455,7 +3455,7 @@ pub mod generated_model {
         /// The optional leading relative clauses component.
         field leading_relative_clauses <- opt(relative_clause_list(subbridi, normal_term));
         /// Non-empty ordered sequence of names components.
-        field names <- [one_or_more cmevla_word()].wf();
+        field names <- [one_or_more word_category(Cmevla)].wf();
         /// The optional trailing relative clauses component.
         field trailing_relative_clauses <- opt(relative_clause_list(subbridi, normal_term));
     }

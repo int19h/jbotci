@@ -319,11 +319,11 @@ mod recovery_classification {
             /// The source-ordered `pa` component retained by the `token_helpers` syntax node.
             field pa <- pa_word();
             /// The source-ordered `cmevla` component retained by the `token_helpers` syntax node.
-            field cmevla <- cmevla_word();
+            field cmevla <- word_category(Cmevla);
             /// The source-ordered `leading_cmevla` component retained by the `token_helpers` syntax node.
             field leading_cmevla <- text_leading_cmevla_word();
             /// The source-ordered `relation` component retained by the `token_helpers` syntax node.
-            field relation <- relation_word();
+            field relation <- word_category(SelbriWord);
             /// The source-ordered `external` component retained by the `token_helpers` syntax node.
             field external <- external_helper();
         }
@@ -347,7 +347,7 @@ mod recovery_classification {
         );
         assert_eq!(
             SYNTAX_GRAMMAR_RULES[0].fields[3].recovery,
-            SyntaxGrammarRecoveryExpr::RelationWord
+            SyntaxGrammarRecoveryExpr::WordCategory(SyntaxWordCategory::SelbriWord)
         );
         assert_eq!(
             SYNTAX_GRAMMAR_RULES[0].fields[4].recovery,
