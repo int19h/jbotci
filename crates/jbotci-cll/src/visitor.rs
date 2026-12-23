@@ -111,19 +111,16 @@ pub(crate) fn walk_block<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block: &C
         CllBlock::Definition { body, .. } | CllBlock::GrammarTemplate { body, .. } => {
             visitor.visit_inline_run(body);
         }
-        CllBlock::InterlinearGloss {
-            rows,
-            natlang,
-            comments,
-            ..
-        } => {
-            for row in rows {
-                for cell in &row.cells {
-                    visitor.visit_inline_run(cell);
+        CllBlock::InterlinearGloss { lines, .. } => {
+            for line in lines {
+                match line {
+                    CllInterlinearLine::Row { row } => {
+                        for cell in &row.cells {
+                            visitor.visit_inline_run(cell);
+                        }
+                    }
+                    CllInterlinearLine::Note { note } => visitor.visit_inline_run(&note.inlines),
                 }
-            }
-            for line in natlang.iter().chain(comments.iter()) {
-                visitor.visit_inline_run(line);
             }
         }
         CllBlock::CmavoList {
@@ -172,23 +169,29 @@ pub(crate) fn walk_inline_run<V: CllBlockVisitor + ?Sized>(visitor: &mut V, inli
 #[ensures(true)]
 pub(crate) fn visit_inline_run_without_phrase_spans(
     inlines: &[CllInline],
+    visit: impl FnMut(&CllInline),
+) {
+    visit_inline_run_through_spans(inlines, &|kind, _| kind.is_ordinary_role_span(), visit);
+}
+
+/// Visits `inlines` as one run, looking through each span that `see_through`
+/// accepts, and joining the text on both sides of such a span into one text
+/// inline. `see_through` gets the span's kind and language.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn visit_inline_run_through_spans(
+    inlines: &[CllInline],
+    see_through: &impl Fn(&CllLanguageSpanKind, Option<&CllLanguage>) -> bool,
     mut visit: impl FnMut(&CllInline),
 ) {
-    if !inlines.iter().any(|inline| {
-        matches!(
-            inline,
-            CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::Phrase { .. },
-                ..
-            }
-        )
-    }) {
+    let is_seen_through = |inline: &CllInline| matches!(inline, CllInline::LanguageSpan { kind, language, .. } if see_through(kind, language.as_ref()));
+    if !inlines.iter().any(is_seen_through) {
         inlines.iter().for_each(visit);
         return;
     }
 
     let mut text = String::new();
-    walk_through_phrase_spans(inlines, &mut |inline| {
+    walk_through_spans(inlines, see_through, &mut |inline| {
         if let CllInline::Text(piece) = inline {
             text.push_str(piece);
         } else {
@@ -209,16 +212,26 @@ pub(crate) fn walk_through_phrase_spans<'a>(
     inlines: &'a [CllInline],
     visit: &mut impl FnMut(&'a CllInline),
 ) {
+    walk_through_spans(inlines, &|kind, _| kind.is_ordinary_role_span(), visit);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn walk_through_spans<'a>(
+    inlines: &'a [CllInline],
+    see_through: &impl Fn(&CllLanguageSpanKind, Option<&CllLanguage>) -> bool,
+    visit: &mut impl FnMut(&'a CllInline),
+) {
     for inline in inlines {
-        if let CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
-            inlines,
-            ..
-        } = inline
-        {
-            walk_through_phrase_spans(inlines, visit);
-        } else {
-            visit(inline);
+        match inline {
+            CllInline::LanguageSpan {
+                kind,
+                language,
+                inlines,
+            } if see_through(kind, language.as_ref()) => {
+                walk_through_spans(inlines, see_through, visit);
+            }
+            _ => visit(inline),
         }
     }
 }
@@ -238,7 +251,8 @@ pub(crate) fn walk_inline<V: CllBlockVisitor + ?Sized>(visitor: &mut V, inline: 
         CllInline::Text(_)
         | CllInline::Code(_)
         | CllInline::InlineMath { .. }
-        | CllInline::Anchor { .. } => {}
+        | CllInline::Anchor { .. }
+        | CllInline::Place { .. } => {}
     }
 }
 
@@ -315,29 +329,36 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
         CllBlock::Definition { body, .. } | CllBlock::GrammarTemplate { body, .. } => {
             visitor.visit_inline_run_mut(body);
         }
-        CllBlock::InterlinearGloss {
-            rows,
-            natlang,
-            comments,
-            ..
-        } => {
-            *rows = std::mem::take(rows)
+        CllBlock::InterlinearGloss { lines, .. } => {
+            *lines = std::mem::take(lines)
                 .into_iter()
-                .map(|row| {
-                    let data = row.into_data();
-                    let mut cells = data.cells;
-                    for cell in &mut cells {
-                        visitor.visit_inline_run_mut(cell);
+                .map(|line| match line {
+                    CllInterlinearLine::Row { row } => {
+                        let data = row.into_data();
+                        let mut cells = data.cells;
+                        for cell in &mut cells {
+                            visitor.visit_inline_run_mut(cell);
+                        }
+                        CllInterlinearLine::Row {
+                            row: CllInterlinearRow::from_data(data!(CllInterlinearRow {
+                                cells,
+                                ..data
+                            })),
+                        }
                     }
-                    CllInterlinearRow::from_data(data!(CllInterlinearRow {
-                        kind: data.kind,
-                        cells,
-                    }))
+                    CllInterlinearLine::Note { note } => {
+                        let data = note.into_data();
+                        let mut inlines = data.inlines;
+                        visitor.visit_inline_run_mut(&mut inlines);
+                        CllInterlinearLine::Note {
+                            note: CllInterlinearNote::from_data(data!(CllInterlinearNote {
+                                inlines,
+                                ..data
+                            })),
+                        }
+                    }
                 })
                 .collect();
-            for line in natlang.iter_mut().chain(comments.iter_mut()) {
-                visitor.visit_inline_run_mut(line);
-            }
         }
         CllBlock::CmavoList {
             titles,
@@ -449,6 +470,7 @@ pub(crate) fn walk_inline_mut<V: CllBlockVisitor + ?Sized>(
         CllInline::Text(_)
         | CllInline::Code(_)
         | CllInline::InlineMath { .. }
-        | CllInline::Anchor { .. } => {}
+        | CllInline::Anchor { .. }
+        | CllInline::Place { .. } => {}
     }
 }

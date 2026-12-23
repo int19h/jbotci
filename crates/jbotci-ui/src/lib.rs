@@ -2,10 +2,10 @@ use dioxus::core::Task;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use jbotci_cll::{
-    CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllInline,
-    CllInterlinearRow, CllLanguageSpanKind, CllLineComment, CllLinkKind, CllPhraseRole,
-    CllSimpleListOrientation, CllTableCell, cll_language_span_classes, cll_link_href,
-    embedded_cll_site, wrap_ebnf_choice_lines,
+    CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllIndexPath, CllInline,
+    CllInterlinearLine, CllInterlinearNoteKind, CllLanguage, CllLanguageSpanKind, CllLineComment,
+    CllLinkKind, CllPhraseRole, CllSimpleListOrientation, CllTableCell, cll_language_span_classes,
+    cll_link_href, cll_lojban_context, embedded_cll_site, wrap_ebnf_choice_lines,
 };
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextLink,

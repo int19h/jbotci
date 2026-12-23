@@ -349,7 +349,6 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 cukta_test_section(vec![cukta_test_paragraph(vec![
                     CllInline::Text("Only ".to_owned()),
                     CllInline::Emphasis {
-                        language: None,
                         inlines: vec![CllInline::Text("describes".to_owned())],
                     },
                     CllInline::Text(" ".to_owned()),

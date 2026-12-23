@@ -895,7 +895,6 @@ fn cukta_find_crosses_inlines_and_skips_the_toc() {
     let page = cukta_test_section(vec![cukta_test_paragraph(vec![
         CllInline::Text("Only ".to_owned()),
         CllInline::Emphasis {
-            language: None,
             inlines: vec![CllInline::Text("describes".to_owned())],
         },
         CllInline::Text(" ".to_owned()),
@@ -968,13 +967,22 @@ fn cukta_find_splits_only_the_elidable_terminator() {
 #[ensures(true)]
 fn cukta_find_covers_the_index_search_and_error_pages() {
     let index = cukta_test_page(CuktaPageKind::Index {
-        entries: vec![jbotci_web_core::CuktaIndexEntry {
-            key: "needle".to_owned(),
-            references: vec![jbotci_web_core::CuktaSectionLink {
-                label: "needle".to_owned(),
-                href: "/cukta/needle".to_owned(),
-            }],
-        }],
+        entries: vec![new!(struct jbotci_web_core::CuktaIndexEntry {
+            anchor_id: None,
+            path: new!(struct jbotci_cll::CllIndexPath {
+                terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                    inlines: vec![CllInline::Text("needle".to_owned())],
+                    language: None,
+                    sort_text: "needle".to_owned(),
+                })],
+            }),
+            target: new!(jbotci_web_core::CuktaIndexTarget::References {
+                references: vec![jbotci_web_core::CuktaSectionLink {
+                    label: "needle".to_owned(),
+                    href: "/cukta/needle".to_owned(),
+                }],
+            }),
+        })],
     });
     assert_eq!(cukta_view_case("needle", &index).1, 2);
 

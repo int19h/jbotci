@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 
 use super::*;
-use crate::visitor::visit_inline_run_without_phrase_spans;
+use crate::visitor::visit_inline_run_through_spans;
 use crate::xml_space::{
     NO_BREAK_SPACE, is_all_xml_space, plain_preformatted_text, plain_prose_text, split_plain_space,
     trim_xml_space, trim_xml_space_end,
@@ -168,14 +168,23 @@ pub(crate) fn render_block_markdown_to(
                 }
             }
         }
-        CllBlock::Media { title, alt, .. } => {
+        CllBlock::Media {
+            title,
+            alt,
+            text_diagram,
+            ..
+        } => {
             // Neither dialect writes an image link. The description is the
-            // content a reader can use.
+            // content a reader can use, and the text diagram is the only
+            // picture the reader gets.
             push_text(output, alt, dialect);
             output.push_str("\n\n");
             if let Some(title) = title {
                 output.push_str(&render_inlines_markdown(title, dialect, &scope));
                 output.push_str("\n\n");
+            }
+            if let Some(diagram) = text_diagram {
+                push_code_block(output, diagram, dialect);
             }
         }
         CllBlock::Rule { term, body, .. } => {
@@ -231,19 +240,9 @@ pub(crate) fn render_block_markdown_to(
             output.push_str(&render_inlines_markdown(body, dialect, &scope));
             output.push_str("\n\n");
         }
-        CllBlock::InterlinearGloss {
-            aligned,
-            rows,
-            natlang,
-            comments,
-            ..
-        } => match dialect {
-            CllMarkdownDialect::GitHub => {
-                render_interlinear_markdown(*aligned, rows, natlang, comments, output)
-            }
-            CllMarkdownDialect::Discord => {
-                render_interlinear_discord(rows, natlang, comments, output);
-            }
+        CllBlock::InterlinearGloss { aligned, lines, .. } => match dialect {
+            CllMarkdownDialect::GitHub => render_interlinear_markdown(*aligned, lines, output),
+            CllMarkdownDialect::Discord => render_interlinear_discord(lines, output),
         },
         CllBlock::CmavoList {
             titles,
@@ -381,30 +380,81 @@ pub(crate) fn render_inlines_markdown(
     dialect: CllMarkdownDialect,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    render_inlines_markdown_in(inlines, dialect, false, scope)
+}
+
+/// Markdown for `inlines` whose parent is Lojban text when `lojban` is true.
+///
+/// An ordinary role span, such as a `<phrase>`, adds no mark of its own, so
+/// the run looks through it. In Discord, a Lojban phrase in text that is not
+/// Lojban is set in italics, the same as a `jbophrase`; inside Lojban text
+/// it needs no mark, and a mark there would nest the italics.
+#[requires(true)]
+#[expensive_ensures(
+    scope.is_exceeded() || !ret.contains(NO_BREAK_SPACE),
+    "Markdown writes U+00A0 as an ordinary space"
+)]
+fn render_inlines_markdown_in(
+    inlines: &[CllInline],
+    dialect: CllMarkdownDialect,
+    lojban: bool,
+    scope: &jbotci_budget::TextScope,
+) -> String {
     let mut output = scope.buffer();
-    visit_inline_run_without_phrase_spans(inlines, |inline| {
+    let see_through = |kind: &CllLanguageSpanKind, language: Option<&CllLanguage>| {
+        kind.is_ordinary_role_span()
+            && !(dialect == CllMarkdownDialect::Discord
+                && !lojban
+                && cll_lojban_context(false, kind, language))
+    };
+    visit_inline_run_through_spans(inlines, &see_through, |inline| {
         match inline {
             CllInline::Text(text) => push_text(&mut output, text, dialect),
             CllInline::Emphasis { inlines, .. } => {
                 output.push('*');
-                output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                output.push_str(&render_inlines_markdown_in(
+                    inlines, dialect, lojban, &scope,
+                ));
                 output.push('*');
             }
             CllInline::Quote { inlines, .. } => {
                 output.push('"');
-                output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                output.push_str(&render_inlines_markdown_in(
+                    inlines, dialect, lojban, &scope,
+                ));
                 output.push('"');
             }
-            CllInline::LanguageSpan { inlines, .. } | CllInline::CiteTitle { inlines } => {
+            CllInline::LanguageSpan {
+                kind,
+                language,
+                inlines,
+            } => {
+                let body = render_inlines_markdown_in(
+                    inlines,
+                    dialect,
+                    cll_lojban_context(lojban, kind, language.as_ref()),
+                    &scope,
+                );
                 match dialect {
-                    CllMarkdownDialect::GitHub => {
-                        output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
-                    }
-                    // The web reader sets Lojban and foreign phrases and cited
-                    // titles in italics; Discord can do the same.
+                    CllMarkdownDialect::GitHub => output.push_str(&body),
+                    // The web reader sets Lojban and foreign phrases in
+                    // italics; Discord can do the same.
                     CllMarkdownDialect::Discord => {
                         output.push('*');
-                        output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                        output.push_str(&body);
+                        output.push('*');
+                    }
+                }
+            }
+            CllInline::CiteTitle { inlines } => {
+                let body = render_inlines_markdown_in(inlines, dialect, lojban, &scope);
+                match dialect {
+                    CllMarkdownDialect::GitHub => output.push_str(&body),
+                    // The web reader sets cited titles in italics; Discord can
+                    // do the same.
+                    CllMarkdownDialect::Discord => {
+                        output.push('*');
+                        output.push_str(&body);
                         output.push('*');
                     }
                 }
@@ -412,21 +462,29 @@ pub(crate) fn render_inlines_markdown(
             CllInline::Subscript { inlines } => match dialect {
                 CllMarkdownDialect::GitHub => {
                     output.push('~');
-                    output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                    output.push_str(&render_inlines_markdown_in(
+                        inlines, dialect, lojban, &scope,
+                    ));
                     output.push('~');
                 }
                 CllMarkdownDialect::Discord => {
-                    output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                    output.push_str(&render_inlines_markdown_in(
+                        inlines, dialect, lojban, &scope,
+                    ));
                 }
             },
             CllInline::Superscript { inlines } => match dialect {
                 CllMarkdownDialect::GitHub => {
                     output.push('^');
-                    output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                    output.push_str(&render_inlines_markdown_in(
+                        inlines, dialect, lojban, &scope,
+                    ));
                     output.push('^');
                 }
                 CllMarkdownDialect::Discord => {
-                    output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+                    output.push_str(&render_inlines_markdown_in(
+                        inlines, dialect, lojban, &scope,
+                    ));
                 }
             },
             CllInline::Link {
@@ -434,7 +492,7 @@ pub(crate) fn render_inlines_markdown(
                 inlines,
                 kind,
             } => {
-                let text = render_inlines_markdown(inlines, dialect, &scope);
+                let text = render_inlines_markdown_in(inlines, dialect, lojban, &scope);
                 let text = if text.is_empty() {
                     dialect_text_in_scope(target, dialect, &scope)
                 } else {
@@ -457,7 +515,7 @@ pub(crate) fn render_inlines_markdown(
                 }
             }
             CllInline::Elidable { shown, inlines, .. } => {
-                let text = render_inlines_markdown(inlines, dialect, &scope);
+                let text = render_inlines_markdown_in(inlines, dialect, lojban, &scope);
                 output.push('[');
                 if text.is_empty() {
                     push_text(&mut output, shown, dialect);
@@ -480,6 +538,9 @@ pub(crate) fn render_inlines_markdown(
                 }
             },
             CllInline::Anchor { .. } => {}
+            // Neither dialect has subscript markup that works in every
+            // context, so the index is a Unicode subscript.
+            CllInline::Place { place } => output.push_str(&place.subscript_text()),
         }
     });
     output.into_piece()
@@ -701,107 +762,200 @@ fn table_cell_markdown_text(
     )
 }
 
+/// GitHub Markdown for an interlinear gloss, laid out the way the book's
+/// Markdown build lays it out (`render_gloss_group` in
+/// `scripts/docbook_to_gfm.rb`, tag v1.5.0): lines keep source order. In an
+/// aligned gloss, a run of `jbo` rows and the run of `gloss` rows after it
+/// form one table, and a group with a continuation row joins its cells to
+/// the table before it. Every other line flushes the table and stands alone.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_markdown(
     aligned: bool,
-    rows: &[CllInterlinearRow],
-    natlang: &[Vec<CllInline>],
-    comments: &[Vec<CllInline>],
+    lines: &[CllInterlinearLine],
     output: &mut jbotci_budget::TextBuffer,
 ) {
     let scope = output.scope();
     let dialect = CllMarkdownDialect::GitHub;
+    let cell_text = |cell: &[CllInline]| {
+        markdown_table_cell_text(&render_inlines_markdown(cell, dialect, &scope), &scope)
+    };
     if !aligned {
-        for row in rows {
-            let body = scope.join(
-                row.cells
-                    .iter()
-                    .map(|cell| render_inlines_markdown(cell, dialect, &scope))
-                    .filter(|cell| !cell.is_empty()),
-                " ",
-            );
-            if !body.is_empty() {
-                output.push_str(row.kind.as_str());
-                output.push_str(": ");
-                output.push_str(&body);
-                output.push('\n');
+        for line in lines {
+            match line {
+                CllInterlinearLine::Row { row } => {
+                    let body = scope.join(
+                        row.cells
+                            .iter()
+                            .map(|cell| render_inlines_markdown(cell, dialect, &scope))
+                            .filter(|cell| !cell.is_empty()),
+                        " ",
+                    );
+                    if !body.is_empty() {
+                        output.push_str(row.kind.as_str());
+                        output.push_str(": ");
+                        output.push_str(&body);
+                        output.push('\n');
+                    }
+                }
+                CllInterlinearLine::Note { note } => {
+                    output.push_str(note.kind.as_str());
+                    output.push_str(": ");
+                    output.push_str(&render_inlines_markdown(&note.inlines, dialect, &scope));
+                    output.push('\n');
+                }
             }
-        }
-        for line in comments {
-            output.push_str("comment: ");
-            output.push_str(&render_inlines_markdown(line, dialect, &scope));
-            output.push('\n');
-        }
-        for line in natlang {
-            output.push_str("natlang: ");
-            output.push_str(&render_inlines_markdown(line, dialect, &scope));
-            output.push('\n');
         }
         output.push('\n');
         return;
     }
 
-    let width = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
-    let table_rows = rows.iter().map(|row| {
-        row.cells
-            .iter()
-            .map(|cell| {
-                markdown_table_cell_text(&render_inlines_markdown(cell, dialect, &scope), &scope)
-            })
-            .collect::<Vec<_>>()
-    });
-    render_markdown_table_rows(table_rows, output, width);
-    for line in comments {
-        output.push_str("_");
-        output.push_str(&render_inlines_markdown(line, dialect, &scope));
-        output.push_str("_\n\n");
+    // The pending table: its `jbo` rows, then its `gloss` rows.
+    let mut pending: Option<(Vec<Vec<String>>, Vec<Vec<String>>)> = None;
+    let flush = |pending: &mut Option<(Vec<Vec<String>>, Vec<Vec<String>>)>,
+                 output: &mut jbotci_budget::TextBuffer| {
+        if let Some((jbo, gloss)) = pending.take() {
+            let rows = jbo.into_iter().chain(gloss).collect::<Vec<_>>();
+            let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+            render_markdown_table_rows(rows, output, width);
+        }
+    };
+    let mut index = 0;
+    while index < lines.len() {
+        match &lines[index] {
+            CllInterlinearLine::Row { row } if row.kind == CllInterlinearRowKind::Jbo => {
+                let mut jbo = Vec::new();
+                let mut gloss = Vec::new();
+                let mut continuation = false;
+                for (kind, rows) in [
+                    (CllInterlinearRowKind::Jbo, &mut jbo),
+                    (CllInterlinearRowKind::Gloss, &mut gloss),
+                ] {
+                    while let Some(CllInterlinearLine::Row { row }) = lines.get(index)
+                        && row.kind == kind
+                    {
+                        continuation |= row.continuation;
+                        rows.push(row.cells.iter().map(|cell| cell_text(cell)).collect());
+                        index += 1;
+                    }
+                }
+                match pending.as_mut() {
+                    Some((pending_jbo, pending_gloss)) if continuation => {
+                        for (pending_rows, rows) in [(pending_jbo, jbo), (pending_gloss, gloss)] {
+                            for (position, row) in rows.into_iter().enumerate() {
+                                match pending_rows.get_mut(position) {
+                                    Some(pending_row) => pending_row.extend(row),
+                                    None => pending_rows.push(row),
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        flush(&mut pending, output);
+                        pending = Some((jbo, gloss));
+                    }
+                }
+            }
+            line => {
+                flush(&mut pending, output);
+                match line {
+                    CllInterlinearLine::Row { row } => {
+                        let body = scope.join(
+                            row.cells
+                                .iter()
+                                .map(|cell| render_inlines_markdown(cell, dialect, &scope))
+                                .filter(|cell| !cell.is_empty()),
+                            " ",
+                        );
+                        if !body.is_empty() {
+                            output.push_str(row.kind.as_str());
+                            output.push_str(": ");
+                            output.push_str(&body);
+                            output.push_str("\n\n");
+                        }
+                    }
+                    CllInterlinearLine::Note { note } => {
+                        let body = render_inlines_markdown(&note.inlines, dialect, &scope);
+                        match note.kind {
+                            CllInterlinearNoteKind::Natlang => {
+                                output.push_str("> ");
+                                output.push_str(&body);
+                            }
+                            CllInterlinearNoteKind::Comment => {
+                                output.push('_');
+                                output.push_str(&body);
+                                output.push('_');
+                            }
+                            CllInterlinearNoteKind::Para => output.push_str(&body),
+                        }
+                        output.push_str("\n\n");
+                    }
+                }
+                index += 1;
+            }
+        }
     }
-    for line in natlang {
-        output.push_str("> ");
-        output.push_str(&render_inlines_markdown(line, dialect, &scope));
-        output.push_str("\n\n");
-    }
+    flush(&mut pending, output);
 }
 
 /// Discord keeps every gloss as one labelled list line, aligned or not: the
 /// client wraps table-like content on narrow screens, so word-by-word column
-/// alignment cannot be relied on there.
+/// alignment cannot be relied on there. Lines keep source order. A row that
+/// continues the row of the same kind before it joins that row, as the
+/// GitHub table joins it.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_discord(
-    rows: &[CllInterlinearRow],
-    natlang: &[Vec<CllInline>],
-    comments: &[Vec<CllInline>],
+    lines: &[CllInterlinearLine],
     output: &mut jbotci_budget::TextBuffer,
 ) {
     let scope = output.scope();
     let dialect = CllMarkdownDialect::Discord;
-    for row in rows {
-        let body = scope.join(
-            row.cells
-                .iter()
-                .map(|cell| render_inlines_markdown(cell, dialect, &scope))
-                .filter(|cell| !cell.is_empty()),
-            " ",
-        );
+    // (row kind for a row, label, body)
+    let mut entries: Vec<(Option<CllInterlinearRowKind>, &'static str, String)> = Vec::new();
+    for line in lines {
+        match line {
+            CllInterlinearLine::Row { row } => {
+                let body = scope.join(
+                    row.cells
+                        .iter()
+                        .map(|cell| render_inlines_markdown(cell, dialect, &scope))
+                        .filter(|cell| !cell.is_empty()),
+                    " ",
+                );
+                let continued = row.continuation.then(|| {
+                    entries
+                        .iter_mut()
+                        .rev()
+                        .find(|(kind, _, _)| *kind == Some(row.kind))
+                });
+                match continued.flatten() {
+                    Some((_, _, previous)) => {
+                        if !body.is_empty() {
+                            if !previous.is_empty() {
+                                previous.push(' ');
+                            }
+                            previous.push_str(&body);
+                        }
+                    }
+                    None => entries.push((Some(row.kind), row.kind.as_str(), body)),
+                }
+            }
+            CllInterlinearLine::Note { note } => entries.push((
+                None,
+                note.kind.as_str(),
+                render_inlines_markdown(&note.inlines, dialect, &scope),
+            )),
+        }
+    }
+    for (_, label, body) in entries {
         if !body.is_empty() {
             output.push_str("- **");
-            output.push_str(row.kind.as_str());
+            output.push_str(label);
             output.push_str("**: ");
             output.push_str(&body);
             output.push('\n');
         }
-    }
-    for line in comments {
-        output.push_str("- **comment**: ");
-        output.push_str(&render_inlines_markdown(line, dialect, &scope));
-        output.push('\n');
-    }
-    for line in natlang {
-        output.push_str("- **natlang**: ");
-        output.push_str(&render_inlines_markdown(line, dialect, &scope));
-        output.push('\n');
     }
     output.push('\n');
 }
@@ -1433,7 +1587,7 @@ mod tests {
             CllInline::Text("an apostrophe, ".to_owned()),
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::Phrase {
-                    role: CllPhraseRole::Ipa,
+                    role: Some(CllPhraseRole::Ipa),
                 },
                 language: None,
                 inlines: vec![CllInline::Text("[h]".to_owned())],
@@ -1766,7 +1920,12 @@ mod tests {
     fn prose_paragraph(text: &str, status_note: bool) -> CllBlock {
         CllBlock::Paragraph {
             anchor_id: None,
-            role: status_note.then(|| CllParagraphRole::parse("status-note").expect("status note")),
+            role: status_note.then(|| {
+                CllParagraphRole::parse("status-note", Some("status:de-facto"))
+                    .expect("status note")
+                    .expect("status note")
+            }),
+            language: None,
             inlines: Vec::new(),
             text: text.to_owned(),
         }

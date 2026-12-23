@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::num::{NonZeroU16, NonZeroUsize};
+use std::num::{NonZeroU8, NonZeroU16, NonZeroUsize};
 use std::str::FromStr;
 
 #[allow(unused_imports)]
@@ -401,13 +401,93 @@ pub struct CllAnchor {
     pub label: String,
 }
 
-#[invariant(!key.is_empty())]
-#[invariant(!section_ids.is_empty())]
-#[expensive_invariant(section_ids.iter().all(|section_id| !section_id.is_empty()))]
+/// One term of an index entry: a primary, secondary or tertiary.
+///
+/// `inlines` are the term as the book marks it up, so places and Lojban
+/// words render properly. `sort_text` is its plain text, which orders the
+/// index and which people search for. `language` is the term's own
+/// `xml:lang`, when the book gives one.
+#[invariant(!is_all_xml_space(sort_text), "a term has visible text")]
+#[invariant(!inlines.is_empty(), "a term has content")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CllIndexEntry {
-    pub key: String,
-    pub section_ids: Vec<String>,
+pub struct CllIndexTerm {
+    pub inlines: Vec<CllInline>,
+    pub language: Option<CllLanguage>,
+    pub sort_text: String,
+}
+
+/// The terms of one index entry, from its primary down to at most its
+/// tertiary.
+#[invariant((1..=3).contains(&terms.len()), "an index path has a primary and at most a secondary and a tertiary")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CllIndexPath {
+    pub terms: Vec<CllIndexTerm>,
+}
+
+impl CllIndexPath {
+    /// The plain key of the path, `primary; secondary; tertiary`, which
+    /// orders the index.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn key(&self) -> String {
+        self.terms
+            .iter()
+            .map(|term| term.sort_text.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+/// One entry of the book's index.
+///
+/// A located entry lists the sections that index its path. A `see` entry
+/// has no location: it sends the reader to another entry.
+#[invariant(
+    ::Located { section_ids, .. } => !section_ids.is_empty() && section_ids.iter().all(|section_id| !section_id.is_empty()),
+    "a located entry names at least one section, by a non-empty id"
+)]
+#[invariant(::See => true)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CllIndexEntry {
+    Located {
+        path: CllIndexPath,
+        section_ids: Vec<String>,
+    },
+    See {
+        path: CllIndexPath,
+        target: CllIndexPath,
+    },
+}
+
+impl CllIndexEntry {
+    /// The path this entry indexes.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn path(&self) -> &CllIndexPath {
+        match self.as_data() {
+            data!(CllIndexEntry::Located { path, .. }) | data!(CllIndexEntry::See { path, .. }) => {
+                path
+            }
+        }
+    }
+
+    /// The plain key of the entry's path.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn key(&self) -> String {
+        self.path().key()
+    }
+
+    /// The sections a located entry names; none for a `see` entry.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn section_ids(&self) -> &[String] {
+        match self.as_data() {
+            data!(CllIndexEntry::Located { section_ids, .. }) => section_ids,
+            data!(CllIndexEntry::See { .. }) => &[],
+        }
+    }
 }
 
 #[invariant(
@@ -580,9 +660,18 @@ fn cll_site_section_references_are_consistent(
         })
         && index_entries.iter().all(|entry| {
             entry
-                .section_ids
+                .section_ids()
                 .iter()
                 .all(|section_id| sections_by_id.contains_key(section_id))
+        })
+        // A `see` entry sends the reader to a located entry with its
+        // target's primary.
+        && index_entries.iter().all(|entry| match entry.as_data() {
+            data!(CllIndexEntry::See { target, .. }) => index_entries.iter().any(|other| {
+                !other.section_ids().is_empty()
+                    && other.path().terms[0].sort_text == target.terms[0].sort_text
+            }),
+            data!(CllIndexEntry::Located { .. }) => true,
         })
 }
 
@@ -640,9 +729,9 @@ fn cll_site_example_references_are_consistent(
 /// unchanged, which is also what keeps a newer vendored edition from needing
 /// code changes when it introduces a presentational role we have never seen.
 ///
-/// CLL v1.3.6 adds structured conditions to some notes. Bare notes keep their
-/// generic designation. Conditioned notes preserve the stated authority and date.
-#[invariant(::StatusNoteWithCondition => true, "the condition type enforces its own constraints")]
+/// Every status note states its authority in a `condition` attribute, so a
+/// status note always carries the parsed condition.
+#[invariant(::StatusNote => true, "the condition type enforces its own constraints")]
 #[invariant(
     ::Presentation { name } => trim_xml_space(name) == name.as_str()
         && !name.is_empty()
@@ -652,8 +741,7 @@ fn cll_site_example_references_are_consistent(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CllParagraphRole {
-    StatusNote,
-    StatusNoteWithCondition {
+    StatusNote {
         condition: super::CllStatusCondition,
     },
     Presentation {
@@ -662,32 +750,44 @@ pub enum CllParagraphRole {
 }
 
 impl CllParagraphRole {
-    /// Interprets a DocBook `role` attribute value. An attribute that is absent
-    /// or blank designates nothing and yields `None`.
+    /// Interprets a DocBook `role` attribute value and the element's
+    /// `condition` attribute. An attribute that is absent or blank designates
+    /// nothing and yields `Ok(None)`. A status note must carry a condition
+    /// that parses; anything else is an error that names the problem.
     #[requires(true)]
-    #[ensures(ret.is_none() == trim_xml_space(value).is_empty())]
-    pub fn parse(value: &str) -> Option<Self> {
+    #[ensures(ret.as_ref().is_ok_and(|role| role.is_none() == trim_xml_space(value).is_empty()) || ret.is_err())]
+    #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+    pub fn parse(value: &str, condition: Option<&str>) -> Result<Option<Self>, String> {
         let value = trim_xml_space(value);
         if value.is_empty() {
-            return None;
+            return Ok(None);
         }
         if value.eq_ignore_ascii_case("status-note") {
-            return Some(new!(CllParagraphRole::StatusNote));
+            let condition = condition.ok_or_else(|| "a status note has no condition".to_owned())?;
+            return Ok(Some(new!(CllParagraphRole::StatusNote {
+                condition: super::CllStatusCondition::parse(condition)?,
+            })));
         }
-        Some(new!(CllParagraphRole::Presentation {
+        Ok(Some(new!(CllParagraphRole::Presentation {
             name: value.to_owned()
-        }))
+        })))
     }
 
     /// Whether this paragraph is one of the edition's rule-status notes.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == self.status_condition().is_some())]
     pub fn is_status_note(&self) -> bool {
-        matches!(
-            self.as_data(),
-            data!(CllParagraphRole::StatusNote)
-                | data!(CllParagraphRole::StatusNoteWithCondition { .. })
-        )
+        matches!(self.as_data(), data!(CllParagraphRole::StatusNote { .. }))
+    }
+
+    /// The condition of a rule-status note.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn status_condition(&self) -> Option<&super::CllStatusCondition> {
+        match self.as_data() {
+            data!(CllParagraphRole::StatusNote { condition }) => Some(condition),
+            data!(CllParagraphRole::Presentation { .. }) => None,
+        }
     }
 
     /// The presentational CSS suffix for a role that only carries styling.
@@ -696,8 +796,7 @@ impl CllParagraphRole {
     pub fn presentation_name(&self) -> Option<&str> {
         match self.as_data() {
             data!(CllParagraphRole::Presentation { name }) => Some(name),
-            data!(CllParagraphRole::StatusNote)
-            | data!(CllParagraphRole::StatusNoteWithCondition { .. }) => None,
+            data!(CllParagraphRole::StatusNote { .. }) => None,
         }
     }
 }
@@ -732,6 +831,8 @@ pub enum CllSimpleListOrientation {
 #[invariant(parse_href.as_ref().is_none_or(|href| !href.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllTableCell {
+    /// The cell's own `xml:lang`, when the book gives one.
+    pub language: Option<CllLanguage>,
     pub blocks: Vec<CllBlock>,
     pub col_span: Option<usize>,
     pub row_span: Option<usize>,
@@ -838,14 +939,8 @@ pub enum CllInterlinearRowKind {
     Jbophrase,
     #[serde(rename = "gloss")]
     Gloss,
-    #[serde(rename = "dbmath")]
-    Dbmath,
     #[serde(rename = "mmlmath")]
     Mmlmath,
-    #[serde(rename = "math")]
-    Math,
-    #[serde(rename = "para")]
-    Para,
 }
 
 impl CllInterlinearRowKind {
@@ -856,10 +951,7 @@ impl CllInterlinearRowKind {
             b"jbo" => Some(Self::Jbo),
             b"jbophrase" => Some(Self::Jbophrase),
             b"gloss" => Some(Self::Gloss),
-            b"dbmath" => Some(Self::Dbmath),
             b"mmlmath" => Some(Self::Mmlmath),
-            b"math" => Some(Self::Math),
-            b"para" => Some(Self::Para),
             _ => None,
         }
     }
@@ -871,10 +963,7 @@ impl CllInterlinearRowKind {
             Self::Jbo => "jbo",
             Self::Jbophrase => "jbophrase",
             Self::Gloss => "gloss",
-            Self::Dbmath => "dbmath",
             Self::Mmlmath => "mmlmath",
-            Self::Math => "math",
-            Self::Para => "para",
         }
     }
 
@@ -887,16 +976,112 @@ impl CllInterlinearRowKind {
     #[requires(true)]
     #[ensures(true)]
     pub const fn is_math(self) -> bool {
-        matches!(self, Self::Dbmath | Self::Mmlmath | Self::Math)
+        matches!(self, Self::Mmlmath)
+    }
+
+    /// Whether the row is aligned word by word: `jbo` and `gloss` rows are,
+    /// and `jbophrase` and `mmlmath` rows span the whole table.
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Jbo | Self::Gloss))]
+    pub const fn is_word_aligned(self) -> bool {
+        matches!(self, Self::Jbo | Self::Gloss)
     }
 }
 
+/// One row of an interlinear gloss.
+///
+/// `continuation` is true when the source line starts with `…`: the row
+/// continues the row of the same kind before it. The book's HTML build
+/// marks such a row and keeps it in the same table; the Markdown edition
+/// joins it to the row that it continues.
 #[invariant(!cells.is_empty())]
 #[invariant(cells.iter().all(|cell| !cell.is_empty()))]
+#[invariant(!continuation || kind.is_word_aligned(), "only a jbo or gloss line can continue another")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllInterlinearRow {
     pub kind: CllInterlinearRowKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuation: bool,
     pub cells: Vec<Vec<CllInline>>,
+}
+
+/// What kind of line an interlinear note is.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CllInterlinearNoteKind {
+    /// A translation into a natural language.
+    #[serde(rename = "natlang")]
+    Natlang,
+    /// A comment on the example.
+    #[serde(rename = "comment")]
+    Comment,
+    /// A note paragraph, such as a cross-reference to an equal example.
+    #[serde(rename = "para")]
+    Para,
+}
+
+impl CllInterlinearNoteKind {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|kind| kind.as_str() == tag_name))]
+    pub fn parse_tag(tag_name: &str) -> Option<Self> {
+        match tag_name {
+            "natlang" => Some(Self::Natlang),
+            "comment" => Some(Self::Comment),
+            "para" => Some(Self::Para),
+            _ => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Natlang => "natlang",
+            Self::Comment => "comment",
+            Self::Para => "para",
+        }
+    }
+}
+
+/// One line of an interlinear gloss: a row of the word table, or a note.
+#[invariant(::Row { .. } => true)]
+#[invariant(::Note { .. } => true)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CllInterlinearLine {
+    Row { row: CllInterlinearRow },
+    Note { note: CllInterlinearNote },
+}
+
+impl CllInterlinearLine {
+    /// The row, when this line is a row.
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self, Self::Row { .. }))]
+    pub fn as_row(&self) -> Option<&CllInterlinearRow> {
+        match self {
+            Self::Row { row } => Some(row),
+            Self::Note { .. } => None,
+        }
+    }
+
+    /// The note, when this line is a note.
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self, Self::Note { .. }))]
+    pub fn as_note(&self) -> Option<&CllInterlinearNote> {
+        match self {
+            Self::Row { .. } => None,
+            Self::Note { note } => Some(note),
+        }
+    }
+}
+
+/// A full-width line of an interlinear gloss that is not part of the
+/// word-by-word table.
+#[invariant(!inlines.is_empty(), "a note has visible content")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CllInterlinearNote {
+    pub kind: CllInterlinearNoteKind,
+    pub inlines: Vec<CllInline>,
 }
 
 #[invariant(true)]
@@ -941,13 +1126,9 @@ impl CllLojbanizationLineKind {
 /// comment on a Lojban line is never read or linked as Lojban. `language` is
 /// the comment's own `xml:lang`, when the book gives one.
 #[invariant(!inlines.is_empty(), "a comment has visible content")]
-#[invariant(
-    language.as_ref().is_none_or(|language| !language.is_empty()),
-    "a stated language is not empty"
-)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllLineComment {
-    pub language: Option<String>,
+    pub language: Option<CllLanguage>,
     pub inlines: Vec<CllInline>,
 }
 
@@ -1046,6 +1227,8 @@ pub enum CllBlock {
     Paragraph {
         anchor_id: Option<String>,
         role: Option<CllParagraphRole>,
+        /// The paragraph's own `xml:lang`, when the book gives one.
+        language: Option<CllLanguage>,
         inlines: Vec<CllInline>,
         text: String,
     },
@@ -1077,6 +1260,9 @@ pub enum CllBlock {
         title: Option<Vec<CllInline>>,
         src: String,
         alt: String,
+        /// The picture drawn as preformatted text, for surfaces that show
+        /// no image.
+        text_diagram: Option<String>,
     },
     Rule {
         id: Option<String>,
@@ -1101,14 +1287,21 @@ pub enum CllBlock {
         id: Option<String>,
         body: Vec<CllInline>,
     },
+    /// An interlinear gloss.
+    ///
+    /// `lines` are the rows and notes in source order. When `aligned` is
+    /// true, the `jbo` and `gloss` rows hold one cell per word position,
+    /// and `mmlmath` and `jbophrase` rows hold one full-width cell.
+    /// Otherwise every row is one line of one cell. The web layout follows
+    /// the book's HTML build: the rows form one table, and the notes follow
+    /// it. The Markdown layout follows the book's Markdown build, which keeps
+    /// source order.
     InterlinearGloss {
         id: Option<String>,
         aligned: bool,
         itemized: bool,
         parse_href: Option<String>,
-        rows: Vec<CllInterlinearRow>,
-        natlang: Vec<Vec<CllInline>>,
-        comments: Vec<Vec<CllInline>>,
+        lines: Vec<CllInterlinearLine>,
     },
     CmavoList {
         id: Option<String>,
@@ -1265,9 +1458,153 @@ impl CllCmavoListCell {
     }
 }
 
+/// A language tag as the book writes it in `xml:lang`, such as `jbo`, `en`
+/// or `cmn-Latn`.
+///
+/// The tag is BCP 47 in shape: subtags of one to eight ASCII letters or
+/// digits, joined by hyphens. The importer keeps every tag the book writes;
+/// no renderer guesses a language from the text.
+#[invariant(
+    !tag.is_empty()
+        && tag.split('-').all(|part| {
+            !part.is_empty() && part.len() <= 8 && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        }),
+    "a language tag is hyphen-joined subtags of one to eight ASCII letters or digits"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CllLanguage {
+    tag: String,
+}
+
+impl CllLanguage {
+    /// The tag for `text`, or `None` when `text` is not a well-formed tag.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|language| language.as_str() == text))]
+    pub fn parse(text: &str) -> Option<Self> {
+        bityzba::try_new!(CllLanguage {
+            tag: text.to_owned()
+        })
+        .ok()
+    }
+
+    /// The tag `jbo`, for Lojban text that the importer marks itself.
+    #[requires(true)]
+    #[ensures(ret.as_str() == "jbo")]
+    pub fn lojban() -> Self {
+        new!(CllLanguage {
+            tag: "jbo".to_owned()
+        })
+    }
+
+    /// The tag as the book writes it.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn as_str(&self) -> &str {
+        &self.tag
+    }
+
+    /// Whether the primary subtag names Lojban.
+    #[requires(true)]
+    #[ensures(ret == self.as_str().split('-').next().is_some_and(|primary| primary.eq_ignore_ascii_case("jbo")))]
+    pub fn is_lojban(&self) -> bool {
+        self.tag
+            .split('-')
+            .next()
+            .is_some_and(|primary| primary.eq_ignore_ascii_case("jbo"))
+    }
+}
+
+impl fmt::Display for CllLanguage {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.tag)
+    }
+}
+
+impl Serialize for CllLanguage {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.tag)
+    }
+}
+
+impl<'de> Deserialize<'de> for CllLanguage {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid language tag {text:?}")))
+    }
+}
+
+/// A place of a predicate as the book writes it in `<place>`: one lowercase
+/// ASCII letter for the variable and a decimal index from 1, such as `x1`.
+#[invariant(variable.is_ascii_lowercase(), "a place variable is one lowercase ASCII letter")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CllPlace {
+    pub variable: char,
+    pub index: NonZeroU8,
+}
+
+impl CllPlace {
+    /// The place for `text`: one lowercase ASCII letter, then decimal digits
+    /// with no leading zero. Any other text is `None`.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|place| place.plain_text() == text))]
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut characters = text.chars();
+        let variable = characters.next().filter(char::is_ascii_lowercase)?;
+        let digits = characters.as_str();
+        if digits.is_empty()
+            || digits.starts_with('0')
+            || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let index = digits.parse::<NonZeroU8>().ok()?;
+        bityzba::try_new!(CllPlace { variable, index }).ok()
+    }
+
+    /// The place as plain text, `x1`: the form people type in a search.
+    #[requires(true)]
+    #[ensures(ret.starts_with(self.variable) && ret.ends_with(&self.index.to_string()))]
+    pub fn plain_text(&self) -> String {
+        format!("{}{}", self.variable, self.index)
+    }
+
+    /// The place with its index in Unicode subscript digits, `x₁`, for
+    /// surfaces that have no subscript markup.
+    #[requires(true)]
+    #[ensures(ret.starts_with(self.variable))]
+    pub fn subscript_text(&self) -> String {
+        let mut text = String::new();
+        text.push(self.variable);
+        for digit in self.index.to_string().bytes() {
+            text.push(
+                char::from_u32(0x2080 + u32::from(digit - b'0'))
+                    .expect("U+2080 to U+2089 are the subscript digits"),
+            );
+        }
+        text
+    }
+}
+
 #[invariant(::Text(_) => true)]
 #[invariant(::Emphasis { .. } => true)]
 #[invariant(::Quote { .. } => true)]
+// A role-less `Phrase` span always names its language. That is not a type
+// invariant here, because a real invariant would turn every `CllInline`
+// into a validated wrapper; the importer, the only builder of phrase spans,
+// states it as a postcondition of `phrase_span`.
 #[invariant(::LanguageSpan { .. } => true)]
 #[invariant(::CiteTitle { .. } => true)]
 #[invariant(::Subscript { .. } => true)]
@@ -1277,22 +1614,21 @@ impl CllCmavoListCell {
 #[invariant(::Elidable { .. } => true)]
 #[invariant(::InlineMath { .. } => true)]
 #[invariant(::Anchor { .. } => true)]
+#[invariant(::Place { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CllInline {
     Text(String),
     Emphasis {
-        language: Option<String>,
         inlines: Vec<CllInline>,
     },
     Quote {
-        language: Option<String>,
         inlines: Vec<CllInline>,
     },
     LanguageSpan {
         #[serde(flatten)]
         kind: CllLanguageSpanKind,
-        language: Option<String>,
+        language: Option<CllLanguage>,
         inlines: Vec<CllInline>,
     },
     CiteTitle {
@@ -1323,19 +1659,34 @@ pub enum CllInline {
     Anchor {
         id: String,
     },
+    /// A place of a predicate, such as `x1`.
+    Place {
+        place: CllPlace,
+    },
 }
 
 #[invariant(::ForeignPhrase { .. } => true)]
 #[invariant(::Phrase { .. } => true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[invariant(::StatusMark { .. } => true, "the condition type enforces its own constraints")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CllLanguageSpanKind {
     ForeignPhrase {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<CllPhraseRole>,
     },
+    /// A `<phrase>` that carries a role, a language, or both. A phrase with
+    /// neither is a pure grouping element, and the importer splices it into
+    /// the surrounding text. So a phrase without a role always names its
+    /// language.
     Phrase {
-        role: CllPhraseRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<CllPhraseRole>,
+    },
+    /// A statement with a rule status, as the book's `condition` attribute
+    /// states it.
+    StatusMark {
+        condition: super::CllStatusCondition,
     },
     JboPhrase,
     /// A marked word that stays unlinked.
@@ -1349,11 +1700,44 @@ pub enum CllLanguageSpanKind {
 impl CllLanguageSpanKind {
     #[requires(true)]
     #[ensures(true)]
-    pub fn role(self) -> Option<CllPhraseRole> {
+    pub fn role(&self) -> Option<CllPhraseRole> {
         match self {
-            Self::ForeignPhrase { role } => role,
-            Self::Phrase { role } => Some(role),
-            Self::JboPhrase | Self::MarkedValsi => None,
+            Self::ForeignPhrase { role } | Self::Phrase { role } => *role,
+            Self::StatusMark { .. } | Self::JboPhrase | Self::MarkedValsi => None,
+        }
+    }
+
+    /// Whether the span is an ordinary role span: a `<phrase>` or a status
+    /// mark, which adds no delimiters of its own. Separator placement looks
+    /// through such a span, and so do the Markdown renderers, which give it
+    /// no mark unless it is Lojban text in Discord.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_ordinary_role_span(&self) -> bool {
+        matches!(self, Self::Phrase { .. } | Self::StatusMark { .. })
+    }
+}
+
+/// Whether text inside a span is Lojban, given the context of its parent.
+///
+/// A language that the span states decides. Otherwise a `jbophrase` and a
+/// marked valsi are Lojban, and every other span inherits its parent's
+/// context. Renderers and the web reader use this one rule, so a non-Lojban
+/// phrase inside a Lojban line is never treated as Lojban.
+#[requires(true)]
+#[ensures(language.is_some() -> ret == language.is_some_and(CllLanguage::is_lojban))]
+pub fn cll_lojban_context(
+    parent: bool,
+    kind: &CllLanguageSpanKind,
+    language: Option<&CllLanguage>,
+) -> bool {
+    match language {
+        Some(language) => language.is_lojban(),
+        None => {
+            matches!(
+                kind,
+                CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi
+            ) || parent
         }
     }
 }
@@ -1368,25 +1752,45 @@ pub enum CllPhraseRole {
     Xsampa,
     /// A component vowel in Lojban logical connectives.
     LogicalVowel,
-    /// A statement with a rule status in the DocBook condition attribute.
-    StatusMark,
     /// Text written in the Zbalermorna script.
     Zbalermorna,
     /// Text written in the Korean Hangul script.
     Hangul,
+    /// A Lojban form that the text cites, such as a word or a fragment. The
+    /// book always marks it `xml:lang="jbo"`.
+    CitedForm,
+    /// An English label inside an example, such as a speaker's name. The
+    /// book always marks it `xml:lang="en"`.
+    ExampleLabel,
 }
 
 impl CllPhraseRole {
     /// Every role, for parsing by name. The names themselves live only in
-    /// `as_str`, so the two cannot drift apart.
-    const ALL: [Self; 6] = [
+    /// `as_str`, so the two cannot drift apart. `status-mark` is not here:
+    /// it carries a condition, so it is a span kind of its own.
+    const ALL: [Self; 7] = [
         Self::Ipa,
         Self::Xsampa,
         Self::LogicalVowel,
-        Self::StatusMark,
         Self::Zbalermorna,
         Self::Hangul,
+        Self::CitedForm,
+        Self::ExampleLabel,
     ];
+
+    /// The language a role requires, when the book always writes the role
+    /// with one language.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|language| !language.is_empty()))]
+    pub(crate) fn required_language(self) -> Option<&'static str> {
+        match self {
+            Self::CitedForm => Some("jbo"),
+            Self::ExampleLabel => Some("en"),
+            Self::Ipa | Self::Xsampa | Self::LogicalVowel | Self::Zbalermorna | Self::Hangul => {
+                None
+            }
+        }
+    }
 
     #[requires(true)]
     #[ensures(ret.is_none_or(|role| role.as_str() == value))]
@@ -1405,9 +1809,10 @@ impl CllPhraseRole {
             Self::Ipa => "IPA",
             Self::Xsampa => "X-SAMPA",
             Self::LogicalVowel => "logical-vowel",
-            Self::StatusMark => "status-mark",
             Self::Zbalermorna => "zbalermorna",
             Self::Hangul => "hangul",
+            Self::CitedForm => "cited-form",
+            Self::ExampleLabel => "example-label",
         }
     }
 }
@@ -1448,9 +1853,10 @@ mod phrase_role_tests {
             CllPhraseRole::Ipa,
             CllPhraseRole::Xsampa,
             CllPhraseRole::LogicalVowel,
-            CllPhraseRole::StatusMark,
             CllPhraseRole::Zbalermorna,
             CllPhraseRole::Hangul,
+            CllPhraseRole::CitedForm,
+            CllPhraseRole::ExampleLabel,
         ] {
             let name = serde_json::Value::String(role.as_str().to_owned());
             assert_eq!(serde_json::to_value(role).unwrap(), name);
@@ -1478,14 +1884,23 @@ mod phrase_role_tests {
                 span,
                 CllInline::LanguageSpan {
                     kind,
-                    language: Some("jbo".to_owned()),
+                    language: CllLanguage::parse("jbo"),
                     inlines: vec![CllInline::Text("mi".to_owned())],
                 }
             );
             assert_eq!(serde_json::to_string(&span).unwrap(), json);
         }
-        let absent_role = r#"{"language-span":{"kind":"phrase","language":null,"inlines":[]}}"#;
-        assert!(serde_json::from_str::<CllInline>(absent_role).is_err());
+        // A phrase without a role names its language and writes no role.
+        let absent_role = r#"{"language-span":{"kind":"phrase","language":"en","inlines":[]}}"#;
+        let span = serde_json::from_str::<CllInline>(absent_role).unwrap();
+        assert_eq!(serde_json::to_string(&span).unwrap(), absent_role);
+        assert!(
+            serde_json::from_str::<CllInline>(
+                r#"{"language-span":{"kind":"phrase","language":"e n","inlines":[]}}"#
+            )
+            .is_err(),
+            "a malformed language tag does not deserialize"
+        );
 
         for kind in ["phrase", "foreign-phrase"] {
             let json = format!(

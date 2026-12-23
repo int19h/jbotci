@@ -14,7 +14,7 @@ use crate::cmavo_table::{
     bracketed_dictionary_word, cmavo_or_gismu_cell_inlines, cmavo_valsi_part_inline,
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
-use crate::visitor::walk_through_phrase_spans;
+use crate::visitor::{CllBlockVisitor, walk_inline_mut, walk_through_phrase_spans};
 use crate::xml_space::{
     NO_BREAK_SPACE, collapse_xml_space, is_all_xml_space, is_xml_space, plain_text_projection,
     split_xml_space, trim_xml_space, trim_xml_space_end, trim_xml_space_start,
@@ -70,10 +70,13 @@ pub(crate) struct SectionParseContext {
     pub(crate) source_path: String,
 }
 
+/// One `indexterm` as the chapter writes it, before the site groups equal
+/// paths. A term with a `see` target names no location of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 pub(crate) struct PendingIndexEntry {
-    pub(crate) key: String,
+    pub(crate) path: CllIndexPath,
+    pub(crate) see: Option<CllIndexPath>,
     pub(crate) section_id: String,
 }
 
@@ -136,18 +139,8 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
     for (source_path, division, compressed) in EMBEDDED_CLL_CHAPTERS {
         let xml = decode_chapter_xml(compressed)?;
         let sanitized = sanitize_xml_entities(&xml);
-        let document = parse_chapter_document(&xml, &sanitized, source_path)?;
+        let document = parse_chapter_document(&xml, &sanitized, source_path, *division)?;
         let root = document.root_element();
-        for node in root.descendants().filter(|node| node.has_tag_name("para")) {
-            if attr_value(node, "role")
-                .is_some_and(|role| trim_xml_space(role).eq_ignore_ascii_case("status-note"))
-            {
-                if let Some(condition) = attr_value(node, "condition") {
-                    CllStatusCondition::parse(condition)
-                        .map_err(|error| CllError::Parse(format!("{source_path}: {error}")))?;
-                }
-            }
-        }
         let (chapter, sections, examples, anchors, index_entries) =
             parse_chapter(root, *division, source_path)?;
         for section in sections {
@@ -164,6 +157,7 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
         chapters.push(chapter);
     }
 
+    let index_entries = build_index_entries(pending_index_entries)?;
     let mut site = new!(CllSite {
         metadata: CllMetadata {
             edition: cll_edition().clone(),
@@ -176,7 +170,7 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
         examples_by_id,
         example_ids_by_normalized_reference: BTreeMap::new(),
         anchors_by_id,
-        index_entries: build_index_entries(&pending_index_entries),
+        index_entries,
         search_chunks: Vec::new(),
     });
     let section_ids_by_normalized_reference = build_section_reference_index(&site);
@@ -286,6 +280,11 @@ fn original_xml_error(mut error: XmlError, xml: &str) -> XmlError {
     error
 }
 
+/// Parses one chapter and checks the markup that the importer relies on.
+///
+/// The importer has no error channel below the chapter, so every rule that
+/// later code takes for granted is checked here, with the file and line of
+/// the element that breaks it. See `check_chapter_markup`.
 #[requires(!source_path.is_empty())]
 #[bityzba::expensive_requires(sanitized == sanitize_xml_entities(xml))]
 #[ensures(true)]
@@ -293,26 +292,256 @@ fn parse_chapter_document<'a>(
     xml: &str,
     sanitized: &'a str,
     source_path: &str,
+    division: CllDivision,
 ) -> Result<Document<'a>, CllError> {
     let document = Document::parse(sanitized).map_err(|error| {
         CllError::Parse(format!("{source_path}: {}", original_xml_error(error, xml)))
     })?;
-    for node in document
-        .root_element()
-        .descendants()
-        .filter(|node| node.has_tag_name("foreignphrase") || node.has_tag_name("phrase"))
-    {
+    check_chapter_markup(&document, division).map_err(|(node, message)| {
+        let pos = original_xml_position(xml, document.text_pos_at(node.range().start));
+        CllError::Parse(format!("{source_path}:{pos}: {message}"))
+    })?;
+    Ok(document)
+}
+
+/// The elements whose `xml:lang` the importer keeps, each with the parents
+/// it may have there. A language on any other element would be dropped, so
+/// it is an error. An empty parent list allows any parent.
+const LANGUAGE_CARRIERS: &[(&str, &[&str])] = &[
+    ("phrase", &[]),
+    ("foreignphrase", &[]),
+    ("td", &[]),
+    ("th", &[]),
+    ("primary", &["indexterm"]),
+    // A `para` in an interlinear gloss is a note line, which keeps no
+    // language.
+    (
+        "para",
+        &[
+            "appendix",
+            "blockquote",
+            "chapter",
+            "example",
+            "listitem",
+            "section",
+            "td",
+        ],
+    ),
+    // A comment keeps its language only as the comment of a lojbanization
+    // or lujvo-making line.
+    ("comment", &["jbo", "natlang"]),
+    // A word cell with a non-Lojban language is not a Lojban word.
+    ("gismu", &["cmavo-entry"]),
+    ("pseudo-cmavo", &["cmavo-entry"]),
+];
+
+/// Checks the markup rules that the importer relies on, and returns the
+/// first element that breaks one, with the reason.
+///
+/// - A `phrase` or `foreignphrase` role is a known role, and `status-mark`
+///   is a `phrase` role with a `condition` that parses.
+/// - A role that the book always writes with one language has that
+///   language.
+/// - An `xml:lang` is a well-formed tag on an element that keeps it.
+/// - A `place` holds only a place name, such as `x1`.
+/// - A status note has a `condition` that parses.
+/// - A media object has one text object without a role, for its alternative
+///   text, and at most one with `role="text-diagram"`.
+/// - Block math sits only where a block can.
+/// - An interlinear gloss holds only the lines its layout knows, and its
+///   aligned groups have equal widths.
+/// - The root element agrees with the file's division.
+#[requires(true)]
+#[ensures(true)]
+fn check_chapter_markup<'a, 'input>(
+    document: &'a Document<'input>,
+    division: CllDivision,
+) -> Result<(), (Node<'a, 'input>, String)> {
+    let root = document.root_element();
+    let (expected_root, described) = match division {
+        CllDivision::Chapter { .. } => ("chapter", "a chapter"),
+        CllDivision::Appendix => ("appendix", "an appendix"),
+    };
+    if root.tag_name().name() != expected_root {
+        return Err((
+            root,
+            format!(
+                "the file is {described} but its root element is <{}>",
+                root.tag_name().name()
+            ),
+        ));
+    }
+    check_markup(root)
+}
+
+/// Checks the element rules of `check_chapter_markup` on `root` and every
+/// element under it.
+#[requires(root.is_element())]
+#[ensures(true)]
+fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'input>, String)> {
+    for node in root.descendants().filter(Node::is_element) {
+        let name = node.tag_name().name();
         if let Some(value) = node.attribute("role")
-            && CllPhraseRole::parse(value).is_none()
+            && (name == "phrase" || name == "foreignphrase")
         {
-            let pos = original_xml_position(xml, document.text_pos_at(node.range().start));
-            return Err(CllError::Parse(format!(
-                "{source_path}:{pos}: unknown role {value:?} on <{}>",
-                node.tag_name().name()
-            )));
+            let language = xml_lang(node);
+            if name == "phrase" && value == STATUS_MARK_ROLE {
+                let condition = node
+                    .attribute("condition")
+                    .ok_or_else(|| (node, "a status mark has no condition".to_owned()))?;
+                CllStatusCondition::parse(condition).map_err(|error| (node, error))?;
+            } else {
+                let role = CllPhraseRole::parse(value)
+                    .ok_or_else(|| (node, format!("unknown role {value:?} on <{name}>")))?;
+                if let Some(required) = role.required_language()
+                    && language != Some(required)
+                {
+                    return Err((
+                        node,
+                        format!(
+                            "role {value:?} requires xml:lang=\"{required}\", found {language:?}"
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(language) = xml_lang(node) {
+            if CllLanguage::parse(language).is_none() {
+                return Err((node, format!("malformed language tag {language:?}")));
+            }
+            let parent = node
+                .parent_element()
+                .map_or("", |parent| parent.tag_name().name());
+            let allowed = LANGUAGE_CARRIERS
+                .iter()
+                .find(|(carrier, _)| *carrier == name)
+                .is_some_and(|(_, parents)| parents.is_empty() || parents.contains(&parent));
+            if !allowed {
+                return Err((
+                    node,
+                    format!(
+                        "<{name}> under <{parent}> carries xml:lang, which the importer would drop"
+                    ),
+                ));
+            }
+            if name == "comment"
+                && !node.ancestors().skip(2).next().is_some_and(|line_owner| {
+                    line_owner.has_tag_name("lojbanization")
+                        || line_owner.has_tag_name("lujvo-making")
+                })
+            {
+                return Err((
+                    node,
+                    "only the comment of a lojbanization or lujvo-making line keeps its xml:lang"
+                        .to_owned(),
+                ));
+            }
+        }
+        match name {
+            "place" => {
+                if node.children().any(|child| child.is_element())
+                    || CllPlace::parse(node.text().unwrap_or_default()).is_none()
+                {
+                    return Err((
+                        node,
+                        format!(
+                            "a place is one lowercase letter and a decimal index, found {:?}",
+                            raw_text(node)
+                        ),
+                    ));
+                }
+            }
+            "para"
+                if attr_value(node, "role").is_some_and(|role| {
+                    trim_xml_space(role).eq_ignore_ascii_case("status-note")
+                }) =>
+            {
+                CllParagraphRole::parse("status-note", attr_value(node, "condition"))
+                    .map_err(|error| (node, error))?;
+            }
+            "mediaobject" => {
+                let mut alternatives = 0usize;
+                let mut diagrams = 0usize;
+                for text_object in node
+                    .children()
+                    .filter(|child| child.has_tag_name("textobject"))
+                {
+                    match text_object.attribute("role") {
+                        None => alternatives += 1,
+                        Some(TEXT_DIAGRAM_ROLE) => diagrams += 1,
+                        Some(role) => {
+                            return Err((
+                                text_object,
+                                format!("unknown text object role {role:?}"),
+                            ));
+                        }
+                    }
+                }
+                if alternatives != 1 || diagrams > 1 {
+                    return Err((
+                        node,
+                        format!(
+                            "a media object has one text object without a role and at most one text diagram, found {alternatives} and {diagrams}"
+                        ),
+                    ));
+                }
+            }
+            "interlinear-gloss" | "interlinear-gloss-itemized" => {
+                let allowed: &[&str] = if name == "interlinear-gloss" {
+                    &["jbo", "jbophrase", "gloss", "mmlmath", "natlang", "para"]
+                } else {
+                    &["jbo", "gloss", "natlang", "comment"]
+                };
+                if let Some(line) = interlinear_line_elements(node)
+                    .into_iter()
+                    .find(|line| !allowed.contains(&line.tag_name().name()))
+                {
+                    return Err((
+                        line,
+                        format!("<{}> is not a line of <{name}>", line.tag_name().name()),
+                    ));
+                }
+                if name == "interlinear-gloss" {
+                    check_interlinear_widths(node)?;
+                }
+            }
+            "mmlmath"
+                if !node.parent_element().is_some_and(|parent| {
+                    matches!(
+                        parent.tag_name().name(),
+                        "para" | "example" | "interlinear-gloss"
+                    )
+                }) =>
+            {
+                return Err((node, "block math in an inline context".to_owned()));
+            }
+            _ => {}
         }
     }
-    Ok(document)
+    Ok(())
+}
+
+/// The role of a `phrase` that states a rule status in its `condition`.
+const STATUS_MARK_ROLE: &str = "status-mark";
+
+/// The role of a `textobject` that draws its media object as text.
+const TEXT_DIAGRAM_ROLE: &str = "text-diagram";
+
+/// The element's own `xml:lang`.
+#[requires(node.is_element())]
+#[ensures(true)]
+pub(crate) fn xml_lang<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    node.attribute(("http://www.w3.org/XML/1998/namespace", "lang"))
+}
+
+/// The element's own `xml:lang` as a typed language. The chapter check has
+/// already rejected a malformed tag.
+#[requires(node.is_element())]
+#[ensures(ret.as_ref().map(CllLanguage::as_str) == xml_lang(node))]
+pub(crate) fn element_language(node: Node<'_, '_>) -> Option<CllLanguage> {
+    xml_lang(node).map(|tag| {
+        CllLanguage::parse(tag).expect("language tags are checked before chapter import")
+    })
 }
 
 #[requires(root.is_element())]
@@ -365,7 +594,7 @@ fn parse_chapter(
         .any(|child| child.is_element() && child.has_tag_name("section"));
 
     if let Some(title_node) = title_node {
-        collect_title_anchors(
+        collect_child_anchors(
             title_node,
             &chapter_id,
             &cll_numbered_title(division.chapter_number(), &chapter_title),
@@ -652,7 +881,7 @@ fn parse_section(
     let mut anchors = Vec::new();
 
     if let Some(title_node) = title_node {
-        collect_title_anchors(
+        collect_child_anchors(
             title_node,
             &section_id,
             &cll_numbered_title(section_number, &section_title),
@@ -762,10 +991,21 @@ fn index_entries_in(containers: &[Node<'_, '_>], section_id: &str) -> Vec<Pendin
         .iter()
         .flat_map(|container| container.descendants())
         .filter(|node| node.is_element() && node.has_tag_name("indexterm"))
-        .filter_map(index_key)
-        .map(|key| PendingIndexEntry {
-            key,
-            section_id: section_id.to_owned(),
+        .filter_map(|indexterm| {
+            let terms = ["primary", "secondary", "tertiary"]
+                .iter()
+                .filter_map(|name| child_element(indexterm, name))
+                .filter_map(index_term)
+                .collect::<Vec<_>>();
+            let path = (!terms.is_empty()).then(|| new!(CllIndexPath { terms }))?;
+            let see = child_element(indexterm, "see")
+                .and_then(index_term)
+                .map(|term| new!(CllIndexPath { terms: vec![term] }));
+            Some(PendingIndexEntry {
+                path,
+                see,
+                section_id: section_id.to_owned(),
+            })
         })
         .collect()
 }
@@ -841,11 +1081,11 @@ fn parse_blocks_from_nodes(
     let mut inline_nodes = Vec::new();
     for node in nodes {
         if node.is_element() && is_display_none_element(*node) {
-            flush_inline_nodes_as_paragraph(&mut blocks, &mut inline_nodes, None, None);
+            flush_inline_nodes_as_paragraph(&mut blocks, &mut inline_nodes, None, None, None);
             continue;
         }
         if node.is_element() && is_block_element(*node) {
-            flush_inline_nodes_as_paragraph(&mut blocks, &mut inline_nodes, None, None);
+            flush_inline_nodes_as_paragraph(&mut blocks, &mut inline_nodes, None, None, None);
             blocks.extend(parse_block(
                 *node,
                 context,
@@ -858,11 +1098,11 @@ fn parse_blocks_from_nodes(
             inline_nodes.push(*node);
         }
     }
-    flush_inline_nodes_as_paragraph(&mut blocks, &mut inline_nodes, None, None);
+    flush_inline_nodes_as_paragraph(&mut blocks, &mut inline_nodes, None, None, None);
     blocks
 }
 
-#[requires(node.is_element())]
+#[requires(node.is_element() && is_block_element(node))]
 #[ensures(true)]
 pub(crate) fn parse_block(
     node: Node<'_, '_>,
@@ -872,7 +1112,7 @@ pub(crate) fn parse_block(
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Vec<CllBlock> {
-    if node.has_tag_name("para") || node.has_tag_name("simpara") {
+    if node.has_tag_name("para") {
         return parse_paragraph_blocks(node, context, anchor_mode, parse_state, examples, anchors);
     }
     if node.has_tag_name("itemizedlist") || node.has_tag_name("orderedlist") {
@@ -896,18 +1136,7 @@ pub(crate) fn parse_block(
     if node.has_tag_name("mediaobject") {
         return parse_media_block(node).into_iter().collect();
     }
-    // `literallayout` is the only one of these three the current edition uses;
-    // `programlisting` left the book when colojban 1.3.4 typeset the PEG
-    // appendix, and `screen` has never been in it. All three stay handled: the
-    // importer's vocabulary is DocBook's, not one edition's, and unrecognized
-    // markup is flattened into prose without any diagnostic, so narrowing this
-    // arm would turn a future edition's program listing into silent data loss.
-    // `preformatted_block_handling_covers_docbook_rather_than_one_edition`
-    // pins the decision.
-    if node.has_tag_name("programlisting")
-        || node.has_tag_name("screen")
-        || node.has_tag_name("literallayout")
-    {
+    if node.has_tag_name("literallayout") {
         let text = preformatted_text(&raw_text(node));
         return (!text.is_empty())
             .then_some(CllBlock::Code {
@@ -938,7 +1167,7 @@ pub(crate) fn parse_block(
             .into_iter()
             .collect();
     }
-    if node.has_tag_name("dbmath") || node.has_tag_name("math") {
+    if node.has_tag_name("mmlmath") {
         let rendered = render_math_node(node, CllMathDisplay::Block).into_data();
         return Some(CllBlock::DisplayMath {
             id: block_anchor_id_for("math", anchor_mode, context, node),
@@ -965,9 +1194,6 @@ pub(crate) fn parse_block(
             })
             .into_iter()
             .collect();
-    }
-    if is_admonition_element(node) {
-        return parse_admonition_blocks(node, context, parse_state, examples, anchors);
     }
     if node.has_tag_name("definition") || node.has_tag_name("grammar-template") {
         let body = parse_inlines(node);
@@ -1006,19 +1232,11 @@ pub(crate) fn parse_block(
             .into_iter()
             .collect();
     }
-    if node.has_tag_name("lujvo-making") {
-        return parse_lujvo_making_block(node, context, anchor_mode)
-            .into_iter()
-            .collect();
-    }
-    let text = visible_text(node);
-    (!text.is_empty())
-        .then_some(CllBlock::Paragraph {
-            anchor_id: xml_id(node),
-            role: paragraph_role(node),
-            inlines: vec![CllInline::Text(text.clone())],
-            text,
-        })
+    assert!(
+        node.has_tag_name("lujvo-making"),
+        "every element that is_block_element accepts has a handler above"
+    );
+    parse_lujvo_making_block(node, context, anchor_mode)
         .into_iter()
         .collect()
 }
@@ -1037,6 +1255,16 @@ pub(crate) fn parse_paragraph_blocks(
     let mut inline_nodes = Vec::new();
     let mut paragraph_anchor_id = paragraph_anchor_id_for(anchor_mode, context, node);
     let paragraph_role = paragraph_role(node);
+    let paragraph_language = element_language(node);
+    // An `<anchor>` in a paragraph marks a place in this section that links
+    // and references can name. The book keeps old section ids this way when
+    // it merges sections (`section-dialects-grabbag` in chapter 22).
+    collect_child_anchors(
+        node,
+        &context.section_id,
+        &cll_numbered_title(context.section_number, &context.section_title),
+        anchors,
+    );
     for child in node.children() {
         if child.is_element() && is_block_element(child) {
             flush_inline_nodes_as_paragraph(
@@ -1044,6 +1272,7 @@ pub(crate) fn parse_paragraph_blocks(
                 &mut inline_nodes,
                 paragraph_anchor_id.take(),
                 paragraph_role.clone(),
+                paragraph_language.clone(),
             );
             blocks.extend(parse_block(
                 child,
@@ -1066,39 +1295,8 @@ pub(crate) fn parse_paragraph_blocks(
         &mut inline_nodes,
         paragraph_anchor_id.take(),
         paragraph_role,
+        paragraph_language,
     );
-    blocks
-}
-
-#[requires(node.is_element())]
-#[ensures(true)]
-fn parse_admonition_blocks(
-    node: Node<'_, '_>,
-    context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
-    examples: &mut Vec<CllExample>,
-    anchors: &mut Vec<(String, CllAnchor)>,
-) -> Vec<CllBlock> {
-    let mut blocks = parse_blocks_from_nodes(
-        &node.children().collect::<Vec<_>>(),
-        context,
-        AnchorMode::Nested,
-        parse_state,
-        examples,
-        anchors,
-    );
-    if blocks.is_empty() {
-        let inlines = trim_inline_runs(parse_inlines(node));
-        let text = normalized_plain_text(&inline_plain_text(&inlines));
-        if !text.is_empty() {
-            blocks.push(CllBlock::Paragraph {
-                anchor_id: xml_id(node),
-                role: CllParagraphRole::parse(node.tag_name().name()),
-                inlines,
-                text,
-            });
-        }
-    }
     blocks
 }
 
@@ -1109,6 +1307,7 @@ fn flush_inline_nodes_as_paragraph(
     inline_nodes: &mut Vec<Node<'_, '_>>,
     anchor_id: Option<String>,
     role: Option<CllParagraphRole>,
+    language: Option<CllLanguage>,
 ) {
     if inline_nodes.is_empty() {
         return;
@@ -1120,6 +1319,7 @@ fn flush_inline_nodes_as_paragraph(
         blocks.push(CllBlock::Paragraph {
             anchor_id,
             role,
+            language,
             inlines,
             text,
         });
@@ -1295,6 +1495,7 @@ fn parse_example_block(
         blocks.push(CllBlock::Paragraph {
             anchor_id: None,
             role: None,
+            language: None,
             inlines: vec![CllInline::Text(shown_text)],
             text: plain_text_projection(&plain_text),
         });
@@ -1532,6 +1733,7 @@ fn parse_table_row(
                     blocks.push(CllBlock::Paragraph {
                         anchor_id: None,
                         role: None,
+                        language: None,
                         inlines: vec![CllInline::Text(text.clone())],
                         text,
                     });
@@ -1544,6 +1746,7 @@ fn parse_table_row(
                 parse_group,
             }) = parse_info.into_data();
             new!(CllTableCell {
+                language: element_language(cell),
                 blocks,
                 col_span: attr_usize(cell, "colspan"),
                 row_span: attr_usize(cell, "rowspan"),
@@ -1763,11 +1966,19 @@ fn parse_media_block(node: Node<'_, '_>) -> Option<CllBlock> {
         .descendants()
         .find(|descendant| descendant.is_element() && descendant.has_tag_name("imagedata"))
         .and_then(|image| attr_string(image, "fileref"))?;
-    let alt = node
-        .descendants()
-        .find(|descendant| descendant.is_element() && descendant.has_tag_name("phrase"))
+    // The chapter check guarantees one text object without a role, the
+    // alternative text, and at most one with the text-diagram role. Text
+    // objects are chosen by role, never by position.
+    let text_object = |role: Option<&str>| {
+        node.children()
+            .find(|child| child.has_tag_name("textobject") && child.attribute("role") == role)
+    };
+    let alt = text_object(None)
         .map(visible_text)
-        .unwrap_or_default();
+        .expect("media objects are checked to carry one alternative text");
+    let text_diagram = text_object(Some(TEXT_DIAGRAM_ROLE))
+        .map(|diagram| preformatted_text(&raw_text(diagram)))
+        .filter(|diagram| !diagram.is_empty());
     Some(CllBlock::Media {
         id: xml_id(node),
         title: child_element(node, "title")
@@ -1776,6 +1987,7 @@ fn parse_media_block(node: Node<'_, '_>) -> Option<CllBlock> {
             .filter(|inlines| !inlines.is_empty()),
         src,
         alt,
+        text_diagram,
     })
 }
 
@@ -1873,9 +2085,7 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
 fn parse_plain_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
     let lines = node
         .children()
-        .filter(|child| {
-            child.is_element() && (child.has_tag_name("para") || child.has_tag_name("simpara"))
-        })
+        .filter(|child| child.is_element() && child.has_tag_name("para"))
         .filter_map(|line| {
             let text = visible_text(line);
             (!text.is_empty()).then_some(new!(CllExampleLine {
@@ -2097,6 +2307,7 @@ fn parse_inline_run(nodes: &[Node<'_, '_>]) -> InlineRun {
 /// separators that it asks for around them.
 #[requires(node.is_element())]
 #[requires(!is_display_none_element(node) && !node.has_tag_name("indexterm"))]
+#[requires(!node.has_tag_name("mmlmath"), "block math is checked to sit only where a block can")]
 #[ensures(inlines.len() >= old(inlines.len()))]
 fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> SeparatorRequest {
     let emitted_before = inlines.len();
@@ -2119,7 +2330,7 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
                 });
             }
         }
-        "ulink" | "link" => {
+        "link" => {
             let target = attr_string(node, "href")
                 .or_else(|| attr_string(node, "url"))
                 .or_else(|| attr_string(node, "xlink:href"))
@@ -2145,19 +2356,13 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
         "quote" => {
             let nested = wrapper_body(node, &mut request);
             if !nested.is_empty() {
-                inlines.push(CllInline::Quote {
-                    language: attr_string(node, "lang"),
-                    inlines: nested,
-                });
+                inlines.push(CllInline::Quote { inlines: nested });
             }
         }
         "emphasis" => {
             let nested = wrapper_body(node, &mut request);
             if !nested.is_empty() {
-                inlines.push(CllInline::Emphasis {
-                    language: attr_string(node, "lang"),
-                    inlines: nested,
-                });
+                inlines.push(CllInline::Emphasis { inlines: nested });
             }
         }
         "citetitle" => {
@@ -2166,35 +2371,27 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
                 inlines.push(CllInline::CiteTitle { inlines: nested });
             }
         }
-        "foreignphrase" | "phrase"
-            if node.has_tag_name("foreignphrase") || node.attribute("role").is_some() =>
-        {
+        "foreignphrase" => {
             let role = node.attribute("role").map(|value| {
                 CllPhraseRole::parse(value)
                     .expect("phrase roles are validated before chapter import")
             });
-            let (kind, nested) = if node.has_tag_name("foreignphrase") {
-                (
-                    CllLanguageSpanKind::ForeignPhrase { role },
-                    wrapper_body(node, &mut request),
-                )
-            } else {
-                // An ordinary role span keeps its text in the surrounding
-                // run: the enclosing lists look through it, so its edge
-                // spaces stay until a separator is placed at that edge.
-                (
-                    CllLanguageSpanKind::Phrase {
-                        role: role.expect("a marked phrase has a role"),
-                    },
-                    take_nested_inlines(node, &mut request),
-                )
-            };
+            let nested = wrapper_body(node, &mut request);
             if !nested.is_empty() {
                 inlines.push(CllInline::LanguageSpan {
-                    kind,
-                    language: attr_string(node, "lang"),
+                    kind: CllLanguageSpanKind::ForeignPhrase { role },
+                    language: element_language(node),
                     inlines: nested,
                 });
+            }
+        }
+        "phrase" if is_phrase_span(node) => {
+            // An ordinary role span keeps its text in the surrounding run:
+            // the enclosing lists look through it, so its edge spaces stay
+            // until a separator is placed at that edge.
+            let nested = take_nested_inlines(node, &mut request);
+            if !nested.is_empty() {
+                inlines.push(phrase_span(node, nested));
             }
         }
         "jbophrase" => {
@@ -2202,10 +2399,15 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
             if !nested.is_empty() {
                 inlines.push(CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
-                    language: attr_string(node, "lang"),
+                    language: None,
                     inlines: nested,
                 });
             }
+        }
+        "place" => {
+            let place = CllPlace::parse(node.text().unwrap_or_default())
+                .expect("places are checked before chapter import");
+            inlines.push(CllInline::Place { place });
         }
         "subscript" => {
             let nested = wrapper_body(node, &mut request);
@@ -2260,7 +2462,7 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
         }
         // DocBook's `filename` is set in monospace like `code`; colojban
         // 1.3.5 uses it for the camxes grammar file's name.
-        "code" | "filename" | "literal" => {
+        "filename" => {
             request = leaf_edge_separators(node);
             let text = visible_text(node);
             if !text.is_empty() {
@@ -2281,7 +2483,7 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
                 inlines: nested,
             });
         }
-        "dbmath" | "dbinlinemath" | "mmlmath" | "mmlinlinemath" | "math" => {
+        "mmlinlinemath" => {
             let rendered = render_math_node(node, CllMathDisplay::Inline).into_data();
             // The markup is never empty: an empty source still gives
             // `<math><mtext></mtext></math>`. Math with no text and no TeX
@@ -2294,9 +2496,10 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
                 });
             }
         }
-        // A plain phrase and an unknown inline element splice their children
-        // into this list, so their interior stays in the same flow and their
-        // edge separators pass straight through.
+        // A plain phrase, which carries neither a role nor a language, and an
+        // unknown inline element splice their children into this list, so
+        // their interior stays in the same flow and their edge separators
+        // pass straight through.
         _ => {
             let nested = take_nested_inlines(node, &mut request);
             if nested.is_empty() {
@@ -2315,6 +2518,68 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
         request.before = true;
     }
     request
+}
+
+/// Whether a `<phrase>` is a span of its own: it carries a role or a
+/// language. A phrase with neither only groups its content, so its children
+/// join the surrounding text.
+#[requires(node.has_tag_name("phrase"))]
+#[ensures(ret == (node.attribute("role").is_some() || xml_lang(node).is_some()))]
+fn is_phrase_span(node: Node<'_, '_>) -> bool {
+    node.attribute("role").is_some() || xml_lang(node).is_some()
+}
+
+/// The span of a `<phrase>` with a role or a language, around `nested`.
+///
+/// A status mark keeps its condition. A cited form, and a phrase whose only
+/// mark is `xml:lang="jbo"`, link their own text words to the dictionary,
+/// the same as the text of a Lojban line. Other roles name what their text
+/// is, such as one component vowel, so they link nothing.
+#[requires(node.has_tag_name("phrase") && is_phrase_span(node))]
+#[requires(!nested.is_empty())]
+#[ensures(matches!(&ret, CllInline::LanguageSpan { kind, .. } if kind.is_ordinary_role_span()))]
+#[ensures(
+    matches!(&ret, CllInline::LanguageSpan { kind: CllLanguageSpanKind::Phrase { role: None }, language, .. } if language.is_some())
+        || !matches!(&ret, CllInline::LanguageSpan { kind: CllLanguageSpanKind::Phrase { role: None }, .. }),
+    "a phrase without a role is a span only because it names a language"
+)]
+fn phrase_span(node: Node<'_, '_>, nested: Vec<CllInline>) -> CllInline {
+    let language = element_language(node);
+    let kind = match node.attribute("role") {
+        Some(STATUS_MARK_ROLE) => CllLanguageSpanKind::StatusMark {
+            condition: CllStatusCondition::parse(
+                node.attribute("condition")
+                    .expect("status marks are checked to carry a condition"),
+            )
+            .expect("status mark conditions are checked before chapter import"),
+        },
+        Some(value) => CllLanguageSpanKind::Phrase {
+            role: Some(
+                CllPhraseRole::parse(value)
+                    .expect("phrase roles are checked before chapter import"),
+            ),
+        },
+        None => CllLanguageSpanKind::Phrase { role: None },
+    };
+    let links_words = match &kind {
+        CllLanguageSpanKind::Phrase {
+            role: Some(CllPhraseRole::CitedForm),
+        } => true,
+        CllLanguageSpanKind::Phrase { role: None } => {
+            language.as_ref().is_some_and(CllLanguage::is_lojban)
+        }
+        _ => false,
+    };
+    let inlines = if links_words {
+        link_jbo_text_inlines(nested)
+    } else {
+        nested
+    };
+    CllInline::LanguageSpan {
+        kind,
+        language,
+        inlines,
+    }
 }
 
 /// Places exactly one space in the gap between the visible items at `left`
@@ -2388,7 +2653,7 @@ fn inline_has_space_leaf(inline: &CllInline) -> bool {
     match inline {
         CllInline::Text(text) => text.contains(is_xml_space),
         CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
+            kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
             inlines,
             ..
         } => inlines.iter().any(inline_has_space_leaf),
@@ -2410,7 +2675,7 @@ fn peel_invisible_item(inline: &mut CllInline) -> bool {
             had_space
         }
         CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
+            kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
             inlines,
             ..
         } => {
@@ -2446,7 +2711,7 @@ fn peel_item_edge(inline: &mut CllInline, side: EdgeSide) -> bool {
             true
         }
         CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
+            kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
             inlines,
             ..
         } => peel_edge(inlines, side),
@@ -2522,7 +2787,7 @@ fn edge_has_separator(inlines: &[CllInline], side: EdgeSide) -> bool {
                 }
             }
             inline @ CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::Phrase { .. },
+                kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
                 inlines,
                 ..
             } => {
@@ -2550,7 +2815,7 @@ fn is_visible_inline(inline: &CllInline) -> bool {
         CllInline::Anchor { .. } => false,
         CllInline::Text(text) => !is_all_xml_space(text),
         CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
+            kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
             inlines,
             ..
         } => inlines.iter().any(is_visible_inline),
@@ -2566,7 +2831,7 @@ fn is_emptied_inline(inline: &CllInline) -> bool {
     match inline {
         CllInline::Text(text) => text.is_empty(),
         CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
+            kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
             inlines,
             ..
         } => inlines.is_empty(),
@@ -2734,21 +2999,16 @@ fn merge_adjacent_text_inlines(inlines: Vec<CllInline>) -> Vec<CllInline> {
     merged
 }
 
-/// The DocBook block vocabulary the importer understands. It deliberately
-/// exceeds what the vendored edition happens to contain: nine of these are
-/// absent from the book today - `simpara`, `screen`, `math`, the five
-/// admonitions, and, since colojban 1.3.4 typeset the PEG word-form grammar,
-/// `programlisting`. They stay because an element that is not listed here is
-/// not rejected: it is merged into the surrounding prose without any
-/// diagnostic. Narrowing the list to the current edition would make the next
-/// edition's markup fail silently instead of loudly.
+/// The block elements of the vendored edition. The strict element inventory
+/// test (`VENDORED_ELEMENTS`) fails when the book starts to use an element
+/// that it does not list, so a new block element cannot reach this list
+/// unnoticed.
 #[requires(node.is_element())]
 #[ensures(true)]
-fn is_block_element(node: Node<'_, '_>) -> bool {
+pub(crate) fn is_block_element(node: Node<'_, '_>) -> bool {
     matches!(
         node.tag_name().name(),
         "para"
-            | "simpara"
             | "example"
             | "itemizedlist"
             | "orderedlist"
@@ -2756,35 +3016,18 @@ fn is_block_element(node: Node<'_, '_>) -> bool {
             | "variablelist"
             | "informaltable"
             | "table"
-            | "programlisting"
-            | "screen"
             | "literallayout"
             | "blockquote"
             | "mediaobject"
-            | "note"
-            | "tip"
-            | "warning"
-            | "important"
-            | "caution"
             | "bridgehead"
             | "definition"
-            | "dbmath"
-            | "math"
+            | "mmlmath"
             | "interlinear-gloss"
             | "interlinear-gloss-itemized"
             | "cmavo-list"
             | "lojbanization"
             | "lujvo-making"
             | "grammar-template"
-    )
-}
-
-#[requires(node.is_element())]
-#[ensures(true)]
-fn is_admonition_element(node: Node<'_, '_>) -> bool {
-    matches!(
-        node.tag_name().name(),
-        "note" | "tip" | "warning" | "important" | "caution"
     )
 }
 
@@ -2898,7 +3141,7 @@ fn retain_inline_leaf_range(
 ) {
     inlines.retain_mut(|inline| {
         if let CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase { .. },
+            kind: CllLanguageSpanKind::Phrase { .. } | CllLanguageSpanKind::StatusMark { .. },
             inlines,
             ..
         } = inline
@@ -2990,84 +3233,142 @@ fn push_jbo_run(inlines: &mut Vec<CllInline>, run: &str, is_space: bool) {
     }
 }
 
-#[requires(node.is_element())]
-#[ensures(true)]
+/// An interlinear gloss, laid out the way the book's own HTML build lays it
+/// out (`scripts/xml_preprocess.rb`, the `interlinear-gloss` handler, at tag
+/// v1.5.0).
+///
+/// When the gloss has a `gloss` line, it is aligned: every `jbo` and
+/// `gloss` line becomes one row of word cells (`scripts/gloss-cells.rb`,
+/// `table_row_by_words`), and every `jbophrase` and `mmlmath` line becomes a
+/// full-width row. A `jbo` or `gloss` line that starts with `…` continues
+/// the line before it. `natlang` and `para` lines are notes. All lines keep
+/// their source order; each renderer lays them out from that order.
+#[requires(node.has_tag_name("interlinear-gloss"))]
+#[ensures(ret.as_ref().is_none_or(|block| matches!(block, CllBlock::InterlinearGloss { itemized: false, .. })))]
 fn parse_interlinear_gloss_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
     anchor_mode: AnchorMode,
 ) -> Option<CllBlock> {
-    let line_elements = node
-        .children()
-        .filter(|child| child.is_element() && !child.has_tag_name("indexterm"))
+    let line_elements = interlinear_line_elements(node);
+    let aligned = line_elements.iter().any(|line| line.has_tag_name("gloss"));
+    let lines = line_elements
+        .iter()
+        .filter_map(|line| {
+            if let Some(kind) = CllInterlinearNoteKind::parse_tag(line.tag_name().name()) {
+                return interlinear_note(*line, kind);
+            }
+            let kind = CllInterlinearRowKind::parse_tag(line.tag_name().name())
+                .expect("interlinear lines are checked before chapter import");
+            let cells = if aligned && kind.is_word_aligned() {
+                interlinear_source_cells(*line)
+            } else {
+                plain_interlinear_row_cells(*line, kind)
+            };
+            (!cells.is_empty()).then(|| CllInterlinearLine::Row {
+                row: new!(CllInterlinearRow {
+                    kind,
+                    continuation: kind.is_word_aligned() && starts_with_ellipsis(*line),
+                    cells,
+                }),
+            })
+        })
         .collect::<Vec<_>>();
-    let maybe_aligned = aligned_interlinear_rows(&line_elements);
-    let rows = maybe_aligned.clone().unwrap_or_else(|| {
-        line_elements
-            .iter()
-            .filter(|line| !line.has_tag_name("natlang") && !line.has_tag_name("comment"))
-            .filter_map(|line| plain_interlinear_row(*line))
-            .collect()
-    });
-    let natlang = interlinear_side_lines(&line_elements, "natlang");
-    let comments = interlinear_side_lines(&line_elements, "comment");
-    (!rows.is_empty() || !natlang.is_empty() || !comments.is_empty()).then_some(
-        CllBlock::InterlinearGloss {
-            id: block_anchor_id_for("interlinear", anchor_mode, context, node),
-            aligned: maybe_aligned.is_some(),
-            itemized: false,
-            parse_href: top_level_jbo_parse_href(anchor_mode, node),
-            rows,
-            natlang,
-            comments,
-        },
-    )
+    (!lines.is_empty()).then_some(CllBlock::InterlinearGloss {
+        id: block_anchor_id_for("interlinear", anchor_mode, context, node),
+        aligned,
+        itemized: false,
+        parse_href: top_level_jbo_parse_href(anchor_mode, node),
+        lines,
+    })
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|rows| {
-    rows.len() == 2
-        && rows[0].kind == CllInterlinearRowKind::Jbo
-        && rows[1].kind == CllInterlinearRowKind::Gloss
-        && rows[0].cells.len() > 1
-        && rows[0].cells.len() == rows[1].cells.len()
-}))]
-fn aligned_interlinear_rows(line_elements: &[Node<'_, '_>]) -> Option<Vec<CllInterlinearRow>> {
-    let jbo_line = single_named_line(line_elements, "jbo")?;
-    let gloss_line = single_named_line(line_elements, "gloss")?;
-    if line_elements.iter().any(|line| {
-        !matches!(
-            line.tag_name().name(),
-            "jbo" | "gloss" | "natlang" | "comment"
-        )
-    }) {
-        return None;
+/// The line elements of an interlinear gloss, in source order.
+#[requires(node.is_element())]
+#[ensures(ret.iter().all(|line| line.is_element() && !line.has_tag_name("indexterm")))]
+fn interlinear_line_elements<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+    node.children()
+        .filter(|child| child.is_element() && !child.has_tag_name("indexterm"))
+        .collect()
+}
+
+/// A note line of an interlinear gloss, or `None` when it shows nothing.
+#[requires(line.is_element())]
+#[ensures(true)]
+fn interlinear_note(
+    line: Node<'_, '_>,
+    kind: CllInterlinearNoteKind,
+) -> Option<CllInterlinearLine> {
+    let inlines = trim_inline_runs(parse_inlines(line));
+    (!inlines.is_empty()).then(|| CllInterlinearLine::Note {
+        note: new!(CllInterlinearNote { kind, inlines }),
+    })
+}
+
+/// Whether the visible text of a line starts with `…`, which marks a line
+/// that continues the line before it (`xml_preprocess.rb`: "A line that
+/// starts with "…" continues the line before it").
+#[requires(line.is_element())]
+#[ensures(true)]
+fn starts_with_ellipsis(line: Node<'_, '_>) -> bool {
+    trim_xml_space_start(&raw_text(line)).starts_with('…')
+}
+
+/// Checks that each run of `jbo` lines and the run of `gloss` lines after it
+/// have the same number of word cells, as the edition's own lint
+/// (`scripts/lint-gloss-columns.rb`) requires. Returns the first line that
+/// breaks the rule, with its count and the count it must match.
+#[requires(node.has_tag_name("interlinear-gloss"))]
+#[ensures(true)]
+fn check_interlinear_widths<'a, 'input>(
+    node: Node<'a, 'input>,
+) -> Result<(), (Node<'a, 'input>, String)> {
+    let word_lines = interlinear_line_elements(node)
+        .into_iter()
+        .filter(|line| line.has_tag_name("jbo") || line.has_tag_name("gloss"))
+        .collect::<Vec<_>>();
+    let mut index = 0;
+    while index < word_lines.len() {
+        let jbo_end = index
+            + word_lines[index..]
+                .iter()
+                .take_while(|line| line.has_tag_name("jbo"))
+                .count();
+        let gloss_end = jbo_end
+            + word_lines[jbo_end..]
+                .iter()
+                .take_while(|line| line.has_tag_name("gloss"))
+                .count();
+        if jbo_end > index && gloss_end > jbo_end {
+            let width = interlinear_source_cells(word_lines[index]).len();
+            for line in &word_lines[index + 1..gloss_end] {
+                let line_width = interlinear_source_cells(*line).len();
+                if line_width != width {
+                    return Err((
+                        *line,
+                        format!(
+                            "an aligned <{}> line has {line_width} cells, but its group has {width}",
+                            line.tag_name().name()
+                        ),
+                    ));
+                }
+            }
+        }
+        index = gloss_end.max(index + 1);
     }
-    let jbo_cells = interlinear_source_cells(jbo_line);
-    let gloss_cells = interlinear_source_cells(gloss_line);
-    if jbo_cells.len() <= 1 || jbo_cells.len() != gloss_cells.len() {
-        return None;
-    }
-    Some(vec![
-        new!(CllInterlinearRow {
-            kind: CllInterlinearRowKind::Jbo,
-            cells: jbo_cells,
-        }),
-        new!(CllInterlinearRow {
-            kind: CllInterlinearRowKind::Gloss,
-            cells: gloss_cells,
-        }),
-    ])
+    Ok(())
 }
 
 /// Read the edition's explicit alignment notation, as defined by its
-/// scripts/gloss-cells.rb. These are layout cells, not Lojban word boundaries.
-/// Inline elements each form one cell. This keeps a phrase together and
-/// preserves links and subscripts instead of flattening them into extra cells.
+/// `scripts/gloss-cells.rb` (`table_row_by_words`, tag v1.5.0). These are
+/// layout cells, not Lojban word boundaries. Inline elements each form one
+/// cell. This keeps a phrase together and preserves links, places and
+/// subscripts instead of flattening them into extra cells.
 #[requires(line.has_tag_name("jbo") || line.has_tag_name("gloss"))]
 #[ensures(line.first_child().is_some() || ret.is_empty())]
 #[ensures(ret.iter().all(|cell| !cell.is_empty()))]
 fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
+    let lojban = line.has_tag_name("jbo");
     let mut cells = Vec::new();
     let mut merge_with_previous = false;
     // A separator that the previous element fragment could not place at its
@@ -3094,7 +3395,7 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
                     // CllInterlinearRow invariant requires. Empty text displays
                     // no dash and preserves that cell's position.
                     vec![CllInline::Text(String::new())]
-                } else if line.has_tag_name("jbo") {
+                } else if lojban {
                     linked_jbo_text_inlines(display)
                 } else {
                     vec![CllInline::Text(display.to_owned())]
@@ -3106,10 +3407,19 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
                     merge_with_previous && trailing_separator,
                 );
                 trailing_separator = false;
-                merge_with_previous = words.peek().is_none()
-                    && child.next_sibling().is_some_and(|next| {
+                let last_word = words.peek().is_none();
+                let next = child.next_sibling();
+                merge_with_previous = last_word
+                    && next.is_some_and(|next| {
+                        // "Handle word-subscript": a<subscript>1</subscript>.
                         next.has_tag_name("subscript")
+                            // "Handle word-hyphen-quote": lerfu-<quote>c</quote>.
                             || (word.ends_with('-') && next.has_tag_name("quote"))
+                            // "Keep attached text with its ... place name. For
+                            // a place, whitespace before the element starts a
+                            // new cell."
+                            || (next.has_tag_name("place")
+                                && !text.ends_with(is_xml_space))
                     });
             }
         } else if child.is_element()
@@ -3121,9 +3431,16 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
                 inlines,
                 trailing_separator: child_trailing_separator,
             }) = parse_inline_run(&[child]).into_data();
-            let inlines = trim_inline_runs(inlines);
-            // A comment cell is not Lojban, even in the Lojban line.
-            let mut body = if line.has_tag_name("jbo") && !child.has_tag_name("comment") {
+            let mut inlines = trim_inline_runs(inlines);
+            // "A quotation can use the row's no-split marker inside a
+            // language span": in a child that names its language, `--` is
+            // a no-break space too.
+            if xml_lang(child).is_some() {
+                decode_join_markers(&mut inlines);
+            }
+            // A comment cell is not Lojban, even in the Lojban line, and a
+            // span in another language links nothing.
+            let mut body = if lojban && !child.has_tag_name("comment") {
                 link_jbo_text_inlines(inlines)
             } else {
                 inlines
@@ -3134,18 +3451,49 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
             let separator = merge_with_previous && (trailing_separator || leading_separator);
             append_interlinear_cell(&mut cells, body, merge_with_previous, separator);
             trailing_separator = child_trailing_separator;
+            // "Handle the text coming right after an element, for example
+            // <place>x1</place>--and--… or a trailing punctuation token after
+            // <quote>John</quote>." The punctuation token is one or more of
+            // `.,;:?!` followed by whitespace or the end of the text.
             merge_with_previous = child.next_sibling().is_some_and(|next| {
                 next.is_text()
                     && next.text().is_some_and(|text| {
-                        text.starts_with('=')
-                            || text.starts_with('-')
-                            || text.starts_with('/')
-                            || text.starts_with(']')
+                        text.starts_with(['=', '-', '/', ']']) || {
+                            let rest = text.trim_start_matches(['.', ',', ';', ':', '?', '!']);
+                            rest.len() < text.len() && rest.chars().next().is_none_or(is_xml_space)
+                        }
                     })
             });
         }
     }
     cells
+}
+
+/// Writes each `--` in the text of `inlines` as U+00A0, the way the book's
+/// build decodes the no-split marker inside a language span.
+#[requires(true)]
+#[ensures(true)]
+fn decode_join_markers(inlines: &mut [CllInline]) {
+    JoinMarkerDecoder.visit_inline_run_mut(inlines);
+}
+
+/// The walker behind [`decode_join_markers`].
+#[invariant(true)]
+struct JoinMarkerDecoder;
+
+#[contract_trait]
+impl CllBlockVisitor for JoinMarkerDecoder {
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_inline_mut(&mut self, inline: &mut CllInline) {
+        if let CllInline::Text(text) = inline {
+            if text.contains("--") {
+                *text = text.replace("--", "\u{a0}");
+            }
+        } else {
+            walk_inline_mut(self, inline);
+        }
+    }
 }
 
 /// Appends one fragment of an interlinear line: as a new cell, or joined to
@@ -3175,24 +3523,13 @@ fn append_interlinear_cell(
     }
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn single_named_line<'a, 'input>(
-    line_elements: &[Node<'a, 'input>],
-    name: &str,
-) -> Option<Node<'a, 'input>> {
-    let mut matches = line_elements
-        .iter()
-        .copied()
-        .filter(|line| line.has_tag_name(name));
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
-}
-
+/// The one cell of a row that is not split into word cells.
 #[requires(line.is_element())]
-#[ensures(true)]
-fn plain_interlinear_row(line: Node<'_, '_>) -> Option<CllInterlinearRow> {
-    let kind = CllInterlinearRowKind::parse_tag(line.tag_name().name())?;
+#[ensures(ret.len() <= 1)]
+fn plain_interlinear_row_cells(
+    line: Node<'_, '_>,
+    kind: CllInterlinearRowKind,
+) -> Vec<Vec<CllInline>> {
     let body = if kind.is_lojban() {
         lojban_row_inlines(line)
     } else if kind.is_math() {
@@ -3205,10 +3542,11 @@ fn plain_interlinear_row(line: Node<'_, '_>) -> Option<CllInterlinearRow> {
     } else {
         trim_inline_runs(parse_inlines(line))
     };
-    (!body.is_empty()).then_some(new!(CllInterlinearRow {
-        kind,
-        cells: vec![body],
-    }))
+    if body.is_empty() {
+        Vec::new()
+    } else {
+        vec![body]
+    }
 }
 
 /// The inlines of a Lojban row that is one cell.
@@ -3244,102 +3582,91 @@ fn lojban_row_inlines(line: Node<'_, '_>) -> Vec<CllInline> {
     inlines
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn interlinear_side_lines(line_elements: &[Node<'_, '_>], name: &str) -> Vec<Vec<CllInline>> {
-    line_elements
-        .iter()
-        .filter(|line| line.has_tag_name(name))
-        .map(|line| trim_inline_runs(parse_inlines(*line)))
-        .filter(|body| !body.is_empty())
-        .collect()
-}
-
-#[requires(node.is_element())]
-#[ensures(true)]
+/// An itemized interlinear gloss: each child element of a `jbo` or `gloss`
+/// line is one cell (`xml_preprocess.rb`, the `interlinear-gloss-itemized`
+/// handler). `natlang` and `comment` lines are notes. All lines keep their
+/// source order.
+#[requires(node.has_tag_name("interlinear-gloss-itemized"))]
+#[ensures(ret.as_ref().is_none_or(|block| matches!(block, CllBlock::InterlinearGloss { aligned: true, itemized: true, .. })))]
 fn parse_interlinear_gloss_itemized_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
     anchor_mode: AnchorMode,
 ) -> Option<CllBlock> {
-    let line_elements = node
-        .children()
-        .filter(|child| child.is_element() && !child.has_tag_name("indexterm"))
+    let lines = interlinear_line_elements(node)
+        .into_iter()
+        .filter_map(|line| {
+            if let Some(kind) = CllInterlinearNoteKind::parse_tag(line.tag_name().name()) {
+                return interlinear_note(line, kind);
+            }
+            itemized_interlinear_row(line).map(|row| CllInterlinearLine::Row { row })
+        })
         .collect::<Vec<_>>();
-    let rows = line_elements
-        .iter()
-        .filter(|line| !line.has_tag_name("natlang") && !line.has_tag_name("comment"))
-        .filter_map(|line| itemized_interlinear_row(*line))
-        .collect::<Vec<_>>();
-    let natlang = interlinear_side_lines(&line_elements, "natlang");
-    let comments = interlinear_side_lines(&line_elements, "comment");
-    (!rows.is_empty() || !natlang.is_empty() || !comments.is_empty()).then_some(
-        CllBlock::InterlinearGloss {
-            id: block_anchor_id_for("interlinear", anchor_mode, context, node),
-            aligned: true,
-            itemized: true,
-            parse_href: top_level_jbo_parse_href(anchor_mode, node),
-            rows,
-            natlang,
-            comments,
-        },
-    )
+    (!lines.is_empty()).then_some(CllBlock::InterlinearGloss {
+        id: block_anchor_id_for("interlinear", anchor_mode, context, node),
+        aligned: true,
+        itemized: true,
+        parse_href: top_level_jbo_parse_href(anchor_mode, node),
+        lines,
+    })
 }
 
-#[requires(line.is_element())]
+#[requires(line.has_tag_name("jbo") || line.has_tag_name("gloss"))]
 #[ensures(true)]
 fn itemized_interlinear_row(line: Node<'_, '_>) -> Option<CllInterlinearRow> {
-    let kind = CllInterlinearRowKind::parse_tag(line.tag_name().name())?;
+    let kind = CllInterlinearRowKind::parse_tag(line.tag_name().name())
+        .expect("itemized lines are checked before chapter import");
     let cells = line
         .children()
-        .flat_map(|child| collect_interlinear_cell(child, kind))
+        .filter_map(|child| collect_interlinear_cell(child, kind))
         .map(trim_inline_runs)
         .filter(|cell| !cell.is_empty())
         .collect::<Vec<_>>();
-    (!cells.is_empty()).then_some(new!(CllInterlinearRow { kind, cells }))
+    (!cells.is_empty()).then_some(new!(CllInterlinearRow {
+        kind,
+        continuation: false,
+        cells,
+    }))
 }
 
+/// One cell of an itemized row. A Lojban cell keeps its typed inlines, such
+/// as places, and links its own text; a comment is a cell of its own and is
+/// not Lojban, even in a Lojban row.
 #[requires(true)]
 #[ensures(true)]
 fn collect_interlinear_cell(
     node: Node<'_, '_>,
     kind: CllInterlinearRowKind,
-) -> Vec<Vec<CllInline>> {
+) -> Option<Vec<CllInline>> {
     if node.is_text() {
         let text = normalized_plain_text(node.text().unwrap_or_default());
         if text.is_empty() {
-            return Vec::new();
+            return None;
         }
-        return vec![if kind.is_lojban() {
+        return Some(if kind.is_lojban() {
             linked_jbo_text_inlines(&text)
         } else {
             vec![CllInline::Text(text)]
-        }];
+        });
     }
     if !node.is_element() || node.has_tag_name("indexterm") {
-        return Vec::new();
+        return None;
     }
-    // A comment is a cell of its own. It is not Lojban, even in a Lojban row.
-    if kind.is_lojban() && !node.has_tag_name("comment") {
-        if node.has_tag_name("elidable") {
-            return vec![vec![CllInline::Elidable {
-                shown: visible_text(node),
-                forced: attr_string(node, "elidable")
-                    .is_some_and(|value| value.eq_ignore_ascii_case("false")),
-                inlines: linked_jbo_text_inlines(&visible_text(node)),
-            }]];
-        }
-        return vec![linked_jbo_text_inlines(&visible_text(node))];
+    let inlines = trim_inline_runs(parse_inlines(node));
+    if !kind.is_lojban() || node.has_tag_name("comment") {
+        return Some(inlines);
     }
-    if node.has_tag_name("dbmath") || node.has_tag_name("mmlmath") || node.has_tag_name("math") {
-        let rendered = render_math_node(node, CllMathDisplay::Inline).into_data();
-        return vec![vec![CllInline::InlineMath {
-            text: rendered.text,
-            latex: rendered.latex,
-            markup: rendered.markup,
-        }]];
-    }
-    vec![parse_inlines(node)]
+    let inlines = link_jbo_text_inlines(inlines);
+    Some(if node.has_tag_name("elidable") {
+        vec![CllInline::Elidable {
+            shown: visible_text(node),
+            forced: attr_string(node, "elidable")
+                .is_some_and(|value| value.eq_ignore_ascii_case("false")),
+            inlines,
+        }]
+    } else {
+        inlines
+    })
 }
 
 /// The text of one cmavo or gismu cell.
@@ -3434,10 +3761,35 @@ fn append_cmavo_or_gismu_cell_text(node: Node<'_, '_>, text: &mut String) {
     }
     data!(CllCmavoListCell::Other { .. }) => {
         !(cell.has_tag_name("cmavo") || cell.has_tag_name("gismu"))
+            || cell.descendants().any(|node| {
+                node.is_element()
+                    && element_language(node).is_some_and(|language| !language.is_lojban())
+            })
     }
 })]
 fn parse_cmavo_entry_cell(cell: Node<'_, '_>) -> CllCmavoListCell {
-    if cell.has_tag_name("cmavo") || cell.has_tag_name("gismu") {
+    let is_word_column = cell.has_tag_name("cmavo") || cell.has_tag_name("gismu");
+    // A word column whose own language is not Lojban is not a Lojban word,
+    // so it is an ordinary cell, with no links of its own. A word column
+    // that holds a span in another language mixes Lojban and that language,
+    // which no word cell shape can hold, so it is an ordinary cell too: its
+    // own text stays Lojban and gets links, and the span keeps its language.
+    if is_word_column {
+        if element_language(cell).is_some_and(|language| !language.is_lojban()) {
+            return new!(CllCmavoListCell::Other {
+                inlines: trim_inline_runs(parse_inlines(cell)),
+            });
+        }
+        if cell.descendants().skip(1).any(|descendant| {
+            descendant.is_element()
+                && element_language(descendant).is_some_and(|language| !language.is_lojban())
+        }) {
+            return new!(CllCmavoListCell::Other {
+                inlines: link_jbo_text_inlines(trim_inline_runs(parse_inlines(cell))),
+            });
+        }
+    }
+    if is_word_column {
         let valsi_words = valsi_element_words(cell);
         if let Some(parts) = adjacent_valsi_parts(cell) {
             let cell_text = cmavo_or_gismu_cell_text(cell);
@@ -4025,7 +4377,7 @@ fn parse_line_parts(line: Node<'_, '_>, lojban: bool) -> Option<LineParts> {
         let inlines = trim_inline_runs(parse_inlines(comment));
         (!inlines.is_empty()).then(|| {
             new!(CllLineComment {
-                language: attr_string(comment, "lang").filter(|language| !language.is_empty()),
+                language: element_language(comment),
                 inlines,
             })
         })
@@ -4075,16 +4427,20 @@ fn link_jbo_text_inlines(inlines: Vec<CllInline>) -> Vec<CllInline> {
     linked
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn index_key(node: Node<'_, '_>) -> Option<String> {
-    let parts = ["primary", "secondary", "tertiary"]
-        .iter()
-        .filter_map(|name| child_element(node, name))
-        .map(visible_text)
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>();
-    (!parts.is_empty()).then(|| parts.join("; "))
+/// One term of an index entry, from a `primary`, `secondary`, `tertiary` or
+/// `see` element. A term with no visible text is no term.
+#[requires(node.is_element())]
+#[ensures(ret.as_ref().is_none_or(|term| term.sort_text == visible_text(node)))]
+fn index_term(node: Node<'_, '_>) -> Option<CllIndexTerm> {
+    let sort_text = visible_text(node);
+    let inlines = trim_inline_runs(parse_inlines(node));
+    (!sort_text.is_empty() && !inlines.is_empty()).then(|| {
+        new!(CllIndexTerm {
+            inlines,
+            language: element_language(node),
+            sort_text,
+        })
+    })
 }
 
 #[requires(node.is_element())]
@@ -4126,20 +4482,12 @@ pub(crate) fn attr_value<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> 
 }
 
 /// The typed designation of a paragraph-bearing element, from its DocBook
-/// `role`.
+/// `role` and `condition`.
 #[requires(node.is_element())]
 #[ensures(true)]
 fn paragraph_role(node: Node<'_, '_>) -> Option<CllParagraphRole> {
-    let role = attr_value(node, "role").and_then(CllParagraphRole::parse)?;
-    if role.is_status_note() {
-        if let Some(condition) = attr_value(node, "condition") {
-            return Some(new!(CllParagraphRole::StatusNoteWithCondition {
-                condition: CllStatusCondition::parse(condition)
-                    .expect("status conditions are validated before chapter import"),
-            }));
-        }
-    }
-    Some(role)
+    CllParagraphRole::parse(attr_value(node, "role")?, attr_value(node, "condition"))
+        .expect("status notes are checked before chapter import")
 }
 
 #[requires(node.is_element())]
@@ -4166,6 +4514,38 @@ pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
 pub(crate) fn line_text_without_comment(line: Node<'_, '_>) -> String {
     let mut text = String::new();
     append_visible_children(line, |child| !child.has_tag_name("comment"), &mut text);
+    normalized_plain_text(&text)
+}
+
+/// The text that a parser reads from a Lojban line: its visible text
+/// without its `<comment>` and without its labels.
+///
+/// A label is a `<phrase role="example-label">`, such as the speaker label
+/// `A:` or the brackets around an elidable word. A `<phrase>` in another
+/// language with no role is foreign text that the Lojban quotes, such as the
+/// text after `zoi` or `la'o`, so it stays: the quotation needs it. Any other
+/// child element in another language is not Lojban, so it is left out.
+#[requires(line.is_element())]
+#[ensures(trim_xml_space(&ret) == ret.as_str())]
+pub(crate) fn lojban_line_text(line: Node<'_, '_>) -> String {
+    let mut text = String::new();
+    append_visible_children(
+        line,
+        |child| {
+            if child.has_tag_name("comment") {
+                return false;
+            }
+            if child.has_tag_name("phrase") {
+                match attr_value(child, "role").map(trim_xml_space) {
+                    None => return true,
+                    Some(role) if role == CllPhraseRole::ExampleLabel.as_str() => return false,
+                    Some(_) => {}
+                }
+            }
+            element_language(child).is_none_or(|language| language.is_lojban())
+        },
+        &mut text,
+    );
     normalized_plain_text(&text)
 }
 
@@ -4271,9 +4651,9 @@ mod tests {
 
     /// A probe chapter used to exercise the division skeleton.
     const DIVISION_PROBE: &str = concat!(
-        r#"<article xml:id="probe-chapter"><title>PROBE</title>"#,
+        r#"<appendix xml:id="probe-chapter"><title>PROBE</title>"#,
         r#"<section xml:id="probe-section"><title>PROBE</title><para>PROBE</para></section>"#,
-        "</article>",
+        "</appendix>",
     );
     const CHAPTER_ROOT_PROBE: &str = concat!(
         r#"<chapter xml:id="probe-chapter"><title>PROBE</title>"#,
@@ -4332,12 +4712,12 @@ mod tests {
         "<compound-cmavo>PROBE</compound-cmavo>",
         "<interlinear-gloss><jbo>PROBE</jbo></interlinear-gloss></example>",
     );
-    /// MathML as the book writes it: under `mmlmath`, never under `dbmath`,
-    /// which carries plain text.
+    /// MathML as the book writes it, under `mmlmath`.
     const MATH_PROBE: &str = concat!(
         "<interlinear-gloss><mmlmath><mrow><mfrac><mn>1</mn><mn>2</mn></mfrac>",
         "<mo>+</mo><mn>3</mn><msqrt><mrow><mi>PROBE</mi></mrow></msqrt>",
-        "<msup><mi>y</mi><mn>2</mn></msup></mrow></mmlmath></interlinear-gloss>",
+        "<msup><mi>y</mi><mn>2</mn></msup><msub><mi>x</mi><mn>1</mn></msub>",
+        "<mtext>PROBE</mtext></mrow></mmlmath></interlinear-gloss>",
     );
 
     /// What the importer does with an element, as something the test can check
@@ -4392,7 +4772,7 @@ mod tests {
             contexts: &'static [&'static str],
             probe: &'static str,
         },
-        /// Read by `index_key` when building an `<indexterm>`'s entry.
+        /// Read by `index_entries_in` when building an `<indexterm>`'s entry.
         IndexKey {
             contexts: &'static [&'static str],
             probe: &'static str,
@@ -4494,13 +4874,13 @@ mod tests {
         (
             "anchor",
             &[ElementDisposition::Inline {
-                contexts: &["bridgehead", "term", "title"],
+                contexts: &["bridgehead", "para", "term", "title"],
                 probe: r#"<para><anchor xml:id="probe"/>PROBE</para>"#,
                 inline: "Anchor",
             }],
         ),
         (
-            "article",
+            "appendix",
             &[ElementDisposition::Division {
                 contexts: &[],
                 probe: DIVISION_PROBE,
@@ -4635,30 +5015,6 @@ mod tests {
                 contexts: &["definition"],
                 probe: "<definition><content>PROBE</content></definition>",
                 block: "Definition",
-            }],
-        ),
-        (
-            "dbinlinemath",
-            &[ElementDisposition::Inline {
-                contexts: &[
-                    "description",
-                    "gloss",
-                    "natlang",
-                    "para",
-                    "quote",
-                    "score",
-                    "td",
-                ],
-                probe: "<para><dbinlinemath><mi>PROBE</mi></dbinlinemath></para>",
-                inline: "InlineMath",
-            }],
-        ),
-        (
-            "dbmath",
-            &[ElementDisposition::Block {
-                contexts: &["interlinear-gloss", "natlang", "para"],
-                probe: MATH_PROBE,
-                block: "InterlinearGloss",
             }],
         ),
         (
@@ -4931,7 +5287,7 @@ mod tests {
         (
             "mi",
             &[ElementDisposition::Structural {
-                contexts: &["mrow", "msup"],
+                contexts: &["mmlinlinemath", "mrow", "msub", "msup"],
                 probe: MATH_PROBE,
                 block: "InterlinearGloss",
             }],
@@ -4939,23 +5295,32 @@ mod tests {
         (
             "mmlinlinemath",
             &[ElementDisposition::Inline {
-                contexts: &["para"],
+                contexts: &["description", "natlang", "para", "quote", "score", "td"],
                 probe: "<para><mmlinlinemath><mi>PROBE</mi></mmlinlinemath></para>",
                 inline: "InlineMath",
             }],
         ),
         (
             "mmlmath",
-            &[ElementDisposition::Inline {
-                contexts: &["example", "interlinear-gloss"],
-                probe: "<interlinear-gloss><mmlmath><mi>PROBE</mi></mmlmath></interlinear-gloss>",
-                inline: "InlineMath",
-            }],
+            &[
+                ElementDisposition::Block {
+                    contexts: &["example", "para"],
+                    probe: "<mmlmath><mrow><mi>PROBE</mi></mrow></mmlmath>",
+                    block: "DisplayMath",
+                },
+                // An interlinear gloss reads its math line by name, as one
+                // full-width row.
+                ElementDisposition::Structural {
+                    contexts: &["interlinear-gloss"],
+                    probe: MATH_PROBE,
+                    block: "InterlinearGloss",
+                },
+            ],
         ),
         (
             "mn",
             &[ElementDisposition::Structural {
-                contexts: &["mfrac", "mrow", "msup"],
+                contexts: &["mfrac", "mmlinlinemath", "mrow", "msqrt", "msub", "msup"],
                 probe: MATH_PROBE,
                 block: "InterlinearGloss",
             }],
@@ -4987,7 +5352,15 @@ mod tests {
         (
             "mrow",
             &[ElementDisposition::Structural {
-                contexts: &["mfrac", "mmlinlinemath", "mmlmath", "mrow", "msqrt"],
+                contexts: &[
+                    "mfrac",
+                    "mmlinlinemath",
+                    "mmlmath",
+                    "mrow",
+                    "msqrt",
+                    "msub",
+                    "msup",
+                ],
                 probe: MATH_PROBE,
                 block: "InterlinearGloss",
             }],
@@ -4995,13 +5368,29 @@ mod tests {
         (
             "msqrt",
             &[ElementDisposition::Structural {
-                contexts: &["mrow"],
+                contexts: &["mmlinlinemath", "mrow"],
+                probe: MATH_PROBE,
+                block: "InterlinearGloss",
+            }],
+        ),
+        (
+            "msub",
+            &[ElementDisposition::Structural {
+                contexts: &["mmlinlinemath", "mrow", "msub", "msup"],
                 probe: MATH_PROBE,
                 block: "InterlinearGloss",
             }],
         ),
         (
             "msup",
+            &[ElementDisposition::Structural {
+                contexts: &["mmlinlinemath", "mrow"],
+                probe: MATH_PROBE,
+                block: "InterlinearGloss",
+            }],
+        ),
+        (
+            "mtext",
             &[ElementDisposition::Structural {
                 contexts: &["mrow"],
                 probe: MATH_PROBE,
@@ -5034,7 +5423,7 @@ mod tests {
             "para",
             &[ElementDisposition::Block {
                 contexts: &[
-                    "article",
+                    "appendix",
                     "blockquote",
                     "example",
                     "interlinear-gloss",
@@ -5049,29 +5438,72 @@ mod tests {
         (
             "phrase",
             &[
-                ElementDisposition::Structural {
+                // A media object takes its alternative text from the whole
+                // text object, so the phrase inside it is not read by name.
+                ElementDisposition::Transparent {
                     contexts: &["textobject"],
                     probe: MEDIA_PROBE,
                     block: "Media",
                 },
-                // v1.3.7 groups quotation text and gloss cells with phrase.
-                // The wrapper adds no display style. Its inline children must
-                // still retain dictionary links and subscript formatting.
+                // A phrase with neither a role nor a language only groups
+                // words into one gloss cell. The wrapper adds no display
+                // style, and its inline children keep their own links and
+                // places.
                 ElementDisposition::Transparent {
                     contexts: &["gloss", "jbo"],
                     probe: concat!(
                         "<interlinear-gloss><jbo><phrase>PROBE</phrase></jbo>",
-                        "<gloss><phrase><valsi>PROBE</valsi><subscript>1</subscript>",
+                        "<gloss><phrase><valsi>PROBE</valsi><place>x1</place>",
                         "</phrase></gloss></interlinear-gloss>",
                     ),
                     block: "InterlinearGloss",
                 },
-                ElementDisposition::Flattened {
-                    probe: "<para><phrase>PROBE</phrase></para>",
-                    contexts: &["member", "para", "td"],
-                    reason: "outside a media object it only marks a run of prose, whose text is the content",
+                // A phrase with a role or a language is a typed span.
+                ElementDisposition::Inline {
+                    contexts: &[
+                        "cmavo",
+                        "description",
+                        "emphasis",
+                        "gismu",
+                        "grammar-template",
+                        "jbophrase",
+                        "letteral",
+                        "link",
+                        "member",
+                        "natlang",
+                        "para",
+                        "phrase",
+                        "primary",
+                        "pseudo-cmavo",
+                        "quote",
+                        "rafsi",
+                        "secondary",
+                        "series",
+                        "td",
+                        "tertiary",
+                        "title",
+                    ],
+                    probe: r#"<para><phrase xml:lang="en">PROBE</phrase></para>"#,
+                    inline: "LanguageSpan",
                 },
             ],
+        ),
+        (
+            "place",
+            &[ElementDisposition::Inline {
+                contexts: &[
+                    "content",
+                    "description",
+                    "gloss",
+                    "para",
+                    "primary",
+                    "quote",
+                    "sumti",
+                    "td",
+                ],
+                probe: "<para><place>x1</place></para>",
+                inline: "Place",
+            }],
         ),
         (
             "primary",
@@ -5107,7 +5539,6 @@ mod tests {
                     "member",
                     "natlang",
                     "para",
-                    "phrase",
                     "primary",
                     "quote",
                     "secondary",
@@ -5162,8 +5593,16 @@ mod tests {
         (
             "section",
             &[ElementDisposition::Division {
-                contexts: &["article", "chapter", "section"],
+                contexts: &["appendix", "chapter", "section"],
                 probe: DIVISION_PROBE,
+            }],
+        ),
+        (
+            "see",
+            &[ElementDisposition::IndexKey {
+                contexts: &["indexterm"],
+                probe: "<indexterm><primary>a</primary><see>PROBE</see></indexterm>",
+                key: "a see PROBE",
             }],
         ),
         (
@@ -5201,22 +5640,7 @@ mod tests {
         (
             "subscript",
             &[ElementDisposition::Inline {
-                contexts: &[
-                    "content",
-                    "dbinlinemath",
-                    "dbmath",
-                    "description",
-                    "gloss",
-                    "para",
-                    "phrase",
-                    "primary",
-                    "quote",
-                    "subscript",
-                    "sumti",
-                    "superscript",
-                    "td",
-                    "term",
-                ],
+                contexts: &["para", "phrase", "term"],
                 probe: "<para><phrase><subscript>PROBE</subscript></phrase></para>",
                 inline: "Subscript",
             }],
@@ -5232,8 +5656,8 @@ mod tests {
         (
             "superscript",
             &[ElementDisposition::Inline {
-                contexts: &["dbinlinemath", "dbmath", "description", "quote"],
-                probe: "<quote><superscript>PROBE</superscript></quote>",
+                contexts: &["description", "phrase"],
+                probe: "<para><superscript>PROBE</superscript></para>",
                 inline: "Superscript",
             }],
         ),
@@ -5279,7 +5703,8 @@ mod tests {
         ),
         (
             "textobject",
-            &[ElementDisposition::Transparent {
+            // A media object chooses its text objects by name and role.
+            &[ElementDisposition::Structural {
                 contexts: &["mediaobject"],
                 probe: MEDIA_PROBE,
                 block: "Media",
@@ -5304,7 +5729,7 @@ mod tests {
         (
             "title",
             &[ElementDisposition::Division {
-                contexts: &["article", "chapter", "cmavo-list", "example", "section"],
+                contexts: &["appendix", "chapter", "cmavo-list", "example", "section"],
                 probe: DIVISION_PROBE,
             }],
         ),
@@ -5325,7 +5750,6 @@ mod tests {
                     "content",
                     "definition",
                     "description",
-                    "gismu",
                     "gloss",
                     "grammar-template",
                     "member",
@@ -5368,54 +5792,10 @@ mod tests {
         (
             "xref",
             &[ElementDisposition::Inline {
-                contexts: &["bridgehead", "description", "para", "rafsi", "td"],
+                contexts: &["bridgehead", "description", "para", "phrase", "td"],
                 probe: r#"<para><xref linkend="probe-section"/>PROBE</para>"#,
                 inline: "Link",
             }],
-        ),
-    ];
-
-    /// Probes for the block handlers the current edition exercises least: the
-    /// nine that are absent from the book altogether - `programlisting` among
-    /// them, since colojban 1.3.4 typeset the PEG word-form grammar and took the book's
-    /// last program listing with it, while `screen`, `simpara`, `math`, and the
-    /// five admonitions have never appeared in it at all - plus
-    /// `literallayout`, the one preformatted element the book still uses, which
-    /// shares their handler.
-    const LEAST_EXERCISED_BLOCK_PROBES: &[(&str, &str, &str)] = &[
-        (
-            "programlisting",
-            "<programlisting>a\n  b</programlisting>",
-            "Code",
-        ),
-        ("screen", "<screen>a\n  b</screen>", "Code"),
-        (
-            "literallayout",
-            "<literallayout>a\n  b</literallayout>",
-            "Code",
-        ),
-        ("simpara", "<simpara>PROBE</simpara>", "Paragraph"),
-        (
-            "math",
-            "<math><mrow><mi>PROBE</mi></mrow></math>",
-            "DisplayMath",
-        ),
-        ("note", "<note><para>PROBE</para></note>", "Paragraph"),
-        ("tip", "<tip><para>PROBE</para></tip>", "Paragraph"),
-        (
-            "warning",
-            "<warning><para>PROBE</para></warning>",
-            "Paragraph",
-        ),
-        (
-            "important",
-            "<important><para>PROBE</para></important>",
-            "Paragraph",
-        ),
-        (
-            "caution",
-            "<caution><para>PROBE</para></caution>",
-            "Paragraph",
         ),
     ];
 
@@ -5461,6 +5841,16 @@ mod tests {
         (blocks, examples)
     }
 
+    /// Imports a block probe after the markup checks that a chapter import
+    /// runs, or returns the check's message.
+    #[requires(!xml.is_empty())]
+    #[ensures(true)]
+    fn checked_probe_blocks(xml: &str) -> Result<(Vec<CllBlock>, Vec<CllExample>), String> {
+        let document = Document::parse(xml).unwrap_or_else(|error| panic!("{xml}: {error}"));
+        check_markup(document.root_element()).map_err(|(_, message)| message)?;
+        Ok(probe_blocks(xml))
+    }
+
     #[requires(!xml.is_empty())]
     #[ensures(true)]
     fn probe_inlines(xml: &str) -> Vec<CllInline> {
@@ -5489,6 +5879,16 @@ mod tests {
         (inlines.clone(), renders)
     }
 
+    /// The rows of an interlinear gloss, in source order.
+    #[requires(true)]
+    #[ensures(ret.len() <= lines.len())]
+    fn interlinear_rows(lines: &[CllInterlinearLine]) -> Vec<&CllInterlinearRow> {
+        lines
+            .iter()
+            .filter_map(CllInterlinearLine::as_row)
+            .collect()
+    }
+
     /// The text of `inlines` joined exactly as written. Unlike
     /// `inline_plain_text`, it adds no space after a wrapper, so it shows
     /// whether the importer kept or lost a space.
@@ -5509,6 +5909,7 @@ mod tests {
                 | CllInline::Elidable { inlines, .. } => output.push_str(&flat_text(inlines)),
                 CllInline::InlineMath { text, .. } => output.push_str(text),
                 CllInline::Anchor { .. } => {}
+                CllInline::Place { place } => output.push_str(&place.plain_text()),
             }
         }
         output
@@ -5660,7 +6061,6 @@ mod tests {
             vec![
                 CllInline::Text("Say ".to_owned()),
                 CllInline::Emphasis {
-                    language: None,
                     inlines: vec![CllInline::Text("broda".to_owned())],
                 },
             ]
@@ -5675,7 +6075,6 @@ mod tests {
             vec![
                 CllInline::Text("Say".to_owned()),
                 CllInline::Emphasis {
-                    language: None,
                     inlines: vec![CllInline::Text("bro da".to_owned())],
                 },
                 CllInline::Text(".".to_owned()),
@@ -5704,18 +6103,11 @@ mod tests {
             ("gismu", ""),
             ("cmevla", ""),
             ("rafsi", ""),
-            ("code", ""),
             ("filename", ""),
-            ("literal", ""),
-            ("dbmath", ""),
-            ("dbinlinemath", ""),
-            ("mmlmath", ""),
             ("mmlinlinemath", ""),
-            ("math", ""),
             ("unknowninline", ""),
             ("anchor", ""),
             ("xref", ""),
-            ("ulink", ""),
             ("link", ""),
         ] {
             let xml = format!("<para>a<{tag}{attributes}> \t\n</{tag}>b</para>");
@@ -5767,14 +6159,6 @@ mod tests {
                 },
             ),
             (
-                "<para>a<ulink url=\"https://example.invalid/\"> </ulink>b</para>",
-                CllInline::Link {
-                    target: "https://example.invalid/".to_owned(),
-                    inlines: vec![text("https://example.invalid/")],
-                    kind: CllLinkKind::External,
-                },
-            ),
-            (
                 "<para>a<link linkend=\"probe\"> </link>b</para>",
                 CllInline::Link {
                     target: "probe".to_owned(),
@@ -5810,6 +6194,7 @@ mod tests {
         let block = CllBlock::Paragraph {
             anchor_id: None,
             role: None,
+            language: None,
             inlines: inlines.to_vec(),
             text: inline_plain_text(inlines),
         };
@@ -6114,10 +6499,6 @@ mod tests {
             ["A {J} B", "A broda B", "A broda B", "A broda B"],
         ),
         (
-            "A<ulink url=\"probe\">{S}broda{S}{I}</ulink>B",
-            ["A {J} B", "A broda B", "A broda B", "A broda B"],
-        ),
-        (
             "A<valsi glossary=\"false\">{S}broda{S}{I}</valsi>B",
             [
                 "A <span class=\"spa-cll-jbophrase\" lang=\"jbo\">broda</span> B",
@@ -6127,7 +6508,7 @@ mod tests {
             ],
         ),
         (
-            "A<code>{S}broda{S}{I}</code>B",
+            "A<filename>{S}broda{S}{I}</filename>B",
             [
                 "A <code>broda</code> B",
                 "A `broda` B",
@@ -6138,7 +6519,7 @@ mod tests {
         (
             "A <quote><phrase role=\"IPA\">broda </phrase></quote>B",
             [
-                "A <q><span class=\"IPA\">broda</span></q> B",
+                "A <q><span class=\"cll-phrase IPA\">broda</span></q> B",
                 "A \"broda\" B",
                 "A \"broda\" B",
                 "A broda B",
@@ -6146,7 +6527,12 @@ mod tests {
         ),
         (
             "A<phrase role=\"IPA\">x </phrase>{S}B",
-            ["A<span class=\"IPA\">x</span> B", "Ax B", "Ax B", "Ax B"],
+            [
+                "A<span class=\"cll-phrase IPA\">x</span> B",
+                "Ax B",
+                "Ax B",
+                "Ax B",
+            ],
         ),
         (
             "A {S}<anchor xml:id=\"probe\"/>{S} B",
@@ -6199,15 +6585,7 @@ mod tests {
             ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
         ),
         (
-            "A<ulink url=\"probe\">{S}</ulink>B",
-            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
-        ),
-        (
             "A<link linkend=\"probe\"> </link>B",
-            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
-        ),
-        (
-            "A<ulink url=\"probe\"> </ulink>B",
             ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
         ),
         (
@@ -6257,7 +6635,6 @@ mod tests {
             vec![
                 CllInline::Text("Say ".to_owned()),
                 CllInline::Emphasis {
-                    language: None,
                     inlines: vec![CllInline::Text("broda".to_owned())],
                 },
                 CllInline::Text(" now.".to_owned()),
@@ -6306,19 +6683,12 @@ mod tests {
             ("gismu", ""),
             ("cmevla", ""),
             ("rafsi", ""),
-            ("code", ""),
             ("filename", ""),
-            ("literal", ""),
-            ("dbmath", ""),
-            ("dbinlinemath", ""),
-            ("mmlmath", ""),
             ("mmlinlinemath", ""),
-            ("math", ""),
             ("unknowninline", ""),
             // Without an id or a target, these emit nothing of their own.
             ("anchor", ""),
             ("xref", ""),
-            ("ulink", ""),
             ("link", ""),
         ] {
             let blank = format!("<{tag}{attributes}> \t\n</{tag}>");
@@ -6341,8 +6711,8 @@ mod tests {
                 assert_spacing_row(&xml, &inlines, ["A B", "A B", "A B", "A B"]);
             }
         }
-        // An empty display formula holds no whitespace: no space.
-        let inlines = probe_inlines("<para>A<dbmath/>B</para>");
+        // An empty formula holds no whitespace: no space.
+        let inlines = probe_inlines("<para>A<mmlinlinemath/>B</para>");
         assert_eq!(inlines, vec![CllInline::Text("AB".to_owned())]);
     }
 
@@ -6353,7 +6723,6 @@ mod tests {
         let expected = vec![
             CllInline::Text("Say ".to_owned()),
             CllInline::Emphasis {
-                language: None,
                 inlines: vec![CllInline::Text("broda".to_owned())],
             },
             CllInline::Text(" now.".to_owned()),
@@ -6402,9 +6771,10 @@ mod tests {
                 "<interlinear-gloss><jbo>broda</jbo><gloss>{gloss}</gloss></interlinear-gloss>"
             ));
             let (blocks, _) = probe_blocks(&xml);
-            let [CllBlock::InterlinearGloss { rows, .. }] = blocks.as_slice() else {
+            let [CllBlock::InterlinearGloss { lines, .. }] = blocks.as_slice() else {
                 panic!("{xml} gives one gloss: {blocks:?}");
             };
+            let rows = interlinear_rows(lines);
             let row = rows
                 .iter()
                 .find(|row| row.kind == CllInterlinearRowKind::Gloss)
@@ -6450,7 +6820,6 @@ mod tests {
             vec![
                 CllInline::Text("A".to_owned()),
                 CllInline::Emphasis {
-                    language: None,
                     inlines: vec![CllInline::Text("broda".to_owned())],
                 },
                 CllInline::Text(" \u{a0}B".to_owned()),
@@ -6462,7 +6831,6 @@ mod tests {
             vec![
                 CllInline::Text("A".to_owned()),
                 CllInline::Emphasis {
-                    language: None,
                     inlines: vec![CllInline::Text("\u{a0}".to_owned())],
                 },
                 CllInline::Text("B".to_owned()),
@@ -6508,9 +6876,9 @@ mod tests {
                 ("IPA", CllPhraseRole::Ipa, "en", "[a]"),
                 ("X-SAMPA", CllPhraseRole::Xsampa, "en", "[a]"),
                 ("logical-vowel", CllPhraseRole::LogicalVowel, "jbo", "A"),
-                ("status-mark", CllPhraseRole::StatusMark, "en", "rule"),
                 ("zbalermorna", CllPhraseRole::Zbalermorna, "jbo", "\u{eda0}"),
                 ("hangul", CllPhraseRole::Hangul, "ko", "자모"),
+                ("example-label", CllPhraseRole::ExampleLabel, "en", "A:"),
             ] {
                 let xml = format!(
                     "<para>before <{tag} role=\"{name}\" xml:lang=\"{lang}\">{text}</{tag}> after</para>"
@@ -6524,9 +6892,9 @@ mod tests {
                             kind: if tag == "foreignphrase" {
                                 CllLanguageSpanKind::ForeignPhrase { role: Some(role) }
                             } else {
-                                CllLanguageSpanKind::Phrase { role }
+                                CllLanguageSpanKind::Phrase { role: Some(role) }
                             },
-                            language: Some(lang.to_owned()),
+                            language: CllLanguage::parse(lang),
                             inlines: vec![CllInline::Text(text.to_owned())],
                         },
                         CllInline::Text(" after".to_owned()),
@@ -6541,6 +6909,215 @@ mod tests {
         assert_eq!(inline_plain_text(&baseline), inline_plain_text(&annotated));
     }
 
+    /// A cited form and a phrase marked only `xml:lang="jbo"` are Lojban, so
+    /// their words link to the dictionary. A phrase in another language
+    /// links nothing, even inside Lojban text.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lojban_phrases_link_their_words() {
+        for xml in [
+            "<para>the <phrase role=\"cited-form\" xml:lang=\"jbo\">mi klama</phrase> form</para>",
+            "<para>the <phrase xml:lang=\"jbo\">mi klama</phrase> form</para>",
+        ] {
+            let inlines = probe_inlines(xml);
+            let [_, CllInline::LanguageSpan { inlines, .. }, _] = inlines.as_slice() else {
+                panic!("{xml}: {inlines:?}");
+            };
+            assert_eq!(link_targets(inlines), ["mi", "klama"], "{xml}");
+        }
+        let inlines = probe_inlines("<para><phrase xml:lang=\"en\">John is a man</phrase></para>");
+        assert!(link_targets(&inlines).is_empty(), "{inlines:?}");
+        assert!(matches!(
+            inlines.as_slice(),
+            [CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase { role: None },
+                language: Some(language),
+                ..
+            }] if language.as_str() == "en"
+        ));
+        // A phrase with neither a role nor a language only groups its text.
+        assert_eq!(
+            probe_inlines("<para>a <phrase>b</phrase> c</para>"),
+            [CllInline::Text("a b c".to_owned())]
+        );
+    }
+
+    /// The parse link of an example reads the foreign text that the Lojban
+    /// quotes (a `<phrase>` in another language with no role), and leaves
+    /// out the labels and comments, which are not part of the utterance.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_links_keep_quoted_foreign_text_and_drop_labels() {
+        for (line, expected) in [
+            (
+                "<jbo>mi cusku zoi .ku'ot. <phrase xml:lang=\"en\">I'm--John</phrase> .ku'ot.</jbo>",
+                "mi cusku zoi .ku'ot. I'm--John .ku'ot.",
+            ),
+            (
+                "<jbo>mi nelci la'oi <phrase xml:lang=\"de\">Bach</phrase></jbo>",
+                "mi nelci la'oi Bach",
+            ),
+            (
+                "<jbo><phrase role=\"example-label\" xml:lang=\"en\">A:</phrase> mi ba klama</jbo>",
+                "mi ba klama",
+            ),
+            (
+                "<jbo>spageti <comment xml:lang=\"en\">(Lojbanize)</comment></jbo>",
+                "spageti",
+            ),
+        ] {
+            let document = Document::parse(line).expect("probe parses");
+            assert_eq!(
+                lojban_line_text(document.root_element()),
+                expected,
+                "{line}"
+            );
+        }
+    }
+
+    /// A `<place>` imports as a typed place. Any text that is not one
+    /// lowercase letter and a decimal index without a leading zero fails
+    /// the import, because a guess at its meaning could be wrong.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn places_import_typed_and_reject_other_text() {
+        assert_eq!(
+            probe_inlines("<para>the <place>x12</place> place</para>"),
+            [
+                CllInline::Text("the ".to_owned()),
+                CllInline::Place {
+                    place: new!(CllPlace {
+                        variable: 'x',
+                        index: std::num::NonZeroU8::new(12).unwrap(),
+                    }),
+                },
+                CllInline::Text(" place".to_owned()),
+            ]
+        );
+        let (_, renders) = imported_paragraph("<para>the <place>x1</place> place</para>");
+        assert!(
+            renders[0].ends_with("\">the <span class=\"cll-place\">x<sub>1</sub></span> place</p>"),
+            "{}",
+            renders[0]
+        );
+        assert_eq!(
+            renders[1..],
+            ["the x\u{2081} place\n\n", "the x\u{2081} place\n\n"]
+        );
+        for text in ["X1", "x", "x01", "x1a", "xx1"] {
+            let xml = format!("<appendix><para><place>{text}</place></para></appendix>");
+            let sanitized = sanitize_xml_entities(&xml);
+            let error =
+                parse_chapter_document(&xml, &sanitized, "probe.xml", CllDivision::Appendix)
+                    .expect_err("a malformed place must fail the import");
+            let CllError::Parse(message) = error else {
+                panic!("{text}: expected an import error, got {error:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "probe.xml:1:17: a place is one lowercase letter and a decimal index, found {text:?}"
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// A `see` term becomes a `see` entry that points at a located entry.
+    /// A `see` whose target is not the primary of a located entry, and one
+    /// term written two different ways, are errors.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn index_see_entries_point_at_located_entries() {
+        let term = |text: &str| {
+            new!(CllIndexTerm {
+                inlines: vec![CllInline::Text(text.to_owned())],
+                language: None,
+                sort_text: text.to_owned(),
+            })
+        };
+        let path = |text: &str| {
+            new!(CllIndexPath {
+                terms: vec![term(text)]
+            })
+        };
+        let located = |text: &str| PendingIndexEntry {
+            path: path(text),
+            see: None,
+            section_id: "s1".to_owned(),
+        };
+        let see = |text: &str, target: &str| PendingIndexEntry {
+            path: path(text),
+            see: Some(path(target)),
+            section_id: "s1".to_owned(),
+        };
+
+        let entries =
+            crate::links::build_index_entries(vec![see("masses", "groups"), located("groups")])
+                .expect("a see entry to a located entry is valid");
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(
+            entries[1].as_data(),
+            data!(CllIndexEntry::See { target, .. }) if target.key() == "groups"
+        ));
+
+        let error = crate::links::build_index_entries(vec![see("masses", "groups")])
+            .expect_err("a see entry needs a located target");
+        assert!(
+            error
+                .to_string()
+                .contains("not the primary of a located entry"),
+            "{error}"
+        );
+        let error = crate::links::build_index_entries(vec![
+            see("masses", "groups"),
+            located("masses"),
+            located("groups"),
+        ])
+        .expect_err("one term cannot be both located and a see entry");
+        assert!(
+            error.to_string().contains("written two different ways"),
+            "{error}"
+        );
+
+        // The book's own `see` entry.
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let masses = crate::cll_index_entries(site)
+            .iter()
+            .find(|entry| entry.key() == "masses")
+            .expect("the book indexes masses");
+        let data!(CllIndexEntry::See { target, .. }) = masses.as_data() else {
+            panic!("masses is a see entry: {masses:?}");
+        };
+        assert_eq!(target.key(), "groups");
+        let position = crate::cll_index_see_position(site, target).expect("groups is located");
+        assert_eq!(crate::cll_index_entries(site)[position].key(), "groups");
+    }
+
+    /// A status mark keeps the condition that the book states.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn status_marks_keep_their_condition() {
+        let inlines = probe_inlines(
+            "<para><phrase role=\"status-mark\" condition=\"status:unsettled\">open</phrase></para>",
+        );
+        let [
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::StatusMark { condition },
+                ..
+            },
+        ] = inlines.as_slice()
+        else {
+            panic!("{inlines:?}");
+        };
+        assert_eq!(condition.status, CllRuleStatus::Unsettled);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -6551,7 +7128,7 @@ mod tests {
         assert!(matches!(
             annotated.as_slice(),
             [CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::Phrase { role: CllPhraseRole::Ipa }, ..
+                kind: CllLanguageSpanKind::Phrase { role: Some(CllPhraseRole::Ipa) }, ..
             }, CllInline::Text(space)] if space == " "
         ));
 
@@ -6574,8 +7151,9 @@ mod tests {
                 "<appendix><title>Probe &hellip;</title>\n<para>a&ndash;b <{tag} role=\"unknown\">x</{tag}></para></appendix>"
             );
             let sanitized = sanitize_xml_entities(&xml);
-            let error = parse_chapter_document(&xml, &sanitized, "probe.xml")
-                .expect_err("unknown role must fail the import");
+            let error =
+                parse_chapter_document(&xml, &sanitized, "probe.xml", CllDivision::Appendix)
+                    .expect_err("unknown role must fail the import");
             let CllError::Parse(message) = error else {
                 panic!("expected an import error, got {error:?}");
             };
@@ -6590,9 +7168,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn chapter_import_reports_unknown_roles_after_several_entities_on_one_line() {
-        let xml = "<para>&ndash;&hellip;x&ndash; <phrase role=\"unknown\">x</phrase></para>";
+        let xml = "<appendix><para>&ndash;&hellip;x&ndash; <phrase role=\"unknown\">x</phrase></para></appendix>";
         let sanitized = sanitize_xml_entities(xml);
-        let error = parse_chapter_document(xml, &sanitized, "probe.xml")
+        let error = parse_chapter_document(xml, &sanitized, "probe.xml", CllDivision::Appendix)
             .expect_err("unknown role must fail the import");
         let CllError::Parse(message) = error else {
             panic!("expected an import error, got {error:?}");
@@ -6610,7 +7188,8 @@ mod tests {
     fn chapter_import_reports_xml_errors_in_the_original_source() {
         let xml = "<para>é&ndash;&hellip;&InvisibleTimes; &bogus;</para>";
         let sanitized = sanitize_xml_entities(xml);
-        let error = parse_chapter_document(xml, &sanitized, "probe.xml").unwrap_err();
+        let error = parse_chapter_document(xml, &sanitized, "probe.xml", CllDivision::Appendix)
+            .unwrap_err();
         let column = xml[..xml.find("&bogus;").unwrap()].chars().count() as u32 + 1;
         let expected =
             XmlError::UnknownEntityReference("bogus".to_owned(), TextPos::new(1, column));
@@ -6715,9 +7294,10 @@ mod tests {
             "<interlinear-gloss><jbo>mi <phrase>lo ninmu cu morsi</phrase></jbo>",
             "<gloss>I <phrase>the woman is dead</phrase></gloss></interlinear-gloss>",
         ));
-        let CllBlock::InterlinearGloss { aligned, rows, .. } = &blocks[0] else {
+        let CllBlock::InterlinearGloss { aligned, lines, .. } = &blocks[0] else {
             panic!("an interlinear gloss block");
         };
+        let rows = interlinear_rows(lines);
         assert!(*aligned);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.cells.len() == 2));
@@ -6735,9 +7315,10 @@ mod tests {
             "<phrase><valsi>by</valsi><subscript>1</subscript></phrase>",
             "</gloss></interlinear-gloss>",
         ));
-        let CllBlock::InterlinearGloss { aligned, rows, .. } = &blocks[0] else {
+        let CllBlock::InterlinearGloss { aligned, lines, .. } = &blocks[0] else {
             panic!("an interlinear gloss block");
         };
+        let rows = interlinear_rows(lines);
         assert!(*aligned);
         assert!(rows.iter().all(|row| row.cells.len() == 2));
         assert!(matches!(
@@ -6755,9 +7336,10 @@ mod tests {
             "<gloss>… a--b - [-] x<subscript>1</subscript>-place ",
             "lerfu-<quote>c</quote></gloss></interlinear-gloss>",
         ));
-        let CllBlock::InterlinearGloss { aligned, rows, .. } = &blocks[0] else {
+        let CllBlock::InterlinearGloss { aligned, lines, .. } = &blocks[0] else {
             panic!("an interlinear gloss block");
         };
+        let rows = interlinear_rows(lines);
         assert!(*aligned);
         assert!(rows.iter().all(|row| row.cells.len() == 5));
         let cells = &rows[1].cells;
@@ -6785,7 +7367,9 @@ mod tests {
             .blocks
             .iter()
             .find_map(|block| match block {
-                CllBlock::InterlinearGloss { aligned, rows, .. } => Some((aligned, rows)),
+                CllBlock::InterlinearGloss { aligned, lines, .. } => {
+                    Some((aligned, interlinear_rows(lines)))
+                }
                 _ => None,
             })
             .expect("the first interlinear block");
@@ -6960,7 +7544,13 @@ mod tests {
                     ElementDisposition::IndexKey { probe, key, .. } => {
                         let document = Document::parse(probe).expect("index probe parses");
                         assert_eq!(
-                            index_key(document.root_element()).as_deref(),
+                            index_entries_in(&[document.root_element()], "probe")
+                                .first()
+                                .map(|entry| match &entry.see {
+                                    Some(see) => format!("{} see {}", entry.path.key(), see.key()),
+                                    None => entry.path.key(),
+                                })
+                                .as_deref(),
                             Some(*key),
                             "`{name}` must contribute to the index key"
                         );
@@ -6992,13 +7582,17 @@ mod tests {
                                 "`{name}`'s own text must reach the import, not just some sibling's"
                             );
                         }
-                        let (without, without_examples) =
-                            probe_blocks(&without_element(probe, name));
-                        assert_ne!(
-                            format!("{blocks:?}{examples:?}"),
-                            format!("{without:?}{without_examples:?}"),
-                            "`{name}` is declared structural, but renaming it away leaves the container's import unchanged, so nothing reads it"
-                        );
+                        // A container that rejects the renamed element reads it
+                        // by name, too.
+                        if let Ok((without, without_examples)) =
+                            checked_probe_blocks(&without_element(probe, name))
+                        {
+                            assert_ne!(
+                                format!("{blocks:?}{examples:?}"),
+                                format!("{without:?}{without_examples:?}"),
+                                "`{name}` is declared structural, but renaming it away leaves the container's import unchanged, so nothing reads it"
+                            );
+                        }
                     }
                     ElementDisposition::Transparent { probe, block, .. } => {
                         assert!(
@@ -7102,63 +7696,6 @@ mod tests {
         );
     }
 
-    /// The importer's block vocabulary is a statement about the input format,
-    /// DocBook, not about one edition of one document. Nine of the block
-    /// elements it handles are absent from the vendored book - `programlisting`
-    /// among them, since colojban 1.3.4 typeset the PEG word-form grammar. Because
-    /// unrecognized markup degrades silently (see `VENDORED_ELEMENTS`),
-    /// narrowing the vocabulary to whatever the current edition happens to use
-    /// would turn any future reintroduction into invisible data loss rather
-    /// than an error. Each absent handler is exercised for the block it
-    /// produces, not merely for its presence in `is_block_element`, so removing
-    /// its specialized `parse_block` arm fails here.
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn absent_block_handlers_still_produce_their_own_blocks() {
-        let inventoried = VENDORED_ELEMENTS
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<BTreeSet<_>>();
-        let absent = LEAST_EXERCISED_BLOCK_PROBES
-            .iter()
-            .filter(|(name, _, _)| !inventoried.contains(name))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            absent.len(),
-            9,
-            "nine handled block elements are absent from the vendored book in total, `programlisting` among them: {:?}",
-            absent.iter().map(|(name, _, _)| *name).collect::<Vec<_>>()
-        );
-        assert!(
-            absent.iter().any(|(name, _, _)| *name == "programlisting"),
-            "`programlisting` is one of the nine, not a tenth alongside them"
-        );
-
-        for (name, probe, expected) in LEAST_EXERCISED_BLOCK_PROBES {
-            let document = Document::parse(probe).expect("probe parses");
-            assert!(
-                is_block_element(document.root_element()),
-                "`{name}` must stay a block element even while the book does not use it"
-            );
-            let (blocks, _) = probe_blocks(probe);
-            assert_eq!(
-                blocks
-                    .iter()
-                    .map(|value| variant_name(&format!("{value:?}")))
-                    .collect::<Vec<_>>(),
-                vec![(*expected).to_owned()],
-                "`{name}` must still import as a {expected} block"
-            );
-        }
-
-        let (code, _) = probe_blocks("<programlisting>a\n  b</programlisting>");
-        assert!(
-            matches!(code.as_slice(), [CllBlock::Code { text, .. }] if text == "a\n  b"),
-            "a program listing keeps its own line structure: {code:?}"
-        );
-    }
-
     /// A chapter's index terms are collected from every non-section child, not
     /// from the nodes that survive block parsing. An `<indexterm>` carries no
     /// visible text, so it is filtered out of the renderable prelude; scanning
@@ -7185,18 +7722,18 @@ mod tests {
 
         let entries = index_entries
             .iter()
-            .map(|entry| (entry.key.as_str(), entry.section_id.as_str()))
+            .map(|entry| (entry.path.key(), entry.section_id.as_str()))
             .collect::<BTreeSet<_>>();
         assert!(
-            entries.contains(&("direct child", "probe-first")),
+            entries.contains(&("direct child".to_owned(), "probe-first")),
             "an index term written as a direct chapter child is indexed at the first section: {entries:?}"
         );
         assert!(
-            entries.contains(&("nested in prose", "probe-first")),
+            entries.contains(&("nested in prose".to_owned(), "probe-first")),
             "an index term nested in front-matter prose is indexed at the first section: {entries:?}"
         );
         assert!(
-            entries.contains(&("inside a section", "probe-first")),
+            entries.contains(&("inside a section".to_owned(), "probe-first")),
             "a section's own index terms keep naming that section: {entries:?}"
         );
         assert_eq!(chapter.root_section_ids, ["probe-first"]);
@@ -7350,18 +7887,18 @@ mod tests {
 
         let entries = index_entries
             .iter()
-            .map(|entry| (entry.key.as_str(), entry.section_id.as_str()))
+            .map(|entry| (entry.path.key(), entry.section_id.as_str()))
             .collect::<BTreeSet<_>>();
         assert!(
-            entries.contains(&("parent term", "probe-parent")),
+            entries.contains(&("parent term".to_owned(), "probe-parent")),
             "{entries:?}"
         );
         assert!(
-            entries.contains(&("child term", "probe-child")),
+            entries.contains(&("child term".to_owned(), "probe-child")),
             "{entries:?}"
         );
         assert!(
-            !entries.contains(&("child term", "probe-parent")),
+            !entries.contains(&("child term".to_owned(), "probe-parent")),
             "{entries:?}"
         );
 
@@ -7796,7 +8333,7 @@ mod tests {
                         kind: CllLanguageSpanKind::JboPhrase,
                         language: Some(language),
                         inlines,
-                    }) if language == "jbo"
+                    }) if language.as_str() == "jbo"
                         && matches!(inlines.as_slice(), [CllInline::Text(text)] if text == "mi,o")
                 ),
                 "{inner}: {cell:?}"
@@ -8376,7 +8913,7 @@ mod tests {
             rows[0][0].inlines(),
             [CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
-                language: Some("jbo".to_owned()),
+                language: Some(CllLanguage::lojban()),
                 inlines: vec![CllInline::Text("coi.co'o".to_owned())],
             }]
             .as_slice()
@@ -8525,7 +9062,7 @@ mod tests {
                     CllInline::Text(tail),
                 ] if lead == "see "
                     && tail == " now"
-                    && language == "jbo"
+                    && language.as_str() == "jbo"
                     && matches!(inlines.as_slice(), [CllInline::Text(text)] if text == "coi ro")
             ),
             "{spaced:?}"
@@ -8598,7 +9135,7 @@ mod tests {
                 CllInline::Text(close),
             ] if open == "["
                 && close == "]"
-                && language.as_deref() == Some("jbo")
+                && language.as_ref().map(CllLanguage::as_str) == Some("jbo")
                 && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == word)
         )
     }
@@ -8612,7 +9149,7 @@ mod tests {
                 kind: CllLanguageSpanKind::MarkedValsi,
                 language,
                 inlines,
-            }] if language.as_deref() == Some("jbo")
+            }] if language.as_ref().map(CllLanguage::as_str) == Some("jbo")
                 && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
         )
     }
@@ -8626,7 +9163,7 @@ mod tests {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language,
                 inlines,
-            }] if language.as_deref() == Some("jbo")
+            }] if language.as_ref().map(CllLanguage::as_str) == Some("jbo")
                 && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
         )
     }
@@ -8802,27 +9339,39 @@ mod tests {
     #[ensures(true)]
     fn marked_lujvo_in_the_vendored_book_keep_vlacku_links() {
         const LINKED_SPELLINGS: &[&str] = &[
+            ".enri'ykukte",
+            ".enrykukte",
+            "bakryta'o",
+            "basygau",
+            "bavlamdei",
             "bisycla",
+            "bisydja",
             "blokle",
             "bridyvalsi",
             "bridyvla",
             "brivalsi",
+            "cabnicte",
             "calkyguzme",
-            "cinctu",
+            "cibyseltuple",
+            "cidjyspageti",
+            "cmalyspageti",
+            "cnidu'e",
+            "dziseldru",
             "fetsygau",
             "ge'urzdani",
             "ge'uzda",
             "gerkyzda",
             "gerkyzdani",
-            "gerselzda",
             "gerzdani",
-            "gripau",
+            "jbobliku",
+            "jdaselsku",
+            "karcykla",
+            "kasmlu",
             "klamau",
+            "klezba",
             "krespa",
-            "labmau",
             "lamgri",
             "lange'u",
-            "likygau",
             "likyri'a",
             "linku'i",
             "livgyterbilma",
@@ -8842,12 +9391,12 @@ mod tests {
             "lojbaugri",
             "lotkle",
             "lotlei",
-            "mampa'u",
             "manskapi",
+            "matrai",
             "metcalfe",
             "mi'erxanpli",
+            "mily'enri",
             "minkemxanpli",
-            "mudysiclu",
             "naknykemcinctu",
             "naknykemcinctuca",
             "naknykemcinsyctu",
@@ -8855,57 +9404,63 @@ mod tests {
             "nakykemcinctuca",
             "nakykemcinsyctu",
             "nakykemcinsyctuca",
-            "nalbrablo",
-            "nalmle",
+            "nalcumki",
+            "naltosymabru",
             "nelcymau",
-            "nilkla",
-            "normle",
             "nunctikezgau",
-            "nunji'a",
-            "nunkalte",
             "nunkilca'a",
             "nunklama",
-            "nunpinxe",
-            "nunsoidji",
-            "nunte'a",
-            "nunterji'a",
-            "pacraistu",
             "paslinku'i",
-            "pevrisnyjelca",
             "posydji",
             "rairgugde",
             "risnyjelca",
-            "ro'inre'o",
-            "rokre'o",
+            "saicli",
+            "sairgoi",
             "seldzukla",
             "selgekmau",
             "seljdasku",
             "selkanla",
             "selkemdzukla",
             "selklamau",
+            "selmacygu'e",
             "selnelcymau",
             "selselgekmau",
             "selseljdasku",
+            "selsinxa",
+            "selti'ifla",
+            "selvau",
             "selzda",
+            "sezydicra",
             "sikcurnu",
             "smabru",
             "soidji",
+            "spageti'ykukte",
+            "spagetykukte",
             "speranto",
+            "tamsmi",
             "terci'e",
             "tergusni",
             "terkakpa",
             "terklamau",
             "terlantroge'u",
+            "tervecnu",
             "ti'ifla",
+            "tityjdu",
+            "toldjuno",
+            "tolmorji",
+            "tolmutce",
+            "tolpluka",
             "tosymabru",
             "turdu'i",
-            "velmikce",
+            "volratcu",
+            "vu'irga'e",
             "xancypliminde",
             "xanmi'e",
             "xanplimi'e",
-            "xaskemcakcurnu",
             "xasycakcurnu",
             "xelklama",
+            "xukre'u",
+            "zbikre",
             "zilpavypinxe",
             "zilrelselpinxe",
             "zuljamfu",
@@ -8950,11 +9505,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(marked, 210);
-        assert_eq!(in_cmavo_list, 0);
-        assert_eq!(linked_rows, 153);
-        assert_eq!(false_rows, 23);
-        assert_eq!(maybe_rows, 130);
+        // (marked, in a cmavo list, linked, linked valid=false, linked valid=maybe)
+        assert_eq!(
+            (marked, in_cmavo_list, linked_rows, false_rows, maybe_rows),
+            (274, 0, 176, 1, 175)
+        );
         assert_eq!(
             spellings,
             LINKED_SPELLINGS
@@ -9708,7 +10263,8 @@ mod tests {
                 CllInline::Text(_)
                 | CllInline::Code(_)
                 | CllInline::InlineMath { .. }
-                | CllInline::Anchor { .. } => {}
+                | CllInline::Anchor { .. }
+                | CllInline::Place { .. } => {}
             }
         }
         targets
@@ -9745,7 +10301,11 @@ mod tests {
         let comment = line.comment.as_ref().expect("the line has a comment");
         assert_eq!(flat_text(&comment.inlines), "(Lojbanize)");
         assert!(link_targets(&comment.inlines).is_empty());
-        assert_eq!(comment.language, None);
+        // The edition marks this comment as English.
+        assert_eq!(
+            comment.language.as_ref().map(CllLanguage::as_str),
+            Some("en")
+        );
 
         let github = crate::render_example(
             site,
@@ -9779,7 +10339,7 @@ mod tests {
         // The Parse link holds only the Lojban lines.
         assert_eq!(
             example.parse_href.as_deref(),
-            Some("../gentufa?text=spageti%20cidj%2Cr%2Cspageti%20dja%2Cr%2Cspageti")
+            Some("../gentufa?text=spageti%20cid%2Cjr%2Cspageti%20djar%2Cspageti")
         );
         assert!(example.lojban.lines().any(|line| line == "spageti"));
         assert!(
@@ -9824,7 +10384,10 @@ mod tests {
         assert_eq!(link_targets(&jbo.body), ["spageti".to_owned()]);
         let jbo_comment = jbo.comment.as_ref().expect("jbo comment");
         assert_eq!(flat_text(&jbo_comment.inlines), "(Lojbanize)");
-        assert_eq!(jbo_comment.language.as_deref(), Some("en"));
+        assert_eq!(
+            jbo_comment.language.as_ref().map(CllLanguage::as_str),
+            Some("en")
+        );
         assert!(link_targets(&jbo_comment.inlines).is_empty());
 
         let html = render::render_block_html(site, block, CllLinkRenderMode::Web);
@@ -9866,7 +10429,10 @@ mod tests {
         assert!(!flat_text(&jbo.body).contains("note"));
         let comment = jbo.comment.as_ref().expect("comment");
         assert_eq!(flat_text(&comment.inlines), "(note)");
-        assert_eq!(comment.language.as_deref(), Some("en"));
+        assert_eq!(
+            comment.language.as_ref().map(CllLanguage::as_str),
+            Some("en")
+        );
         assert_eq!(parts[1].comment, None);
 
         let html = render::render_block_html(site, block, CllLinkRenderMode::Web);
@@ -9898,13 +10464,14 @@ mod tests {
         let [
             CllBlock::InterlinearGloss {
                 aligned: false,
-                rows,
+                lines,
                 ..
             },
         ] = plain.as_slice()
         else {
             panic!("one plain interlinear block: {plain:?}");
         };
+        let rows = interlinear_rows(lines);
         assert_eq!(flat_text(&rows[0].cells[0]), "mi klama (note)");
         assert_eq!(
             link_targets(&rows[0].cells[0]),
@@ -9918,13 +10485,14 @@ mod tests {
         let [
             CllBlock::InterlinearGloss {
                 aligned: false,
-                rows,
+                lines,
                 ..
             },
         ] = typed.as_slice()
         else {
             panic!("one plain interlinear block: {typed:?}");
         };
+        let rows = interlinear_rows(lines);
         assert_eq!(
             link_targets(&rows[0].cells[0]),
             ["mi".to_owned(), "cusku".to_owned()]
@@ -9944,13 +10512,14 @@ mod tests {
         let [
             CllBlock::InterlinearGloss {
                 aligned: true,
-                rows,
+                lines,
                 ..
             },
         ] = aligned.as_slice()
         else {
             panic!("one aligned interlinear block: {aligned:?}");
         };
+        let rows = interlinear_rows(lines);
         assert_eq!(flat_text(&rows[0].cells[2]), "(note)");
         assert!(link_targets(&rows[0].cells[2]).is_empty());
 
@@ -9962,13 +10531,14 @@ mod tests {
         let [
             CllBlock::InterlinearGloss {
                 itemized: true,
-                rows,
+                lines,
                 ..
             },
         ] = itemized.as_slice()
         else {
             panic!("one itemized interlinear block: {itemized:?}");
         };
+        let rows = interlinear_rows(lines);
         assert_eq!(flat_text(&rows[0].cells[2]), "(note)");
         assert!(link_targets(&rows[0].cells[2]).is_empty());
     }

@@ -234,6 +234,7 @@ pub(crate) fn cukta_test_paragraph(inlines: Vec<CllInline>) -> CllBlock {
     CllBlock::Paragraph {
         anchor_id: None,
         role: None,
+        language: None,
         inlines,
         text: String::new(),
     }

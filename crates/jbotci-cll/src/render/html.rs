@@ -14,6 +14,7 @@ pub(crate) fn render_block_html_in_scope(
         CllBlock::Paragraph {
             anchor_id,
             role,
+            language,
             inlines,
             text,
         } => {
@@ -41,7 +42,8 @@ pub(crate) fn render_block_html_in_scope(
                     ))
                 })
                 .unwrap_or_else(|| " class=\"cll-para\"".to_owned());
-            scope.format(format_args!("<p{id}{class}>{body}</p>"))
+            let lang = render_optional_lang(language.as_ref(), scope);
+            scope.format(format_args!("<p{id}{class}{lang}>{body}</p>"))
         }
         CllBlock::List { ordered, items } => {
             let tag = if *ordered { "ol" } else { "ul" };
@@ -123,6 +125,7 @@ pub(crate) fn render_block_html_in_scope(
             title,
             src,
             alt,
+            text_diagram,
         } => {
             let mut output = scope.buffer_with(
                 &(scope.format(format_args!(
@@ -136,12 +139,21 @@ pub(crate) fn render_block_html_in_scope(
                     escape_html_in_scope(src, &scope),
                     escape_html_in_scope(alt, &scope)
                 ))),
-                CllLinkRenderMode::Plain if !alt.is_empty() => {
-                    output.push_str("<p class=\"cll-media-alt\">");
-                    output.push_str(&escape_html_in_scope(alt, &scope));
-                    output.push_str("</p>");
+                // Plain HTML shows no image, so it gives the alternative
+                // text and the text diagram, which is the only picture its
+                // reader gets.
+                CllLinkRenderMode::Plain => {
+                    if !alt.is_empty() {
+                        output.push_str("<p class=\"cll-media-alt\">");
+                        output.push_str(&escape_html_in_scope(alt, &scope));
+                        output.push_str("</p>");
+                    }
+                    if let Some(diagram) = text_diagram {
+                        output.push_str("<pre class=\"cll-media-text-diagram\">");
+                        output.push_str(&escape_html_in_scope(diagram, &scope));
+                        output.push_str("</pre>");
+                    }
                 }
-                CllLinkRenderMode::Plain => {}
             }
             if let Some(title) = title {
                 output.push_str("<figcaption>");
@@ -207,18 +219,14 @@ pub(crate) fn render_block_html_in_scope(
             aligned,
             itemized,
             parse_href,
-            rows,
-            natlang,
-            comments,
+            lines,
         } => render_interlinear_html(
             site,
             id.as_deref(),
             *aligned,
             *itemized,
             parse_href.as_deref(),
-            rows,
-            natlang,
-            comments,
+            lines,
             link_mode,
             scope,
         ),
@@ -247,7 +255,7 @@ pub(crate) fn render_block_html_in_scope(
 
 #[requires(true)]
 #[ensures(true)]
-fn render_inlines_html(
+pub(crate) fn render_inlines_html(
     site: &CllSite,
     inlines: &[CllInline],
     link_mode: CllLinkRenderMode,
@@ -257,17 +265,13 @@ fn render_inlines_html(
     for inline in inlines {
         match inline {
             CllInline::Text(text) => output.push_str(&escape_html_in_scope(text, &scope)),
-            CllInline::Emphasis { language, inlines } => {
-                output.push_str("<em");
-                output.push_str(&render_optional_lang(language.as_deref(), scope));
-                output.push('>');
+            CllInline::Emphasis { inlines } => {
+                output.push_str("<em>");
                 output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
                 output.push_str("</em>");
             }
-            CllInline::Quote { language, inlines } => {
-                output.push_str("<q");
-                output.push_str(&render_optional_lang(language.as_deref(), scope));
-                output.push('>');
+            CllInline::Quote { inlines } => {
+                output.push_str("<q>");
                 output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
                 output.push_str("</q>");
             }
@@ -277,9 +281,9 @@ fn render_inlines_html(
                 inlines,
             } => {
                 output.push_str("<span class=\"");
-                output.push_str(&cll_language_span_classes(*kind));
+                output.push_str(&cll_language_span_classes(kind));
                 output.push('"');
-                output.push_str(&render_optional_lang(language.as_deref(), scope));
+                output.push_str(&render_optional_lang(language.as_ref(), scope));
                 output.push('>');
                 output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
                 output.push_str("</span>");
@@ -358,6 +362,12 @@ fn render_inlines_html(
                 output.push_str(&escape_html_in_scope(id, &scope));
                 output.push_str("\"></span>");
             }
+            CllInline::Place { place } => {
+                output.push_str(&scope.format(format_args!(
+                    "<span class=\"cll-place\">{}<sub>{}</sub></span>",
+                    place.variable, place.index
+                )));
+            }
         }
     }
     output.into_piece()
@@ -377,12 +387,15 @@ fn render_optional_id(id: Option<&str>, scope: &jbotci_budget::TextScope) -> Str
 
 #[requires(true)]
 #[ensures(true)]
-fn render_optional_lang(language: Option<&str>, scope: &jbotci_budget::TextScope) -> String {
+pub(crate) fn render_optional_lang(
+    language: Option<&CllLanguage>,
+    scope: &jbotci_budget::TextScope,
+) -> String {
     language
         .map(|value| {
             scope.format(format_args!(
                 " lang=\"{}\"",
-                escape_html_in_scope(value, &scope)
+                escape_html_in_scope(value.as_str(), &scope)
             ))
         })
         .unwrap_or_default()
@@ -423,6 +436,7 @@ fn render_table_rows_html(
             if let Some(row_span) = cell.row_span {
                 output.push_str(&scope.format(format_args!(" rowspan=\"{row_span}\"")));
             }
+            output.push_str(&render_optional_lang(cell.language.as_ref(), &scope));
             output.push('>');
             if link_mode == CllLinkRenderMode::Web
                 && let Some(parse_href) = &cell.parse_href
@@ -529,6 +543,11 @@ fn render_simple_list_table_html(
     output.into_piece()
 }
 
+/// HTML for an interlinear gloss, laid out the way the book's HTML build
+/// lays it out: the rows form one table, and the notes follow it in source
+/// order (`table_split` in `scripts/xml_preprocess.rb`). In an aligned
+/// table, a full-width row spans every column, and a continuation row keeps
+/// its own row with the class `continuation`.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_html(
@@ -537,9 +556,7 @@ fn render_interlinear_html(
     aligned: bool,
     itemized: bool,
     parse_href: Option<&str>,
-    rows: &[CllInterlinearRow],
-    natlang: &[Vec<CllInline>],
-    comments: &[Vec<CllInline>],
+    lines: &[CllInterlinearLine],
     link_mode: CllLinkRenderMode,
     scope: &jbotci_budget::TextScope,
 ) -> String {
@@ -547,7 +564,7 @@ fn render_interlinear_html(
         &(scope.format(format_args!(
             "<div{} class=\"cll-interlinear{}\">",
             render_optional_id(id, scope),
-            if aligned || itemized {
+            if aligned {
                 " cll-interlinear-aligned"
             } else {
                 ""
@@ -561,20 +578,41 @@ fn render_interlinear_html(
         output.push_str(&escape_html_in_scope(parse_href, &scope));
         output.push_str("\">Parse</a>");
     }
+    let rows = lines
+        .iter()
+        .filter_map(CllInterlinearLine::as_row)
+        .collect::<Vec<_>>();
     if !rows.is_empty() {
         if aligned {
+            let width = rows
+                .iter()
+                .filter(|row| row.kind.is_word_aligned())
+                .map(|row| row.cells.len())
+                .max()
+                .unwrap_or(1);
             output.push_str("<table class=\"cll-interlinear-table");
             if !itemized {
                 output.push_str(" cll-interlinear-table-plain");
             }
             output.push_str("\"><tbody>");
-            for row in rows {
+            for row in &rows {
                 output.push_str("<tr class=\"cll-interlinear-row cll-interlinear-row-");
-                output.push_str(&escape_html_in_scope(row.kind.as_str(), &scope));
+                output.push_str(row.kind.as_str());
+                if row.continuation {
+                    output.push_str(" continuation");
+                }
                 output.push_str("\">");
-                for cell in &row.cells {
-                    output.push_str("<td>");
-                    output.push_str(&render_inlines_html(site, cell, link_mode, scope));
+                if row.kind.is_word_aligned() {
+                    for cell in &row.cells {
+                        output.push_str("<td>");
+                        output.push_str(&render_inlines_html(site, cell, link_mode, scope));
+                        output.push_str("</td>");
+                    }
+                } else {
+                    output.push_str(&scope.format(format_args!("<td colspan=\"{width}\">")));
+                    for cell in &row.cells {
+                        output.push_str(&render_inlines_html(site, cell, link_mode, scope));
+                    }
                     output.push_str("</td>");
                 }
                 output.push_str("</tr>");
@@ -582,11 +620,11 @@ fn render_interlinear_html(
             output.push_str("</tbody></table>");
         } else {
             output.push_str("<div class=\"cll-interlinear-itemized\">");
-            for row in rows {
+            for row in &rows {
                 output.push_str(
                     "<div class=\"cll-ig-line-wrap\"><p class=\"cll-ig-line cll-ig-inline cll-ig-",
                 );
-                output.push_str(&escape_html_in_scope(row.kind.as_str(), &scope));
+                output.push_str(row.kind.as_str());
                 output.push_str("\">");
                 for cell in &row.cells {
                     output.push_str(&render_inlines_html(site, cell, link_mode, scope));
@@ -596,14 +634,13 @@ fn render_interlinear_html(
             output.push_str("</div>");
         }
     }
-    for line in comments {
-        output.push_str("<p class=\"cll-interlinear-comment\">");
-        output.push_str(&render_inlines_html(site, line, link_mode, scope));
-        output.push_str("</p>");
-    }
-    for line in natlang {
-        output.push_str("<p class=\"cll-natlang\">");
-        output.push_str(&render_inlines_html(site, line, link_mode, scope));
+    for note in lines.iter().filter_map(CllInterlinearLine::as_note) {
+        output.push_str(match note.kind {
+            CllInterlinearNoteKind::Natlang => "<p class=\"cll-natlang\">",
+            CllInterlinearNoteKind::Comment => "<p class=\"cll-interlinear-comment\">",
+            CllInterlinearNoteKind::Para => "<p class=\"cll-interlinear-para\">",
+        });
+        output.push_str(&render_inlines_html(site, &note.inlines, link_mode, scope));
         output.push_str("</p>");
     }
     output.push_str("</div>");
@@ -702,7 +739,7 @@ fn render_lojbanization_html(
         output.push_str(&render_inlines_html(site, &line.body, link_mode, scope));
         output.push_str("</td><td");
         if let Some(comment) = &line.comment {
-            output.push_str(&render_optional_lang(comment.language.as_deref(), scope));
+            output.push_str(&render_optional_lang(comment.language.as_ref(), scope));
             output.push('>');
             output.push_str(&render_inlines_html(
                 site,
@@ -743,7 +780,7 @@ fn render_lujvo_making_html(
         output.push_str(&render_inlines_html(site, &part.body, link_mode, scope));
         if let Some(comment) = &part.comment {
             output.push_str(" <span class=\"cll-lujvo-part-comment\"");
-            output.push_str(&render_optional_lang(comment.language.as_deref(), scope));
+            output.push_str(&render_optional_lang(comment.language.as_ref(), scope));
             output.push('>');
             output.push_str(&render_inlines_html(
                 site,
@@ -970,13 +1007,20 @@ fn render_ebnf_link_body_html(
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 #[ensures(kind.role().is_none_or(|role| ret.split(' ').filter(|class| *class == role.as_str()).count() == 1))]
-pub fn cll_language_span_classes(kind: CllLanguageSpanKind) -> Cow<'static, str> {
+pub fn cll_language_span_classes(kind: &CllLanguageSpanKind) -> Cow<'static, str> {
     match kind {
         CllLanguageSpanKind::ForeignPhrase { role: Some(role) } => {
             Cow::Owned(format!("spa-cll-foreignphrase {}", role.as_str()))
         }
         CllLanguageSpanKind::ForeignPhrase { role: None } => Cow::Borrowed("spa-cll-foreignphrase"),
-        CllLanguageSpanKind::Phrase { role } => Cow::Borrowed(role.as_str()),
+        // Every `<phrase>` span has the class `cll-phrase`, and its role, if
+        // any, as a second class. A phrase without a role only names its
+        // language, which the `lang` attribute carries.
+        CllLanguageSpanKind::Phrase { role: Some(role) } => {
+            Cow::Owned(format!("cll-phrase {}", role.as_str()))
+        }
+        CllLanguageSpanKind::Phrase { role: None } => Cow::Borrowed("cll-phrase"),
+        CllLanguageSpanKind::StatusMark { .. } => Cow::Borrowed("cll-phrase status-mark"),
         CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => {
             Cow::Borrowed("spa-cll-jbophrase")
         }

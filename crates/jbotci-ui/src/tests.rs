@@ -1069,6 +1069,7 @@ fn page_find_collects_cukta_content_but_not_toc() {
             blocks: vec![CllBlock::Paragraph {
                 anchor_id: None,
                 role: None,
+                language: None,
                 inlines: vec![CllInline::Text("Visible CLL body".to_owned())],
                 text: "Visible CLL body".to_owned(),
             }],
@@ -1157,7 +1158,7 @@ fn unlinked_lojban_word_cell(word: &str) -> CllCmavoListCell {
     new!(CllCmavoListCell::Word {
         inlines: vec![CllInline::LanguageSpan {
             kind: CllLanguageSpanKind::JboPhrase,
-            language: Some("jbo".to_owned()),
+            language: Some(CllLanguage::lojban()),
             inlines: vec![CllInline::Text(word.to_owned())],
         }],
         valsi_words: Vec::new(),
@@ -1179,7 +1180,7 @@ fn dictionary_part(word: &str) -> CllInline {
 fn lojban_part(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
-        language: Some("jbo".to_owned()),
+        language: Some(CllLanguage::lojban()),
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }
@@ -1438,7 +1439,7 @@ fn cll_zbalermorna_span() -> CllInline {
         kind: CllLanguageSpanKind::ForeignPhrase {
             role: Some(CllPhraseRole::Zbalermorna),
         },
-        language: Some("jbo".to_owned()),
+        language: Some(CllLanguage::lojban()),
         inlines: vec![CllInline::Text("\u{eda0}\u{ed86}\u{eda2}".to_owned())],
     }
 }
@@ -1449,14 +1450,15 @@ fn cll_role_render_probe(script: GentufaScript) -> Element {
     let zbalermorna = cll_zbalermorna_span();
     let hangul = CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::Phrase {
-            role: CllPhraseRole::Hangul,
+            role: Some(CllPhraseRole::Hangul),
         },
-        language: Some("ko".to_owned()),
+        language: CllLanguage::parse("ko"),
         inlines: vec![CllInline::Text("자모".to_owned())],
     };
     let block = CllBlock::Paragraph {
         anchor_id: None,
         role: None,
+        language: None,
         inlines: vec![zbalermorna, hangul],
         text: String::new(),
     };
@@ -1483,7 +1485,10 @@ fn cll_reader_renders_phrase_role_classes() {
             html.contains("\u{eda0}\u{ed86}\u{eda2}"),
             "{script:?}: {html}"
         );
-        assert!(html.contains("class=\"hangul\" lang=\"ko\""), "{html}");
+        assert!(
+            html.contains("class=\"cll-phrase hangul\" lang=\"ko\""),
+            "{html}"
+        );
         assert!(html.contains("자모"), "{html}");
     }
 }
@@ -1509,6 +1514,7 @@ fn render_cll_find_probe(props: (Vec<CllInline>, String)) -> Element {
     let block = CllBlock::Paragraph {
         anchor_id: None,
         role: None,
+        language: None,
         inlines,
         text: String::new(),
     };
@@ -1532,7 +1538,7 @@ fn cll_find_marks_a_match_across_a_role_span() {
             CllInline::Text("apostrophe, ".to_owned()),
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::Phrase {
-                    role: CllPhraseRole::Ipa,
+                    role: Some(CllPhraseRole::Ipa),
                 },
                 language: None,
                 inlines: vec![CllInline::Text("[h]".to_owned())],
@@ -1556,7 +1562,6 @@ fn cll_find_marks_across_emphasis_and_links() {
         vec![
             CllInline::Text("Only ".to_owned()),
             CllInline::Emphasis {
-                language: None,
                 inlines: vec![CllInline::Text("describes".to_owned())],
             },
             CllInline::Text(" ".to_owned()),
@@ -1582,7 +1587,6 @@ fn cll_find_preserves_matches_inside_elements() {
         vec![
             CllInline::Text("a".to_owned()),
             CllInline::Emphasis {
-                language: None,
                 inlines: vec![CllInline::Text("aa".to_owned())],
             },
             CllInline::Text(" aa".to_owned()),
@@ -1612,6 +1616,7 @@ fn cll_find_keeps_inline_boundaries_within_their_block() {
             .map(|text| CllBlock::Paragraph {
                 anchor_id: None,
                 role: None,
+                language: None,
                 inlines: vec![CllInline::Text(text.to_owned())],
                 text: text.to_owned(),
             })
@@ -1641,15 +1646,16 @@ fn cll_find_keeps_aligned_gloss_cells_separate() {
             aligned,
             itemized: false,
             parse_href: None,
-            rows: vec![new!(CllInterlinearRow {
-                kind: jbotci_cll::CllInterlinearRowKind::Jbo,
-                cells: vec![
-                    vec![CllInline::Text("mi".to_owned())],
-                    vec![CllInline::Text("klama".to_owned())],
-                ],
-            })],
-            natlang: Vec::new(),
-            comments: Vec::new(),
+            lines: vec![CllInterlinearLine::Row {
+                row: new!(struct jbotci_cll::CllInterlinearRow {
+                    kind: jbotci_cll::CllInterlinearRowKind::Jbo,
+                    continuation: false,
+                    cells: vec![
+                        vec![CllInline::Text("mi".to_owned())],
+                        vec![CllInline::Text("klama".to_owned())],
+                    ],
+                }),
+            }],
         };
         assert_eq!(
             crate::page_find_view_tests::cll_test_block_count(
@@ -1771,12 +1777,113 @@ fn cll_span_uses_lojban_script_keeps_zbalermorna_role_text() {
     let zbalermorna = CllLanguageSpanKind::ForeignPhrase {
         role: Some(CllPhraseRole::Zbalermorna),
     };
-    assert!(!cll_span_uses_lojban_script(zbalermorna, Some("jbo"), true));
+    let lojban = CllLanguage::lojban();
+    assert!(!cll_span_uses_lojban_script(
+        &zbalermorna,
+        Some(&lojban),
+        true
+    ));
     assert!(cll_span_uses_lojban_script(
-        CllLanguageSpanKind::JboPhrase,
+        &CllLanguageSpanKind::JboPhrase,
         None,
         false
     ));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_cll_english_in_lojban_probe(script: GentufaScript) -> Element {
+    // `mi cusku zoi .ku'ot. <phrase xml:lang="en">John</phrase> .ku'ot.`
+    let block = CllBlock::InterlinearGloss {
+        id: None,
+        aligned: false,
+        itemized: false,
+        parse_href: None,
+        lines: vec![CllInterlinearLine::Row {
+            row: new!(struct jbotci_cll::CllInterlinearRow {
+                kind: jbotci_cll::CllInterlinearRowKind::Jbo,
+                continuation: false,
+                cells: vec![vec![
+                    // A whole utterance: the script converter keeps a text
+                    // that does not parse (such as `zoi` with no quote) in
+                    // Latin letters.
+                    CllInline::Text("do cusku ".to_owned()),
+                    CllInline::LanguageSpan {
+                        kind: CllLanguageSpanKind::Phrase { role: None },
+                        language: CllLanguage::parse("en"),
+                        inlines: vec![CllInline::Text("John".to_owned())],
+                    },
+                ]],
+            }),
+        }],
+    };
+    crate::page_find_view_tests::render_cll_test_block(&block, "", script)
+}
+
+/// An English phrase inside a Lojban line keeps its Latin letters when the
+/// reader shows Lojban in another script, while the Lojban words around it
+/// change script.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_english_phrase_in_a_lojban_line_keeps_its_letters() {
+    for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+        let mut dom = VirtualDom::new_with_props(render_cll_english_in_lojban_probe, script);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(
+            html.contains("<span class=\"cll-phrase\" lang=\"en\">John</span>"),
+            "{script:?}: {html}"
+        );
+        assert!(!html.contains("cusku"), "{script:?}: {html}");
+    }
+}
+
+/// The script rule for a span is the shared Lojban-context rule. An English
+/// phrase inside a Lojban line keeps its letters, and a cited Lojban form in
+/// English prose takes the reader's script.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_span_script_follows_the_shared_lojban_rule() {
+    let lojban = CllLanguage::lojban();
+    let english = CllLanguage::parse("en").expect("en is a language tag");
+    let phrase = |role| CllLanguageSpanKind::Phrase { role };
+    let cases = [
+        // (span, language, inside Lojban text, takes the Lojban script)
+        (phrase(None), Some(&english), true, false),
+        (phrase(None), None, true, true),
+        (phrase(None), Some(&lojban), false, true),
+        (phrase(None), None, false, false),
+        (
+            phrase(Some(CllPhraseRole::CitedForm)),
+            Some(&lojban),
+            false,
+            true,
+        ),
+        (
+            phrase(Some(CllPhraseRole::ExampleLabel)),
+            Some(&english),
+            true,
+            false,
+        ),
+        (CllLanguageSpanKind::JboPhrase, None, false, true),
+        // A span with no language inherits its parent's context. Every
+        // foreign phrase in the book states its language.
+        (
+            CllLanguageSpanKind::ForeignPhrase { role: None },
+            None,
+            true,
+            true,
+        ),
+    ];
+    for (kind, language, context, expected) in cases {
+        assert_eq!(
+            cll_span_uses_lojban_script(&kind, language, context),
+            expected,
+            "{kind:?} {language:?} in Lojban: {context}"
+        );
+    }
 }
 
 #[test]
@@ -3264,17 +3371,17 @@ fn zbalermorna_linked_lojban_css_uses_lojban_font() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn cll_zbalermorna_role_and_legacy_language_share_the_same_style() {
+fn cll_zbalermorna_role_uses_the_lojban_font() {
     let css = include_str!("../assets/main.css");
     let role = css_rule(css, ".cll-page .zbalermorna");
-    let legacy = css_rule(css, ".cll-page [lang=\"zlm\"]");
     let (_, role_style) = role.split_once('{').expect("role style");
-    let (_, legacy_style) = legacy.split_once('{').expect("legacy style");
-    assert_eq!(role_style, legacy_style);
     assert!(role_style.contains("font-family: var(--lojban-font);"));
     assert!(role_style.contains("font-style: normal;"));
     assert!(role_style.contains("font-size: 1.1em;"));
     assert!(role_style.contains("font-weight: 400;"));
+    // The edition writes Zbalermorna as `xml:lang="jbo"` with the role, so
+    // no style hangs on the old private language tag.
+    assert!(!css.contains("[lang=\"zlm\"]"));
 }
 
 #[test]
