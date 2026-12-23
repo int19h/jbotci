@@ -1837,11 +1837,7 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             (kind != CllExampleLineKind::Text).then_some((descendant, kind))
         })
         .filter_map(|(line, kind)| {
-            // The comment annotates the line and is not part of its text, so
-            // a Lojban line's text holds only Lojban.
-            let mut text = String::new();
-            append_visible_children(line, |child| !child.has_tag_name("comment"), &mut text);
-            let text = normalized_plain_text(&text);
+            let text = line_text_without_comment(line);
             let comment = line
                 .children()
                 .filter(|child| child.is_element() && child.has_tag_name("comment"))
@@ -3839,6 +3835,19 @@ pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
     let mut output = String::new();
     append_visible_children(node, |_| true, &mut output);
     output
+}
+
+/// The visible text of a line element, such as `jbo` or `natlang`, without
+/// its `<comment>`.
+///
+/// A comment annotates its line and is not part of the line's text, so the
+/// text of a Lojban line holds only Lojban.
+#[requires(line.is_element())]
+#[ensures(ret.trim() == ret.as_str())]
+pub(crate) fn line_text_without_comment(line: Node<'_, '_>) -> String {
+    let mut text = String::new();
+    append_visible_children(line, |child| !child.has_tag_name("comment"), &mut text);
+    normalized_plain_text(&text)
 }
 
 /// Append the visible text of `node`'s children to `output`, the same as
@@ -8740,24 +8749,26 @@ mod tests {
             example,
             CllRenderTarget::Markdown(CllMarkdownDialect::Discord),
         );
-        assert!(
-            discord.contains("spageti* — (Lojbanize)\n")
-                || discord.contains("spageti — (Lojbanize)\n"),
-            "{discord}"
-        );
+        // Discord escapes the parentheses.
+        assert!(discord.contains("spageti — \\(Lojbanize\\)\n"), "{discord}");
         for target in [
             CllRenderTarget::Html(CllLinkRenderMode::Web),
             CllRenderTarget::Html(CllLinkRenderMode::Plain),
         ] {
             let html = crate::render_example(site, example, target);
-            assert_eq!(html.matches("(Lojbanize)").count(), 1, "{html}");
+            assert_eq!(html.matches("Lojbanize").count(), 1, "{html}");
         }
-        assert_eq!(github.matches("(Lojbanize)").count(), 1, "{github}");
-        assert_eq!(discord.matches("(Lojbanize)").count(), 1, "{discord}");
+        assert_eq!(github.matches("Lojbanize").count(), 1, "{github}");
+        assert_eq!(discord.matches("Lojbanize").count(), 1, "{discord}");
 
         // The Lojban text of the example leaves the comments out, and its
         // plain text shows each line as the book prints it.
         assert!(!example.lojban.contains("Lojbanize"), "{}", example.lojban);
+        // The Parse link holds only the Lojban lines.
+        assert_eq!(
+            example.parse_href.as_deref(),
+            Some("../gentufa?text=spageti%20cidj%2Cr%2Cspageti%20dja%2Cr%2Cspageti")
+        );
         assert!(example.lojban.lines().any(|line| line == "spageti"));
         assert!(
             example
@@ -8810,8 +8821,8 @@ mod tests {
         let github = markdown_of(site, block, CllMarkdownDialect::GitHub);
         let discord = markdown_of(site, block, CllMarkdownDialect::Discord);
         for rendered in [&html, &github, &discord] {
-            assert_eq!(rendered.matches("(Lojbanize)").count(), 1, "{rendered}");
-            assert_eq!(rendered.matches("(from Italian)").count(), 1, "{rendered}");
+            assert_eq!(rendered.matches("Lojbanize").count(), 1, "{rendered}");
+            assert_eq!(rendered.matches("from Italian").count(), 1, "{rendered}");
         }
     }
 
@@ -8851,10 +8862,14 @@ mod tests {
             html.contains("<span class=\"cll-lujvo-part-comment\" lang=\"en\">(note)</span>"),
             "{html}"
         );
-        for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+        // Discord escapes the parentheses.
+        for (dialect, expected) in [
+            (CllMarkdownDialect::GitHub, " — (note)\n"),
+            (CllMarkdownDialect::Discord, " — \\(note\\)\n"),
+        ] {
             let markdown = markdown_of(site, block, dialect);
-            assert!(markdown.contains(" — (note)\n"), "{markdown}");
-            assert_eq!(markdown.matches("(note)").count(), 1, "{markdown}");
+            assert!(markdown.contains(expected), "{markdown}");
+            assert_eq!(markdown.matches("note").count(), 1, "{markdown}");
         }
     }
 
@@ -8970,6 +8985,10 @@ mod tests {
         assert_eq!(natlang.text, "spaghetti");
         assert_eq!(natlang.comment.as_deref(), Some("(from Italian)"));
         assert_eq!(example.lojban, "spageti");
+        assert_eq!(
+            example.parse_href.as_deref(),
+            Some("../gentufa?text=spageti")
+        );
         assert_eq!(
             example.translation_en.as_deref(),
             Some("spaghetti (from Italian)")

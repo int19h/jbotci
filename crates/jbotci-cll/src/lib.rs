@@ -33,7 +33,7 @@ use import::{
 };
 pub(crate) use import::{
     PendingIndexEntry, SectionParseContext, attr_string, attr_value, block_anchor_id_for,
-    child_element, raw_text, visible_text, visible_text_raw, xml_id,
+    child_element, line_text_without_comment, raw_text, visible_text, visible_text_raw, xml_id,
 };
 use import::{
     chrestomathy_area_groups, chrestomathy_area_label, chrestomathy_group_id,
