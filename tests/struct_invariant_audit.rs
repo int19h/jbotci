@@ -1046,6 +1046,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "pending index entries are private loader intermediates from DocBook indexterm nodes",
     ),
     (
+        "crates/jbotci-cll/src/import.rs:SeparatorRequest",
+        "private request of a child element for a space before or after its inlines; every flag combination is valid",
+    ),
+    (
         "crates/jbotci-cll/src/import.rs:SectionParseContext",
         "section parse context is private loader state derived from an already parsed section heading",
     ),
