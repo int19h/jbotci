@@ -124,6 +124,7 @@ impl RecognizerKind {
 
     /// The plain maps of the recognition cache. These kinds form the tail of
     /// `ALL`, and the recording test makes sure that the two lists agree.
+    #[cfg(test)]
     pub(super) const PLAIN_MAP_KINDS: &[Self] = &[
         Self::LujvoFrom,
         Self::BrivlaWord,
