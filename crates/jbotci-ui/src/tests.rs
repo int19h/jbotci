@@ -495,20 +495,38 @@ fn page_find_test_content(texts: &[&str]) -> PageFindContent {
     })
 }
 
+/// The source text of each page-find hit of `query` in `text`.
+#[requires(true)]
+#[ensures(true)]
+fn page_find_test_hits<'text>(text: &'text str, query: &str) -> Vec<&'text str> {
+    page_find_test_ranges(text, query)
+        .into_iter()
+        .map(|range| &text[range.byte_start..range.byte_end])
+        .collect()
+}
+
+/// The page-find hits of `query` in `text`, with the query folded as the
+/// index folds it. An empty query finds nothing.
+#[requires(true)]
+#[ensures(query.is_empty() -> ret.is_empty())]
+fn page_find_test_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
+    fold_page_find_query(query).map_or_else(Vec::new, |query| page_find_match_ranges(text, &query))
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn page_find_matching_handles_empty_overlap_and_unicode_ranges() {
-    assert!(page_find_match_ranges("banana", "").is_empty());
-    assert!(page_find_match_ranges("", "ana").is_empty());
+    assert!(page_find_test_ranges("banana", "").is_empty());
+    assert!(page_find_test_ranges("", "ana").is_empty());
 
-    let overlapping = page_find_match_ranges("banana", "ana");
+    let overlapping = page_find_test_ranges("banana", "ana");
     assert_eq!(overlapping.len(), 1);
     assert_eq!(overlapping[0].byte_start, 1);
     assert_eq!(overlapping[0].byte_end, 4);
 
     let unicode_text = "İS";
-    let unicode = page_find_match_ranges(unicode_text, "i\u{307}s");
+    let unicode = page_find_test_ranges(unicode_text, "i\u{307}s");
     assert_eq!(unicode.len(), 1);
     assert!(unicode_text.is_char_boundary(unicode[0].byte_start));
     assert!(unicode_text.is_char_boundary(unicode[0].byte_end));
@@ -516,6 +534,325 @@ fn page_find_matching_handles_empty_overlap_and_unicode_ranges() {
         &unicode_text[unicode[0].byte_start..unicode[0].byte_end],
         unicode_text
     );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_folds_mathematical_alphanumerics() {
+    assert_eq!(page_find_test_hits("let 𝑥 = 𝐱 + x", "x"), ["𝑥", "𝐱", "x"]);
+    assert_eq!(page_find_test_hits("let 𝑥 = 𝐱 + x", "X"), ["𝑥", "𝐱", "x"]);
+    assert_eq!(page_find_test_hits("li x", "li 𝑥"), ["li x"]);
+    assert_eq!(page_find_test_hits("𝑨𝒃", "ab"), ["𝑨𝒃"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_folds_superscripts_and_subscripts() {
+    assert_eq!(page_find_test_hits("x² + y₂ = 2", "2"), ["²", "₂", "2"]);
+    assert_eq!(page_find_test_hits("𝑥² + 1", "x2"), ["𝑥²"]);
+    assert_eq!(page_find_test_hits("x2", "x²"), ["x2"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_folds_ligatures() {
+    assert_eq!(page_find_test_hits("ﬁnd the ﬂow", "fi"), ["ﬁ"]);
+    assert_eq!(page_find_test_hits("ﬁnd the ﬂow", "FLOW"), ["ﬂow"]);
+    assert_eq!(page_find_test_hits("find", "ﬁ"), ["fi"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_folds_fullwidth_forms() {
+    assert_eq!(
+        page_find_test_hits("ＡＢＣ and abc", "abc"),
+        ["ＡＢＣ", "abc"]
+    );
+    assert_eq!(
+        page_find_test_hits("ＡＢＣ and abc", "ａｂｃ"),
+        ["ＡＢＣ", "abc"]
+    );
+    assert_eq!(page_find_test_hits("１２３", "23"), ["２３"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_folds_case() {
+    assert_eq!(
+        page_find_test_hits("BRODA broda Broda", "bRoDa"),
+        ["BRODA", "broda", "Broda"]
+    );
+    assert_eq!(page_find_test_hits("ĈU ĉu", "ĉu"), ["ĈU", "ĉu"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_keeps_composed_letters_whole() {
+    // The text spells `á` as one code point and as `a` with a combining
+    // acute. NFKC composes both, so a plain `a` finds neither.
+    let text = "\u{e1} a\u{301}";
+    assert!(page_find_test_hits(text, "a").is_empty());
+    assert_eq!(page_find_test_hits(text, "\u{e1}"), ["\u{e1}", "a\u{301}"]);
+    assert_eq!(
+        page_find_test_hits(text, "a\u{301}"),
+        ["\u{e1}", "a\u{301}"]
+    );
+    assert_eq!(page_find_test_hits(text, "Á"), ["\u{e1}", "a\u{301}"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_hits_cover_whole_source_characters_whose_fold_changes_length() {
+    // `ﬁ` folds to two characters: a hit on either covers the ligature.
+    let text = "xﬁy";
+    assert_eq!(page_find_test_hits(text, "fi"), ["ﬁ"]);
+    assert_eq!(page_find_test_hits(text, "i"), ["ﬁ"]);
+    assert_eq!(page_find_test_hits(text, "xf"), ["xﬁ"]);
+    assert_eq!(page_find_test_hits(text, "iy"), ["ﬁy"]);
+    let ranges = page_find_test_ranges(text, "fi");
+    assert_eq!((ranges[0].byte_start, ranges[0].byte_end), (1, 4));
+
+    // `ﬃ` folds to three characters, `㎏` to two.
+    assert_eq!(page_find_test_hits("aﬃx", "ix"), ["ﬃx"]);
+    assert_eq!(page_find_test_hits("5㎏.", "g."), ["㎏."]);
+
+    // `a` and a combining acute fold to one character, and so do two Hangul
+    // jamo.
+    assert_eq!(page_find_test_hits("ba\u{301}c", "\u{e1}c"), ["a\u{301}c"]);
+    assert_eq!(
+        page_find_test_hits("x\u{1100}\u{1161}y", "가"),
+        ["\u{1100}\u{1161}"]
+    );
+
+    // The ranges of successive hits stay in source order and apart.
+    let ranges = page_find_test_ranges("ﬁﬁﬁ", "if");
+    assert_eq!(
+        ranges
+            .iter()
+            .map(|range| (range.byte_start, range.byte_end))
+            .collect::<Vec<_>>(),
+        [(0, 6)]
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_hits_do_not_spread_over_starters_that_do_not_compose() {
+    // `ㅠ` decomposes to a vowel jamo that can compose with a leading
+    // consonant, but it composes with nothing here.
+    let text = "mi cusku zoi gy. 안녕ㅠㅠ .gy.";
+    let body = text.find('안').expect("the quote body");
+    let ranges = |query| {
+        page_find_test_ranges(text, query)
+            .iter()
+            .map(|range| (range.byte_start - body, range.byte_end - body))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranges("안녕"), [(0, 6)]);
+    assert_eq!(ranges("ㅠㅠ"), [(6, 12)]);
+    assert_eq!(page_find_test_hits(text, "안녕"), ["안녕"]);
+    assert_eq!(page_find_test_hits(text, "ㅠㅠ"), ["ㅠㅠ"]);
+    assert_eq!(page_find_test_hits(text, "녕ㅠ"), ["녕ㅠ"]);
+
+    let text = "mi cusku zoi gy. Hi!ㅠㅠ .gy.";
+    assert_eq!(page_find_test_hits(text, "!"), ["!"]);
+    assert_eq!(page_find_test_hits(text, "ㅠㅠ"), ["ㅠㅠ"]);
+    assert_eq!(page_find_test_hits(text, "ㅠ"), ["ㅠ", "ㅠ"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_hits_cover_starters_that_compose() {
+    // A leading consonant and a vowel jamo compose to `가`, in the
+    // conjoining and in the compatibility spelling.
+    assert_eq!(page_find_test_hits("x\u{1100}ㅏy", "가"), ["\u{1100}ㅏ"]);
+    assert_eq!(page_find_test_hits("xㄱㅏy", "가"), ["ㄱㅏ"]);
+    assert!(page_find_test_hits("xㄱㅏy", "ㄱ").is_empty());
+    // An LV syllable and a trailing consonant jamo compose to `각`.
+    assert_eq!(page_find_test_hits("x가\u{11a8}y", "각"), ["가\u{11a8}"]);
+    assert!(page_find_test_hits("x가\u{11a8}y", "가").is_empty());
+    // A halfwidth voiced sound mark composes with the kana before it.
+    assert_eq!(page_find_test_hits("xｶﾞy", "ガ"), ["ｶﾞ"]);
+    assert!(page_find_test_hits("xｶﾞy", "カ").is_empty());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_fold_maps_each_folded_character_to_its_source_segment() {
+    let folded = normalized_page_find_text("Ａﬁa\u{301}𝑥");
+    assert_eq!(folded.text, "afi\u{e1}x");
+    assert_eq!(
+        folded
+            .spans
+            .iter()
+            .map(|span| (
+                span.normalized_start,
+                span.normalized_end,
+                span.original_start,
+                span.original_end
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (0, 1, 0, 3),
+            (1, 2, 3, 6),
+            (2, 3, 3, 6),
+            (3, 5, 6, 9),
+            (5, 6, 9, 13)
+        ]
+    );
+    assert_eq!(
+        fold_page_find_query("Ａﬁa\u{301}𝑥")
+            .as_ref()
+            .map(|query| query.folded.as_str()),
+        Some(folded.text.as_str())
+    );
+    assert!(fold_page_find_query("").is_none());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_fold_of_segments_equals_the_fold_of_the_whole_text() {
+    use unicode_normalization::UnicodeNormalization;
+
+    for text in [
+        "",
+        "\u{301}a",
+        "a\u{323}\u{302}",
+        "a\u{302}\u{323}",
+        "\u{1100}\u{1161}\u{11a8}",
+        "\u{b47}\u{b3e}",
+        "\u{fb03}\u{301}",
+        "İ\u{301}",
+        "\u{212b}\u{301}",
+        "𝑥²ﬁＡ",
+    ] {
+        let folded = normalized_page_find_text(text);
+        assert_eq!(
+            folded.text,
+            text.nfkc().flat_map(char::to_lowercase).collect::<String>(),
+            "{text:?}"
+        );
+        assert!(page_find_fold_segments_are_exact(text, &folded), "{text:?}");
+    }
+}
+
+/// A fold segment may start before a character only if NFKC never joins it
+/// to the text before it. Check this for every scalar value that starts a
+/// segment, after text that ends in a character that composes with a
+/// following starter (`a`, Hangul `ᄀ`, Oriya `େ`) or with a following mark,
+/// and before a combining mark that could reorder or compose.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_fold_segment_starts_never_join_the_text_before() {
+    use unicode_normalization::UnicodeNormalization;
+
+    let contexts = [
+        "a",
+        "\u{1100}",
+        "\u{b47}",
+        "e\u{301}",
+        "\u{301}",
+        "\u{1100}\u{1161}",
+    ];
+    let mut starts = 0;
+    let mut joined = String::new();
+    let mut separate = String::new();
+    for character in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+        if !matches!(
+            page_find_fold_start(character).as_data(),
+            data!(PageFindFoldStart::IndependentStarter)
+        ) {
+            continue;
+        }
+        starts += 1;
+        for context in contexts {
+            joined.clear();
+            joined.extend(context.chars().chain([character, '\u{323}']).nfkc());
+            separate.clear();
+            separate.extend(context.nfkc());
+            separate.extend([character, '\u{323}'].into_iter().nfkc());
+            assert_eq!(joined, separate, "{context:?} before {character:?}");
+        }
+    }
+    // Most scalar values start a segment; a predicate that rejected them
+    // all would pass the loop above vacuously.
+    assert!(starts > 1_000_000, "{starts}");
+    for (character, start) in [
+        ('𝑥', new!(PageFindFoldStart::IndependentStarter)),
+        ('ﬁ', new!(PageFindFoldStart::IndependentStarter)),
+        ('\u{301}', new!(PageFindFoldStart::NonStarter)),
+        ('ﾞ', new!(PageFindFoldStart::NonStarter)),
+        (
+            '\u{1161}',
+            new!(PageFindFoldStart::ComposableStarter { first: '\u{1161}' }),
+        ),
+        (
+            'ㅠ',
+            new!(PageFindFoldStart::ComposableStarter { first: '\u{1172}' }),
+        ),
+        (
+            '\u{b3e}',
+            new!(PageFindFoldStart::ComposableStarter { first: '\u{b3e}' }),
+        ),
+    ] {
+        assert_eq!(page_find_fold_start(character), start, "{character:?}");
+    }
+}
+
+/// A starter that can compose joins the text before it only when it does
+/// compose. Check every such scalar value after text that ends in a
+/// starter it may or may not compose with, and before a combining mark:
+/// the fold must equal the fold of the whole text, and each segment must be
+/// exact (`page_find_fold_segments_are_exact`).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn page_find_fold_joins_a_composable_starter_only_when_it_composes() {
+    use unicode_normalization::UnicodeNormalization;
+
+    let contexts = [
+        "a", "!", "\u{1100}", "ㄱ", "가", "녕", "ㅠ", "\u{b47}", "\u{dd9}", "e\u{301}", "\u{301}",
+    ];
+    let mut composable = 0;
+    let mut text = String::new();
+    for character in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+        if !matches!(
+            page_find_fold_start(character).as_data(),
+            data!(PageFindFoldStart::ComposableStarter { .. })
+        ) {
+            continue;
+        }
+        composable += 1;
+        for context in contexts {
+            text.clear();
+            text.push_str(context);
+            text.push(character);
+            text.push('\u{323}');
+            let folded = normalized_page_find_text(&text);
+            assert_eq!(
+                folded.text,
+                text.nfkc().flat_map(char::to_lowercase).collect::<String>(),
+                "{text:?}"
+            );
+            assert!(
+                page_find_fold_segments_are_exact(&text, &folded),
+                "{text:?}"
+            );
+        }
+    }
+    assert!(composable > 100, "{composable}");
 }
 
 #[test]
@@ -1370,7 +1707,7 @@ fn cll_find_keeps_ebnf_choice_lines_separate() {
 #[requires(true)]
 #[ensures(true)]
 fn cll_find_keeps_the_leftmost_match_when_lowercase_ranges_overlap() {
-    let ranges = page_find_match_ranges("İİİ", "\u{307}i");
+    let ranges = page_find_test_ranges("İİİ", "\u{307}i");
     assert_eq!(ranges.len(), 1);
     assert_eq!((ranges[0].byte_start, ranges[0].byte_end), (0, 4));
 
@@ -1378,6 +1715,19 @@ fn cll_find_keeps_the_leftmost_match_when_lowercase_ranges_overlap() {
     assert!(html.contains("data-match-count=\"1\""), "{html}");
     assert_eq!(html.matches("data-page-find-match-index=\"0\"").count(), 1);
     assert!(html.contains(">İİ</mark>İ"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_marks_compatibility_variants_as_whole_source_characters() {
+    let html = cll_find_probe(vec![CllInline::Text("li 𝑥² ﬁ".to_owned())], "X2");
+    assert!(html.contains("data-match-count=\"1\""), "{html}");
+    assert!(html.contains(">𝑥²</mark> ﬁ"), "{html}");
+
+    let html = cll_find_probe(vec![CllInline::Text("li 𝑥² ﬁ".to_owned())], "i");
+    assert!(html.contains("data-match-count=\"2\""), "{html}");
+    assert!(html.contains(">ﬁ</mark>"), "{html}");
 }
 
 #[test]
