@@ -3,6 +3,7 @@ use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use roxmltree::Node;
 
 use super::{escape_html, normalized_plain_text, raw_text};
+use crate::xml_space::{is_plain_space, is_xml_space, plain_text_projection, trim_xml_space};
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,7 @@ fn render_math_nodes(parent: Node<'_, '_>) -> String {
     let mut parts = Vec::new();
     for child in parent.children() {
         if child.is_text() {
-            let text = child.text().unwrap_or_default().trim();
+            let text = trim_xml_space(child.text().unwrap_or_default());
             if !text.is_empty() {
                 parts.push(format!("<mtext>{}</mtext>", escape_html(text)));
             }
@@ -644,16 +645,16 @@ fn render_mfenced(node: Node<'_, '_>) -> TexPiece {
     )
 }
 
-/// `separators` is a list of characters. Whitespace in the attribute is not
-/// a separator. MathML repeats the last character when it runs out, and it
+/// `separators` is a list of characters. XML whitespace in the attribute is
+/// not a separator. MathML repeats the last character when it runs out, and it
 /// inserts nothing when the list is empty.
 #[requires(node.is_element())]
-#[ensures(ret.first().is_none_or(|ch| !ch.is_whitespace()))]
-#[ensures(ret.last().is_none_or(|ch| !ch.is_whitespace()))]
-#[expensive_ensures(ret.iter().all(|ch| !ch.is_whitespace()))]
+#[ensures(ret.first().is_none_or(|ch| !is_xml_space(*ch)))]
+#[ensures(ret.last().is_none_or(|ch| !is_xml_space(*ch)))]
+#[expensive_ensures(ret.iter().all(|ch| !is_xml_space(*ch)))]
 fn mfenced_separators(node: Node<'_, '_>) -> Vec<char> {
     match node.attribute("separators") {
-        Some(value) => value.chars().filter(|ch| !ch.is_whitespace()).collect(),
+        Some(value) => value.chars().filter(|ch| !is_xml_space(*ch)).collect(),
         None => vec![','],
     }
 }
@@ -761,7 +762,7 @@ fn mo_fence(node: Node<'_, '_>) -> Option<HorizontalItem> {
 #[ensures(true)]
 fn attr_is(node: Node<'_, '_>, name: &str, expected: &str) -> bool {
     node.attribute(name)
-        .is_some_and(|value| value.trim() == expected)
+        .is_some_and(|value| trim_xml_space(value) == expected)
 }
 
 #[requires(true)]
@@ -808,9 +809,8 @@ fn cap_atoms(left: u8, right: u8) -> u8 {
 }
 
 #[requires(true)]
-#[ensures(ret.tex.chars().next().is_none_or(|ch| !ch.is_whitespace()))]
-#[ensures(ret.tex.chars().next_back().is_none_or(|ch| !ch.is_whitespace()))]
-#[expensive_ensures(ret.tex == normalized_plain_text(&ret.tex))]
+#[ensures(!ret.tex.starts_with(is_plain_space) && !ret.tex.ends_with(is_plain_space))]
+#[expensive_ensures(ret.tex == plain_text_projection(&ret.tex))]
 fn assemble(items: &[HorizontalItem]) -> TexPiece {
     assemble_range(items, &match_pairs(items), 0, items.len())
 }
@@ -878,9 +878,8 @@ fn fence_side(item: &HorizontalItem) -> Option<FenceSide> {
 }
 
 #[requires(start <= end && end <= items.len() && close_of.len() == items.len())]
-#[ensures(ret.tex.chars().next().is_none_or(|ch| !ch.is_whitespace()))]
-#[ensures(ret.tex.chars().next_back().is_none_or(|ch| !ch.is_whitespace()))]
-#[expensive_ensures(ret.tex == normalized_plain_text(&ret.tex))]
+#[ensures(!ret.tex.starts_with(is_plain_space) && !ret.tex.ends_with(is_plain_space))]
+#[expensive_ensures(ret.tex == plain_text_projection(&ret.tex))]
 fn assemble_range(
     items: &[HorizontalItem],
     close_of: &[Option<usize>],
@@ -920,7 +919,7 @@ fn assemble_range(
         }
     }
     new!(TexPiece {
-        tex: normalized_plain_text(&tex),
+        tex: plain_text_projection(&tex),
         height,
         atoms,
         scripted,
@@ -1139,14 +1138,15 @@ struct LatexRun {
         && !ret.tex.contains('∶')
 )]
 fn math_latex_text(text: &str) -> LatexRun {
-    let normalized = normalized_plain_text(text);
+    // TeX source writes U+00A0 as an ordinary space.
+    let normalized = plain_text_projection(text);
     let mut tex = String::new();
     let mut atoms = 0u8;
     for character in normalized.chars() {
         if character == '\u{2062}' {
             continue;
         }
-        if character.is_whitespace() {
+        if character == ' ' {
             append_char(&mut tex, character);
             continue;
         }

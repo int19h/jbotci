@@ -948,7 +948,7 @@ fn render_ebnf_link_body_html(
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-#[ensures(kind.role().is_none_or(|role| ret.split_whitespace().filter(|class| *class == role.as_str()).count() == 1))]
+#[ensures(kind.role().is_none_or(|role| ret.split(' ').filter(|class| *class == role.as_str()).count() == 1))]
 pub fn cll_language_span_classes(kind: CllLanguageSpanKind) -> Cow<'static, str> {
     match kind {
         CllLanguageSpanKind::ForeignPhrase { role: Some(role) } => {
