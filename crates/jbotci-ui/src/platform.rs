@@ -124,6 +124,14 @@ pub struct Viewport {
     pub height: f64,
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TooltipVerticalPreference {
+    Above,
+    Below,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct TooltipPlacement {
@@ -344,21 +352,57 @@ pub fn tooltip_height_limit_for_host(host: Rect, viewport: Viewport, margin: f64
     above.max(below).max(1.0)
 }
 
-#[requires(host.width >= 0.0)]
-#[requires(host.height >= 0.0)]
-#[requires(tooltip.width >= 0.0)]
-#[requires(tooltip.height >= 0.0)]
-#[requires(viewport.top >= 0.0)]
-#[requires(viewport.width >= 0.0)]
-#[requires(viewport.height >= 0.0)]
+#[requires(host.left.is_finite() && host.top.is_finite())]
+#[requires(host.width.is_finite() && host.width >= 0.0)]
+#[requires(host.height.is_finite() && host.height >= 0.0)]
+#[requires(tooltip.width.is_finite() && tooltip.width >= 0.0)]
+#[requires(tooltip.height.is_finite() && tooltip.height >= 0.0)]
+#[requires(viewport.top.is_finite() && viewport.top >= 0.0)]
+#[requires(viewport.width.is_finite() && viewport.width >= 0.0)]
+#[requires(viewport.height.is_finite() && viewport.height >= 0.0)]
+#[requires(margin.is_finite() && gap.is_finite())]
+#[ensures(ret.left.is_finite() && ret.top.is_finite())]
 #[ensures(ret.left >= margin.max(0.0))]
-#[ensures(ret.top >= viewport.top + margin.max(0.0))]
+#[ensures(ret.left <= (viewport.width - tooltip.width.max(1.0) - margin.max(0.0)).max(margin.max(0.0)))]
+#[ensures(ret.top >= viewport.top)]
+#[ensures(ret.top <= (viewport.height - tooltip.height.max(1.0)).max(viewport.top + margin.max(0.0)))]
+#[ensures({
+    let min_top = viewport.top + margin.max(0.0);
+    let max_top = (viewport.height - tooltip.height.max(1.0) - margin.max(0.0)).max(min_top);
+    let above_top = host.top - tooltip.height.max(1.0) - gap.max(0.0);
+    let below_top = host.bottom() + gap.max(0.0);
+    let fits = above_top >= min_top || below_top <= max_top;
+    !fits || (min_top <= ret.top && ret.top <= max_top && (ret.top <= above_top || ret.top >= below_top))
+}, "a card that fits on one side keeps the viewport margins and does not cover its host")]
+#[ensures({
+    let min_top = viewport.top + margin.max(0.0);
+    let max_top = (viewport.height - tooltip.height.max(1.0) - margin.max(0.0)).max(min_top);
+    let above_top = host.top - tooltip.height.max(1.0) - gap.max(0.0);
+    let below_top = host.bottom() + gap.max(0.0);
+    let fits = above_top >= min_top || below_top <= max_top;
+    fits
+        || ret.top <= above_top
+        || ret.top >= below_top
+        || ret.top == viewport.top
+        || ret.top == (viewport.height - tooltip.height.max(1.0)).max(viewport.top)
+}, "a card that fits on neither side stays next to its host unless a viewport edge holds it")]
+#[ensures({
+    let min_top = viewport.top + margin.max(0.0);
+    let max_top = (viewport.height - tooltip.height.max(1.0) - margin.max(0.0)).max(min_top);
+    let above_top = host.top - tooltip.height.max(1.0) - gap.max(0.0);
+    let below_top = host.bottom() + gap.max(0.0);
+    match vertical_preference {
+        TooltipVerticalPreference::Above => !(min_top <= above_top && above_top <= max_top) || ret.top == above_top,
+        TooltipVerticalPreference::Below => !(min_top <= below_top && below_top <= max_top) || ret.top == below_top,
+    }
+}, "a card that fits on the preferred side takes that side")]
 pub fn place_tooltip(
     host: Rect,
     tooltip: Size,
     viewport: Viewport,
     margin: f64,
     gap: f64,
+    vertical_preference: TooltipVerticalPreference,
 ) -> TooltipPlacement {
     let margin = margin.max(0.0);
     let gap = gap.max(0.0);
@@ -368,12 +412,35 @@ pub fn place_tooltip(
     let centered_left = host.left + host.width / 2.0 - tooltip_width / 2.0;
     let left = centered_left.clamp(margin, max_left);
     let min_top = viewport.top + margin;
-    let preferred_top = host.top - tooltip_height - gap;
     let max_top = (viewport.height - tooltip_height - margin).max(min_top);
-    let top = if preferred_top >= min_top {
-        preferred_top.min(max_top)
-    } else {
-        (host.bottom() + gap).clamp(min_top, max_top)
+    let above_top = host.top - tooltip_height - gap;
+    let below_top = host.bottom() + gap;
+    let fits_above = above_top >= min_top;
+    let fits_below = below_top <= max_top;
+    let top = match vertical_preference {
+        TooltipVerticalPreference::Above if fits_above => above_top.min(max_top),
+        TooltipVerticalPreference::Below if fits_below => below_top.max(min_top),
+        _ if fits_above => above_top.min(max_top),
+        _ if fits_below => below_top.max(min_top),
+        // Neither side fits. A card within `tooltip_height_limit_for_host`
+        // misses only by the rounding of the browser layout. Clamping it into
+        // the margins would move it over the host and take the host's clicks.
+        // It therefore stays next to the host on the side with more room and
+        // may use the viewport margin. A larger card is held at the viewport
+        // edge.
+        _ => {
+            let above_room = host.top - gap - min_top;
+            let below_room = viewport.height - margin - host.bottom() - gap;
+            let next_to_host = if below_room >= above_room {
+                below_top
+            } else {
+                above_top
+            };
+            next_to_host.clamp(
+                viewport.top,
+                (viewport.height - tooltip_height).max(viewport.top),
+            )
+        }
     };
     TooltipPlacement { left, top }
 }
@@ -543,28 +610,40 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn reference_card_fits_without_covering_its_label() {
-        for height in [240.0, 540.0, 844.0] {
+    fn card_within_host_height_limit_never_covers_its_host() {
+        for height in [240.0, 430.0, 540.0, 844.0] {
             let viewport = Viewport {
                 top: 34.0,
                 width: 390.0,
                 height,
             };
-            for top in [42.0, height / 2.0, height - 20.0] {
+            for top in [42.0, 177.64, height / 2.0, height - 20.0] {
                 let host = Rect {
                     left: 180.0,
                     top,
                     width: 20.0,
-                    height: 12.0,
+                    height: 22.8,
                 };
-                let size = Size {
-                    width: 352.0,
-                    height: tooltip_height_limit_for_host(host, viewport, 8.0, 8.0),
-                };
-                let placement = place_tooltip(host, size, viewport, 8.0, 8.0);
-                assert!(placement.top >= viewport.top);
-                assert!(placement.top + size.height <= height);
-                assert!(placement.top + size.height <= host.top || placement.top >= host.bottom());
+                let limit = tooltip_height_limit_for_host(host, viewport, 8.0, 8.0);
+                for natural_height in [40.0_f64, 217.16, 900.0] {
+                    let size = Size {
+                        width: 352.0,
+                        height: natural_height.min(limit),
+                    };
+                    for preference in [
+                        TooltipVerticalPreference::Above,
+                        TooltipVerticalPreference::Below,
+                    ] {
+                        let placement = place_tooltip(host, size, viewport, 8.0, 8.0, preference);
+                        assert!(placement.top >= viewport.top);
+                        assert!(placement.top + size.height <= height);
+                        assert!(
+                            placement.top + size.height <= host.top
+                                || placement.top >= host.bottom(),
+                            "{height} {top} {natural_height} {preference:?}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -598,6 +677,7 @@ mod tests {
                                 viewport,
                                 8.0,
                                 8.0,
+                                TooltipVerticalPreference::Above,
                             );
                             assert!(position.left >= 0.0);
                             assert!(position.top >= viewport.top);
@@ -632,6 +712,7 @@ mod tests {
             },
             8.0,
             8.0,
+            TooltipVerticalPreference::Above,
         );
         assert_eq!(placement.left, 8.0);
         assert_eq!(placement.top, 20.0);
