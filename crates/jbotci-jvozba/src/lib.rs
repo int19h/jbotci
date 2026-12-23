@@ -643,6 +643,14 @@ pub fn decompose_lujvo_word<'borrow, 'dictionary>(
 
 #[requires(cancellation == recognition.cancellation())]
 #[ensures(ret.is_err() || (ret.as_ref().is_ok_and(|decomposition| decomposition.is_some()) -> matches!(word.kind(), WordKind::Lujvo | WordKind::Cmevla)))]
+#[expensive_ensures(
+    word.kind() != WordKind::Cmevla
+        || match (&ret, name_source::reference_name_decomposition(dictionary, &word.canonical_phonemes(), recognition)) {
+            (Ok(actual), Ok(expected)) => *actual == expected,
+            _ => true,
+        },
+    "a name decomposes as the callback search of every plan decomposes it"
+)]
 fn decompose_word_with_session<'borrow, 'dictionary>(
     dictionary: &'borrow Dictionary<'dictionary>,
     word: &Word,

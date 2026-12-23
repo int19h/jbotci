@@ -236,6 +236,41 @@ pub(super) fn resolve_name_final_source(
     }
 }
 
+/// The name decomposition before #1268: the first structural plan, in
+/// reader order, whose whole decomposition gives pieces. It visits every
+/// plan through the callback search and builds each decomposition, so its
+/// work can grow as the square of the name length. The expensive
+/// postcondition of `decompose_word_with_session` compares each name
+/// decomposition with it, and the tests use it as the reference. The search
+/// runs in `recognition`, so it reuses the recognition cache that the name
+/// search of the call filled.
+#[requires(!spelling.is_empty())]
+#[bityzba::expensive_requires(canonicalize_text(spelling) == spelling)]
+#[ensures(ret.as_ref().is_err_and(|error| *error == JvozbaError::Interrupted) || ret.is_ok())]
+pub(super) fn reference_name_decomposition<'dictionary>(
+    dictionary: &Dictionary<'dictionary>,
+    spelling: &str,
+    recognition: &RafsiSpellingSession<'_>,
+) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
+    let cancellation = recognition.cancellation();
+    let found = recognition
+        .find_name_plan(spelling, |plan, final_form| {
+            let binding = resolve_name_final_source(final_form, dictionary).ok()?;
+            let decomposition =
+                decomposition_from_parts(dictionary, plan, &plan.parts()?, Some(binding))?;
+            decomposition_pieces(dictionary, spelling, &decomposition, cancellation)
+                .ok()
+                .map(|_| decomposition)
+        })
+        .map_err(interrupted)?;
+    // A refusal of `decomposition_pieces` on an interruption looks like a
+    // plan without pieces, so the answer counts only if the token is clear.
+    if cancellation.is_cancelled() {
+        return Err(JvozbaError::Interrupted);
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,23 +293,19 @@ mod tests {
         resolve_name_final_source(&form, jbotci_dictionary_data::english())
     }
 
-    /// The name decomposition before #1268: the first structural
-    /// plan, in reader order, whose whole decomposition gives pieces.
-    #[requires(!normalized.is_empty())]
+    /// The reference search without a session, for the tests.
+    #[requires(!spelling.is_empty())]
     #[ensures(true)]
     fn reference_name_decomposition<'a>(
         dictionary: &Dictionary<'a>,
-        normalized: &str,
+        spelling: &str,
     ) -> Option<LujvoDecomposition<'a>> {
         let token = CancellationToken::never();
-        jbotci_morphology::find_name_rafsi_plan(normalized, &token, |plan, final_form| {
-            let binding = resolve_name_final_source(final_form, dictionary).ok()?;
-            let decomposition =
-                decomposition_from_parts(dictionary, plan, &plan.parts()?, Some(binding))?;
-            decomposition_pieces(dictionary, normalized, &decomposition, &token)
-                .ok()
-                .map(|_| decomposition)
-        })
+        super::reference_name_decomposition(
+            dictionary,
+            spelling,
+            &RafsiSpellingSession::new(&token),
+        )
         .unwrap()
     }
 
