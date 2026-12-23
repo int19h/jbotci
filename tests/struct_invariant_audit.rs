@@ -1050,6 +1050,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "build-time edition ancestor constant is a borrowed carrier revalidated by CllEditionAncestor",
     ),
     (
+        "crates/jbotci-cll/src/import.rs:JoinMarkerDecoder",
+        "The walker has no fields.",
+    ),
+    (
         "crates/jbotci-cll/src/import.rs:PendingIndexEntry",
         "pending index entries are private loader intermediates from DocBook indexterm nodes",
     ),
@@ -1108,6 +1112,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/model.rs:CllMetadata",
         "site metadata pairs a validated CllEdition with a chapter count that CllSite already ties to the loaded chapters",
+    ),
+    (
+        "crates/jbotci-cll/src/render/markdown.rs:PendingGlossTable",
+        "Private renderer state: any jbo and gloss rows form a valid pending table.",
     ),
     (
         "crates/jbotci-cll/src/search.rs:CllSearchMatch",

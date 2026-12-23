@@ -2134,7 +2134,10 @@ pub struct CuktaIndexEntry {
 }
 
 /// Where an index entry sends the reader.
-#[invariant(::References => true)]
+#[invariant(
+    ::References { references } => !references.is_empty(),
+    "a located entry names at least one section, and every indexed section resolves"
+)]
 #[invariant(::See { href, .. } => href.as_ref().is_none_or(|href| href.starts_with('#')))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

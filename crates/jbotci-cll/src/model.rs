@@ -446,7 +446,10 @@ impl CllIndexPath {
     ::Located { section_ids, .. } => !section_ids.is_empty() && section_ids.iter().all(|section_id| !section_id.is_empty()),
     "a located entry names at least one section, by a non-empty id"
 )]
-#[invariant(::See => true)]
+#[invariant(
+    ::See { path, target } => path != target,
+    "a see entry sends the reader to another entry"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CllIndexEntry {

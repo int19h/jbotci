@@ -121,8 +121,9 @@ pub(super) fn first_anchor_id(node: Node<'_, '_>) -> Option<String> {
 ///
 /// Terms with the same key are one entry. They must agree: the same markup,
 /// and either all located or all the same `see` target. A `see` target must
-/// be the primary of a located entry. Any other case is an error, because
-/// choosing one of two different terms would be a guess.
+/// be the primary of a located entry, and never the entry itself. Any other
+/// case is an error, because choosing one of two different terms would be a
+/// guess.
 #[requires(true)]
 #[ensures(true)]
 #[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|index| index.windows(2).all(|pair| pair[0].key() < pair[1].key())) || ret.is_err())]
@@ -132,6 +133,11 @@ pub(super) fn build_index_entries(
     let mut grouped: BTreeMap<String, CllIndexEntry> = BTreeMap::new();
     for entry in entries {
         let key = entry.path.key();
+        if entry.see.as_ref() == Some(&entry.path) {
+            return Err(CllError::Parse(format!(
+                "index entry {key:?} sends the reader to itself"
+            )));
+        }
         let Some(existing) = grouped.remove(&key) else {
             let first = match entry.see {
                 Some(target) => new!(CllIndexEntry::See {

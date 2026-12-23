@@ -7190,6 +7190,13 @@ mod tests {
             error.to_string().contains("written two different ways"),
             "{error}"
         );
+        let error =
+            crate::links::build_index_entries(vec![see("groups", "groups"), located("groups")])
+                .expect_err("a see entry cannot send the reader to itself");
+        assert!(
+            error.to_string().contains("sends the reader to itself"),
+            "{error}"
+        );
 
         // The book's own `see` entry.
         let site = embedded_cll_site().expect("embedded CLL should load");

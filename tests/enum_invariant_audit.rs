@@ -1694,6 +1694,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
     (
+        "crates/jbotci-cll/src/model.rs:CllInline::Place",
+        "The place is a validated CllPlace.",
+    ),
+    (
         "crates/jbotci-cll/src/model.rs:CllInline::Quote",
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
@@ -1708,6 +1712,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/model.rs:CllInline::Text",
         "CLL inline variants are generated from normalized DocBook inline nodes",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllInterlinearLine::Note",
+        "The note is a validated CllInterlinearNote.",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllInterlinearLine::Row",
+        "The row is a validated CllInterlinearRow.",
     ),
     (
         "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::ForeignPhrase",
