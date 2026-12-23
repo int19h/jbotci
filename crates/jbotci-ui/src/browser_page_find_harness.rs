@@ -458,6 +458,20 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             );
             AppRoute::Cukta
         }
+        // Compatibility variants that find folds: a mathematical italic
+        // letter, a superscript digit, a ligature and fullwidth letters,
+        // and a composed letter that it keeps whole. Then Hangul vowel
+        // letters that compose with nothing before them, and a consonant
+        // and a vowel letter that compose to `가`.
+        "cukta-compatibility" => {
+            inject_cukta(
+                pages,
+                cukta_test_section(vec![cukta_test_paragraph(vec![CllInline::Text(
+                    "li 𝑥² ﬁ ＡＢ á li x 안녕ㅠㅠ Hi!ㅠㅠ ㄱㅏ".to_owned(),
+                )])]),
+            );
+            AppRoute::Cukta
+        }
         "vlacku-hidden-y" => {
             use VlackuCompositionPieceKind::Rafsi;
             inject_vlacku(

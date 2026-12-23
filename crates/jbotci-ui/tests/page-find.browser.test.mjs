@@ -84,10 +84,17 @@ const PAGE_HELPERS = () => {
   };
 };
 
-// Non-overlapping occurrences of `query` in `text`, ignoring case.
+// The page-find fold of `text`: Unicode compatibility normalization (NFKC),
+// then the lowercase form of each character. It uses the browser's own
+// Unicode functions, so it checks the product fold instead of repeating it.
+function pageFindFold(text) {
+  return Array.from(text.normalize("NFKC"), (character) => character.toLowerCase()).join("");
+}
+
+// Non-overlapping occurrences of `query` in `text`, after the page-find fold.
 function occurrences(text, query) {
-  const haystack = text.toLowerCase();
-  const needle = query.toLowerCase();
+  const haystack = pageFindFold(text);
+  const needle = pageFindFold(query);
   let count = 0;
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + needle.length)) count += 1;
   return count;
@@ -177,7 +184,7 @@ function checkFound(state, query, expected = {}) {
     state.marks.filter((mark) => mark.index === index).map((mark) => mark.text).join(""),
   );
   for (const text of texts) {
-    if (!expected.wholeMarks) assert.equal(text.toLowerCase(), state.query.toLowerCase(), `${query}: marked text`);
+    if (!expected.wholeMarks) assert.equal(pageFindFold(text), pageFindFold(state.query), `${query}: marked text`);
   }
   if (expected.marks) assert.deepEqual(state.marks.map((mark) => mark.index), expected.marks, `${query}: marks`);
   if (expected.texts) assert.deepEqual(state.marks.map((mark) => mark.text), expected.texts, `${query}: mark texts`);
@@ -671,6 +678,28 @@ const HOST_CASES = [
     },
   },
   {
+    case: "cukta-compatibility",
+    run: async (host) => {
+      checkFound(await host.find("x"), "x", { count: 2, texts: ["𝑥", "x"] });
+      checkFound(await host.find("li x"), "li x", { count: 2, texts: ["li 𝑥", "li x"] });
+      checkFound(await host.find("x2"), "x2", { count: 1, texts: ["𝑥²"] });
+      checkFound(await host.find("fi"), "fi", { count: 1, texts: ["ﬁ"] });
+      // A hit that covers only part of what `ﬁ` folds to marks all of it.
+      checkFound(await host.find("i ab"), "i ab", { count: 1, texts: ["ﬁ ＡＢ"], wholeMarks: true });
+      checkFound(await host.find("ab"), "ab", { count: 1, texts: ["ＡＢ"] });
+      // The fixture's "Section heading" holds a plain `a`, so these queries
+      // name the paragraph's neighbours of `á` as well.
+      checkFound(await host.find("á li"), "á li", { count: 1, texts: ["á li"] });
+      checkFound(await host.find("a li"), "a li", { count: 0 });
+      // `ㅠ` can compose with a leading consonant, but here it composes with
+      // nothing, so no mark spreads over its neighbours.
+      checkFound(await host.find("안녕"), "안녕", { count: 1, texts: ["안녕"] });
+      checkFound(await host.find("ㅠㅠ"), "ㅠㅠ", { count: 2, texts: ["ㅠㅠ", "ㅠㅠ"] });
+      checkFound(await host.find("!"), "!", { count: 1, texts: ["!"] });
+      checkFound(await host.find("가"), "가", { count: 1, texts: ["ㄱㅏ"] });
+    },
+  },
+  {
     case: "vlacku-hidden-y",
     run: async (host) => {
       const found = await host.find("y");
@@ -946,8 +975,7 @@ const HOST_CASES = [
         assert.equal(await formula.locator("math math").count(), 0);
       }
       // Find searches the linear spelling, which writes a single variable in
-      // mathematical italic. An ASCII x finds only the block labels beside it.
-      checkFound(await host.find("𝑥"), "repeated formula hits", { count: 3, wholeMarks: true });
+      // mathematical italic.
       checkFound(await host.find("li 𝑥"), "hit crossing plain text and a formula", { count: 1, wholeMarks: true });
       await host.clear();
 
