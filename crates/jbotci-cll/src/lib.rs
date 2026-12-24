@@ -32,11 +32,12 @@ mod import;
 #[cfg(test)]
 use import::{
     BlockParseState, EMBEDDED_CLL_CHAPTERS, chrestomathy_area_no_parse_rows, decode_chapter_xml,
-    normalize_valsis_query, parse_block, parse_paragraph_blocks, sanitize_xml_entities,
+    normalize_valsis_query, parse_paragraph_blocks, sanitize_xml_entities,
 };
 pub(crate) use import::{
     PendingIndexEntry, SectionParseContext, attr_string, attr_value, block_anchor_id_for,
-    child_element, line_text_without_comment, raw_text, visible_text, visible_text_raw, xml_id,
+    child_element, line_text_without_continuation_mark, lojban_line_text, raw_text, visible_text,
+    visible_text_raw, xml_id,
 };
 use import::{
     chrestomathy_area_groups, chrestomathy_area_label, chrestomathy_group_id,
@@ -65,8 +66,8 @@ pub use cmavo_table::{CllCmavoWordCell, CllCmavoWordPart};
 mod links;
 use links::{
     AnchorMode, build_example_reference_index, build_index_entries, build_section_reference_index,
-    collect_jbo_snippet, collect_title_anchors, first_anchor_id, jbo_parse_href,
-    resolve_site_links, top_level_jbo_parse_href,
+    collect_child_anchors, collect_jbo_snippet, first_anchor, jbo_parse_href, resolve_site_links,
+    top_level_jbo_parse_href,
 };
 pub use links::{
     cll_link_href, cll_resolve_example_reference, cll_resolve_section_reference,
@@ -109,6 +110,26 @@ pub fn cll_chapters(site: &CllSite) -> &[CllChapter] {
 #[ensures(true)]
 pub fn cll_index_entries(site: &CllSite) -> &[CllIndexEntry] {
     &site.index_entries
+}
+
+/// The position in `cll_index_entries` of the entry that a `see` reference
+/// to `target` links to: the first located entry with the target's primary.
+/// The site guarantees one for every `see` entry it holds.
+#[requires(!target.terms.is_empty())]
+#[ensures(ret.is_none_or(|position| position < site.index_entries.len() && !site.index_entries[position].section_ids().is_empty()))]
+pub fn cll_index_see_position(site: &CllSite, target: &CllIndexPath) -> Option<usize> {
+    site.index_entries.iter().position(|entry| {
+        !entry.section_ids().is_empty()
+            && entry.path().terms[0].sort_text == target.terms[0].sort_text
+    })
+}
+
+/// The HTML id of the index entry at `position`, which a `see` reference
+/// links to.
+#[requires(true)]
+#[ensures(ret.starts_with("cll-index-entry-"))]
+pub fn cll_index_entry_id(position: usize) -> String {
+    format!("cll-index-entry-{position}")
 }
 
 #[requires(true)]
@@ -535,36 +556,77 @@ pub(crate) fn render_index_in_scope(
     match target {
         CllRenderTarget::Html(link_mode) => {
             let mut output = scope.buffer_with(&("<section class=\"cll-index\"><h1>Index</h1>"));
-            for entry in &site.index_entries {
-                output.push_str("<p><strong>");
-                output.push_str(&escape_html_in_scope(&entry.key, &scope));
+            // An entry that a `see` entry links to gets an id for that link.
+            let see_targets = site
+                .index_entries
+                .iter()
+                .filter_map(|entry| match entry.as_data() {
+                    data!(CllIndexEntry::See { target, .. }) => {
+                        cll_index_see_position(site, target)
+                    }
+                    data!(CllIndexEntry::Located { .. }) => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            for (position, entry) in site.index_entries.iter().enumerate() {
+                output.push_str("<p");
+                if see_targets.contains(&position) {
+                    output.push_str(" id=\"");
+                    output.push_str(&cll_index_entry_id(position));
+                    output.push('"');
+                }
+                output.push_str("><strong>");
+                output.push_str(&render_index_path_html(
+                    site,
+                    entry.path(),
+                    link_mode,
+                    scope,
+                ));
                 output.push_str("</strong>: ");
-                output.push_str(
-                    &scope.join(
-                        entry
-                            .section_ids
-                            .iter()
-                            .map(|section_id| {
-                                site.sections_by_id.get(section_id).expect(
-                                    "CllSite invariant guarantees index entry section ids resolve",
-                                )
-                            })
-                            .map(|section| match link_mode {
-                                CllLinkRenderMode::Web => scope.format(format_args!(
-                                    "<a href=\"{}\">{}</a>",
-                                    escape_html_in_scope(
-                                        &section_href(&section.section_id),
-                                        &scope
+                match entry.as_data() {
+                    data!(CllIndexEntry::Located { section_ids, .. }) => output.push_str(
+                        &scope.join(
+                            section_ids
+                                .iter()
+                                .map(|section_id| {
+                                    site.sections_by_id.get(section_id).expect(
+                                        "CllSite invariant guarantees index entry section ids resolve",
+                                    )
+                                })
+                                .map(|section| match link_mode {
+                                    CllLinkRenderMode::Web => scope.format(format_args!(
+                                        "<a href=\"{}\">{}</a>",
+                                        escape_html_in_scope(
+                                            &section_href(&section.section_id),
+                                            scope
+                                        ),
+                                        escape_html_in_scope(
+                                            &cll_section_index_label(section),
+                                            scope
+                                        )
+                                    )),
+                                    CllLinkRenderMode::Plain => escape_html_in_scope(
+                                        &cll_section_index_label(section),
+                                        scope,
                                     ),
-                                    escape_html_in_scope(&cll_section_index_label(section), &scope)
-                                )),
-                                CllLinkRenderMode::Plain => {
-                                    escape_html_in_scope(&cll_section_index_label(section), &scope)
-                                }
-                            }),
-                        ", ",
+                                }),
+                            ", ",
+                        ),
                     ),
-                );
+                    data!(CllIndexEntry::See { target, .. }) => {
+                        output.push_str("see ");
+                        let target_html = render_index_path_html(site, target, link_mode, scope);
+                        match (link_mode, cll_index_see_position(site, target)) {
+                            (CllLinkRenderMode::Web, Some(position)) => {
+                                output.push_str("<a href=\"#");
+                                output.push_str(&cll_index_entry_id(position));
+                                output.push_str("\">");
+                                output.push_str(&target_html);
+                                output.push_str("</a>");
+                            }
+                            _ => output.push_str(&target_html),
+                        }
+                    }
+                }
                 output.push_str("</p>");
             }
             output.push_str("</section>\n");
@@ -574,27 +636,73 @@ pub(crate) fn render_index_in_scope(
             let mut output = scope
                 .buffer_with(&(scope.format(format_args!("{} Index\n\n", top_heading(dialect)))));
             for entry in &site.index_entries {
-                let refs = scope.join(
-                    entry
-                        .section_ids
-                        .iter()
-                        .map(|section_id| {
-                            site.sections_by_id.get(section_id).expect(
-                                "CllSite invariant guarantees index entry section ids resolve",
-                            )
-                        })
-                        .map(cll_section_index_label),
-                    ", ",
-                );
-                output.push_str(&scope.format(format_args!(
-                    "- **{}**: {}\n",
-                    render::dialect_text_in_scope(&entry.key, dialect, &scope),
-                    render::dialect_text_in_scope(&refs, dialect, &scope)
-                )));
+                let path = render_index_path_markdown(entry.path(), dialect, scope);
+                let rest = match entry.as_data() {
+                    data!(CllIndexEntry::Located { section_ids, .. }) => {
+                        let refs = scope.join(
+                            section_ids
+                                .iter()
+                                .map(|section_id| {
+                                    site.sections_by_id.get(section_id).expect(
+                                        "CllSite invariant guarantees index entry section ids resolve",
+                                    )
+                                })
+                                .map(cll_section_index_label),
+                            ", ",
+                        );
+                        render::dialect_text_in_scope(&refs, dialect, scope).into_owned()
+                    }
+                    data!(CllIndexEntry::See { target, .. }) => scope.format(format_args!(
+                        "see {}",
+                        render_index_path_markdown(target, dialect, scope)
+                    )),
+                };
+                output.push_str(&scope.format(format_args!("- **{path}**: {rest}\n")));
             }
             output.into_piece()
         }
     }
+}
+
+/// The terms of an index path in HTML, joined by `; `, each with its own
+/// language.
+#[requires(true)]
+#[ensures(true)]
+fn render_index_path_html(
+    site: &CllSite,
+    path: &CllIndexPath,
+    link_mode: CllLinkRenderMode,
+    scope: &jbotci_budget::TextScope,
+) -> String {
+    scope.join(
+        path.terms.iter().map(|term| {
+            let body = render::render_inlines_html(site, &term.inlines, link_mode, scope);
+            match &term.language {
+                Some(language) => scope.format(format_args!(
+                    "<span{}>{body}</span>",
+                    render::render_optional_lang(Some(language), scope)
+                )),
+                None => body,
+            }
+        }),
+        "; ",
+    )
+}
+
+/// The terms of an index path in Markdown, joined by `; `.
+#[requires(true)]
+#[ensures(true)]
+fn render_index_path_markdown(
+    path: &CllIndexPath,
+    dialect: CllMarkdownDialect,
+    scope: &jbotci_budget::TextScope,
+) -> String {
+    scope.join(
+        path.terms
+            .iter()
+            .map(|term| render::render_inlines_markdown(&term.inlines, dialect, scope)),
+        "; ",
+    )
 }
 
 #[requires(true)]
@@ -611,9 +719,17 @@ pub(crate) fn render_section_in_scope(
             output.push_str(
                 "<article class=\"cll-section-content\"><div class=\"cll-section-heading\"><h1>",
             );
-            output.push_str(&escape_html_in_scope(
-                &format_section_display_title(section),
-                &scope,
+            if let Some(number) = section.number {
+                output.push_str(&escape_html_in_scope(
+                    &scope.format(format_args!("{number}. ")),
+                    &scope,
+                ));
+            }
+            output.push_str(&render::render_inlines_html(
+                site,
+                &section.title_inlines,
+                link_mode,
+                scope,
             ));
             output.push_str("</h1>");
             if link_mode == CllLinkRenderMode::Web
@@ -645,15 +761,16 @@ pub(crate) fn render_section_in_scope(
             output.into_piece()
         }
         CllRenderTarget::Markdown(dialect) => {
+            let number = match section.number {
+                Some(number) => scope.format(format_args!("{number}. ")),
+                None => String::new(),
+            };
             let mut output = scope.buffer_with(
                 &(scope.format(format_args!(
-                    "{} {}\n\n",
+                    "{} {}{}\n\n",
                     top_heading(dialect),
-                    render::dialect_text_in_scope(
-                        &format_section_display_title(section),
-                        dialect,
-                        &scope
-                    )
+                    render::dialect_text_in_scope(&number, dialect, &scope),
+                    render::render_inlines_markdown(&section.title_inlines, dialect, scope)
                 ))),
             );
             for block in cll_section_prelude_blocks(site, section) {
@@ -930,6 +1047,12 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
                 self.output.push(' ');
             }
             CllInline::Anchor { .. } => {}
+            CllInline::Place { place } => {
+                // People type `x1` when they search, so the plain form is
+                // what search text and embedding input hold.
+                self.output.push_str(&place.plain_text());
+                self.output.push(' ');
+            }
         }
     }
 }
@@ -1036,23 +1159,22 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                     .push_str(&inline_plain_text_in_scope(body, &scope));
                 self.output.push('\n');
             }
-            CllBlock::InterlinearGloss {
-                rows,
-                natlang,
-                comments,
-                ..
-            } => {
-                for row in rows {
-                    for cell in &row.cells {
-                        self.output
-                            .push_str(&inline_plain_text_in_scope(cell, &scope));
-                        self.output.push('\n');
+            CllBlock::InterlinearGloss { lines, .. } => {
+                for line in lines {
+                    match line {
+                        CllInterlinearLine::Row { row } => {
+                            for cell in &row.cells {
+                                self.output
+                                    .push_str(&inline_plain_text_in_scope(cell, &scope));
+                                self.output.push('\n');
+                            }
+                        }
+                        CllInterlinearLine::Note { note } => {
+                            self.output
+                                .push_str(&inline_plain_text_in_scope(&note.inlines, &scope));
+                            self.output.push('\n');
+                        }
                     }
-                }
-                for line in natlang.iter().chain(comments.iter()) {
-                    self.output
-                        .push_str(&inline_plain_text_in_scope(line, &scope));
-                    self.output.push('\n');
                 }
             }
             CllBlock::CmavoList {
@@ -1330,14 +1452,27 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn paragraph_roles_separate_status_notes_from_presentation() {
-        let status_note = CllParagraphRole::parse("status-note").expect("role should parse");
-        let indent = CllParagraphRole::parse("indent").expect("role should parse");
+        let status_note = CllParagraphRole::parse("status-note", Some("status:de-facto"))
+            .expect("role should parse")
+            .expect("a status note");
+        let indent = CllParagraphRole::parse("indent", None)
+            .expect("role should parse")
+            .expect("a presentation role");
 
         assert!(status_note.is_status_note());
         assert_eq!(status_note.presentation_name(), None);
+        assert_eq!(
+            status_note
+                .status_condition()
+                .map(|condition| condition.status),
+            Some(CllRuleStatus::DeFacto)
+        );
         assert!(!indent.is_status_note());
         assert_eq!(indent.presentation_name(), Some("indent"));
-        assert_eq!(CllParagraphRole::parse("   "), None);
+        assert_eq!(CllParagraphRole::parse("   ", None), Ok(None));
+        // A status note must say what it records.
+        assert!(CllParagraphRole::parse("status-note", None).is_err());
+        assert!(CllParagraphRole::parse("status-note", Some("status:bogus")).is_err());
     }
 
     /// Counts `<para role="status-note">` elements in the embedded chapter XML.
@@ -1421,6 +1556,305 @@ mod tests {
         assert_eq!(
             visitor.count, source_count,
             "every source status note should import as exactly one typed designation"
+        );
+    }
+
+    /// Records each link that holds another link, and the target of each
+    /// link into the book.
+    #[invariant(true)]
+    struct LinkShapeVisitor {
+        nested: Vec<String>,
+        book_targets: Vec<String>,
+    }
+
+    #[contract_trait]
+    impl CllBlockVisitor for LinkShapeVisitor {
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_inline(&mut self, inline: &CllInline) {
+            if crate::import::inline_nests_link(inline) {
+                self.nested.push(format!("{inline:?}"));
+            }
+            if let CllInline::Link {
+                target,
+                kind: CllLinkKind::Section | CllLinkKind::Example,
+                ..
+            } = inline
+            {
+                self.book_targets.push(target.clone());
+            }
+            visitor::walk_inline(self, inline);
+        }
+    }
+
+    /// Every inline of the book: the chapter preludes, the section titles
+    /// and blocks, the example bodies and the index terms.
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_every_inline(site: &CllSite, visitor: &mut impl CllBlockVisitor) {
+        for chapter in &site.chapters {
+            visitor.visit_blocks(&chapter.prelude_blocks);
+        }
+        for section in site.sections_by_id.values() {
+            visitor.visit_inline_run(&section.title_inlines);
+            visitor.visit_blocks(&section.blocks);
+        }
+        for example in site.examples_by_id.values() {
+            visitor.visit_blocks(&example.blocks);
+        }
+        for entry in &site.index_entries {
+            for term in &entry.path().terms {
+                visitor.visit_inline_run(&term.inlines);
+            }
+        }
+    }
+
+    /// No link in the book holds another link. HTML cannot nest links, so a
+    /// reader could not reach one of the two destinations.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn no_link_in_the_book_holds_another_link() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut visitor = LinkShapeVisitor {
+            nested: Vec::new(),
+            book_targets: Vec::new(),
+        };
+        visit_every_inline(site, &mut visitor);
+        assert_eq!(visitor.nested, Vec::<String>::new());
+        // Both renderers draw a `see` target inside a link to its entry, so a
+        // target term must hold no link of its own.
+        let linked_see_targets = site
+            .index_entries
+            .iter()
+            .filter_map(|entry| match entry.as_data() {
+                data!(CllIndexEntry::See { target, .. }) => Some(target),
+                _ => None,
+            })
+            .filter(|target| {
+                target
+                    .terms
+                    .iter()
+                    .any(|term| term.inlines.iter().any(crate::import::inline_holds_link))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(linked_see_targets, Vec::<&CllIndexPath>::new());
+        // Each link into the book reaches a section, not a bare fragment.
+        let unresolved = visitor
+            .book_targets
+            .iter()
+            .filter(|target| {
+                !cll_link_href(site, CllLinkKind::Section, target).starts_with("section/")
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(unresolved, BTreeSet::new());
+    }
+
+    /// The `<td>` of a rendered page that holds `needle`.
+    #[requires(!needle.is_empty())]
+    #[ensures(ret.starts_with("<td") && ret.ends_with("</td>"))]
+    fn table_cell_with<'a>(html: &'a str, needle: &str) -> &'a str {
+        let at = html.find(needle).expect("the page holds the cell text");
+        let start = html[..at].rfind("<td").expect("the text sits in a cell");
+        let end = at + html[at..].find("</td>").expect("the cell closes") + "</td>".len();
+        &html[start..end]
+    }
+
+    /// The text of `html` without its tags.
+    #[requires(true)]
+    #[ensures(!ret.contains('<'))]
+    fn html_text(html: &str) -> String {
+        let mut text = String::new();
+        let mut in_tag = false;
+        for character in html.chars() {
+            match character {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                character if !in_tag => text.push(character),
+                _ => {}
+            }
+        }
+        text
+    }
+
+    /// The deepest nesting of `<a>` elements in `html`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn link_depth(html: &str) -> usize {
+        let (mut depth, mut deepest) = (0usize, 0usize);
+        let mut rest = html;
+        while let Some(at) = rest.find("<a ").into_iter().chain(rest.find("</a>")).min() {
+            if rest[at..].starts_with("</a>") {
+                depth -= 1;
+            } else {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            rest = &rest[at + 3..];
+        }
+        deepest
+    }
+
+    /// In the summary of constructs, `pe'e + jek` and `pe'e + joik` link to
+    /// their sections, and the cited `pe'e` in each links to the dictionary.
+    /// The two links sit side by side, so a reader can follow either one.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cited_form_inside_a_section_link_keeps_both_links() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let section = cll_lookup_section(site, "section-constructs-summary")
+            .expect("the summary of constructs exists");
+        let web = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        for (label, section_id) in [
+            ("+ jek", "section-termsets"),
+            ("+ joik", "section-non-logical-continued"),
+        ] {
+            let cell = table_cell_with(&web, &format!(">{label}</a>"));
+            assert_eq!(
+                cell,
+                format!(
+                    "<td><p class=\"cll-para\"><span class=\"cll-phrase cited-form\" lang=\"jbo\">\
+                     <a href=\"../vlacku/pe'e\" class=\"spa-cll-link spa-cll-link-dictionary\">pe'e</a>\
+                     </span> <a href=\"section/{section_id}\" class=\"spa-cll-link spa-cll-link-section\">\
+                     {label}</a></p></td>"
+                )
+            );
+            assert_eq!(html_text(cell), format!("pe'e {label}"));
+            assert_eq!(link_depth(cell), 1);
+        }
+        // The neighbouring `gek` cell of the same row stays one section link.
+        let row = &web[web.find(">+ jek</a>").expect("the termsets row")..];
+        assert_eq!(
+            table_cell_with(row, ">gek</a>"),
+            "<td><p class=\"cll-para\"><a href=\"section/section-termsets\" \
+             class=\"spa-cll-link spa-cll-link-section\">gek</a></p></td>"
+        );
+        assert_eq!(link_depth(&web), 1);
+    }
+
+    /// An ordinary cmavo-list cell keeps its own language, such as `en` on a
+    /// `pseudo-cmavo` cell, in both HTML paths.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_cmavo_cells_keep_their_own_language() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for (section_id, cited) in [
+            ("section-tense-selmaho-summary", "roi"),
+            ("section-tense-selmaho-summary", "re'u"),
+            ("section-vocative-scales", "mi"),
+        ] {
+            let section = cll_lookup_section(site, section_id).expect("the section exists");
+            for mode in [CllLinkRenderMode::Web, CllLinkRenderMode::Plain] {
+                let html = render_section(site, section, CllRenderTarget::Html(mode));
+                let found = html.match_indices("<td lang=\"en\">").any(|(start, _)| {
+                    let cell = &html[start..];
+                    cell[..cell.find("</td>").expect("the cell closes")]
+                        .contains(&format!(">{cited}<"))
+                });
+                assert!(found, "{section_id} {cited} {mode:?}");
+            }
+        }
+    }
+
+    /// A section heading shows the title as the book marks it up: a cited form
+    /// keeps its role, its language and its dictionary link, and Discord sets
+    /// it in italics. The plain title stays a plain label.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn section_headings_keep_cited_forms() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let cited = |word: &str, web: bool| {
+            let body = if web {
+                format!(
+                    "<a href=\"../vlacku/{word}\" class=\"spa-cll-link spa-cll-link-dictionary\">{word}</a>"
+                )
+            } else {
+                word.to_owned()
+            };
+            format!("<span class=\"cll-phrase cited-form\" lang=\"jbo\">{body}</span>")
+        };
+        let heading = |anchor: &str, target: CllRenderTarget| {
+            let section_id = &site.anchors_by_id[anchor].section_id;
+            let rendered = render_section(site, &site.sections_by_id[section_id], target);
+            match target {
+                CllRenderTarget::Html(_) => {
+                    let start = rendered.find("<h1>").expect("a heading") + "<h1>".len();
+                    let end = rendered.find("</h1>").expect("a closed heading");
+                    rendered[start..end].to_owned()
+                }
+                CllRenderTarget::Markdown(_) => {
+                    rendered.lines().next().expect("a heading line").to_owned()
+                }
+            }
+        };
+        let web = CllRenderTarget::Html(CllLinkRenderMode::Web);
+        let plain = CllRenderTarget::Html(CllLinkRenderMode::Plain);
+        let github = CllRenderTarget::Markdown(CllMarkdownDialect::GitHub);
+        let discord = CllRenderTarget::Markdown(CllMarkdownDialect::Discord);
+
+        // One citation in 7.2.
+        for (target, web_links) in [(web, true), (plain, false)] {
+            assert_eq!(
+                heading("c7s2", target),
+                format!(
+                    "7.2. Personal pro-sumti: the {}-series",
+                    cited("mi", web_links)
+                )
+            );
+        }
+        assert_eq!(
+            heading("c7s2", github),
+            "# 7.2. Personal pro-sumti: the mi-series"
+        );
+        assert_eq!(
+            heading("c7s2", discord),
+            "## 7.2. Personal pro-sumti\\: the *mi*-series"
+        );
+
+        // Two citations in one title.
+        let section_id = &site.anchors_by_id["c22s6"].section_id;
+        let number = site.sections_by_id[section_id]
+            .number
+            .expect("a numbered section")
+            .to_string();
+        for (target, web_links) in [(web, true), (plain, false)] {
+            assert_eq!(
+                heading("c22s6", target),
+                format!(
+                    "{number}. Short words for common meanings: {} and {}",
+                    cited("tcekitau", web_links),
+                    cited("jboponei", web_links)
+                )
+            );
+        }
+        assert_eq!(
+            heading("c22s6", github),
+            format!("# {number}. Short words for common meanings: tcekitau and jboponei")
+        );
+
+        // An appendix title has no number.
+        for (target, web_links) in [(web, true), (plain, false)] {
+            assert_eq!(
+                heading("a03-gadri", target),
+                format!("The article system ({})", cited("xorlo", web_links))
+            );
+        }
+        assert_eq!(heading("a03-gadri", github), "# The article system (xorlo)");
+        assert_eq!(
+            heading("a03-gadri", discord),
+            "## The article system \\(*xorlo*\\)"
+        );
+
+        // Navigation keeps the plain label.
+        let section_id = &site.anchors_by_id["c7s2"].section_id;
+        let section = &site.sections_by_id[section_id];
+        assert!(!section.title.contains('<'));
+        assert_eq!(
+            site.anchors_by_id["c7s2"].label,
+            format_section_display_title(section)
         );
     }
 
@@ -1586,11 +2020,17 @@ mod tests {
             serde_json::from_str::<CllParagraphRole>(r#"{"presentation":{"name":"indent"}}"#)
                 .expect("a canonical presentational role should deserialize");
         assert_eq!(accepted.presentation_name(), Some("indent"));
-        assert!(
-            serde_json::from_str::<CllParagraphRole>("\"status-note\"")
-                .expect("the status-note designation should deserialize")
-                .is_status_note()
+        let status_note = CllParagraphRole::parse("status-note", Some("status:de-facto"))
+            .expect("a status note parses")
+            .expect("a status note");
+        let json = serde_json::to_string(&status_note).expect("a status note serializes");
+        assert_eq!(
+            serde_json::from_str::<CllParagraphRole>(&json)
+                .expect("a serialized status note should deserialize"),
+            status_note
         );
+        // A status note without its condition no longer exists.
+        assert!(serde_json::from_str::<CllParagraphRole>("\"status-note\"").is_err());
 
         for rejected in [
             r#"{"presentation":{"name":" status-note "}}"#,
@@ -1647,6 +2087,78 @@ mod tests {
         );
         assert_eq!(section.title, "What is Lojban?");
         assert!(!site.index_entries.is_empty());
+    }
+
+    /// Sections are numbered by position, so an old `cNsM` anchor names the
+    /// section that holds it, not the section with that number. In chapter
+    /// 22, `c22s3` sits in section 22.9, and `section-dialects-grabbag` is an
+    /// anchor in section 22.3 (it was a section id in older editions).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_22_anchors_resolve_to_the_sections_that_hold_them() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for (reference, section_id, number) in [
+            ("c22s3", "section-dialects-plural", "22.9"),
+            (
+                "section-dialects-grabbag",
+                "section-dialects-repairs",
+                "22.3",
+            ),
+            ("c22s4", "section-dialects-repairs", "22.3"),
+        ] {
+            assert_eq!(
+                cll_resolve_section_reference(site, reference).as_deref(),
+                Some(section_id),
+                "{reference}"
+            );
+            let section = cll_lookup_section(site, section_id).expect("section exists");
+            assert_eq!(
+                section.number.map(|number| number.to_string()).as_deref(),
+                Some(number),
+                "{reference}"
+            );
+        }
+    }
+
+    /// The book's `see` entry renders on every surface, and the web page
+    /// links it to the entry it names.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn index_see_entries_render_on_every_surface() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let groups = cll_index_entries(site)
+            .iter()
+            .position(|entry| entry.key() == "groups")
+            .expect("the book indexes groups");
+        let id = cll_index_entry_id(groups);
+
+        let web = render_index(site, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        assert!(
+            web.contains(&format!(
+                "<p><strong>masses</strong>: see <a href=\"#{id}\">groups</a></p>"
+            )),
+            "{web}"
+        );
+        assert!(
+            web.contains(&format!("<p id=\"{id}\"><strong>groups</strong>: ")),
+            "{web}"
+        );
+        assert_eq!(web.matches(" id=\"cll-index-entry-").count(), 1);
+
+        let plain = render_index(site, CllRenderTarget::Html(CllLinkRenderMode::Plain));
+        assert!(
+            plain.contains("<strong>masses</strong>: see groups</p>"),
+            "{plain}"
+        );
+        for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+            let markdown = render_index(site, CllRenderTarget::Markdown(dialect));
+            assert!(
+                markdown.contains("- **masses**: see groups\n"),
+                "{dialect:?}: {markdown}"
+            );
+        }
     }
 
     #[test]
@@ -1725,11 +2237,7 @@ mod tests {
         let cases = [
             ("9.6", "mi", "| mi | viska | do | sepi'o |"),
             ("ebnf-selbri", "BRIVLA", "**tanru-unit** ⩴"),
-            (
-                "2.1",
-                "bridi",
-                "bridi (predication) ______________|__________________",
-            ),
+            ("2.1", "bridi", " John     is the father of       Sam\n"),
             ("1.8", "llg-board@lojban.org", "http://www.lojban.org"),
         ];
 
@@ -1796,18 +2304,21 @@ mod tests {
         let block = CllBlock::Media {
             id: Some("diagram".to_owned()),
             title: Some(vec![CllInline::Emphasis {
-                language: None,
                 inlines: vec![CllInline::Text("Diagram title".to_owned())],
             }]),
             src: "assets/media/dead-spa-route.svg".to_owned(),
             alt: "Meaningful diagram description".to_owned(),
+            text_diagram: Some("a <-> b".to_owned()),
         };
         let html = render_block_html(site, &block, CllLinkRenderMode::Plain);
 
         assert_eq!(
             html,
-            "<figure id=\"diagram\" class=\"cll-media\"><p class=\"cll-media-alt\">Meaningful diagram description</p><figcaption><em>Diagram title</em></figcaption></figure>"
+            "<figure id=\"diagram\" class=\"cll-media\"><p class=\"cll-media-alt\">Meaningful diagram description</p><pre class=\"cll-media-text-diagram\">a &lt;-&gt; b</pre><figcaption><em>Diagram title</em></figcaption></figure>"
         );
+        // The web page shows the image, whose alternative text describes it.
+        let web = render_block_html(site, &block, CllLinkRenderMode::Web);
+        assert!(!web.contains("a &lt;-&gt; b"), "{web}");
         assert!(!html.contains("<img"), "{html}");
         assert!(!html.contains("src="), "{html}");
         assert!(!html.contains("dead-spa-route.svg"), "{html}");
@@ -1832,10 +2343,10 @@ mod tests {
             let block = CllBlock::Paragraph {
                 anchor_id: None,
                 role: None,
+                language: None,
                 inlines: vec![CllInline::Link {
                     target: "target".to_owned(),
                     inlines: vec![CllInline::Emphasis {
-                        language: None,
                         inlines: vec![CllInline::Text("linked content".to_owned())],
                     }],
                     kind,
@@ -1868,11 +2379,11 @@ mod tests {
             ),
             (
                 "2.1",
-                "41c849e2ebb3577a947386393da252690906870bb22fe4d1e334a579e25ffd8a",
+                "03b1cdee25d542053527c3a0da99ad762b7aa8c491225c6fa941e6e7d5a507f2",
             ),
             (
                 "9.6",
-                "3403aad2f6d8c5ca1429dff29430abfb05b4d226d1d866b96adc4a2f9ce2e6d0",
+                "c4fe6f4eac5d56122a1eaa7d4a7f2478f49262adcee91a196a4bf30aa72cdc06",
             ),
             (
                 "section-EBNF",
@@ -1925,11 +2436,11 @@ mod tests {
             ),
             (
                 "2.1",
-                "e12be6381f38cd7c975888698a21f009fe4a415625d830220ec7d0cef9d57e40",
+                "9bc644779da57540f20bacc8efabfcf1e8ee04757de99a45285364d4c0129eac",
             ),
             (
                 "9.6",
-                "8e2dba0ecc8464ef9ff7f13864b6eb984166eec9428a7b992f2aee39fb650e43",
+                "04162be43258cb62454f6309fc94d8c8d071a183790877129172f6b20991110a",
             ),
             (
                 "section-EBNF",
@@ -1969,11 +2480,11 @@ mod tests {
             ),
             (
                 "2.1",
-                "30680685cbf3b8114750fb1cbebee2975eeb3ff69d0adc6a79530b2b98c736c9",
+                "8641f4d975074c81dd92c7778b652f2d78ebf50fd4710b79146c539608d12372",
             ),
             (
                 "9.6",
-                "6f83876d51ecf052524140bd02559cb33b59458dbf482f6089f4f515929f7f54",
+                "be320c146a979d6bd6836d4f7d9b5d8edbf9bb67aa021e6d14378982e06594bd",
             ),
             (
                 "section-EBNF",
@@ -2048,12 +2559,12 @@ mod tests {
             aligned: false,
             itemized: false,
             parse_href: None,
-            rows: vec![new!(CllInterlinearRow {
-                kind: CllInterlinearRowKind::Jbo,
-                cells: vec![coi],
-            })],
-            natlang: Vec::new(),
-            comments: Vec::new(),
+            lines: vec![CllInterlinearLine::Row {
+                row: new!(CllInterlinearRow {
+                    kind: CllInterlinearRowKind::Jbo,
+                    cells: vec![coi],
+                }),
+            }],
         };
         let mut words = block_tagged_words(site, &cmavo_list);
         words.extend(block_tagged_words(site, &interlinear));
@@ -2090,33 +2601,6 @@ mod tests {
             1,
             "{blocks:#?}"
         );
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn admonitions_preserve_inline_links() {
-        let document = Document::parse(
-            r#"<note id="note"><para>See <xref linkend="section-erasure" /></para></note>"#,
-        )
-        .expect("test XML should parse");
-        let context = test_section_context();
-        let mut parse_state = BlockParseState {
-            chapter_example_counter: 0,
-            section_ids: std::collections::HashMap::new(),
-        };
-        let mut examples = Vec::new();
-        let mut anchors = Vec::new();
-        let blocks = parse_block(
-            document.root_element(),
-            &context,
-            AnchorMode::TopLevel,
-            &mut parse_state,
-            &mut examples,
-            &mut anchors,
-        );
-
-        assert!(blocks.iter().any(block_contains_section_erasure_link));
     }
 
     #[requires(true)]
@@ -2211,7 +2695,7 @@ mod tests {
         let notes = chunks
             .iter()
             .filter_map(|chunk| match chunk.role.as_ref()?.as_data() {
-                data!(CllParagraphRole::StatusNoteWithCondition { condition }) => Some(condition),
+                data!(CllParagraphRole::StatusNote { condition }) => Some(condition),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -2231,7 +2715,10 @@ mod tests {
             .expect("committee decision");
         assert_eq!(adopted.governing_body(), Some(CllStatusBody::Bpfk));
         let date = adopted.date.as_ref().expect("decision date");
-        assert_eq!((date.year, date.month, date.day), (2016, Some(3), Some(15)));
+        assert_eq!(
+            (date.year, date.month, date.day),
+            (2014, Some(12), Some(27))
+        );
     }
 
     #[test]
@@ -2595,8 +3082,8 @@ mod tests {
         assert!(
             cll_index_entries(site)
                 .iter()
-                .find(|entry| entry.key == "chrestomathy; editorial principles of")
-                .is_some_and(|entry| entry.section_ids == ["section-north-wind"]),
+                .find(|entry| entry.key() == "chrestomathy; editorial principles of")
+                .is_some_and(|entry| entry.section_ids() == ["section-north-wind"]),
             "an index term in a chapter's front matter is indexed at its first section"
         );
 
@@ -2755,7 +3242,8 @@ mod tests {
         let section = |division: &str, number: &str| {
             serde_json::from_str::<CllSection>(&format!(
                 r#"{{"section_id":"s","chapter_id":"c","division":{division},"number":{number},
-                    "title":"t","parent_section_id":null,"child_section_ids":[],"blocks":[],
+                    "title":"t","title_inlines":[{{"text":"t"}}],"parent_section_id":null,
+                    "child_section_ids":[],"blocks":[],
                     "source_path":"06.xml","plain_text":""}}"#
             ))
         };
@@ -2918,15 +3406,15 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn colojban_import_covers_all_source_sections_and_anchored_examples() {
-        let site = load_embedded_cll_site().expect("all embedded colojban chapters should import");
+    fn import_covers_all_source_sections_and_anchored_examples() {
+        let site = load_embedded_cll_site().expect("all embedded chapters should import");
         assert_eq!(site.chapters.len(), 24);
-        // Every division of colojban 1.3.7 has sections of its own, so the site
-        // holds exactly the 366 `section` elements the sources contain,
-        // subsections included, and synthesizes none.
-        assert_eq!(site.sections_by_id.len(), 366);
-        assert_eq!(site.section_order.len(), 366);
-        assert_eq!(site.examples_by_id.len(), 1857);
+        // Every division of the vendored edition has sections of its own, so
+        // the site holds exactly the 374 `section` elements the sources
+        // contain, subsections included, and synthesizes none.
+        assert_eq!(site.sections_by_id.len(), 374);
+        assert_eq!(site.section_order.len(), 374);
+        assert_eq!(site.examples_by_id.len(), 1886);
     }
 
     #[test]
@@ -3086,6 +3574,7 @@ mod tests {
             ],
             rows: vec![vec![new!(CllCmavoListCell::Other {
                 inlines: vec![CllInline::Text("coi".to_owned())],
+                language: None,
             })]],
         };
 
@@ -3166,7 +3655,9 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn multiline_interlinear_examples_keep_line_rendering() {
+    fn multiline_interlinear_examples_align_every_word_row() {
+        // Example 16.45 has two `jbo` lines and one `gloss` line. Like the
+        // book's own build, all three rows form one word-by-word table.
         let site = embedded_cll_site().expect("embedded CLL should load");
         let section = cll_lookup_section(site, "section-quantifier-grouping")
             .expect("quantifier grouping section should exist");
@@ -3177,10 +3668,13 @@ mod tests {
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
         );
         assert!(markdown.contains("### Example 16.45"));
-        assert!(markdown.contains("jbo: - ci"));
-        assert!(markdown.contains("jbo: nu'i"));
-        assert!(markdown.contains("gloss: - Three dogs [plus] two men, - - bite."));
-        assert!(!markdown.contains("| - ci"));
+        let table = concat!(
+            "|  | ci | gerku | ce'e | re | nanmu |  | cu | batci |\n",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+            "| nu'i | ci | gerku |  | re | nanmu | [nu'u] | cu | batci |\n",
+            "|  | Three | dogs | [plus] | two | men, |  |  | bite. |\n",
+        );
+        assert!(markdown.contains(table), "{markdown}");
         assert!(!markdown.contains("]("));
 
         let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
@@ -3192,9 +3686,15 @@ mod tests {
             .map(|offset| example_start + offset)
             .expect("example figure should close");
         let example_html = &html[example_start..example_end];
-        assert!(example_html.contains("cll-interlinear-itemized"));
-        assert!(example_html.contains("cll-ig-line cll-ig-inline cll-ig-jbo"));
-        assert!(!example_html.contains("cll-interlinear-table"));
+        assert!(example_html.contains("cll-interlinear-table"));
+        assert_eq!(
+            example_html
+                .matches("<tr class=\"cll-interlinear-row")
+                .count(),
+            3,
+            "{example_html}"
+        );
+        assert!(!example_html.contains("cll-interlinear-itemized"));
     }
 
     #[test]
@@ -3236,6 +3736,48 @@ mod tests {
         assert!(html.contains(&format!(
             "<pre class=\"cll-code\"><code>{expected}</code></pre>"
         )));
+    }
+
+    /// Example 15.112 continues its first gloss in a second one. No text
+    /// that the import builds from its lines keeps the continuation mark:
+    /// not its lines, its Lojban or plain text, nor the text of section
+    /// 15.10 that holds it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_texts_of_a_continued_example_hold_no_continuation_mark() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let example = cll_lookup_example(site, "c15e10d15").expect("example 15.112 exists");
+        let texts = example
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "xu do sisti lozu'o",
+                "is-it-true-that: you cease the-activity-of",
+                "do rapydarxi lodo fetspe",
+                "you repeat-hitting your female-spouse?",
+                "Have you stopped beating your wife?",
+            ]
+        );
+        assert_eq!(
+            example.lojban,
+            "xu do sisti lozu'o\ndo rapydarxi lodo fetspe"
+        );
+        assert_eq!(example.plain_text, texts.join("\n"));
+        let section =
+            cll_lookup_section(site, "section-metalinguistic-negation").expect("15.10 exists");
+        assert!(
+            section
+                .plain_text
+                .contains("do rapydarxi lodo fetspe you repeat-hitting your"),
+            "{}",
+            section.plain_text
+        );
+        assert!(!section.plain_text.contains("… do rapydarxi"));
     }
 
     #[test]
@@ -3396,7 +3938,7 @@ mod tests {
                 | data!(CllCmavoListCell::Adjacent { inlines, .. }) => {
                     cmavo_cell_plain_text(inlines)
                 }
-                data!(CllCmavoListCell::Other { inlines }) => inline_plain_text(inlines),
+                data!(CllCmavoListCell::Other { inlines, .. }) => inline_plain_text(inlines),
             })
             .filter(|cell| !cell.is_empty())
             .collect()
@@ -3432,6 +3974,7 @@ mod tests {
             &metadata,
             CllTableRowArea::Header,
             &[vec![new!(CllTableCell {
+                language: None,
                 blocks: Vec::new(),
                 col_span: None,
                 row_span: None,
@@ -3759,48 +4302,6 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn block_contains_section_erasure_link(block: &CllBlock) -> bool {
-        match block {
-            CllBlock::Paragraph { inlines, .. } => inlines_contain_section_erasure_link(inlines),
-            CllBlock::List { items, .. } => items
-                .iter()
-                .any(|item| item.iter().any(block_contains_section_erasure_link)),
-            CllBlock::Table {
-                header_rows,
-                body_rows,
-                ..
-            } => header_rows.iter().chain(body_rows.iter()).any(|row| {
-                row.iter()
-                    .any(|cell| cell.blocks.iter().any(block_contains_section_erasure_link))
-            }),
-            CllBlock::VariableList { entries, .. } => entries
-                .iter()
-                .any(|entry| entry.blocks.iter().any(block_contains_section_erasure_link)),
-            CllBlock::Rule { body, .. } | CllBlock::BlockQuote { blocks: body, .. } => {
-                body.iter().any(block_contains_section_erasure_link)
-            }
-            _ => false,
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn inlines_contain_section_erasure_link(inlines: &[CllInline]) -> bool {
-        inlines.iter().any(|inline| match inline {
-            CllInline::Link { target, .. } => target == "section-erasure",
-            CllInline::Emphasis { inlines, .. }
-            | CllInline::Quote { inlines, .. }
-            | CllInline::LanguageSpan { inlines, .. }
-            | CllInline::CiteTitle { inlines }
-            | CllInline::Subscript { inlines }
-            | CllInline::Superscript { inlines }
-            | CllInline::Elidable { inlines, .. } => inlines_contain_section_erasure_link(inlines),
-            _ => false,
-        })
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
     fn collect_table_parse_hrefs(site: &CllSite, blocks: &[CllBlock]) -> Vec<String> {
         let mut hrefs = Vec::new();
         for block in blocks {
@@ -3985,9 +4486,11 @@ mod tests {
                 }),
                 new!(CllCmavoListCell::Other {
                     inlines: klama.clone(),
+                    language: None,
                 }),
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("[idiom]".to_owned())],
+                    language: None,
                 }),
                 new!(CllCmavoListCell::Word {
                     inlines: vec![CllInline::Text("[pino'o]".to_owned())],
@@ -4032,6 +4535,7 @@ mod tests {
             headers: Vec::new(),
             rows: vec![vec![new!(CllCmavoListCell::Other {
                 inlines: vec![CllInline::Text("[idiom]".to_owned())],
+                language: None,
             })]],
         };
         let idiom_html = render_block_html(site, &idiom, CllLinkRenderMode::Web);
@@ -4075,8 +4579,20 @@ mod tests {
             place_conversion,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
         );
-        assert!(place_conversion_plain.contains("gloss: The market - is-a-[swap--x~1~/x~2~]"));
-        assert!(place_conversion_plain.contains("| You | [swap x~1~ and x~2~] | love | me. |"));
+        // Two gloss lines under one Lojban line form one table, the line that
+        // starts with "…" joins the line before it, and a place joins the
+        // word it is written against.
+        assert!(
+            place_conversion_plain.contains(concat!(
+                "| lo | zarci | cu | se | ke | cadzu | klama | [ke'e] | la | .alis. |\n",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+                "| The | market |  | is-a-[swap x₁/x₂] | ( | walker | type-of-goer-to | ) ",
+                "| that-named | Alice. |\n",
+                "| The | market |  |  |  | is-walkingly | gone-to-by |  | that-named | Alice. |\n",
+            )),
+            "{place_conversion_plain}"
+        );
+        assert!(place_conversion_plain.contains("| You | [swap x₁ and x₂] | love | me. |"));
         assert!(!place_conversion_plain.contains("\\["));
         assert!(!place_conversion_plain.contains("\\]"));
 
@@ -4180,10 +4696,12 @@ mod tests {
             linked: 0,
             bracketed: 0,
             plain: 0,
+            adjacent: 0,
             unlinked: BTreeMap::new(),
         };
         let mut preserved_dictionary = 0usize;
         let mut preserved_rafsi = 0usize;
+        let mut mixed_language_cells = 0usize;
 
         assert_eq!(site.chapters.len(), EMBEDDED_CLL_CHAPTERS.len());
         for ((source_path, _, compressed), chapter) in
@@ -4239,10 +4757,27 @@ mod tests {
                             "{source_path} list {list_index} row {row_index} cell {cell_index} <{}> {}",
                             xml_cell.tag, xml_cell.text
                         );
-                        if xml_cell.tag == "cmavo" || xml_cell.tag == "gismu" {
-                            let inlines = match model_cell.as_data() {
-                                data!(CllCmavoListCell::Word { inlines, .. })
-                                | data!(CllCmavoListCell::Adjacent { inlines, .. }) => inlines,
+                        if (xml_cell.tag == "cmavo" || xml_cell.tag == "gismu")
+                            && xml_cell.other_language
+                        {
+                            // A word column that holds another language is
+                            // not one Lojban word, so it is an ordinary cell.
+                            let data!(CllCmavoListCell::Other { inlines, .. }) =
+                                model_cell.as_data()
+                            else {
+                                panic!("{label} mixes languages, so it is an ordinary cell");
+                            };
+                            assert!(
+                                !inlines_have_link_kind(inlines, CllLinkKind::Rafsi),
+                                "{label} links a rafsi"
+                            );
+                            mixed_language_cells += 1;
+                        } else if xml_cell.tag == "cmavo" || xml_cell.tag == "gismu" {
+                            let (inlines, adjacent) = match model_cell.as_data() {
+                                data!(CllCmavoListCell::Word { inlines, .. }) => (inlines, false),
+                                data!(CllCmavoListCell::Adjacent { inlines, .. }) => {
+                                    (inlines, true)
+                                }
                                 data!(CllCmavoListCell::Other { .. }) => {
                                     panic!("{label} is a word cell")
                                 }
@@ -4252,6 +4787,10 @@ mod tests {
                                 "{label} links a rafsi"
                             );
                             assert_eq!(cmavo_cell_plain_text(inlines), xml_cell.text, "{label}");
+                            if adjacent {
+                                classify_adjacent_cell(inlines, &label, &mut counts);
+                                continue;
+                            }
                             classify_word_cell(
                                 inlines,
                                 &xml_cell.text,
@@ -4260,7 +4799,8 @@ mod tests {
                                 &mut counts,
                             );
                         } else {
-                            let data!(CllCmavoListCell::Other { inlines }) = model_cell.as_data()
+                            let data!(CllCmavoListCell::Other { inlines, .. }) =
+                                model_cell.as_data()
                             else {
                                 panic!("{label} stays an ordinary cell");
                             };
@@ -4274,24 +4814,69 @@ mod tests {
             }
         }
 
-        assert_eq!(counts.linked + counts.plain, cell_count);
-        assert!(counts.bracketed <= counts.linked);
-        assert_eq!(row_count, 917);
-        assert_eq!(cell_count, 3035);
-        assert_eq!(counts.linked, 1021);
-        assert_eq!(counts.bracketed, 48);
-        assert_eq!(counts.plain, 2014);
-        assert_eq!(preserved_dictionary, 45);
-        assert_eq!(preserved_rafsi, 16);
         assert_eq!(
-            counts.unlinked,
-            BTreeMap::from([
-                ("pino'o".to_owned(), 1),
-                ("pirau".to_owned(), 1),
-                ("rere'u".to_owned(), 1),
-                ("roinai".to_owned(), 1),
-            ])
+            counts.linked + counts.plain + counts.adjacent + mixed_language_cells,
+            cell_count
         );
+        assert!(counts.bracketed <= counts.linked);
+        // (rows, cells, linked, bracketed, plain, adjacent, mixed-language
+        // word cells, preserved dictionary links, preserved rafsi links)
+        assert_eq!(
+            (
+                row_count,
+                cell_count,
+                counts.linked,
+                counts.bracketed,
+                counts.plain,
+                counts.adjacent,
+                mixed_language_cells,
+                preserved_dictionary,
+                preserved_rafsi
+            ),
+            (997, 3282, 1130, 48, 2145, 3, 4, 130, 16)
+        );
+        // The edition writes `pino'o`, `pirau` and `roinai` as adjacent
+        // `valsi` parts, and each part has a dictionary entry.
+        assert_eq!(counts.unlinked, BTreeMap::from([("rere'u".to_owned(), 1)]));
+    }
+
+    /// A cell of adjacent `valsi` elements links each part to its own
+    /// dictionary entry, and leaves a part without an entry as a Lojban span.
+    #[requires(true)]
+    #[ensures(true)]
+    fn classify_adjacent_cell(cell: &[CllInline], label: &str, counts: &mut CmavoCellCounts) {
+        counts.adjacent += 1;
+        for part in cell {
+            let (text, target) = match part {
+                CllInline::Link {
+                    target,
+                    inlines,
+                    kind: CllLinkKind::Dictionary,
+                } => match inlines.as_slice() {
+                    [CllInline::Text(text)] => (text, Some(target.as_str())),
+                    _ => panic!("{label}: a linked part is one text, got {part:?}"),
+                },
+                CllInline::LanguageSpan {
+                    kind: CllLanguageSpanKind::JboPhrase,
+                    inlines,
+                    ..
+                } => match inlines.as_slice() {
+                    [CllInline::Text(text)] => (text, None),
+                    _ => panic!("{label}: an unlinked part is one text, got {part:?}"),
+                },
+                _ => panic!("{label}: a part is a link or a Lojban span, got {part:?}"),
+            };
+            let expected = cmavo_table::dictionary_link_target(
+                text,
+                jbotci_dictionary_data::english()
+                    .lookup_words(&jbotci_dictionary::LookupKey::from_stored(text))
+                    .map(|entry| entry.word),
+            );
+            assert_eq!(target, expected, "{label}: part {text}");
+            if target.is_none() {
+                *counts.unlinked.entry(text.to_owned()).or_default() += 1;
+            }
+        }
     }
 
     #[requires(true)]
@@ -4444,6 +5029,7 @@ mod tests {
         CllBlock::Paragraph {
             anchor_id: None,
             role: None,
+            language: None,
             inlines,
             text: text.to_owned(),
         }
@@ -4485,6 +5071,8 @@ mod tests {
         linked: usize,
         bracketed: usize,
         plain: usize,
+        /// Cells written as adjacent `valsi` elements, such as `roi` `nai`.
+        adjacent: usize,
         unlinked: BTreeMap<String, usize>,
     }
 
@@ -4513,6 +5101,8 @@ mod tests {
         tag: String,
         text: String,
         opted_out: bool,
+        /// The cell, or an element in it, is in a language other than Lojban.
+        other_language: bool,
     }
 
     #[invariant(true)]
@@ -4624,6 +5214,11 @@ mod tests {
                             visible_text(cell)
                         },
                         opted_out: crate::import::cmavo_cell_opted_out(cell),
+                        other_language: cell.descendants().any(|node| {
+                            node.is_element()
+                                && crate::import::element_language(node)
+                                    .is_some_and(|language| !language.is_lojban())
+                        }),
                     })
                     .collect::<Vec<_>>()
             })

@@ -20,21 +20,16 @@ pub(crate) struct CllMathRender {
     pub(crate) markup: String,
 }
 
-#[requires(node.is_element())]
+#[requires(node.has_tag_name("mmlmath") || node.has_tag_name("mmlinlinemath"))]
 #[ensures(!ret.markup.is_empty())]
 pub(crate) fn render_math_node(node: Node<'_, '_>, display: CllMathDisplay) -> CllMathRender {
     let text = normalized_plain_text(&raw_text(node));
     let latex = render_math_latex_node(node);
-    let tag_name = node.tag_name().name();
-    let markup = if tag_name == "math" {
-        render_math_element(node)
-    } else {
-        let display_attr = match display {
-            CllMathDisplay::Inline => "",
-            CllMathDisplay::Block => " display=\"block\"",
-        };
-        format!("<math{display_attr}>{}</math>", render_math_body(node))
+    let display_attr = match display {
+        CllMathDisplay::Inline => "",
+        CllMathDisplay::Block => " display=\"block\"",
     };
+    let markup = format!("<math{display_attr}>{}</math>", render_math_body(node));
     new!(CllMathRender {
         text,
         latex,
@@ -69,8 +64,6 @@ fn render_math_nodes(parent: Node<'_, '_>) -> String {
         } else if child.is_element() {
             let child_tag = child.tag_name().name();
             match child_tag {
-                "superscript" => attach_math_script(&mut parts, "msup", render_math_script(child)),
-                "subscript" => attach_math_script(&mut parts, "msub", render_math_script(child)),
                 "indexterm" => {}
                 _ if is_math_ml_tag_name(child_tag) => parts.push(render_math_element(child)),
                 _ => {
@@ -83,26 +76,6 @@ fn render_math_nodes(parent: Node<'_, '_>) -> String {
         }
     }
     parts.concat()
-}
-
-#[requires(node.is_element())]
-#[ensures(!ret.is_empty())]
-fn render_math_script(node: Node<'_, '_>) -> String {
-    let rendered = render_math_nodes(node);
-    if rendered.is_empty() {
-        "<mtext></mtext>".to_owned()
-    } else {
-        rendered
-    }
-}
-
-#[requires(!tag_name.is_empty())]
-#[ensures(true)]
-fn attach_math_script(parts: &mut Vec<String>, tag_name: &str, script: String) {
-    let base = parts.pop().unwrap_or_else(|| "<mtext></mtext>".to_owned());
-    parts.push(format!(
-        "<{tag_name}><mrow>{base}</mrow><mrow>{script}</mrow></{tag_name}>"
-    ));
 }
 
 #[requires(node.is_element())]
@@ -306,9 +279,7 @@ fn render_math_latex_node(node: Node<'_, '_>) -> String {
 #[ensures(true)]
 fn render_piece(node: Node<'_, '_>) -> TexPiece {
     match node.tag_name().name() {
-        "superscript" => render_docbook_script(node, DocbookScript::Sup),
-        "subscript" => render_docbook_script(node, DocbookScript::Sub),
-        "math" | "mrow" | "mstyle" | "semantics" | "annotation" | "annotation-xml" | "mtd" => {
+        "mrow" | "mstyle" | "semantics" | "annotation" | "annotation-xml" | "mtd" => {
             assemble(&horizontal_items(node))
         }
         "mfrac" => render_frac(node),
@@ -346,18 +317,6 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
     }
 }
 
-/// DocBook `superscript` and `subscript` name only the script.
-///
-/// The base is the preceding sibling. MathML `msup` carries both, so the two
-/// shapes stay separate. A `mover` with an overbar accent (`¯`, `‾` or `ˉ`)
-/// is an overline. Other `mover` elements stay superscripts.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DocbookScript {
-    Sub,
-    Sup,
-}
-
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScriptForm {
@@ -366,29 +325,6 @@ enum ScriptForm {
     /// One layer over the deepest of the base, the subscript, and the
     /// superscript. The two scripts on one base are not two layers.
     SubSup,
-}
-
-#[requires(node.is_element())]
-#[ensures(ret.height != MathHeight::Line)]
-fn render_docbook_script(node: Node<'_, '_>, script: DocbookScript) -> TexPiece {
-    let inner = assemble(&horizontal_items(node));
-    let mut tex = String::new();
-    append_tex(
-        &mut tex,
-        match script {
-            DocbookScript::Sub => "_{",
-            DocbookScript::Sup => "^{",
-        },
-    );
-    append_tex(&mut tex, &inner.tex);
-    tex.push('}');
-    // The base is the preceding sibling. This piece is only the script.
-    new!(TexPiece {
-        tex,
-        height: inner.height.add_layer(),
-        atoms: 0,
-        scripted: true,
-    })
 }
 
 /// A script attaches to the last atom of its base.
@@ -1118,17 +1054,20 @@ struct LatexRun {
 /// this function. A flat overbar (`¯`, `‾` or `ˉ`) is `\bar{\enspace}`
 /// because strict KaTeX rejects the raw characters and MathJax's base packages
 /// do not evaluate text accents. An empty base would give the bar no width.
-/// U+2062 is invisible times and contributes nothing.
+/// The four invisible operators, U+2061 function application, U+2062
+/// invisible times, U+2063 invisible separator and U+2064 invisible plus,
+/// contribute nothing: they only tell a reader how the visible parts relate,
+/// and strict KaTeX rejects them as raw characters.
 #[requires(true)]
 #[ensures(ret.atoms <= 2)]
 #[ensures(ret.tex.chars().next().is_none_or(|ch| {
-    ch != '\u{2062}' && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
+    !is_invisible_operator(ch) && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
 }))]
 #[ensures(ret.tex.chars().next_back().is_none_or(|ch| {
-    ch != '\u{2062}' && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
+    !is_invisible_operator(ch) && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
 }))]
 #[expensive_ensures(
-    !ret.tex.contains('\u{2062}')
+    !ret.tex.contains(is_invisible_operator)
         && !ret.tex.contains('√')
         && !ret.tex.contains('¯')
         && !ret.tex.contains('‾')
@@ -1143,7 +1082,7 @@ fn math_latex_text(text: &str) -> LatexRun {
     let mut tex = String::new();
     let mut atoms = 0u8;
     for character in normalized.chars() {
-        if character == '\u{2062}' {
+        if is_invisible_operator(character) {
             continue;
         }
         if character == ' ' {
@@ -1159,6 +1098,14 @@ fn math_latex_text(text: &str) -> LatexRun {
         atoms = cap_atoms(atoms, 1);
     }
     new!(LatexRun { tex, atoms })
+}
+
+/// Whether `character` is one of the four invisible operators, U+2061 to
+/// U+2064.
+#[requires(true)]
+#[ensures(ret == ('\u{2061}'..='\u{2064}').contains(&character))]
+fn is_invisible_operator(character: char) -> bool {
+    ('\u{2061}'..='\u{2064}').contains(&character)
 }
 
 /// TeX treats `\timesx` as one control word. A following ASCII letter needs
@@ -1277,7 +1224,6 @@ mod tests {
             latex_of("<mtext>√</mtext><msqrt><mn>4</mn></msqrt>"),
             "\\surd\\sqrt{4}"
         );
-        assert_eq!(latex_of("ℵ<subscript>0</subscript>"), "ℵ_{0}");
     }
 
     #[test]
@@ -1612,7 +1558,7 @@ mod tests {
     #[ensures(true)]
     fn cardinal_symbol_stays_character() {
         assert_eq!(latex_of("ℵ"), "ℵ");
-        assert_eq!(latex_of("ℵ<subscript>0</subscript>"), "ℵ_{0}");
+        assert_eq!(latex_of("<msub><mi>ℵ</mi><mn>0</mn></msub>"), "ℵ_{0}");
     }
 
     #[test]
@@ -1677,8 +1623,25 @@ mod tests {
     fn power_and_index_use_braced_scripts() {
         assert_eq!(latex_of("<msup><mi>a</mi><mn>2</mn></msup>"), "a^{2}");
         assert_eq!(latex_of("<msub><mi>a</mi><mn>2</mn></msub>"), "a_{2}");
-        assert_eq!(latex_of("x<superscript>2</superscript>"), "x^{2}");
-        assert_eq!(latex_of("x<subscript>2</subscript>"), "x_{2}");
+    }
+
+    /// The invisible operators U+2061 to U+2064 mark structure for a screen
+    /// reader and print nothing. Strict KaTeX rejects them, so the TeX
+    /// leaves them out.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invisible_operators_print_nothing() {
+        for (body, expected) in [
+            ("<mi>f</mi><mo>&#x2061;</mo><mi>x</mi>", "fx"),
+            ("3&#x2062;x", "3x"),
+            ("<mi>a</mi><mo>&#x2063;</mo><mi>b</mi>", "ab"),
+            ("<mn>2</mn><mo>&#x2064;</mo><mn>3</mn>", "23"),
+        ] {
+            let latex = latex_of(body);
+            assert_eq!(latex, expected, "{body}");
+            assert!(!latex.contains(['\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}']));
+        }
     }
 
     #[test]

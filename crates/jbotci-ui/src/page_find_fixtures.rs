@@ -218,7 +218,10 @@ pub(crate) fn cukta_test_page(page_kind: CuktaPageKind) -> CuktaPageData {
 #[ensures(true)]
 pub(crate) fn cukta_test_section(blocks: Vec<CllBlock>) -> CuktaPageData {
     cukta_test_page(CuktaPageKind::Section {
-        section_heading: "Section heading".to_owned(),
+        section_heading: new!(struct jbotci_web_core::CuktaSectionHeading {
+            number: None,
+            title_inlines: vec![CllInline::Text("Section heading".to_owned())],
+        }),
         section_parse_href: None,
         chapter_title: None,
         previous_section: None,
@@ -234,6 +237,7 @@ pub(crate) fn cukta_test_paragraph(inlines: Vec<CllInline>) -> CllBlock {
     CllBlock::Paragraph {
         anchor_id: None,
         role: None,
+        language: None,
         inlines,
         text: String::new(),
     }

@@ -201,6 +201,7 @@ impl CllBlockVisitor for SearchChunkVisitor<'_, '_, '_> {
                 role,
                 inlines,
                 text,
+                ..
             } => {
                 if text.chars().count() > PARAGRAPH_SEARCH_MIN_CHARS {
                     self.chunks.push(new!(CllSearchChunk {

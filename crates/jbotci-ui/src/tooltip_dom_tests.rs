@@ -338,6 +338,7 @@ fn CardLinkPage() -> Element {
         pending_cukta_scroll,
         base_path: "",
         script: GentufaScript::Latin,
+        language: None,
     };
     let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
     let card_signals = VlackuCardSignals {

@@ -1050,6 +1050,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "build-time edition ancestor constant is a borrowed carrier revalidated by CllEditionAncestor",
     ),
     (
+        "crates/jbotci-cll/src/import.rs:JoinMarkerDecoder",
+        "The walker has no fields.",
+    ),
+    (
         "crates/jbotci-cll/src/import.rs:PendingIndexEntry",
         "pending index entries are private loader intermediates from DocBook indexterm nodes",
     ),
@@ -1084,6 +1088,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/lib.rs:LinkKindCounter",
         "a test visitor that counts one link kind",
+    ),
+    (
+        "crates/jbotci-cll/src/lib.rs:LinkShapeVisitor",
+        "a test visitor that collects nested links and book link targets",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:ModelCmavoList",
@@ -3556,10 +3564,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuDraftState",
         "draft stores independent text inputs and shared search choices. Every field combination is valid, including empty inputs and unnormalized URL values",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:CuktaIndexEntry",
-        "web Cukta index entries are presentation DTOs projected from validated CLL site data",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaModeOption",

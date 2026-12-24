@@ -6678,14 +6678,28 @@ body::-webkit-scrollbar-thumb:hover,
   font-style: normal;
 }
 
-.cll-page .spa-cll-jbophrase {
+.cll-page .spa-cll-jbophrase,
+.cll-page .cited-form {
   font-family: inherit;
   font-style: italic;
 }
 
-.app-page.orthography-zbalermorna .cll-page .spa-cll-jbophrase {
+.app-page.orthography-zbalermorna .cll-page .spa-cll-jbophrase,
+.app-page.orthography-zbalermorna .cll-page .cited-form {
   font-family: var(--lojban-font);
   font-style: normal;
+}
+
+/* An example label is English prose, even inside a Lojban line. */
+.cll-page .example-label {
+  font-family: var(--ui-font);
+  font-style: normal;
+}
+
+/* A place such as x1: the index is a real subscript, and it does not open
+   the line spacing. */
+.cll-page .cll-place sub {
+  line-height: 0;
 }
 
 .cll-page .spa-cll-foreignphrase {
@@ -6700,9 +6714,7 @@ body::-webkit-scrollbar-thumb:hover,
   scroll-margin-top: 3.6rem;
 }
 
-/* Remove the lang selector when the CLL pin moves past 7b59dbe6. */
-.cll-page .zbalermorna,
-.cll-page [lang="zlm"] {
+.cll-page .zbalermorna {
   font-family: var(--lojban-font);
   font-style: normal;
   font-size: 1.1em;

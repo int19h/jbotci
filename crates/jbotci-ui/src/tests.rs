@@ -1060,7 +1060,10 @@ fn page_find_collects_cukta_content_but_not_toc() {
         }],
         current_section_id: None,
         page_kind: CuktaPageKind::Section {
-            section_heading: "Section heading".to_owned(),
+            section_heading: new!(struct jbotci_web_core::CuktaSectionHeading {
+                number: None,
+                title_inlines: vec![CllInline::Text("Section heading".to_owned())],
+            }),
             section_parse_href: None,
             chapter_title: None,
             previous_section: None,
@@ -1069,6 +1072,7 @@ fn page_find_collects_cukta_content_but_not_toc() {
             blocks: vec![CllBlock::Paragraph {
                 anchor_id: None,
                 role: None,
+                language: None,
                 inlines: vec![CllInline::Text("Visible CLL body".to_owned())],
                 text: "Visible CLL body".to_owned(),
             }],
@@ -1157,7 +1161,7 @@ fn unlinked_lojban_word_cell(word: &str) -> CllCmavoListCell {
     new!(CllCmavoListCell::Word {
         inlines: vec![CllInline::LanguageSpan {
             kind: CllLanguageSpanKind::JboPhrase,
-            language: Some("jbo".to_owned()),
+            language: Some(CllLanguage::lojban()),
             inlines: vec![CllInline::Text(word.to_owned())],
         }],
         valsi_words: Vec::new(),
@@ -1179,8 +1183,220 @@ fn dictionary_part(word: &str) -> CllInline {
 fn lojban_part(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
-        language: Some("jbo".to_owned()),
+        language: Some(CllLanguage::lojban()),
         inlines: vec![CllInline::Text(text.to_owned())],
+    }
+}
+
+/// The first block of a book section whose Latin text holds `needle`.
+#[requires(!needle.is_empty())]
+#[ensures(true)]
+fn embedded_cll_block_with(section_id: &str, needle: &str) -> CllBlock {
+    let site = embedded_cll_site().expect("embedded CLL should load");
+    let section = jbotci_cll::cll_lookup_section(site, section_id).expect("the section exists");
+    section
+        .blocks
+        .iter()
+        .find(|block| {
+            crate::page_find_view_tests::cll_test_block_texts(block, GentufaScript::Latin)
+                .concat()
+                .contains(needle)
+        })
+        .expect("a block holds the text")
+        .clone()
+}
+
+/// Each `<a>` element of `html` that holds only text: its `href` and its
+/// text, with the entities that the renderer writes decoded.
+#[requires(true)]
+#[ensures(true)]
+fn html_text_links(html: &str) -> Vec<(String, String)> {
+    let decode = |text: &str| text.replace("&#39;", "'").replace("&amp;", "&");
+    let mut links = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<a ") {
+        rest = &rest[start..];
+        let open_end = rest.find('>').expect("the tag closes");
+        let open = &rest[..open_end];
+        let after = &rest[open_end + 1..];
+        let text_end = after.find('<').unwrap_or(after.len());
+        if after[text_end..].starts_with("</a>") {
+            let href = open
+                .split("href=\"")
+                .nth(1)
+                .and_then(|value| value.split('"').next())
+                .unwrap_or_default();
+            links.push((decode(href), decode(&after[..text_end])));
+        }
+        rest = after;
+    }
+    links
+}
+
+/// The deepest nesting of `<a>` elements in `html`.
+#[requires(true)]
+#[ensures(true)]
+fn html_link_depth(html: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let mut rest = html;
+    while let Some(at) = [rest.find("<a "), rest.find("</a>")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        if rest[at..].starts_with("</a>") {
+            depth -= 1;
+        } else {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+        rest = &rest[at + 3..];
+    }
+    deepest
+}
+
+/// In the summary of constructs, the app draws the cited `pe'e` as a link to
+/// the dictionary and the rest of the label as a link to the section, side
+/// by side. The neighbouring `gek` cell stays one section link.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn the_app_keeps_a_cited_form_and_its_section_link_apart() {
+    let block = embedded_cll_block_with("section-constructs-summary", "pe'e + jek");
+    let html = crate::page_find_view_tests::cll_test_block_html(&block, GentufaScript::Latin);
+    assert_eq!(html_link_depth(&html), 1, "{html}");
+    let links = html_text_links(&html);
+    for (label, section_id) in [
+        ("+ jek", "section-termsets"),
+        ("+ joik", "section-non-logical-continued"),
+    ] {
+        let at = links
+            .iter()
+            .position(|(_, text)| text == label)
+            .unwrap_or_else(|| panic!("a link with the text {label}: {links:?}"));
+        assert!(
+            links[at].0.ends_with(&format!("/{section_id}")),
+            "{links:?}"
+        );
+        assert_eq!(links[at - 1].1, "pe'e", "{links:?}");
+        assert!(links[at - 1].0.ends_with("/vlacku/pe%27e"), "{links:?}");
+    }
+    // The `gek` cell right after `pe'e + jek` stays one section link.
+    let at = links
+        .iter()
+        .position(|(_, text)| text == "+ jek")
+        .expect("the termsets row");
+    assert_eq!(links[at + 1].1, "gek", "{links:?}");
+    assert!(links[at + 1].0.ends_with("/section-termsets"), "{links:?}");
+    let texts = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
+    let row = texts.concat();
+    assert!(row.contains("pe'e + jek"), "{texts:?}");
+    assert!(row.contains("pe'e + joik"), "{texts:?}");
+}
+
+/// A table cell marked as Lojban gives its language to the text inside it,
+/// so the text is drawn in the reader's script, and Find indexes that text.
+/// The English column and Latin mode stay as they are.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_lojban_table_cell_draws_its_text_in_the_reader_script() {
+    let heading = "la berti brife jo'u la solri";
+    let body = "i ba bo la solri co'a glare dirce i ba zi bo le litru co'u dasni le kosta";
+    let block = embedded_cll_block_with("section-north-wind", heading);
+    let latin = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
+    assert!(latin.iter().any(|text| text == heading), "{latin:?}");
+    assert!(latin.iter().any(|text| text == body), "{latin:?}");
+    for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+        let texts = crate::page_find_view_tests::cll_test_block_texts(&block, script);
+        for lojban in [heading, body] {
+            let shown = display_lojban_text(script, lojban);
+            assert_ne!(shown, lojban);
+            assert!(texts.contains(&shown), "{script:?} {lojban}: {texts:?}");
+            assert!(
+                !texts.iter().any(|text| text == lojban),
+                "{script:?}: {texts:?}"
+            );
+            // Find counts the shown text as often as Latin mode counts the
+            // Latin text. The heading also opens the first row.
+            assert_eq!(
+                crate::page_find_view_tests::cll_test_block_count(&shown, &block, script),
+                crate::page_find_view_tests::cll_test_block_count(
+                    lojban,
+                    &block,
+                    GentufaScript::Latin
+                ),
+            );
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "The North Wind and the Sun")
+        );
+        assert_eq!(texts.len(), latin.len());
+    }
+}
+
+/// A section heading draws its number and the title as the book marks it
+/// up: the cited `mi` keeps its role, its language and its dictionary link,
+/// and it is drawn in the reader's script. Find reads the number and the
+/// title as one run, so a query for the whole heading finds one result.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_section_heading_keeps_its_cited_forms_in_the_app() {
+    let site = embedded_cll_site().expect("embedded CLL should load");
+    let section = jbotci_cll::cll_lookup_section(site, "section-mi-series").expect("7.2 exists");
+    let heading = new!(struct jbotci_web_core::CuktaSectionHeading {
+        number: section.number,
+        title_inlines: section.title_inlines.clone(),
+    });
+    let (html, texts) =
+        crate::page_find_view_tests::cll_test_heading(&heading, GentufaScript::Latin);
+    assert_eq!(texts.concat(), "7.2. Personal pro-sumti: the mi-series");
+    assert!(html.contains("cited-form"), "{html}");
+    assert!(html.contains("lang=\"jbo\""), "{html}");
+    let links = html_text_links(&html);
+    assert!(
+        links
+            .iter()
+            .any(|(href, text)| text == "mi" && href.ends_with("/vlacku/mi")),
+        "{links:?}"
+    );
+    let (_, cyrillic) =
+        crate::page_find_view_tests::cll_test_heading(&heading, GentufaScript::Cyrillic);
+    let cyrillic_heading = format!(
+        "7.2. Personal pro-sumti: the {}-series",
+        display_cmavo_word(GentufaScript::Cyrillic, "mi")
+    );
+    assert_eq!(cyrillic.concat(), cyrillic_heading);
+
+    // The heading has more than one leaf, so one result for the whole
+    // heading shows that its leaves form one run. The marks of that result
+    // cover the number, the cited word and the suffix.
+    for (script, expected, leaves) in [
+        (
+            GentufaScript::Latin,
+            "7.2. Personal pro-sumti: the mi-series".to_owned(),
+            texts.len(),
+        ),
+        (GentufaScript::Cyrillic, cyrillic_heading, cyrillic.len()),
+    ] {
+        assert!(leaves > 2, "{script:?}: the heading has {leaves} leaves");
+        let (html, count) =
+            crate::page_find_view_tests::cll_test_heading_find(&expected, &heading, script);
+        assert_eq!(count, 1, "{script:?}: {html}");
+        let indexes = crate::page_find_view_tests::page_find_mark_indexes(&html);
+        assert!(indexes.len() > 1, "{script:?}: {indexes:?}");
+        assert!(
+            indexes.iter().all(|index| *index == 0),
+            "{script:?}: {indexes:?}"
+        );
+        assert_eq!(
+            crate::page_find_view_tests::page_find_marked_texts(&html).concat(),
+            expected,
+            "{script:?}"
+        );
     }
 }
 
@@ -1235,6 +1451,7 @@ fn page_find_scripts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
             unlinked_lojban_word_cell(word),
             new!(CllCmavoListCell::Other {
                 inlines: vec![CllInline::Text("COI".to_owned())],
+                language: None,
             }),
         ]]);
         let texts =
@@ -1438,7 +1655,7 @@ fn cll_zbalermorna_span() -> CllInline {
         kind: CllLanguageSpanKind::ForeignPhrase {
             role: Some(CllPhraseRole::Zbalermorna),
         },
-        language: Some("jbo".to_owned()),
+        language: Some(CllLanguage::lojban()),
         inlines: vec![CllInline::Text("\u{eda0}\u{ed86}\u{eda2}".to_owned())],
     }
 }
@@ -1449,14 +1666,15 @@ fn cll_role_render_probe(script: GentufaScript) -> Element {
     let zbalermorna = cll_zbalermorna_span();
     let hangul = CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::Phrase {
-            role: CllPhraseRole::Hangul,
+            role: Some(CllPhraseRole::Hangul),
         },
-        language: Some("ko".to_owned()),
+        language: CllLanguage::parse("ko"),
         inlines: vec![CllInline::Text("자모".to_owned())],
     };
     let block = CllBlock::Paragraph {
         anchor_id: None,
         role: None,
+        language: None,
         inlines: vec![zbalermorna, hangul],
         text: String::new(),
     };
@@ -1483,7 +1701,10 @@ fn cll_reader_renders_phrase_role_classes() {
             html.contains("\u{eda0}\u{ed86}\u{eda2}"),
             "{script:?}: {html}"
         );
-        assert!(html.contains("class=\"hangul\" lang=\"ko\""), "{html}");
+        assert!(
+            html.contains("class=\"cll-phrase hangul\" lang=\"ko\""),
+            "{html}"
+        );
         assert!(html.contains("자모"), "{html}");
     }
 }
@@ -1509,6 +1730,7 @@ fn render_cll_find_probe(props: (Vec<CllInline>, String)) -> Element {
     let block = CllBlock::Paragraph {
         anchor_id: None,
         role: None,
+        language: None,
         inlines,
         text: String::new(),
     };
@@ -1532,7 +1754,7 @@ fn cll_find_marks_a_match_across_a_role_span() {
             CllInline::Text("apostrophe, ".to_owned()),
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::Phrase {
-                    role: CllPhraseRole::Ipa,
+                    role: Some(CllPhraseRole::Ipa),
                 },
                 language: None,
                 inlines: vec![CllInline::Text("[h]".to_owned())],
@@ -1556,7 +1778,6 @@ fn cll_find_marks_across_emphasis_and_links() {
         vec![
             CllInline::Text("Only ".to_owned()),
             CllInline::Emphasis {
-                language: None,
                 inlines: vec![CllInline::Text("describes".to_owned())],
             },
             CllInline::Text(" ".to_owned()),
@@ -1582,7 +1803,6 @@ fn cll_find_preserves_matches_inside_elements() {
         vec![
             CllInline::Text("a".to_owned()),
             CllInline::Emphasis {
-                language: None,
                 inlines: vec![CllInline::Text("aa".to_owned())],
             },
             CllInline::Text(" aa".to_owned()),
@@ -1612,6 +1832,7 @@ fn cll_find_keeps_inline_boundaries_within_their_block() {
             .map(|text| CllBlock::Paragraph {
                 anchor_id: None,
                 role: None,
+                language: None,
                 inlines: vec![CllInline::Text(text.to_owned())],
                 text: text.to_owned(),
             })
@@ -1641,15 +1862,15 @@ fn cll_find_keeps_aligned_gloss_cells_separate() {
             aligned,
             itemized: false,
             parse_href: None,
-            rows: vec![new!(CllInterlinearRow {
-                kind: jbotci_cll::CllInterlinearRowKind::Jbo,
-                cells: vec![
-                    vec![CllInline::Text("mi".to_owned())],
-                    vec![CllInline::Text("klama".to_owned())],
-                ],
-            })],
-            natlang: Vec::new(),
-            comments: Vec::new(),
+            lines: vec![CllInterlinearLine::Row {
+                row: new!(struct jbotci_cll::CllInterlinearRow {
+                    kind: jbotci_cll::CllInterlinearRowKind::Jbo,
+                    cells: vec![
+                        vec![CllInline::Text("mi".to_owned())],
+                        vec![CllInline::Text("klama".to_owned())],
+                    ],
+                }),
+            }],
         };
         assert_eq!(
             crate::page_find_view_tests::cll_test_block_count(
@@ -1771,12 +1992,112 @@ fn cll_span_uses_lojban_script_keeps_zbalermorna_role_text() {
     let zbalermorna = CllLanguageSpanKind::ForeignPhrase {
         role: Some(CllPhraseRole::Zbalermorna),
     };
-    assert!(!cll_span_uses_lojban_script(zbalermorna, Some("jbo"), true));
+    let lojban = CllLanguage::lojban();
+    assert!(!cll_span_uses_lojban_script(
+        &zbalermorna,
+        Some(&lojban),
+        true
+    ));
     assert!(cll_span_uses_lojban_script(
-        CllLanguageSpanKind::JboPhrase,
+        &CllLanguageSpanKind::JboPhrase,
         None,
         false
     ));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_cll_english_in_lojban_probe(script: GentufaScript) -> Element {
+    // `mi cusku zoi .ku'ot. <phrase xml:lang="en">John</phrase> .ku'ot.`
+    let block = CllBlock::InterlinearGloss {
+        id: None,
+        aligned: false,
+        itemized: false,
+        parse_href: None,
+        lines: vec![CllInterlinearLine::Row {
+            row: new!(struct jbotci_cll::CllInterlinearRow {
+                kind: jbotci_cll::CllInterlinearRowKind::Jbo,
+                cells: vec![vec![
+                    // A whole utterance: the script converter keeps a text
+                    // that does not parse (such as `zoi` with no quote) in
+                    // Latin letters.
+                    CllInline::Text("do cusku ".to_owned()),
+                    CllInline::LanguageSpan {
+                        kind: CllLanguageSpanKind::Phrase { role: None },
+                        language: CllLanguage::parse("en"),
+                        inlines: vec![CllInline::Text("John".to_owned())],
+                    },
+                ]],
+            }),
+        }],
+    };
+    crate::page_find_view_tests::render_cll_test_block(&block, "", script)
+}
+
+/// An English phrase inside a Lojban line keeps its Latin letters when the
+/// reader shows Lojban in another script, while the Lojban words around it
+/// change script.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_english_phrase_in_a_lojban_line_keeps_its_letters() {
+    for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+        let mut dom = VirtualDom::new_with_props(render_cll_english_in_lojban_probe, script);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(
+            html.contains("<span class=\"cll-phrase\" lang=\"en\">John</span>"),
+            "{script:?}: {html}"
+        );
+        assert!(!html.contains("cusku"), "{script:?}: {html}");
+    }
+}
+
+/// The script rule for a span is the shared Lojban-context rule. An English
+/// phrase inside a Lojban line keeps its letters, and a cited Lojban form in
+/// English prose takes the reader's script.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_span_script_follows_the_shared_lojban_rule() {
+    let lojban = CllLanguage::lojban();
+    let english = CllLanguage::parse("en").expect("en is a language tag");
+    let phrase = |role| CllLanguageSpanKind::Phrase { role };
+    let cases = [
+        // (span, language, inside Lojban text, takes the Lojban script)
+        (phrase(None), Some(&english), true, false),
+        (phrase(None), None, true, true),
+        (phrase(None), Some(&lojban), false, true),
+        (phrase(None), None, false, false),
+        (
+            phrase(Some(CllPhraseRole::CitedForm)),
+            Some(&lojban),
+            false,
+            true,
+        ),
+        (
+            phrase(Some(CllPhraseRole::ExampleLabel)),
+            Some(&english),
+            true,
+            false,
+        ),
+        (CllLanguageSpanKind::JboPhrase, None, false, true),
+        // A span with no language inherits its parent's context. Every
+        // foreign phrase in the book states its language.
+        (
+            CllLanguageSpanKind::ForeignPhrase { role: None },
+            None,
+            true,
+            true,
+        ),
+    ];
+    for (kind, language, context, expected) in cases {
+        assert_eq!(
+            cll_span_uses_lojban_script(&kind, language, context),
+            expected,
+            "{kind:?} {language:?} in Lojban: {context}"
+        );
+    }
 }
 
 #[test]
@@ -1886,6 +2207,7 @@ fn markup_in_a_valsi_part_stays_text_in_the_reader() {
 fn page_find_keeps_an_english_bracket_in_latin() {
     let block = cmavo_list_of(vec![vec![new!(CllCmavoListCell::Other {
         inlines: vec![CllInline::Text("[idiom]".to_owned())],
+        language: None,
     })]]);
     assert_eq!(
         crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna),
@@ -3192,6 +3514,44 @@ fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
     &rule_tail[..rule_end]
 }
 
+// The app loads the CLL book's own build of Crisa, so that the bare
+// Zbalermorna vowel marks of CLL section 3.12 sit on its dotted circle. A pin
+// move that changes the book's font must bring the new file along.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn the_app_crisa_font_is_the_cll_books_build() {
+    let app_font: &[u8] = include_bytes!("../assets/fonts/crisa-cll.otf");
+    let book_font: &[u8] = include_bytes!("../../../vendor/cll/assets/fonts/crisa-cll.otf");
+    assert!(
+        app_font == book_font,
+        "crisa-cll.otf differs from the pinned CLL book's file"
+    );
+
+    // The face that the font stacks name must load the book's build. The
+    // expected URL comes from a separate asset of the same file, so it does
+    // not depend on `CRISA` and holds no build hash. In a native test an
+    // asset URL is the path of its source file, so the test can also read
+    // the bytes that the face loads.
+    let css = font_face_css();
+    let face = css
+        .split("@font-face")
+        .find(|face| face.contains("font-family: \"Crisa\";"))
+        .expect("the font stacks name the family \"Crisa\"");
+    let src = face
+        .split_once("src: url(\"")
+        .and_then(|(_, rest)| rest.split_once("\")"))
+        .map(|(url, _)| url)
+        .expect("the Crisa face has a source URL");
+    let book_asset = asset!("/assets/fonts/crisa-cll.otf").to_string();
+    assert_eq!(src, book_asset, "the Crisa face loads another file");
+    let loaded = std::fs::read(src).expect("a native asset URL is a readable path");
+    assert!(
+        loaded == book_font,
+        "the Crisa face loads a file that differs from the pinned CLL book's file"
+    );
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -3264,17 +3624,17 @@ fn zbalermorna_linked_lojban_css_uses_lojban_font() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn cll_zbalermorna_role_and_legacy_language_share_the_same_style() {
+fn cll_zbalermorna_role_uses_the_lojban_font() {
     let css = include_str!("../assets/main.css");
     let role = css_rule(css, ".cll-page .zbalermorna");
-    let legacy = css_rule(css, ".cll-page [lang=\"zlm\"]");
     let (_, role_style) = role.split_once('{').expect("role style");
-    let (_, legacy_style) = legacy.split_once('{').expect("legacy style");
-    assert_eq!(role_style, legacy_style);
     assert!(role_style.contains("font-family: var(--lojban-font);"));
     assert!(role_style.contains("font-style: normal;"));
     assert!(role_style.contains("font-size: 1.1em;"));
     assert!(role_style.contains("font-weight: 400;"));
+    // The edition writes Zbalermorna as `xml:lang="jbo"` with the role, so
+    // no style hangs on the old private language tag.
+    assert!(!css.contains("[lang=\"zlm\"]"));
 }
 
 #[test]
