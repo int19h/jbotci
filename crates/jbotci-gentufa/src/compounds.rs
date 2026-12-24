@@ -184,7 +184,6 @@ struct FlatNodeRecord {
     token_kind: Option<WordKind>,
     ref_markers: MetadataBag<ReferenceMarker>,
     node_types: MetadataBag<String>,
-    computed_gloss: Option<String>,
     keep_structural_host: bool,
     direct_children: Vec<FlatNodeId>,
     rebuilt_items: Vec<FlatRebuiltItem>,
@@ -476,7 +475,6 @@ fn flatten_collected_tree(
                     token_kind: node_data.token_kind,
                     ref_markers: node_data.ref_markers,
                     node_types: node_data.node_types,
-                    computed_gloss: node_data.computed_gloss,
                     keep_structural_host: node_data.keep_structural_host,
                     direct_children: Vec::new(),
                     rebuilt_items: Vec::new(),
@@ -539,7 +537,6 @@ fn placeholder_flat_node() -> FlatNodeRecord {
         token_kind: None,
         ref_markers: MetadataBag::empty(),
         node_types: MetadataBag::empty(),
-        computed_gloss: None,
         keep_structural_host: false,
         direct_children: Vec::new(),
         rebuilt_items: Vec::new(),
@@ -916,7 +913,6 @@ pub(super) fn rewrite_compounds<S: BlocksLayoutSink>(
                     std::mem::take(&mut group.node_types),
                     vec![item],
                     source,
-                    None,
                 )
                 .expect("compound has positive source coverage"),
             )
@@ -983,7 +979,6 @@ pub(super) fn rewrite_compounds<S: BlocksLayoutSink>(
             depth: 0,
             raw_text: source_text_for_range(source, span),
             leaf_word,
-            computed_gloss: rec_data.computed_gloss,
         });
         built_nodes[nid.index] = Some(rebuilt_node);
     }
@@ -1452,7 +1447,6 @@ mod tests {
             vec!["Fixture".to_owned()],
             items,
             source,
-            None,
         )
         .expect("fixture has source coverage")
     }

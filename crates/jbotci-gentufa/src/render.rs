@@ -1223,9 +1223,9 @@ fn block_gloss_text<Tooltip, ReferenceTooltip>(
     block: &GentufaBlock<Tooltip, ReferenceTooltip>,
 ) -> Option<&str> {
     block
-        .computed_gloss
-        .as_deref()
-        .or_else(|| block.glosses.first().map(String::as_str))
+        .glosses
+        .first()
+        .map(String::as_str)
         .filter(|text| !text.is_empty())
 }
 
@@ -2305,7 +2305,6 @@ mod tests {
                 display_text: "mi".to_owned(),
                 glosses: Vec::new(),
                 definition: None,
-                computed_gloss: None,
                 tooltip: None::<()>,
             })],
             max_col: 1,
@@ -2365,7 +2364,6 @@ mod tests {
             display_text: "ny".to_owned(),
             glosses: Vec::new(),
             definition: None,
-            computed_gloss: None,
             tooltip: None,
         })
     }
@@ -2403,7 +2401,6 @@ mod tests {
             display_text: String::new(),
             glosses: Vec::new(),
             definition: None,
-            computed_gloss: None,
             tooltip: None,
         })
     }
