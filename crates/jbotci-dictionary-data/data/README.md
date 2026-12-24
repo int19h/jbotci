@@ -118,7 +118,7 @@ standing is experimental cannot hold an official rafsi, so the import rejects
 such a row, also when the form is in both columns.
 Lensisku also lists a gismu's 4-letter rafsi (the gismu minus its final vowel)
 as a structured rafsi. jbotci derives that form itself, so the importer
-discards exactly the derived form.
+discards exactly the derived form, before it applies the rules for the columns.
 
 Short-rafsi availability uses the standing of each listed claim.
 An official claim takes priority over experimental claims on the same form.

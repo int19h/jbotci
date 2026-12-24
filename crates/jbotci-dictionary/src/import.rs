@@ -220,6 +220,9 @@ struct LensiskuRow {
 impl LensiskuRow {
     /// Convert a word row into an entry of type `word_type`.
     ///
+    /// The derived 4-letter form of a gismu is dropped first, whatever column
+    /// lists it. The rules below apply to the other forms.
+    ///
     /// Each form keeps the standing of the column it came from. If the row
     /// lists a form in both columns, the form is official: an official claim
     /// takes priority over an experimental claim on the same form, here as in
@@ -236,6 +239,14 @@ impl LensiskuRow {
                     .iter()
                     .all(|rafsi| rafsi.standing == RafsiClaimKind::Experimental))
     }) || ret.is_err())]
+    #[ensures(
+        ret.iter().flat_map(|entry| &entry.rafsi).all(|claim| {
+            (claim.standing == RafsiClaimKind::Official)
+                == old(self.rafsi.iter().map(|form| StoredKey::of(form)).collect::<Vec<_>>())
+                    .contains(&StoredKey::of(&claim.form))
+        }),
+        "a claim is official exactly when the official column lists its form"
+    )]
     fn into_entry(
         self,
         word_type: WordType,
