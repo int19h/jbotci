@@ -1638,19 +1638,31 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
       });
     }
 
-    await t.test("a popup that Find replaces keeps the tab used last", async () => {
+    await t.test("a new popup element for the open pair shows the tab used last", async () => {
       await withHost(900, "gentufa-mekso-quadratic", async (page, host) => {
         await page.locator("#gentufa-text-output .mekso-formula").nth(3).click();
         const popup = page.locator("#gentufa-text-output .mekso-popup").nth(3);
         await popup.locator('.mekso-tab[data-mekso-tab="markdown"]').click();
-        await popup.evaluate((node) => {
-          node.__beforeFind = true;
-        });
-        // Find marks render the run again, with new elements for the pair.
+        // Find marks give the formula a new element, but no render of this
+        // host gives the popup one. So the test puts a new popup element in
+        // place, as a render does: hidden, on the first tab.
         checkFound(await host.find("𝑏"), "find while the popup is open", { wholeMarks: true });
+        await popup.evaluate((node) => {
+          const fresh = node.cloneNode(true);
+          fresh.hidden = true;
+          fresh.querySelectorAll(":scope > .mekso-tabs > .mekso-tab").forEach((tab, index) => {
+            tab.setAttribute("aria-selected", index === 0 ? "true" : "false");
+            tab.tabIndex = index === 0 ? 0 : -1;
+          });
+          fresh.querySelectorAll(":scope > .mekso-pane").forEach((pane, index) => {
+            pane.hidden = index !== 0;
+          });
+          fresh.__fresh = true;
+          node.replaceWith(fresh);
+        });
         await frames(page);
         const state = await popup.evaluate((node) => ({
-          replaced: node.__beforeFind !== true,
+          fresh: node.__fresh === true,
           open: !node.hidden,
           selected: Array.from(node.querySelectorAll(":scope > .mekso-tabs > .mekso-tab"))
             .filter((tab) => tab.getAttribute("aria-selected") === "true")
@@ -1659,8 +1671,8 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
             .filter((pane) => !pane.hidden)
             .map((pane) => pane.dataset.meksoTab),
         }));
-        assert.deepEqual(state, { replaced: true, open: true, selected: ["markdown"], shown: ["markdown"] });
-        await host.clear();
+        assert.deepEqual(state, { fresh: true, open: true, selected: ["markdown"], shown: ["markdown"] });
+        assert.equal((await box(page, 3)).expanded, "true");
       });
     });
 

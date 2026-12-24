@@ -521,9 +521,10 @@ test("a new parse closes the open formula popup", { skip: !baseUrl }, async (t) 
   const oldLinear = await formula.getAttribute("data-mekso-linear");
   await formula.click();
   assert.equal(await page.locator("#gentufa-text-output .mekso-popup").evaluate((node) => !node.hidden), true);
-  // The new text has a formula in the same place. A fill types without a
-  // press, so no press outside the popup closes it.
+  // The new text has a formula in the same place. The fill and the Enter
+  // key on Parse use no pointer, so no press outside the popup closes it.
   await page.locator("#gentufa-text").fill("li re fe'i ci");
+  await page.getByRole("button", { name: "Parse", exact: true }).press("Enter");
   await page.waitForFunction(
     (old) => {
       const formulas = document.querySelectorAll("#gentufa-text-output .mekso-formula");
