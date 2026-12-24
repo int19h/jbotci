@@ -2,7 +2,8 @@
 // page-find harness inject the same states, so both build them here.
 use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
-use jbotci_web_core::GentufaCell;
+use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan};
+use jbotci_web_core::{GentufaCell, GentufaMeksoRun, GentufaMeksoRunData};
 
 #[requires(true)]
 #[ensures(true)]
@@ -292,6 +293,24 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
             role: GentufaBlockRole::Normal,
         }],
         plain_fragments: Vec::new(),
+        mekso_presentation: Some(GentufaMeksoPresentation {
+            runs: vec![new!(GentufaMeksoRun::Formula {
+                space_before: false,
+                original: vec![GentufaBracketFragment::Text {
+                    text: "re".to_owned(),
+                    role: GentufaBlockRole::Normal,
+                }],
+                // The formula is the first word of its text.
+                expression: new!(MeksoExpr::Numeral {
+                    text: "2".to_owned(),
+                    origin: NotationOrigin::Written {
+                        words: new!(WordSpan { start: 0, end: 1 }),
+                    },
+                }),
+                linear: "2".to_owned(),
+            })],
+        }),
+        mekso_error: None,
         blocks_layout: new!(GentufaBlocksLayout {
             blocks: vec![new!(GentufaBlock {
                 compound_kind: None,
@@ -317,7 +336,6 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
                 display_text: "block label".to_owned(),
                 glosses: vec!["block gloss".to_owned()],
                 definition: None,
-                computed_gloss: None,
                 tooltip: None,
             })],
             max_col: 1,
@@ -338,7 +356,6 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
                 tooltip: None,
                 role: GentufaBlockRole::Normal,
             }],
-            computed_gloss: None,
             ref_markers: vec![edge_marker],
             glosses: Vec::new(),
             definition: None,

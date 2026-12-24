@@ -902,6 +902,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "kind enablement booleans and the independently validated structure-bracket value form accept every typed combination",
     ),
     (
+        "apps/jbotci/src/lsp.rs:PendingAnalysis",
+        "any task handle and any flag form one pending analysis, and the task reads only that flag",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:ServerInitializationOptions",
         "the optional current and legacy inlay wire shapes are validated for mutual exclusion during initialization",
     ),
@@ -974,6 +978,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "protocol test harness permits stdin to become absent during orderly shutdown while ownership of the remaining child handles stays independent",
     ),
     (
+        "apps/jbotci/tests/lsp.rs:ServerExit",
+        "a test record of any exit status and any stderr text, and the caller checks both",
+    ),
+    (
         "apps/jbotci/tests/support/cli.rs:CapturedCliRun",
         "test helper records CLI process output after run_cli returns a status",
     ),
@@ -1044,6 +1052,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/import.rs:PendingIndexEntry",
         "pending index entries are private loader intermediates from DocBook indexterm nodes",
+    ),
+    (
+        "crates/jbotci-cll/src/import.rs:SeparatorRequest",
+        "private request of a child element for a space before or after its inlines; every flag combination is valid",
     ),
     (
         "crates/jbotci-cll/src/import.rs:SectionParseContext",
@@ -1832,6 +1844,106 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/brackets.rs:GeneratedBracketVisitor",
         "generated bracket rendering uses this as a mutable TreeVisitor accumulator; stack/root balance is controlled by TreeVisitor enter/exit calls and output tests",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:PlainSpacing",
+        "two flags of plain's separator state; every pair is a reachable state",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:ChainLink",
+        "every operator and operand pair is a valid link; the Chain invariant checks the operator levels",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Children",
+        "an iterator over the values that one node's children pushed, checked by each reduction as it takes them",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Recorder",
+        "a test writer that records events; any recorded list is valid",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:TexWriter",
+        "a sink for presentation events; its fence stack balances because the shared stream closes every node it opens",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathmlWriter",
+        "a sink for presentation events that holds only its output",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:LinearWriter",
+        "a sink for presentation events that holds only its output",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Frame",
+        "a stack length and a cursor taken together before a walk; any pair is a valid start, and frame_words checks the span against the cursor after the walk",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:MeksoShape",
+        "shape analysis accumulates independent operation and modifier flags",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RecoveredProjection",
+        "walker state changes on every event; visit states the bound of the next role record",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RoleVisit",
+        "an entry role and the first word of its node; every pair names a possible node",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RoleRecord",
+        "a pre-order record of one entry role; record fills the descendant count and the clean flag after the walk of its subtree",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RecoveredRoles",
+        "an accumulator of role records and a recovery item count; record keeps each record consistent with its subtree",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Work",
+        "test counters of token visits and leftover skip records; every count is a reachable state",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Lcg",
+        "the state of a test pseudo-random generator; every value is a valid state",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:SimpleLetterName",
+        "walk counters for a MAhO operand; any count of letter strings with any flag is a reachable state, and of reads them together",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:LetterSeries",
+        "the state of a letter string while it is read; letter and digit keep the shift rules, and finish refuses a pending shift",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:RecoveredLetterSumti",
+        "one flag set by a walk over a recovered letter sumti; both values are valid",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:BrokenRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:AnaphorRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:ViewRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:AttachmentRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Attachments",
+        "a stack of base frames that changes on every base; enter, leave and owns state the frame bounds",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:InterleavingScan",
+        "walk state of one scan: the base frames of the walk and one flag that only turns on; every combination is reachable",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Projection",
+        "walker state changes on every event; the methods that change it state the stack, mode and cursor rules",
     ),
     (
         "crates/jbotci-output/src/indentation.rs:InvalidIndentation",
@@ -3592,6 +3704,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaError",
         "web error payload preserves structured parser diagnostics for transport",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaMeksoPresentation",
+        "mekso presentation is assembled from the shared projection and checked by host tests",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSuccess",

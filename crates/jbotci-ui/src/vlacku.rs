@@ -958,8 +958,8 @@ pub(super) fn render_dictionary_tooltip_card(
                     }
                 }
                 span { class: "tooltip-head-tags",
-                    if let Some(word_type) = &card.word_type {
-                        span { class: word_type_tag_class(card.word_type_key.as_deref().unwrap_or_default()), "{word_type}" }
+                    if let Some((word_type, word_type_key)) = card.word_type.as_deref().zip(card.word_type_key.as_deref()) {
+                        span { class: word_type_tag_class(word_type_key), "{word_type}" }
                     }
                     if let Some(selmaho) = &card.selmaho {
                         span { class: "dictionary-meta-segment dictionary-selmaho-tag",
@@ -1064,8 +1064,8 @@ pub(super) fn render_reference_dictionary_card(
                     }
                 }
                 span { class: "tooltip-head-tags",
-                    if let Some(word_type) = &card.word_type {
-                        span { class: word_type_tag_class(card.word_type_key.as_deref().unwrap_or_default()), "{word_type}" }
+                    if let Some((word_type, word_type_key)) = card.word_type.as_deref().zip(card.word_type_key.as_deref()) {
+                        span { class: word_type_tag_class(word_type_key), "{word_type}" }
                     }
                     if let Some(selmaho) = &card.selmaho {
                         span { class: "dictionary-meta-segment dictionary-selmaho-tag",
@@ -2456,11 +2456,12 @@ pub(super) fn vlacku_metadata_pill_view(
     base_path: &str,
 ) -> PageFindNode {
     let mut children = Vec::new();
-    if let Some(word_type) = &card.word_type {
-        let word_type_class =
-            word_type_tag_class(card.word_type_key.as_deref().unwrap_or_default());
+    if let Some((word_type, word_type_key)) =
+        card.word_type.as_deref().zip(card.word_type_key.as_deref())
+    {
+        let word_type_class = word_type_tag_class(word_type_key);
         children.push(page_find_wrap(
-            page_find_text(word_type.as_str()),
+            page_find_text(word_type),
             move |children| rsx! { span { class: "{word_type_class}", {children} } },
         ));
     }

@@ -155,8 +155,7 @@ pub(crate) fn capture_bare_tree_trace(
                 let is_safe_multi_child = matches!(
                     node.label.as_str(),
                     "BridiTail" | "AfterthoughtBridiTail" | "BoGroupedBridiTail" | "Selbri"
-                ) && node.ref_markers.is_empty()
-                    && node.computed_gloss.is_none();
+                ) && node.ref_markers.is_empty();
                 bare_nodes.push(new!(BareNodeTraceRecord {
                     raw_id: node.id,
                     parent_raw_id,
@@ -1340,7 +1339,6 @@ mod linearity_tests {
             vec![label.to_owned()],
             children_items,
             source,
-            None,
         )
         .expect("synthetic node has items")
     }
@@ -1837,7 +1835,6 @@ mod linearity_tests {
                 vec!["Quantifier".to_owned()],
                 vec![cmavo_leaf_item(1, "ro", r_ro)],
                 source_1,
-                None,
             )
             .expect("non-empty donor");
             for d in 0..depth {
@@ -1861,7 +1858,6 @@ mod linearity_tests {
                     vec![format!("EmptiedDonorType_{d}")],
                     vec![new!(BlockChildItem::Node(donor))],
                     source_1,
-                    None,
                 )
                 .expect("non-empty donor wrapper");
             }
@@ -2004,7 +2000,6 @@ mod linearity_tests {
                     }),
                 })],
                 source_5,
-                None,
             )
             .expect("non-empty leaf host");
             for d in 0..depth {
@@ -2028,7 +2023,6 @@ mod linearity_tests {
                     vec![format!("CollapsibleType_{d}")],
                     vec![new!(BlockChildItem::Node(chain))],
                     source_5,
-                    None,
                 )
                 .expect("non-empty collapsible wrapper");
             }

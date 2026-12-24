@@ -14,12 +14,18 @@ use std::borrow::Cow;
 
 use super::*;
 use crate::visitor::visit_inline_run_without_phrase_spans;
+use crate::xml_space::{
+    NO_BREAK_SPACE, is_all_xml_space, plain_preformatted_text, plain_prose_text, split_plain_space,
+    trim_xml_space, trim_xml_space_end,
+};
 
-/// Appends `text` as inert content in the dialect.
+/// Appends `text` as inert content in the dialect. Markdown writes U+00A0
+/// as an ordinary space.
 #[requires(true)]
 #[ensures(true)]
 fn push_text(output: &mut jbotci_budget::TextBuffer, text: &str, dialect: CllMarkdownDialect) {
     let scope = output.scope();
+    let text = &plain_prose_text(text);
     match dialect {
         CllMarkdownDialect::GitHub => output.push_str(text),
         CllMarkdownDialect::Discord => {
@@ -28,22 +34,27 @@ fn push_text(output: &mut jbotci_budget::TextBuffer, text: &str, dialect: CllMar
     }
 }
 
-/// `text` as inert content in the dialect.
+/// `text` as inert content in the dialect. Markdown writes U+00A0 as an
+/// ordinary space.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.contains(NO_BREAK_SPACE))]
 pub(crate) fn dialect_text_in_scope<'text>(
     text: &'text str,
     dialect: CllMarkdownDialect,
     scope: &jbotci_budget::TextScope,
 ) -> Cow<'text, str> {
+    let text = plain_prose_text(text);
     match dialect {
-        CllMarkdownDialect::GitHub => Cow::Borrowed(text),
-        CllMarkdownDialect::Discord => Cow::Owned(escape_discord_markdown_in_scope(text, &scope)),
+        CllMarkdownDialect::GitHub => text,
+        CllMarkdownDialect::Discord => Cow::Owned(escape_discord_markdown_in_scope(&text, &scope)),
     }
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(
+    output.scope().is_exceeded() || !output[old(output.len())..].contains(NO_BREAK_SPACE),
+    "Markdown writes U+00A0 as an ordinary space"
+)]
 pub(crate) fn render_block_markdown_to(
     site: &CllSite,
     block: &CllBlock,
@@ -85,7 +96,7 @@ pub(crate) fn render_block_markdown_to(
                 for block in item {
                     render_block_markdown_to(site, block, &mut item_text, depth + 1, dialect);
                 }
-                output.push_str(item_text.trim());
+                output.push_str(trim_xml_space(&item_text));
                 output.push('\n');
             }
             output.push('\n');
@@ -181,7 +192,7 @@ pub(crate) fn render_block_markdown_to(
         CllBlock::DisplayMath { text, latex, .. } => match dialect {
             CllMarkdownDialect::GitHub => {
                 output.push_str("$$\n");
-                output.push_str(latex);
+                output.push_str(&plain_prose_text(latex));
                 output.push_str("\n$$\n\n");
             }
             // Discord renders no math; the readable text form is shown, or
@@ -208,7 +219,7 @@ pub(crate) fn render_block_markdown_to(
             }
             // The inner blocks end with a blank line. trim removes it.
             // The quote writes that blank line again after its own lines.
-            let quoted = inner.trim();
+            let quoted = trim_xml_space(&inner);
             if quoted.is_empty() {
                 output.push('\n');
             } else {
@@ -259,7 +270,11 @@ pub(crate) fn render_block_markdown_to(
                     output.push_str(&render_inlines_markdown(&line.body, dialect, &scope));
                     if let Some(comment) = &line.comment {
                         output.push_str(" — ");
-                        output.push_str(&render_inlines_markdown(comment, dialect, &scope));
+                        output.push_str(&render_inlines_markdown(
+                            &comment.inlines,
+                            dialect,
+                            &scope,
+                        ));
                     }
                     output.push('\n');
                 }
@@ -272,6 +287,10 @@ pub(crate) fn render_block_markdown_to(
                 output.push_str(part.kind.as_str());
                 output.push_str("**: ");
                 output.push_str(&render_inlines_markdown(&part.body, dialect, &scope));
+                if let Some(comment) = &part.comment {
+                    output.push_str(" — ");
+                    output.push_str(&render_inlines_markdown(&comment.inlines, dialect, &scope));
+                }
                 output.push('\n');
             }
             output.push('\n');
@@ -286,7 +305,11 @@ pub(crate) fn render_block_markdown_to(
 /// An example: its label, then its content blocks, or its legacy line list
 /// when the book carries no blocks for it.
 #[requires(true)]
-#[ensures(output.scope().is_exceeded() || output.contains(example.label.as_str()) || dialect == CllMarkdownDialect::Discord)]
+#[ensures(output.scope().is_exceeded() || output.contains(plain_prose_text(&example.label).as_ref()) || dialect == CllMarkdownDialect::Discord)]
+#[expensive_ensures(
+    output.scope().is_exceeded() || !output[old(output.len())..].contains(NO_BREAK_SPACE),
+    "Markdown writes U+00A0 as an ordinary space"
+)]
 pub(crate) fn render_example_markdown_to(
     site: &CllSite,
     example: &CllExample,
@@ -296,7 +319,9 @@ pub(crate) fn render_example_markdown_to(
     let scope = output.scope();
     match dialect {
         CllMarkdownDialect::GitHub => {
-            output.push_str(&scope.format(format_args!("### {}\n\n", example.label)));
+            output.push_str(
+                &scope.format(format_args!("### {}\n\n", plain_prose_text(&example.label))),
+            );
         }
         // Discord headings are large; a bold line keeps a section with many
         // examples readable, and the example title becomes subtext.
@@ -318,13 +343,15 @@ pub(crate) fn render_example_markdown_to(
         for line in &example.lines {
             match dialect {
                 CllMarkdownDialect::GitHub => {
+                    let display = line.display_text();
+                    let text = plain_prose_text(&display);
                     if line.kind == CllExampleLineKind::Text {
-                        output.push_str(&line.text);
+                        output.push_str(&text);
                     } else {
                         output.push_str(&scope.format(format_args!(
                             "{}: {}",
                             line.kind.as_str(),
-                            line.text
+                            text
                         )));
                     }
                 }
@@ -335,7 +362,7 @@ pub(crate) fn render_example_markdown_to(
                         output.push_str(line.kind.as_str());
                         output.push_str("**: ");
                     }
-                    push_text(output, &line.text, dialect);
+                    push_text(output, &line.display_text(), dialect);
                 }
             }
             output.push('\n');
@@ -345,7 +372,10 @@ pub(crate) fn render_example_markdown_to(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(
+    scope.is_exceeded() || !ret.contains(NO_BREAK_SPACE),
+    "Markdown writes U+00A0 as an ordinary space"
+)]
 pub(crate) fn render_inlines_markdown(
     inlines: &[CllInline],
     dialect: CllMarkdownDialect,
@@ -415,14 +445,17 @@ pub(crate) fn render_inlines_markdown(
                     CllPlainLinkDisposition::Drop => {}
                 }
             }
-            CllInline::Code(text) => match dialect {
-                CllMarkdownDialect::GitHub => {
-                    output.push_str(&scope.format(format_args!("`{text}`")))
+            CllInline::Code(text) => {
+                let text = plain_prose_text(text);
+                match dialect {
+                    CllMarkdownDialect::GitHub => {
+                        output.push_str(&scope.format(format_args!("`{text}`")))
+                    }
+                    CllMarkdownDialect::Discord => {
+                        output.push_str(&discord_inline_code_in_scope(&text, &scope))
+                    }
                 }
-                CllMarkdownDialect::Discord => {
-                    output.push_str(&discord_inline_code_in_scope(text, &scope))
-                }
-            },
+            }
             CllInline::Elidable { shown, inlines, .. } => {
                 let text = render_inlines_markdown(inlines, dialect, &scope);
                 output.push('[');
@@ -436,12 +469,12 @@ pub(crate) fn render_inlines_markdown(
             CllInline::InlineMath { text, latex, .. } => match dialect {
                 CllMarkdownDialect::GitHub => {
                     output.push('$');
-                    output.push_str(latex);
+                    output.push_str(&plain_prose_text(latex));
                     output.push('$');
                 }
                 CllMarkdownDialect::Discord => {
                     output.push_str(&discord_inline_code_in_scope(
-                        math_text(text, latex),
+                        &plain_prose_text(math_text(text, latex)),
                         &scope,
                     ));
                 }
@@ -456,16 +489,18 @@ pub(crate) fn render_inlines_markdown(
 #[requires(true)]
 #[ensures(true)]
 fn math_text<'a>(text: &'a str, latex: &'a str) -> &'a str {
-    if text.trim().is_empty() { latex } else { text }
+    if is_all_xml_space(text) { latex } else { text }
 }
 
-/// A cell's text on one line.
+/// A cell's text on one line. Markdown writes U+00A0 as an ordinary space.
 #[requires(true)]
-#[ensures(!ret.contains('\n'))]
+#[ensures(!ret.contains('\n') && !ret.contains(NO_BREAK_SPACE))]
 fn single_line(text: &str, scope: &jbotci_budget::TextScope) -> String {
-    scope.join(text.split_whitespace(), " ")
+    scope.join(split_plain_space(text), " ")
 }
 
+/// A code block. Preformatted text keeps each space, so each U+00A0 becomes
+/// one ordinary space.
 #[requires(true)]
 #[ensures(true)]
 fn push_code_block(
@@ -474,6 +509,7 @@ fn push_code_block(
     dialect: CllMarkdownDialect,
 ) {
     let scope = output.scope();
+    let text = &plain_preformatted_text(text);
     match dialect {
         CllMarkdownDialect::GitHub => {
             output.push_str("```\n");
@@ -499,7 +535,7 @@ where
     let lines = scope.join(
         rows.into_iter()
             .map(|row| scope.join(row, " | "))
-            .filter(|line| !line.trim().is_empty()),
+            .filter(|line| !is_all_xml_space(line)),
         "\n",
     );
     if lines.is_empty() {
@@ -793,8 +829,7 @@ fn render_cmavo_list_markdown(
                 let rendered = if let Some(parts) = cell.word_parts() {
                     render_github_cmavo_word_parts(&parts, &scope, at_line_start)
                 } else {
-                    render_inlines_markdown(cell.inlines(), dialect, &scope)
-                        .trim()
+                    trim_xml_space(&render_inlines_markdown(cell.inlines(), dialect, &scope))
                         .to_owned()
                 };
                 if rendered.is_empty() {
@@ -1182,7 +1217,7 @@ fn render_github_cmavo_word_parts(
         return String::new();
     }
     let word = crate::cmavo_parts_plain_text(parts, scope);
-    escape_github_markdown_in_scope(&word, scope, at_line_start)
+    escape_github_markdown_in_scope(&plain_prose_text(&word), scope, at_line_start)
 }
 
 #[requires(true)]
@@ -1208,8 +1243,7 @@ fn render_cmavo_list_discord(
                 let rendered = if let Some(parts) = cell.word_parts() {
                     render_discord_cmavo_word_parts(&parts, &scope, at_line_start)
                 } else {
-                    render_inlines_markdown(cell.inlines(), dialect, &scope)
-                        .trim()
+                    trim_xml_space(&render_inlines_markdown(cell.inlines(), dialect, &scope))
                         .to_owned()
                 };
                 if rendered.is_empty() {
@@ -1257,7 +1291,7 @@ fn render_discord_cmavo_word_parts(
         return String::new();
     }
     let word = crate::cmavo_parts_plain_text(parts, scope);
-    let word = escape_discord_markdown_at(&word, scope, at_line_start);
+    let word = escape_discord_markdown_at(&plain_prose_text(&word), scope, at_line_start);
     if parts.iter().all(|part| part.target.is_none()) {
         scope.format(format_args!("*{word}*"))
     } else {
@@ -1281,10 +1315,10 @@ fn render_lojbanization_markdown(
                 &scope,
             ),
             line.comment
-                .as_deref()
+                .as_ref()
                 .map(|comment| {
                     markdown_table_cell_text(
-                        &render_inlines_markdown(comment, dialect, &scope),
+                        &render_inlines_markdown(&comment.inlines, dialect, &scope),
                         &scope,
                     )
                 })
@@ -1305,12 +1339,12 @@ fn render_ebnf_markdown(entries: &[CllEbnfEntry], output: &mut jbotci_budget::Te
             output.push_str("\"></a>");
         }
         output.push_str("**");
-        output.push_str(&entry.rule_name);
+        output.push_str(&plain_prose_text(&entry.rule_name));
         output.push_str("** ⩴\n");
         for line in wrap_ebnf_choice_lines(&entry.rhs) {
             output.push_str("  ");
             for token in &line {
-                output.push_str(ebnf_token_body(token));
+                output.push_str(&plain_prose_text(ebnf_token_body(token)));
             }
             output.push('\n');
         }
@@ -1342,7 +1376,10 @@ fn render_ebnf_discord(entries: &[CllEbnfEntry], output: &mut jbotci_budget::Tex
     if text.is_empty() {
         return;
     }
-    output.push_str(&discord_code_block_in_scope(text.trim_end(), &scope));
+    output.push_str(&discord_code_block_in_scope(
+        &plain_preformatted_text(trim_xml_space_end(&text)),
+        &scope,
+    ));
     output.push_str("\n\n");
 }
 

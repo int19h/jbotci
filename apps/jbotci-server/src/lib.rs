@@ -3204,7 +3204,9 @@ mod tests {
             let far = Duration::from_secs(3600);
             let first_services = services.clone();
             let first = tokio::spawn(async move { hits_with_deadline(&first_services, far).await });
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the first search to start", started_rx)
+                .await
+                .unwrap();
             let mut queued = Vec::new();
             for expected in 1..=8 {
                 let services = services.clone();
@@ -3246,9 +3248,14 @@ mod tests {
             wait_for_compute_waiters(&execution, 0).await;
             assert_eq!(processed.load(Ordering::SeqCst), 1);
             release_tx.send(()).unwrap();
-            assert_eq!(wait_for_worker(first).await.unwrap(), Ok(Vec::new()));
             assert_eq!(
-                wait_for_worker(hits_with_deadline(&services, far)).await,
+                wait_for_worker("the first search to finish", first)
+                    .await
+                    .unwrap(),
+                Ok(Vec::new())
+            );
+            assert_eq!(
+                wait_for_worker("the next search", hits_with_deadline(&services, far)).await,
                 Ok(Vec::new())
             );
             assert_eq!(processed.load(Ordering::SeqCst), 2);
@@ -3261,7 +3268,7 @@ mod tests {
     async fn wait_for_compute_waiters(execution: &ServerExecution, expected: usize) {
         use crate::work::paused_blocking::wait_for_worker;
 
-        wait_for_worker(async {
+        wait_for_worker("the compute waiter count", async {
             while execution.governor.snapshot().compute_waiting != expected {
                 tokio::task::yield_now().await;
             }
@@ -3289,7 +3296,11 @@ mod tests {
                     }
                 });
             assert_eq!(
-                wait_for_worker(hits_with_deadline(&services, Duration::from_secs(3600))).await,
+                wait_for_worker(
+                    "the search",
+                    hits_with_deadline(&services, Duration::from_secs(3600))
+                )
+                .await,
                 Ok(Vec::new())
             );
             assert_eq!(execution.governor.snapshot().compute_active, 1);
@@ -3373,7 +3384,7 @@ mod tests {
             );
             assert_eq!(execution.governor.snapshot().compute_active, 1);
             release_tx.send(()).unwrap();
-            wait_for_worker(async {
+            wait_for_worker("the compute lane to become idle", async {
                 while execution.governor.snapshot().compute_active != 0 {
                     tokio::task::yield_now().await;
                 }
@@ -3455,7 +3466,7 @@ mod tests {
                         .await
                 })
             };
-            wait_for_worker(started_rx)
+            wait_for_worker("the search to start", started_rx)
                 .await
                 .expect("the search had started");
             tokio::time::advance(timeout).await;
@@ -3476,7 +3487,7 @@ mod tests {
             );
 
             release_tx.send(()).expect("the worker is waiting");
-            wait_for_worker(released_rx)
+            wait_for_worker("the release signal after the work ends", released_rx)
                 .await
                 .expect("and lets it go once the work really ends");
             assert!(
@@ -3516,7 +3527,7 @@ mod tests {
                 let services = services.clone();
                 tokio::spawn(async move { hits_with_deadline(&services, timeout).await })
             };
-            wait_for_worker(started_rx)
+            wait_for_worker("the cold model load to start", started_rx)
                 .await
                 .expect("the cold model load started");
             tokio::time::advance(timeout).await;
@@ -3533,7 +3544,11 @@ mod tests {
                 "{message}"
             );
             release_tx.send(()).expect("release the cold load");
-            let after_load = wait_for_worker(hits_with_deadline(&services, timeout)).await;
+            let after_load = wait_for_worker(
+                "the search after the cold load",
+                hits_with_deadline(&services, timeout),
+            )
+            .await;
             assert_eq!(after_load, Ok(Vec::new()));
             clock_hold.release().await;
         });
@@ -3582,7 +3597,9 @@ mod tests {
                 .admit_with_context(job(first_tx), &first)
                 .await
                 .unwrap();
-            wait_for_worker(started_rx).await.unwrap();
+            wait_for_worker("the first search to start", started_rx)
+                .await
+                .unwrap();
 
             let budget = Duration::from_secs(1);
             let second = execution
@@ -3597,9 +3614,16 @@ mod tests {
 
             tokio::time::advance(budget).await;
             release_tx.send(()).unwrap();
-            assert_eq!(wait_for_worker(first_rx).await.unwrap(), Ok(Vec::new()));
             assert_eq!(
-                wait_for_worker(second_rx).await.unwrap(),
+                wait_for_worker("the first search reply", first_rx)
+                    .await
+                    .unwrap(),
+                Ok(Vec::new())
+            );
+            assert_eq!(
+                wait_for_worker("the second search reply", second_rx)
+                    .await
+                    .unwrap(),
                 Err(SemanticSearchError::lane(WorkError::TimedOut {
                     lane: WorkLane::Compute
                 }))
@@ -4135,7 +4159,9 @@ mod tests {
         assert_string_enum_property(
             gentufa_schema,
             "format",
-            &["tree", "brackets", "plain", "raw", "json", "svg", "png"],
+            &[
+                "tree", "brackets", "plain", "mekso", "raw", "json", "svg", "png",
+            ],
         );
         assert_boolean_default_property(gentufa_schema, "show-refs", true);
         assert_boolean_default_property(gentufa_schema, "show-elided", false);
@@ -5583,6 +5609,7 @@ mod tests {
         ));
         let app = router_with_state(Arc::clone(&state));
         let response = wait_for_worker(
+            "the navigation response",
             app.clone().oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5628,6 +5655,7 @@ mod tests {
         let app = router_with_state(Arc::clone(&state));
         for uri in ["/jbotci/cukta/index", "/jbotci/settings"] {
             let response = wait_for_worker(
+                "the navigation response",
                 app.clone().oneshot(
                     Request::builder()
                         .uri(uri)
@@ -5739,7 +5767,7 @@ mod tests {
                     .expect("request"),
             ),
         );
-        wait_for_worker(async {
+        wait_for_worker("the page metadata builder to start", async {
             while BLOCKING_PAGE_META_CALLS.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;
             }
@@ -5757,6 +5785,7 @@ mod tests {
 
         let started = Instant::now();
         let navigated = wait_for_worker(
+            "the settings navigation response",
             app.clone().oneshot(
                 Request::builder()
                     .uri("/jbotci/settings")
@@ -5778,6 +5807,7 @@ mod tests {
         let navigated_body = response_text(navigated).await;
         assert!(navigated_body.contains("<title>Settings</title>"));
         let gentufa_navigation = wait_for_worker(
+            "the gentufa navigation response",
             app.clone().oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5810,6 +5840,7 @@ mod tests {
         );
 
         let fallback = wait_for_worker(
+            "the fallback response",
             app.oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5864,19 +5895,22 @@ mod tests {
                     .expect("request"),
             ),
         );
-        wait_for_worker(async {
-            while BLOCKING_PAGE_META_CALLS.load(Ordering::SeqCst) == 0
-                || state
-                    .tool_services
-                    .execution
-                    .governor
-                    .snapshot()
-                    .compute_active
-                    != 1
-            {
-                tokio::task::yield_now().await;
-            }
-        })
+        wait_for_worker(
+            "the page metadata builder to block a compute permit",
+            async {
+                while BLOCKING_PAGE_META_CALLS.load(Ordering::SeqCst) == 0
+                    || state
+                        .tool_services
+                        .execution
+                        .governor
+                        .snapshot()
+                        .compute_active
+                        != 1
+                {
+                    tokio::task::yield_now().await;
+                }
+            },
+        )
         .await;
 
         let started = Instant::now();
@@ -5895,7 +5929,7 @@ mod tests {
             "queued request must wait until the deadline"
         );
         tokio::time::advance(Duration::from_millis(200)).await;
-        let response = wait_for_worker(queued)
+        let response = wait_for_worker("the queued gentufa request", queued)
             .await
             .expect("queued gentufa task finished")
             .expect("response");
@@ -6210,19 +6244,23 @@ mod tests {
             });
             let far = Duration::from_secs(3600);
             assert_eq!(
-                wait_for_worker(hits_with_deadline(&services, far)).await,
+                wait_for_worker(
+                    "the search after the embedding panic",
+                    hits_with_deadline(&services, far)
+                )
+                .await,
                 Err(SemanticSearchError::lane(WorkError::Panicked {
                     lane: WorkLane::Embedding
                 }))
             );
-            wait_for_worker(async {
+            wait_for_worker("the compute lane to become idle", async {
                 while execution.governor.snapshot().compute_active != 0 {
                     tokio::task::yield_now().await;
                 }
             })
             .await;
             assert_eq!(
-                wait_for_worker(hits_with_deadline(&services, far)).await,
+                wait_for_worker("the next search", hits_with_deadline(&services, far)).await,
                 Err(expected)
             );
             assert_eq!(execution.governor.snapshot().compute_active, 0);

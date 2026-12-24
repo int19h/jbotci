@@ -147,6 +147,9 @@ jobs:
           node --version
           npm --version
 
+      - name: Run Node tool tests
+        run: node --test 'tools/tests/*.mjs'
+
       - name: Mark the start of Cargo work
         run: python3 -m tools.cargo_inputs begin
 
@@ -168,10 +171,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CARGO_TARGET_DIR }}
-          key: jbotci-test-target-v5-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          key: jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: |
-            jbotci-test-target-v5-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-
-            jbotci-test-target-v5-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-
+            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-
+            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-
 
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore

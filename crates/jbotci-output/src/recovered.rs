@@ -909,6 +909,7 @@ struct RecoveredBracketBuilder<'source, 'errors> {
     render_error: Option<OutputError>,
     recovery_projection: RecoveryProjection,
     cancellation: jbotci_interrupt::CancellationToken,
+    occurrences: Option<Vec<crate::mekso::PlainOccurrence>>,
 }
 
 impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
@@ -933,6 +934,30 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
             render_error: None,
             recovery_projection: RecoveryProjection::default(),
             cancellation: cancellation.clone(),
+            occurrences: None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.occurrences.as_ref().is_some_and(Vec::is_empty))]
+    fn with_occurrences(
+        source: &'source str,
+        errors: &'errors [SyntaxError],
+        options: BracketRenderOptions,
+        leaf_budget: &crate::budget::OutputBudget,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Self {
+        let mut visitor = Self::new(source, errors, options, leaf_budget, cancellation);
+        visitor.occurrences = Some(Vec::new());
+        visitor
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_occurrence(&mut self, expr: &sexpr::SExpr) {
+        if let Some(occurrences) = &mut self.occurrences {
+            let id = occurrences.len();
+            occurrences.push(sexpr::plain_occurrence(id, expr));
         }
     }
 
@@ -1039,7 +1064,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
         }
         self.recovery_projection.separate();
         match brackets::word(token, &self.context) {
-            Ok(value) => self.push(value),
+            Ok(value) => {
+                self.record_occurrence(&value);
+                self.push(value);
+            }
             Err(error) => self.render_error = Some(error),
         }
     }
@@ -1056,7 +1084,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
         self.recovery_projection.separate();
         match brackets::elided_terminator_leaf_at_byte_end(cmavo, self.last_byte_end, &self.context)
         {
-            Ok(value) => self.push(value),
+            Ok(value) => {
+                self.record_occurrence(&value);
+                self.push(value);
+            }
             Err(error) => self.render_error = Some(error),
         }
     }
@@ -1080,7 +1111,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
             Ok(item) => {
                 self.last_byte_end = self.last_byte_end.max(Some(item.span.byte_end));
                 match recovery_error_sexpr(&item, &self.context) {
-                    Ok(value) => self.push(value),
+                    Ok(value) => {
+                        self.record_occurrence(&value);
+                        self.push(value);
+                    }
                     Err(error) => self.render_error = Some(error),
                 }
             }
@@ -1167,9 +1201,33 @@ pub fn pretty_recovered_syntax_bracket_source_fragments_with_options(
     source: &str,
     options: BracketRenderOptions,
 ) -> Result<Vec<crate::BracketSourceFragment>, OutputError> {
-    let (brackets, _) =
-        pretty_recovered_syntax_source_fragment_pair_with_options(recovered, source, options)?;
-    Ok(brackets)
+    pretty_recovered_syntax_bracket_source_fragments_with_cancellation(
+        recovered,
+        source,
+        options,
+        &jbotci_interrupt::CancellationToken::never(),
+    )
+}
+
+/// The bracket fragments of a recovered tree. The tree walk reads `cancellation`.
+///
+/// The result is `Interrupted` only when that flag is set.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented() || !recovered.errors.is_empty())]
+#[ensures(!matches!(ret, Err(OutputError::Interrupted)) || cancellation.is_cancelled_uninstrumented())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|fragments| !fragments.is_empty() || recovered.errors.is_empty()) || ret.is_err())]
+pub fn pretty_recovered_syntax_bracket_source_fragments_with_cancellation(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: BracketRenderOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Vec<crate::BracketSourceFragment>, OutputError> {
+    let value = recovered_flat_bracket_sexpr(recovered, source, options, cancellation)?;
+    Ok(sexpr::render_source_fragments_with_options(
+        &value,
+        sexpr::TextLayout::Groups,
+        options,
+    ))
 }
 
 #[requires(true)]
@@ -1189,7 +1247,12 @@ pub fn pretty_recovered_syntax_source_fragment_pair_with_options(
     ),
     OutputError,
 > {
-    let value = recovered_flat_bracket_sexpr(recovered, source, options)?;
+    let value = recovered_flat_bracket_sexpr(
+        recovered,
+        source,
+        options,
+        &jbotci_interrupt::CancellationToken::never(),
+    )?;
     Ok((
         sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Groups, options),
         sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Plain, options),
@@ -1197,24 +1260,63 @@ pub fn pretty_recovered_syntax_source_fragment_pair_with_options(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_ok_and(|occurrences| occurrences.iter().enumerate().all(|(index, occurrence)| occurrence.id == index)) || ret.is_err())]
+pub(crate) fn recovered_plain_occurrences<T>(
+    node: &T,
+    errors: &[SyntaxError],
+    source: &str,
+    options: BracketRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Vec<crate::mekso::PlainOccurrence>, OutputError>
+where
+    T: jbotci_syntax::generated_model::recovered::TreeNode,
+{
+    let mut visitor = RecoveredBracketBuilder::with_occurrences(
+        source,
+        errors,
+        options,
+        leaf_budget,
+        cancellation,
+    );
+    let _ =
+        jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(node, &mut visitor);
+    if let Some(error) = visitor.render_error {
+        return Err(error);
+    }
+    // A walk that the flag stopped has only part of the occurrences.
+    if cancellation.is_cancelled_exit() {
+        return Err(OutputError::Interrupted);
+    }
+    Ok(visitor
+        .occurrences
+        .expect("occurrence projection enables occurrence storage"))
+}
+
+#[requires(true)]
+#[ensures(!matches!(ret, Err(OutputError::Interrupted)) || cancellation.is_cancelled_uninstrumented())]
 fn recovered_flat_bracket_sexpr(
     recovered: &RecoveredSyntaxParse,
     source: &str,
     options: BracketRenderOptions,
+    cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<sexpr::SExpr, OutputError> {
     let leaves = crate::budget::OutputBudget::unlimited();
-    let mut visitor = RecoveredBracketBuilder::new(
-        source,
-        &recovered.errors,
-        options,
-        &leaves,
-        &jbotci_interrupt::CancellationToken::never(),
-    );
-    let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
-        recovered.parse_tree.as_ref(),
-        &mut visitor,
-    );
+    let mut visitor =
+        RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves, cancellation);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.sexpr-build",
+        ));
+        let _ = jbotci_syntax::generated_model::recovered::TreeNode::try_visit_in_order(
+            recovered.parse_tree.as_ref(),
+            &mut visitor,
+        );
+    }
+    // A walk that the flag stopped has no complete bracket tree.
+    if cancellation.is_cancelled_exit() {
+        return Err(OutputError::Interrupted);
+    }
     Ok(sexpr::flatten(visitor.finish()?))
 }
 

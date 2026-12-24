@@ -219,6 +219,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("node-version: ${{ env.NODE_VERSION }}", self.test_workflow)
         self.assertIn("node --version", self.test_workflow)
         self.assertIn("npm --version", self.test_workflow)
+        self.assertIn("node --test 'tools/tests/*.mjs'", self.test_workflow)
         self.assertIn("tools.tests.test_vendored_locks", self.test_workflow)
         self.assertIn(
             "hashFiles('Cargo.lock', 'crates/vendor/annotate-snippets/Cargo.lock')",
@@ -304,8 +305,8 @@ class CiWorkflowSplitTests(unittest.TestCase):
             (self.test_workflow, "test"),
             (self.render_workflow, "render"),
         ):
-            self.assertEqual(workflow.count(f"jbotci-{name}-target-v5-"), 3)
-            self.assertNotIn(f"jbotci-{name}-target-v4-", workflow)
+            self.assertEqual(workflow.count(f"jbotci-{name}-target-v6-"), 3)
+            self.assertNotIn(f"jbotci-{name}-target-v5-", workflow)
             self.assertNotIn(f"jbotci-{name}-target-${{{{", workflow)
 
     def test_target_cache_restore_keys_fall_back_across_cargo_lock_changes(self) -> None:
@@ -318,7 +319,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
                 steps = parsed["jobs"][job_name]["steps"]
                 restore_step = next(step for step in steps if step.get("id") == "target-cache")
                 expected_prefix = (
-                    f"jbotci-{cache_name}-target-v5-${{{{ runner.os }}}}"
+                    f"jbotci-{cache_name}-target-v6-${{{{ runner.os }}}}"
                     "-${{ steps.build-environment.outputs.key }}-"
                 )
                 expected_lock_prefix = f"{expected_prefix}${{{{ hashFiles('Cargo.lock') }}}}-"

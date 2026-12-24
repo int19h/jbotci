@@ -38,7 +38,7 @@ async function stopChrome(chrome, exited) {
   await exited;
 }
 
-async function waitForDebugger(port, signal) {
+async function discoverDebugger(port, signal) {
   const endpoint = `http://127.0.0.1:${port}/json/list`;
   for (;;) {
     signal.throwIfAborted();
@@ -55,6 +55,27 @@ async function waitForDebugger(port, signal) {
       // Chrome has not opened the debugger socket yet.
     }
     await delay(100, undefined, { signal });
+  }
+}
+
+// Poll for the debugger until Chrome opens it or exits.
+// `exited` resolves when Chrome exits.
+// An exit ends the wait at once, so a Chrome that fails at start does not hold the tool until `signal` aborts.
+async function waitForDebugger(port, signal, exited) {
+  const stopDiscovery = new AbortController();
+  const chromeExited = Symbol("Chrome exited");
+  try {
+    const outcome = await Promise.race([
+      discoverDebugger(port, AbortSignal.any([signal, stopDiscovery.signal])),
+      exited.then(() => chromeExited),
+    ]);
+    if (outcome === chromeExited) {
+      throw new Error("Chrome exited before the debugger opened");
+    }
+    return outcome;
+  } finally {
+    // The race already handles the rejection that this abort causes.
+    stopDiscovery.abort();
   }
 }
 
@@ -175,7 +196,7 @@ async function main() {
       chromeLog += chunk;
     });
     if (chrome.pid === undefined) await once(chrome, "spawn", { signal });
-    const webSocketUrl = await waitForDebugger(port, signal);
+    const webSocketUrl = await waitForDebugger(port, signal, exited);
     cdp = connectCdp(webSocketUrl, signal);
     await cdp.send("Runtime.enable");
     for (;;) {

@@ -395,6 +395,8 @@ pub enum GentufaFormat {
     Brackets,
     /// The same normalized words as brackets, without structural brackets.
     Plain,
+    /// Normalized words with TeX math in Markdown.
+    Mekso,
     Blocks,
     #[value(alias = "vipcihe", help = "alias: vipcihe")]
     Tree,
@@ -408,13 +410,13 @@ impl GentufaFormat {
     #[ensures(ret == match self {
         Self::Brackets => Some(TextLayout::Groups),
         Self::Plain => Some(TextLayout::Plain),
-        Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+        Self::Mekso | Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
     })]
     pub(crate) fn text_layout(self) -> Option<TextLayout> {
         match self {
             Self::Brackets => Some(TextLayout::Groups),
             Self::Plain => Some(TextLayout::Plain),
-            Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+            Self::Mekso | Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
         }
     }
 }
@@ -1936,7 +1938,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, or `--turtai plain`",
+                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, `--turtai plain`, or `--turtai mekso`",
             )?;
         }
         GentufaFormat::Json => {
@@ -1950,7 +1952,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, or `--turtai plain`",
+                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, `--turtai plain`, or `--turtai mekso`",
             )?;
         }
         GentufaFormat::Blocks => {
@@ -1972,12 +1974,12 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, or `--turtai plain`",
+                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, `--turtai plain`, or `--turtai mekso`",
             )?;
             let _ = resolve_gentufa_blocks_output_type(input)?;
         }
         GentufaFormat::Tree => {}
-        GentufaFormat::Brackets | GentufaFormat::Plain => {
+        GentufaFormat::Brackets | GentufaFormat::Plain | GentufaFormat::Mekso => {
             validate_no_indent(
                 input.indent,
                 "`--indent` is only supported with raw, JSON, and tree output",

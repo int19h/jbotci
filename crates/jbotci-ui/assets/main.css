@@ -1418,6 +1418,20 @@ body::-webkit-scrollbar-thumb:hover,
   width: 100%;
 }
 
+.parse-page .bracket-tooltip-layer {
+  position: absolute;
+}
+
+/* A hover card shows while the pointer is over its word, and a drag selection
+   moves the pointer over words. The cards on this page therefore take no part
+   in a text selection, so their text never enters the copied output. This
+   covers the brackets and plain card layer and the block label cards. */
+.parse-page .bracket-tooltip-layer,
+.parse-page .rich-dictionary-tooltip {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .parse-page .brackets-output {
   display: block;
   width: 100%;
@@ -1445,6 +1459,54 @@ body::-webkit-scrollbar-thumb:hover,
 
 .parse-page .brackets-output-markup {
   display: block;
+}
+
+.parse-page .mekso-formula {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.parse-page .mekso-formula:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 2px;
+}
+
+.parse-page .mekso-disclosure {
+  display: inline-block;
+  position: relative;
+  margin-left: 0.25rem;
+}
+
+.parse-page .mekso-disclosure summary {
+  cursor: pointer;
+}
+
+/* The open panel floats below its summary. Its width follows its content up
+   to the viewport less the 16px gutters, and the controller shifts it left
+   until it fits. Long linear text and long word runs wrap, and a tall panel
+   scrolls. */
+.parse-page .mekso-panel {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 2rem));
+  max-height: 60vh;
+  overflow: auto;
+  padding: 0.5rem;
+  border: 1px solid var(--app-border-strong);
+  border-radius: 4px;
+  background: var(--brackets-bg);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.parse-page .mekso-copy-words {
+  margin-top: 0.25rem;
 }
 
 .parse-page .bracket-fragment {
@@ -4773,7 +4835,8 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .dictionary-tooltip-host:hover > .rich-dictionary-tooltip[data-jbotci-position-ready="true"],
-.dictionary-tooltip-host:focus-within > .rich-dictionary-tooltip[data-jbotci-position-ready="true"] {
+.dictionary-tooltip-host:focus-within > .rich-dictionary-tooltip[data-jbotci-position-ready="true"],
+.bracket-dictionary-tooltip-external > .rich-dictionary-tooltip[data-dictionary-tooltip-active="true"][data-jbotci-position-ready="true"] {
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0s;

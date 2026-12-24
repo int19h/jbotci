@@ -53,6 +53,7 @@ jbotci-web-core.workspace = true
 rfd = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+unicode-normalization.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 directories.workspace = true
@@ -74,6 +75,8 @@ web-sys = { workspace = true, features = [
     "Event",
     "EventTarget",
     "Element",
+    "FocusEvent",
+    "FocusOptions",
     "History",
     "HtmlElement",
     "HtmlAnchorElement",

@@ -7091,18 +7091,12 @@ fn strict_call_parser_expr_tokens(
                 generated_runtime::empty(),
             )))
         }
-        ("relation_word", 0) => Ok(quote!(relation_word())),
         ("tanru_unit_relation_word", 0) => {
             Ok(quote!(generated_runtime::tanru_unit_relation_word()))
         }
         ("text_leading_cmevla_word", 0) => {
             Ok(quote!(generated_runtime::text_leading_cmevla_word()))
         }
-        ("cmevla_word", 0) => {
-            let parser = ident_from_name(&function, proc_macro2::Span::call_site())?;
-            Ok(quote!(#parser()))
-        }
-        ("pa_word", 0) => Ok(quote!(pa_word())),
         ("opt", 1) => {
             let inner = strict_rust_parser_expr_tokens(
                 call.args.first().expect("length checked"),
@@ -8039,17 +8033,12 @@ fn recovered_call_parser_expr_tokens(
                 generated_runtime::empty(),
             )))
         }
-        ("relation_word", 0) => {
-            Ok(quote!(relation_word().map(#recovered_module::Recovered::valid)))
-        }
         ("tanru_unit_relation_word", 0) => Ok(
             quote!(generated_runtime::tanru_unit_relation_word().map(#recovered_module::Recovered::valid)),
         ),
         ("text_leading_cmevla_word", 0) => Ok(
             quote!(generated_runtime::text_leading_cmevla_word().map(#recovered_module::Recovered::valid)),
         ),
-        ("cmevla_word", 0) => Ok(quote!(cmevla_word().map(#recovered_module::Recovered::valid))),
-        ("pa_word", 0) => Ok(quote!(pa_word().map(#recovered_module::Recovered::valid))),
         ("opt", 1) => {
             let inner = recovered_rust_parser_expr_tokens(
                 call.args.first().expect("length checked"),
@@ -8814,14 +8803,7 @@ fn call_rust_parser_output_type(
     }
     match (function.as_str(), call.args.len()) {
         ("cmavo" | "selmaho" | "word_category" | "quote_marker", 1)
-        | (
-            "relation_word"
-            | "tanru_unit_relation_word"
-            | "cmevla_word"
-            | "text_leading_cmevla_word"
-            | "pa_word",
-            0,
-        ) => Some(quote!(Token)),
+        | ("tanru_unit_relation_word" | "text_leading_cmevla_word", 0) => Some(quote!(Token)),
         ("word_not_cmavo", _) if !call.args.is_empty() => Some(quote!(Token)),
         ("feature", 1) => Some(quote!(())),
         ("opt", 1) => {
@@ -10405,11 +10387,8 @@ fn classify_call_recovery_expr(
                 .map(|expr| classify_recovery_expr(expr, arguments, type_env))
                 .collect::<Result<Vec<_>>>()?,
         ),
-        ("pa_word", 0) => RecoveryExpr::Selmaho("Pa".to_owned()),
-        ("cmevla_word" | "text_leading_cmevla_word", 0) => {
-            RecoveryExpr::WordCategory("Cmevla".to_owned())
-        }
-        ("relation_word" | "tanru_unit_relation_word", 0) => RecoveryExpr::RelationWord,
+        ("text_leading_cmevla_word", 0) => RecoveryExpr::WordCategory("Cmevla".to_owned()),
+        ("tanru_unit_relation_word", 0) => RecoveryExpr::RelationWord,
 
         _ if type_env.rule_known_for_recovery(&name, arguments) => RecoveryExpr::Rule(name),
         _ if call.args.is_empty() => RecoveryExpr::Opaque(compact_tokens(call)),

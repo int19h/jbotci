@@ -1953,6 +1953,9 @@ fn gentufa_help_lists_formats_and_brackets_flags() {
     assert!(help.contains("--turtai"));
     assert!(help.contains("--format"));
     assert!(help.contains("brackets"));
+    assert!(help.contains("mekso"));
+    assert!(help.contains("Normalized words with TeX math in Markdown"));
+    assert!(help.find("plain").expect("plain help") < help.find("mekso").expect("mekso help"));
     assert!(help.contains("blocks"));
     assert!(help.contains("tree"));
     assert!(help.contains("vipcihe"));
@@ -2083,6 +2086,185 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
         panic!("expected gentufa command");
     };
     assert_eq!(input.format, GentufaFormat::Plain);
+}
+
+/// The MCP text of one gentufa request in the given format, with the CLI
+/// defaults for everything that the request does not name.
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn mcp_gentufa_bytes(text: &str, format: jbotci_cli::ToolGentufaFormat) -> Vec<u8> {
+    let output = jbotci_cli::run_tool_gentufa(jbotci_cli::ToolGentufaRequest {
+        text: text.to_owned(),
+        format,
+        dialect: None,
+        show_defs: false,
+        show_spans: false,
+        show_refs: None,
+        show_elided: false,
+        show_glosses: false,
+        show_compounds: true,
+        decompose_lujvo: false,
+        indent: None,
+    })
+    .expect("MCP gentufa output");
+    assert_eq!(output.status, jbotci_cli::ToolStatus::Success, "{text}");
+    output.stdout
+}
+
+/// CLI and MCP write the same mekso Markdown. A text without a formula reads
+/// exactly like plain on both hosts, and literal dollars and backslashes in
+/// a quotation are escaped next to a real formula (spec §3 and §7).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_matches_across_cli_and_mcp() {
+    for (text, expected) in [
+        ("li ci su'i vo pi'i mu du li cimu", None),
+        ("mi klama lo zarci", Some("plain")),
+        ("zoi gy. price $5 .gy cu jdima li re", None),
+        ("zoi gy. a\\b .gy cu namcu li re", None),
+    ] {
+        let cli = run_success_bytes(&["jbotci", "gentufa", "--format", "mekso", text]);
+        let mcp = mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Mekso);
+        assert_eq!(
+            String::from_utf8_lossy(&cli),
+            String::from_utf8_lossy(&mcp),
+            "{text}"
+        );
+        if expected == Some("plain") {
+            let plain = run_success_bytes(&["jbotci", "gentufa", "--format", "plain", text]);
+            assert_eq!(cli, plain, "{text}");
+            assert_eq!(
+                mcp,
+                mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Plain)
+            );
+        }
+    }
+    let price = String::from_utf8(run_success_bytes(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "mekso",
+        "zoi gy. price $5 .gy cu jdima li re",
+    ]))
+    .expect("UTF-8");
+    assert!(
+        price.contains("price \\$5") && price.ends_with("$2$\n"),
+        "{price}"
+    );
+    let backslash = String::from_utf8(run_success_bytes(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "mekso",
+        "zoi gy. a\\b .gy cu namcu li re",
+    ]))
+    .expect("UTF-8");
+    assert!(
+        backslash.contains("a\\\\b") && backslash.ends_with("$2$\n"),
+        "{backslash}"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
+    let expected = b"li $(3+4) \\times 5$ du li $35$\n";
+    for color in ["never", "always"] {
+        let color = format!("--color={color}");
+        assert_eq!(
+            run_success_bytes(&[
+                "jbotci",
+                "gentufa",
+                "--format",
+                "mekso",
+                "--mark-stress",
+                "none",
+                "--mark-glides",
+                "none",
+                color.as_str(),
+                "li ci su'i vo pi'i mu du li cimu",
+            ]),
+            expected
+        );
+    }
+    assert_eq!(
+        run_success_bytes(&[
+            "jbotci", "gentufa", "--format", "mekso", "--ascii", "su'e re"
+        ]),
+        b"$\\le 2$\n"
+    );
+
+    let path = unique_cli_output_path("gentufa-mekso-output", "txt");
+    let _ = fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().into_owned();
+    assert_eq!(
+        run_success_bytes(&[
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso",
+            "--output-file",
+            path_arg.as_str(),
+            "pa re",
+        ]),
+        b""
+    );
+    assert_eq!(fs::read(&path).expect("mekso output file"), b"$12$\n");
+    let _ = fs::remove_file(path);
+}
+
+/// A sumti before a broken clause renders as in the strict tree when the
+/// text goes through recovery. The broken clause keeps plain's supplied
+/// markers, its dangling operator and its error, with its number run as a
+/// formula. Both formats exit with status 1 and the same diagnostics.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
+    for (text, normal, elided) in [
+        (
+            "xy re boi klama .i li re su'i",
+            "$\\mathrm{x2}$ boi klama .i li $2$ su'i ‼‼\n",
+            "$\\mathrm{x2}$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+        ),
+        (
+            "xy boi xi re boi klama .i li re su'i",
+            "$x_{2}$ klama .i li $2$ su'i ‼‼\n",
+            "$x$ boi xi $2$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+        ),
+        (
+            "re boi xi ci boi xi vo prenu .i li re su'i",
+            "$2_{3_{4}}$ prenu .i li $2$ su'i ‼‼\n",
+            "$2$ boi xi $3$ boi xi $4$ boi prenu ku vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+        ),
+    ] {
+        for (show_elided, expected) in [(None, normal), (Some("--show-elided"), elided)] {
+            let run = |format: &str| {
+                let mut args = vec![
+                    "jbotci",
+                    "gentufa",
+                    "--format",
+                    format,
+                    "--mark-stress",
+                    "none",
+                    "--mark-glides",
+                    "none",
+                ];
+                args.extend(show_elided);
+                args.push(text);
+                run_cli_capture(&args, false)
+            };
+            let mekso = run("mekso");
+            let plain = run("plain");
+            assert_eq!(mekso.status, CliStatus::Failure, "{text}");
+            assert_eq!(plain.status, CliStatus::Failure, "{text}");
+            assert_eq!(mekso.stdout, expected, "{text} {show_elided:?}");
+            assert!(mekso.stderr.contains("syntax.incomplete-mekso"), "{text}");
+            assert_eq!(mekso.stderr, plain.stderr, "{text}");
+        }
+    }
 }
 
 #[test]
@@ -2544,7 +2726,7 @@ fn gentufa_display_flags_parse_with_expected_defaults() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_image_only_flags_are_rejected_outside_blocks() {
-    for format in ["brackets", "plain", "tree", "json", "raw"] {
+    for format in ["brackets", "plain", "mekso", "tree", "json", "raw"] {
         assert_gentufa_error_contains(
             &[
                 "jbotci",
@@ -2593,7 +2775,7 @@ fn gentufa_image_only_flags_are_rejected_outside_blocks() {
         ],
         "`--show-elided` is not supported with `--turtai raw`",
     );
-    for format in ["brackets", "plain", "tree", "json", "blocks"] {
+    for format in ["brackets", "plain", "mekso", "tree", "json", "blocks"] {
         let output = run_success_bytes(&[
             "jbotci",
             "gentufa",
@@ -5892,7 +6074,7 @@ fn gentufa_cap_inputs_render_every_text_format_and_svg() {
         ];
         for text in texts {
             assert!((3986..=4000).contains(&text.len()));
-            for format in ["json", "tree", "brackets", "plain", "raw"] {
+            for format in ["json", "tree", "brackets", "plain", "mekso", "raw"] {
                 let mut args = vec!["jbotci", "gentufa", "--turtai", format];
                 if matches!(format, "json" | "tree" | "raw") {
                     args.extend(["--indent", "0"]);

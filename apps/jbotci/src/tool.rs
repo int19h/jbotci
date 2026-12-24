@@ -200,6 +200,7 @@ impl<'a> ToolExecutionContext<'a> {
 #[invariant(::Svg => true)]
 #[invariant(::Png => true)]
 #[invariant(::Plain => true)]
+#[invariant(::Mekso => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolGentufaFormat {
@@ -214,6 +215,9 @@ pub enum ToolGentufaFormat {
     /// structural brackets. Supports the same elision, decomposition, and
     /// definition options.
     Plain,
+    /// Normalized words with TeX math in Markdown. The result is always Markdown
+    /// source, including in pipes and output files.
+    Mekso,
     /// Verbose debug dump of the raw parser AST. For troubleshooting the parser
     /// itself, not normal use.
     Raw,
@@ -238,7 +242,7 @@ impl Default for ToolGentufaFormat {
 /// parser, so it is the authoritative way to see how a sentence is structured
 /// and where each word fits. For word-level (morphology) analysis only, use
 /// `vlasei` instead. Recoverable syntax failures return the partial tree in
-/// `tree`, `brackets`, `plain`, `raw`, and `json` formats alongside diagnostics.
+/// `tree`, `brackets`, `plain`, `mekso`, `raw`, and `json` formats alongside diagnostics.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -257,7 +261,7 @@ pub struct ToolGentufaRequest {
     #[serde(default)]
     pub dialect: Option<String>,
     /// Prepend full dictionary definitions to the human-readable `tree`,
-    /// `brackets`, `plain`, and `raw` formats. Definitions ground the parse and are on
+    /// `brackets`, `plain`, `mekso`, and `raw` formats. Definitions ground the parse and are on
     /// by default; set this to `false` to save tokens. The flag is suppressed
     /// for `json`, `svg`, and `png` so those formats remain pure documents.
     #[serde(default = "tool_show_defs_default")]
@@ -308,9 +312,12 @@ struct ToolGentufaCommandFormat {
 
 impl ToolGentufaFormat {
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets | Self::Plain | Self::Raw))]
+    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets | Self::Plain | Self::Mekso | Self::Raw))]
     fn supports_definitions(self) -> bool {
-        matches!(self, Self::Tree | Self::Brackets | Self::Plain | Self::Raw)
+        matches!(
+            self,
+            Self::Tree | Self::Brackets | Self::Plain | Self::Mekso | Self::Raw
+        )
     }
 
     #[requires(true)]
@@ -329,6 +336,10 @@ impl ToolGentufaFormat {
             }),
             Self::Plain => new!(ToolGentufaCommandFormat {
                 format: GentufaFormat::Plain,
+                output_type: None,
+            }),
+            Self::Mekso => new!(ToolGentufaCommandFormat {
+                format: GentufaFormat::Mekso,
                 output_type: None,
             }),
             Self::Tree => new!(ToolGentufaCommandFormat {
@@ -361,6 +372,7 @@ impl ToolGentufaFormat {
             Self::Json => APPLICATION_JSON_CONTENT_TYPE,
             Self::Svg => "image/svg+xml; charset=utf-8",
             Self::Png => "image/png",
+            Self::Mekso => "text/markdown; charset=utf-8",
             Self::Brackets | Self::Plain | Self::Tree | Self::Raw => TEXT_PLAIN_CONTENT_TYPE,
         }
     }
@@ -1854,6 +1866,42 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn gentufa_mekso_uses_markdown_math_and_content_type() {
+        let output = run_tool_gentufa(gentufa_display_request(
+            "pa re",
+            ToolGentufaFormat::Mekso,
+            false,
+            false,
+            true,
+        ))
+        .expect("mekso MCP gentufa output");
+
+        assert_eq!(output.status, ToolStatus::Success);
+        assert_eq!(output.stdout, b"$12$\n");
+        assert_eq!(
+            output.content_type.as_deref(),
+            Some("text/markdown; charset=utf-8")
+        );
+        let schema = tool_request_schema::<ToolGentufaRequest>();
+        assert!(
+            schema["properties"]["format"]["oneOf"]
+                .as_array()
+                .expect("format variants")
+                .iter()
+                .any(|variant| variant["const"] == "mekso")
+        );
+        let decoded: ToolGentufaRequest = serde_json::from_value(serde_json::json!({
+            "text": "pa re",
+            "format": "mekso",
+            "show-defs": false,
+        }))
+        .expect("mekso request schema");
+        assert_eq!(decoded.format, ToolGentufaFormat::Mekso);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn gentufa_machine_formats_suppress_definitions() {
         for format in [
             ToolGentufaFormat::Json,
@@ -1883,6 +1931,7 @@ mod tests {
                 ToolGentufaFormat::Tree
                 | ToolGentufaFormat::Brackets
                 | ToolGentufaFormat::Plain
+                | ToolGentufaFormat::Mekso
                 | ToolGentufaFormat::Raw => {
                     unreachable!("human format excluded from loop")
                 }
@@ -1950,6 +1999,7 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
+            ToolGentufaFormat::Mekso,
             ToolGentufaFormat::Raw,
             ToolGentufaFormat::Json,
         ] {
@@ -1997,6 +2047,7 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
+            ToolGentufaFormat::Mekso,
             ToolGentufaFormat::Json,
             ToolGentufaFormat::Svg,
         ] {
@@ -2055,6 +2106,7 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
+            ToolGentufaFormat::Mekso,
             ToolGentufaFormat::Raw,
         ] {
             let grounded = run_tool_gentufa(gentufa_request(format, true))
@@ -2067,14 +2119,22 @@ mod tests {
                 .strip_suffix(ungrounded)
                 .expect("show-defs only prepends definitions");
 
+            let (first, second) = if format == ToolGentufaFormat::Mekso {
+                (
+                    "1\\. mi \\| by: officialdata \\| cmavo: KOhA3",
+                    "\n2\\. klama \\| by: officialdata \\| gismu",
+                )
+            } else {
+                (
+                    "1. mi | by: officialdata | cmavo: KOhA3",
+                    "\n2. klama | by: officialdata | gismu",
+                )
+            };
             assert!(
-                definitions.starts_with("1. mi | by: officialdata | cmavo: KOhA3"),
-                "{format:?}"
+                definitions.starts_with(first),
+                "{format:?}: {definitions:?}"
             );
-            assert!(
-                definitions.contains("\n2. klama | by: officialdata | gismu"),
-                "{format:?}"
-            );
+            assert!(definitions.contains(second), "{format:?}: {definitions:?}");
             assert!(definitions.ends_with('\n'), "{format:?}");
         }
     }
