@@ -48,7 +48,9 @@ const PAGE_HELPERS = () => {
     const clipboardData = new DataTransfer();
     const event = new ClipboardEvent("copy", { bubbles: true, cancelable: true, composed: true, clipboardData });
     target.dispatchEvent(event);
-    return { prevented: event.defaultPrevented, text: clipboardData.getData("text/plain") };
+    // Firefox gives the event a copy of the data, not the object above, so
+    // the listener writes to the copy that the event holds.
+    return { prevented: event.defaultPrevented, text: event.clipboardData.getData("text/plain") };
   };
   window.__pageFind = {
     marks() {
@@ -1635,6 +1637,32 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
         });
       });
     }
+
+    await t.test("a popup that Find replaces keeps the tab used last", async () => {
+      await withHost(900, "gentufa-mekso-quadratic", async (page, host) => {
+        await page.locator("#gentufa-text-output .mekso-formula").nth(3).click();
+        const popup = page.locator("#gentufa-text-output .mekso-popup").nth(3);
+        await popup.locator('.mekso-tab[data-mekso-tab="markdown"]').click();
+        await popup.evaluate((node) => {
+          node.__beforeFind = true;
+        });
+        // Find marks render the run again, with new elements for the pair.
+        checkFound(await host.find("𝑏"), "find while the popup is open", { wholeMarks: true });
+        await frames(page);
+        const state = await popup.evaluate((node) => ({
+          replaced: node.__beforeFind !== true,
+          open: !node.hidden,
+          selected: Array.from(node.querySelectorAll(":scope > .mekso-tabs > .mekso-tab"))
+            .filter((tab) => tab.getAttribute("aria-selected") === "true")
+            .map((tab) => tab.dataset.meksoTab),
+          shown: Array.from(node.querySelectorAll(":scope > .mekso-pane"))
+            .filter((pane) => !pane.hidden)
+            .map((pane) => pane.dataset.meksoTab),
+        }));
+        assert.deepEqual(state, { replaced: true, open: true, selected: ["markdown"], shown: ["markdown"] });
+        await host.clear();
+      });
+    });
 
     await t.test("an open long chain follows 390 and 700 px", async () => {
       await withHost(390, "gentufa-mekso-long", async (page, host) => {
