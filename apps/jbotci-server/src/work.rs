@@ -76,16 +76,23 @@ pub(crate) enum WorkError {
     Overloaded {
         lane: WorkLane,
     },
-    /// No permit became free before the deadline.
-    /// Or a permit was taken, and the blocking pool started the closure late.
-    /// The closure then returns without calling the job.
-    /// The caller sees this error.
+    /// No permit became free before the deadline, so the lane did not admit
+    /// the job. This is the only case of this error: it tells the caller that
+    /// the server was too busy to take the work.
     WaitTimedOut {
         lane: WorkLane,
     },
-    /// The worker did not finish before the deadline. The deadline sets the
-    /// job's cancellation flag. The worker stops at its next check, then
-    /// exits, and only then releases its permit.
+    /// The lane admitted the job, and the deadline passed before the job
+    /// returned. The deadline sets the job's cancellation flag. The worker
+    /// stops at its next check, then exits, and only then releases its permit.
+    ///
+    /// This error also covers a job whose closure the blocking pool starts
+    /// only at or after the deadline. That closure returns without calling
+    /// the job. After admission, the deadline belongs to the work and not to
+    /// the wait for capacity: the lane permits are the admission control, and
+    /// an admitted admission reports its own deadline stop as this error too
+    /// (`AdmissionStop::Deadline`). So the caller sees one error for one event,
+    /// whether the deadline timer or the late closure finishes first.
     TimedOut {
         lane: WorkLane,
     },
@@ -232,7 +239,10 @@ impl Lane {
                 source.cancel();
                 Err(WorkError::TimedOut { lane })
             }
-            Ok(Ok(None)) => Err(WorkError::WaitTimedOut { lane }),
+            // The closure started at or after the deadline and skipped the job.
+            // The lane had already admitted the job, so this is the same
+            // timeout as the timer arm below. Either arm can finish first.
+            Ok(Ok(None)) => Err(WorkError::TimedOut { lane }),
             Ok(Err(_join)) => Err(WorkError::Panicked { lane }),
             Err(_elapsed) => {
                 source.cancel();
@@ -485,6 +495,7 @@ mod tests {
         block_on_hang_guard, drain_blocking_thread, join_ready, paused_runtime, wait_for_worker,
     };
     use super::*;
+    use std::future::Future;
     use std::sync::mpsc;
     use std::time::Duration;
     use tokio::sync::oneshot;
@@ -654,9 +665,11 @@ mod tests {
         // One blocking thread holds the pool.
         // The second job takes a permit and waits for that thread.
         // The test then moves the paused clock past the second deadline.
-        // The caller times out.
+        // The deadline timer finishes first, so the caller reports TimedOut.
         // The freed thread later runs the closure.
         // The closure returns and skips the job body.
+        // `a_closure_that_starts_after_its_deadline_reports_timed_out` covers
+        // the other order and expects the same error.
         let runtime = paused_runtime();
         let governor = governor(2, 4);
         let ran = Arc::new(AtomicUsize::new(0));
@@ -720,7 +733,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_job_dropped_before_its_closure_starts_reports_wait_timed_out() {
+    fn a_closure_that_starts_after_its_deadline_reports_timed_out() {
         // A fresh paused runtime with one blocking thread.
         // The second closure waits behind the holder.
         // The clock passes the second deadline.
@@ -729,7 +742,8 @@ mod tests {
         // An empty blocking task then runs.
         // That task starts only after the late closure stored its result.
         // The caller task then polls once more.
-        // The caller observes WaitTimedOut.
+        // The late closure finishes first, so the caller reports TimedOut.
+        // `work_queued_past_its_deadline_never_starts` covers the other order.
         // The job body does not run.
         let runtime = paused_runtime();
         let governor = governor(2, 4);
@@ -797,16 +811,112 @@ mod tests {
             assert_eq!(
                 join_ready(
                     queued,
-                    "the queued caller parked instead of returning WaitTimedOut",
+                    "the queued caller parked instead of returning TimedOut",
                 )
                 .await,
-                Err(WorkError::WaitTimedOut {
+                Err(WorkError::TimedOut {
                     lane: WorkLane::Compute
                 }),
                 "the closure returns ahead of the caller poll"
             );
             assert_eq!(ran.load(Ordering::SeqCst), 0, "the job body stays at zero");
         });
+    }
+
+    /// Which side of `run_admitted` sees a late closure first.
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LateStartOrder {
+        /// The caller polls after the deadline and before the closure runs.
+        TimerFirst,
+        /// The closure runs and returns before the caller polls again.
+        ClosureFirst,
+    }
+
+    /// Admit one request, queue its closure behind a held blocking thread,
+    /// and move the paused clock past the admission deadline. Then let the
+    /// caller or the closure see the expiry first, as `order` says.
+    #[requires(true)]
+    #[ensures(true)]
+    fn admitted_closure_started_after_its_deadline(order: LateStartOrder) -> WorkError {
+        let execution =
+            crate::ServerExecution::new(crate::ServerPolicy::default().with_data(bityzba::data! {
+                deadline: Duration::from_secs(1),
+            }));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        block_on_hang_guard(paused_runtime(), async {
+            // A plain blocking task holds the only blocking thread. It is not
+            // admission work, so the compute lane stays idle and admits.
+            let (started_tx, started_rx) = oneshot::channel();
+            let mut holder = Some(tokio::task::spawn_blocking(move || {
+                started_tx.send(()).expect("the test waits for the holder");
+                release_rx.recv().expect("release");
+            }));
+            wait_for_worker("the holder to start", started_rx)
+                .await
+                .expect("the holder occupies the blocking thread");
+            let context = execution
+                .admit(None)
+                .await
+                .expect("an idle compute lane admits");
+            let counter = Arc::clone(&ran);
+            let mut late = Box::pin(context.run(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                "late"
+            }));
+            // One poll queues the closure behind the holder and arms the
+            // deadline timer.
+            std::future::poll_fn(|poll_context| {
+                assert!(late.as_mut().poll(poll_context).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            tokio::time::advance(Duration::from_secs(2)).await;
+            if order == LateStartOrder::ClosureFirst {
+                release_tx.send(()).expect("holder waiting");
+                wait_for_worker("the holder to finish", holder.take().expect("one release"))
+                    .await
+                    .expect("holder task");
+                // The drain task starts only after the late closure stored
+                // its result.
+                drain_blocking_thread().await;
+            }
+            let error = wait_for_worker("the late admitted caller", late)
+                .await
+                .expect_err("the admission deadline passed before the closure started");
+            if order == LateStartOrder::TimerFirst {
+                release_tx.send(()).expect("holder waiting");
+                wait_for_worker("the holder to finish", holder.take().expect("one release"))
+                    .await
+                    .expect("holder task");
+                drain_blocking_thread().await;
+            }
+            assert_eq!(ran.load(Ordering::SeqCst), 0, "the job body never ran");
+            assert_eq!(
+                context.stop_reason(),
+                Some(crate::stop::AdmissionStop::Deadline),
+                "the admission records the same deadline stop"
+            );
+            drop(context);
+            assert_eq!(execution.governor.snapshot().compute_active, 0);
+            error
+        })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_admitted_closure_that_starts_after_its_deadline_reports_timed_out() {
+        for order in [LateStartOrder::TimerFirst, LateStartOrder::ClosureFirst] {
+            assert_eq!(
+                admitted_closure_started_after_its_deadline(order),
+                WorkError::TimedOut {
+                    lane: WorkLane::Compute
+                },
+                "{order:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -1879,8 +1879,10 @@ impl DiscordService {
         self.governor
             .run_fetch_keeping(deadline, keepalive, move |_| {
                 let now = jbotci_interrupt::Clock::now(&clock);
+                // The fetch lane has admitted this job, so no time left here
+                // is the job's own timeout, as in `Lane::run`.
                 let remaining = jbotci_interrupt::remaining_before(now, deadline.into_std())
-                    .ok_or(WorkError::WaitTimedOut {
+                    .ok_or(WorkError::TimedOut {
                         lane: crate::work::WorkLane::Fetch,
                     })?;
                 Ok(request(remaining))
