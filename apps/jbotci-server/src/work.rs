@@ -76,9 +76,8 @@ pub(crate) enum WorkError {
     Overloaded {
         lane: WorkLane,
     },
-    /// No permit became free before the deadline, so the lane did not admit
-    /// the job. This is the only case of this error: it tells the caller that
-    /// the server was too busy to take the work.
+    /// The lane did not admit the job before its deadline. The caller reports
+    /// this as Busy.
     WaitTimedOut {
         lane: WorkLane,
     },
