@@ -454,6 +454,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a traversal step pairs a node of the formula with the slot that the traversal gave it",
     ),
     (
+        "crates/jbotci-output/src/mekso/render.rs:MathmlText::Plain",
+        "any text is valid token text, because the writer escapes it",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathmlText::Words",
+        "any list of words is valid token text, because the writer escapes each word",
+    ),
+    (
         "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Word",
         "the item borrows a valid word from the recovered segmentation",
     ),
