@@ -679,7 +679,9 @@ fn render_cmavo_list_html(
     for row in rows {
         output.push_str("<tr>");
         for cell in row {
-            output.push_str("<td>");
+            output.push_str("<td");
+            output.push_str(&render_optional_lang(cell.language(), scope));
+            output.push('>');
             output.push_str(&render_cmavo_list_cell_html(site, cell, link_mode, scope));
             output.push_str("</td>");
         }

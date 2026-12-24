@@ -380,7 +380,7 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
                             match &mut data {
                                 data!(CllCmavoListCell::Word { inlines, .. })
                                 | data!(CllCmavoListCell::Adjacent { inlines, .. })
-                                | data!(CllCmavoListCell::Other { inlines }) => {
+                                | data!(CllCmavoListCell::Other { inlines, .. }) => {
                                     visitor.visit_inline_run_mut(inlines);
                                 }
                             }

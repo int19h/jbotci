@@ -4,7 +4,7 @@ use std::num::{NonZeroU8, NonZeroU16, NonZeroUsize};
 use std::str::FromStr;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -366,6 +366,10 @@ pub struct CllChapter {
     "a section carries the number the book prints for it, which names the section's own chapter; an appendix section carries no number at all"
 )]
 #[invariant(!title.is_empty())]
+#[invariant(
+    !title_inlines.is_empty(),
+    "a section heading shows the title as the book marks it up"
+)]
 #[invariant(parent_section_id.as_ref().is_none_or(|section_id| !section_id.is_empty()))]
 #[invariant(
     number.is_none_or(|number| {
@@ -385,7 +389,13 @@ pub struct CllSection {
     pub chapter_id: String,
     pub division: CllDivision,
     pub number: Option<CllSectionNumber>,
+    /// The plain label of the title, for navigation that is already a link
+    /// and for text that cannot carry markup, such as a page title.
     pub title: String,
+    /// The title as the book marks it up, without its anchors. The section
+    /// heading shows it, so a cited form keeps its role, its language and
+    /// its dictionary link.
+    pub title_inlines: Vec<CllInline>,
     pub parent_section_id: Option<String>,
     pub child_section_ids: Vec<String>,
     pub blocks: Vec<CllBlock>,
@@ -1375,8 +1385,17 @@ pub enum CllCmavoListCell {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         valsi_words: Vec<String>,
     },
-    /// A selmaho cell, a description cell, or any other column.
-    Other { inlines: Vec<CllInline> },
+    /// A selmaho cell, a description cell, or any other column, and a word
+    /// column whose text is not one Lojban word.
+    ///
+    /// `language` is the cell's own `xml:lang`, when the book gives one, such
+    /// as `en` on a `pseudo-cmavo` cell. Text that has no language of its own
+    /// inherits it.
+    Other {
+        inlines: Vec<CllInline>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<CllLanguage>,
+    },
 }
 
 impl CllCmavoListCell {
@@ -1387,7 +1406,18 @@ impl CllCmavoListCell {
         match self.as_data() {
             data!(CllCmavoListCell::Word { inlines, .. })
             | data!(CllCmavoListCell::Adjacent { inlines, .. })
-            | data!(CllCmavoListCell::Other { inlines }) => inlines,
+            | data!(CllCmavoListCell::Other { inlines, .. }) => inlines,
+        }
+    }
+
+    /// The cell's own language. Only an ordinary cell records one: a word
+    /// cell holds Lojban words.
+    #[requires(true)]
+    #[ensures(!matches!(self.as_data(), data!(CllCmavoListCell::Other { .. })) -> ret.is_none())]
+    pub fn language(&self) -> Option<&CllLanguage> {
+        match self.as_data() {
+            data!(CllCmavoListCell::Other { language, .. }) => language.as_ref(),
+            data!(CllCmavoListCell::Word { .. }) | data!(CllCmavoListCell::Adjacent { .. }) => None,
         }
     }
 
@@ -1563,7 +1593,7 @@ impl CllPlace {
     /// The place for `text`: one lowercase ASCII letter, then decimal digits
     /// with no leading zero. Any other text is `None`.
     #[requires(true)]
-    #[ensures(ret.is_none_or(|place| place.plain_text() == text))]
+    #[expensive_ensures(ret.is_none_or(|place| place.plain_text() == text))]
     pub fn parse(text: &str) -> Option<Self> {
         let mut characters = text.chars();
         let variable = characters.next().filter(char::is_ascii_lowercase)?;
@@ -1580,7 +1610,8 @@ impl CllPlace {
 
     /// The place as plain text, `x1`: the form people type in a search.
     #[requires(true)]
-    #[ensures(ret.starts_with(self.variable) && ret.ends_with(&self.index.to_string()))]
+    #[ensures(ret.starts_with(self.variable))]
+    #[expensive_ensures(ret.ends_with(&self.index.to_string()))]
     pub fn plain_text(&self) -> String {
         format!("{}{}", self.variable, self.index)
     }

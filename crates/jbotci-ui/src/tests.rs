@@ -1060,7 +1060,10 @@ fn page_find_collects_cukta_content_but_not_toc() {
         }],
         current_section_id: None,
         page_kind: CuktaPageKind::Section {
-            section_heading: "Section heading".to_owned(),
+            section_heading: new!(struct jbotci_web_core::CuktaSectionHeading {
+                number: None,
+                title_inlines: vec![CllInline::Text("Section heading".to_owned())],
+            }),
             section_parse_href: None,
             chapter_title: None,
             previous_section: None,
@@ -1185,6 +1188,192 @@ fn lojban_part(text: &str) -> CllInline {
     }
 }
 
+/// The first block of a book section whose Latin text holds `needle`.
+#[requires(!needle.is_empty())]
+#[ensures(true)]
+fn embedded_cll_block_with(section_id: &str, needle: &str) -> CllBlock {
+    let site = embedded_cll_site().expect("embedded CLL should load");
+    let section = jbotci_cll::cll_lookup_section(site, section_id).expect("the section exists");
+    section
+        .blocks
+        .iter()
+        .find(|block| {
+            crate::page_find_view_tests::cll_test_block_texts(block, GentufaScript::Latin)
+                .concat()
+                .contains(needle)
+        })
+        .expect("a block holds the text")
+        .clone()
+}
+
+/// Each `<a>` element of `html` that holds only text: its `href` and its
+/// text, with the entities that the renderer writes decoded.
+#[requires(true)]
+#[ensures(true)]
+fn html_text_links(html: &str) -> Vec<(String, String)> {
+    let decode = |text: &str| text.replace("&#39;", "'").replace("&amp;", "&");
+    let mut links = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<a ") {
+        rest = &rest[start..];
+        let open_end = rest.find('>').expect("the tag closes");
+        let open = &rest[..open_end];
+        let after = &rest[open_end + 1..];
+        let text_end = after.find('<').unwrap_or(after.len());
+        if after[text_end..].starts_with("</a>") {
+            let href = open
+                .split("href=\"")
+                .nth(1)
+                .and_then(|value| value.split('"').next())
+                .unwrap_or_default();
+            links.push((decode(href), decode(&after[..text_end])));
+        }
+        rest = after;
+    }
+    links
+}
+
+/// The deepest nesting of `<a>` elements in `html`.
+#[requires(true)]
+#[ensures(true)]
+fn html_link_depth(html: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let mut rest = html;
+    while let Some(at) = [rest.find("<a "), rest.find("</a>")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        if rest[at..].starts_with("</a>") {
+            depth -= 1;
+        } else {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+        rest = &rest[at + 3..];
+    }
+    deepest
+}
+
+/// In the summary of constructs, the app draws the cited `pe'e` as a link to
+/// the dictionary and the rest of the label as a link to the section, side
+/// by side. The neighbouring `gek` cell stays one section link.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn the_app_keeps_a_cited_form_and_its_section_link_apart() {
+    let block = embedded_cll_block_with("section-constructs-summary", "pe'e + jek");
+    let html = crate::page_find_view_tests::cll_test_block_html(&block, GentufaScript::Latin);
+    assert_eq!(html_link_depth(&html), 1, "{html}");
+    let links = html_text_links(&html);
+    for (label, section_id) in [
+        ("+ jek", "section-termsets"),
+        ("+ joik", "section-non-logical-continued"),
+    ] {
+        let at = links
+            .iter()
+            .position(|(_, text)| text == label)
+            .unwrap_or_else(|| panic!("a link with the text {label}: {links:?}"));
+        assert!(
+            links[at].0.ends_with(&format!("/{section_id}")),
+            "{links:?}"
+        );
+        assert_eq!(links[at - 1].1, "pe'e", "{links:?}");
+        assert!(links[at - 1].0.ends_with("/vlacku/pe%27e"), "{links:?}");
+    }
+    // The `gek` cell right after `pe'e + jek` stays one section link.
+    let at = links
+        .iter()
+        .position(|(_, text)| text == "+ jek")
+        .expect("the termsets row");
+    assert_eq!(links[at + 1].1, "gek", "{links:?}");
+    assert!(links[at + 1].0.ends_with("/section-termsets"), "{links:?}");
+    let texts = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
+    let row = texts.concat();
+    assert!(row.contains("pe'e + jek"), "{texts:?}");
+    assert!(row.contains("pe'e + joik"), "{texts:?}");
+}
+
+/// A table cell marked as Lojban gives its language to the text inside it,
+/// so the text is drawn in the reader's script, and Find indexes that text.
+/// The English column and Latin mode stay as they are.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_lojban_table_cell_draws_its_text_in_the_reader_script() {
+    let heading = "la berti brife jo'u la solri";
+    let body = "i ba bo la solri co'a glare dirce i ba zi bo le litru co'u dasni le kosta";
+    let block = embedded_cll_block_with("section-north-wind", heading);
+    let latin = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
+    assert!(latin.iter().any(|text| text == heading), "{latin:?}");
+    assert!(latin.iter().any(|text| text == body), "{latin:?}");
+    for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+        let texts = crate::page_find_view_tests::cll_test_block_texts(&block, script);
+        for lojban in [heading, body] {
+            let shown = display_lojban_text(script, lojban);
+            assert_ne!(shown, lojban);
+            assert!(texts.contains(&shown), "{script:?} {lojban}: {texts:?}");
+            assert!(
+                !texts.iter().any(|text| text == lojban),
+                "{script:?}: {texts:?}"
+            );
+            // Find counts the shown text as often as Latin mode counts the
+            // Latin text. The heading also opens the first row.
+            assert_eq!(
+                crate::page_find_view_tests::cll_test_block_count(&shown, &block, script),
+                crate::page_find_view_tests::cll_test_block_count(
+                    lojban,
+                    &block,
+                    GentufaScript::Latin
+                ),
+            );
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "The North Wind and the Sun")
+        );
+        assert_eq!(texts.len(), latin.len());
+    }
+}
+
+/// A section heading draws its number and the title as the book marks it
+/// up: the cited `mi` keeps its role, its language and its dictionary link,
+/// and it is drawn in the reader's script. Find reads the number and the
+/// title as one run.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_section_heading_keeps_its_cited_forms_in_the_app() {
+    let site = embedded_cll_site().expect("embedded CLL should load");
+    let section = jbotci_cll::cll_lookup_section(site, "section-mi-series").expect("7.2 exists");
+    let heading = new!(struct jbotci_web_core::CuktaSectionHeading {
+        number: section.number,
+        title_inlines: section.title_inlines.clone(),
+    });
+    let (html, texts) =
+        crate::page_find_view_tests::cll_test_heading(&heading, GentufaScript::Latin);
+    assert_eq!(texts.concat(), "7.2. Personal pro-sumti: the mi-series");
+    assert!(html.contains("cited-form"), "{html}");
+    assert!(html.contains("lang=\"jbo\""), "{html}");
+    let links = html_text_links(&html);
+    assert!(
+        links
+            .iter()
+            .any(|(href, text)| text == "mi" && href.ends_with("/vlacku/mi")),
+        "{links:?}"
+    );
+    let (_, cyrillic) =
+        crate::page_find_view_tests::cll_test_heading(&heading, GentufaScript::Cyrillic);
+    assert_eq!(
+        cyrillic.concat(),
+        format!(
+            "7.2. Personal pro-sumti: the {}-series",
+            display_cmavo_word(GentufaScript::Cyrillic, "mi")
+        )
+    );
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn cmavo_list_of(rows: Vec<Vec<CllCmavoListCell>>) -> CllBlock {
@@ -1236,6 +1425,7 @@ fn page_find_scripts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
             unlinked_lojban_word_cell(word),
             new!(CllCmavoListCell::Other {
                 inlines: vec![CllInline::Text("COI".to_owned())],
+                language: None,
             }),
         ]]);
         let texts =
@@ -1991,6 +2181,7 @@ fn markup_in_a_valsi_part_stays_text_in_the_reader() {
 fn page_find_keeps_an_english_bracket_in_latin() {
     let block = cmavo_list_of(vec![vec![new!(CllCmavoListCell::Other {
         inlines: vec![CllInline::Text("[idiom]".to_owned())],
+        language: None,
     })]]);
     assert_eq!(
         crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna),

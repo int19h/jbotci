@@ -773,6 +773,7 @@ fn cll_test_block_view(block: &CllBlock, script: GentufaScript) -> PageFindView 
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
         script,
+        language: None,
     };
     freeze_page_find_view(cll_block_view(context, block))
 }
@@ -783,6 +784,53 @@ fn cll_test_block_view(block: &CllBlock, script: GentufaScript) -> PageFindView 
 pub(crate) fn cll_test_block_texts(block: &CllBlock, script: GentufaScript) -> Vec<String> {
     let block = block.clone();
     page_find_view_leaf_texts(move || cll_test_block_view(&block, script))
+}
+
+/// The HTML of a CLL block, drawn with no search.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn cll_test_block_html(block: &CllBlock, script: GentufaScript) -> String {
+    let block = block.clone();
+    render_page_find_view_case("", move || cll_test_block_view(&block, script)).0
+}
+
+/// The view of a section page with only a heading, built inside a component.
+#[requires(true)]
+#[ensures(true)]
+fn cll_test_heading_view(
+    heading: &jbotci_web_core::CuktaSectionHeading,
+    script: GentufaScript,
+) -> PageFindView {
+    let context = CllViewContext {
+        site: None,
+        pending_cukta_scroll: use_signal(|| None),
+        base_path: "",
+        script,
+        language: None,
+    };
+    freeze_page_find_view(cukta_section_view(
+        context,
+        heading,
+        None,
+        None,
+        None,
+        &[],
+        &[],
+    ))
+}
+
+/// The HTML and the leaf texts of a section heading, in page order.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn cll_test_heading(
+    heading: &jbotci_web_core::CuktaSectionHeading,
+    script: GentufaScript,
+) -> (String, Vec<String>) {
+    let heading = heading.clone();
+    let texts_heading = heading.clone();
+    let texts = page_find_view_leaf_texts(move || cll_test_heading_view(&texts_heading, script));
+    let html = render_page_find_view_case("", move || cll_test_heading_view(&heading, script)).0;
+    (html, texts)
 }
 
 /// The leaf texts of a list of inlines, in page order.
@@ -800,6 +848,7 @@ pub(crate) fn cll_test_inline_texts(
             pending_cukta_scroll: use_signal(|| None),
             base_path: "",
             script,
+            language: None,
         };
         freeze_page_find_view(cll_inlines_view(context, &inlines, lojban_context))
     })

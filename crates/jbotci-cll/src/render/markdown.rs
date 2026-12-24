@@ -1693,6 +1693,7 @@ mod tests {
                 word,
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("never".to_owned())],
+                    language: None,
                 }),
             ]],
         };
@@ -1718,6 +1719,7 @@ mod tests {
                     }),
                     new!(CllCmavoListCell::Other {
                         inlines: vec![CllInline::Text("none".to_owned())],
+                        language: None,
                     }),
                 ]],
             };
@@ -1761,6 +1763,7 @@ mod tests {
                 word,
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("never".to_owned())],
+                    language: None,
                 }),
             ]],
         };
@@ -1790,6 +1793,7 @@ mod tests {
                     inlines: vec![CllInline::Text("z".to_owned())],
                 },
             ],
+            language: None,
         });
         let block = CllBlock::CmavoList {
             id: None,
@@ -1802,6 +1806,7 @@ mod tests {
                 word,
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("never".to_owned())],
+                    language: None,
                 }),
             ]],
         };
@@ -1829,12 +1834,15 @@ mod tests {
             rows: vec![vec![
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("g\nh".to_owned())],
+                    language: None,
                 }),
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("i|j\r\nk".to_owned())],
+                    language: None,
                 }),
                 new!(CllCmavoListCell::Other {
                     inlines: vec![CllInline::Text("l\rm".to_owned())],
+                    language: None,
                 }),
             ]],
         };

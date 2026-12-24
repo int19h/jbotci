@@ -116,9 +116,11 @@ pub fn fixture_morphology_options(
 impl TestCase {
     #[requires(true)]
     #[ensures(ret -> !self.id.is_empty())]
-    #[ensures(ret -> self.validate_xfail_metadata().is_ok())]
-    #[ensures(ret -> self.validate_cll_lojban_divergence().is_ok())]
-    #[ensures(ret -> self.dialect_definition().is_ok())]
+    // The checks below repeat the validation that the body runs, including
+    // morphology parses, so they run only with the expensive contracts.
+    #[expensive_ensures(ret -> self.validate_xfail_metadata().is_ok())]
+    #[expensive_ensures(ret -> self.validate_cll_lojban_divergence().is_ok())]
+    #[expensive_ensures(ret -> self.dialect_definition().is_ok())]
     // Provenance validity is not checked here: `Provenance` is an
     // invariant-bearing type, so a `TestCase` cannot hold a malformed one -
     // deserialization rejects it before a `TestCase` exists at all.

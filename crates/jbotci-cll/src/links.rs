@@ -298,6 +298,12 @@ pub(super) fn resolve_site_links(site: CllSite) -> CllSite {
         .into_iter()
         .map(|(id, section)| {
             let mut section_data = section.into_data();
+            // A title is an inline run, so a cross-reference in it resolves
+            // the same way as one in the body.
+            LinkResolutionVisitor {
+                resolutions: &resolutions,
+            }
+            .visit_inline_run_mut(&mut section_data.title_inlines);
             resolve_block_links(&mut section_data.blocks, &resolutions);
             (id, CllSection::from_data(section_data))
         })

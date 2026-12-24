@@ -2114,6 +2114,18 @@ pub struct CuktaTocNode {
     pub children: Vec<CuktaTocNode>,
 }
 
+/// The heading of a section page: the number that the book prints for the
+/// section, when it has one, and the title as the book marks it up. The
+/// title keeps a cited form's role, language and dictionary link, so the
+/// page draws it in the reader's script.
+#[invariant(!title_inlines.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct CuktaSectionHeading {
+    pub number: Option<jbotci_cll::CllSectionNumber>,
+    pub title_inlines: Vec<jbotci_cll::CllInline>,
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2221,7 +2233,7 @@ pub struct CuktaSemanticSearchHit {
 #[serde(rename_all = "kebab-case")]
 pub enum CuktaPageKind {
     Section {
-        section_heading: String,
+        section_heading: CuktaSectionHeading,
         section_parse_href: Option<String>,
         chapter_title: Option<String>,
         previous_section: Option<CuktaSectionLink>,
@@ -3435,7 +3447,10 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
                 toc: build_cukta_toc(site, base_path, Some(&section.section_id)),
                 current_section_id: Some(section.section_id.clone()),
                 page_kind: CuktaPageKind::Section {
-                    section_heading: format_section_display_title(section),
+                    section_heading: new!(CuktaSectionHeading {
+                        number: section.number,
+                        title_inlines: section.title_inlines.clone(),
+                    }),
                     section_parse_href: chrestomathy_section_parse_href(site, section),
                     chapter_title: cll_section_chapter_title(site, &section.section_id),
                     previous_section: cll_previous_section_id(site, &section.section_id).and_then(

@@ -700,6 +700,7 @@ fn parse_chapter(
             &chapter_id,
             division,
             &chapter_title,
+            title_inlines(title_node, &chapter_title),
             source_path,
             &mut parse_state,
         );
@@ -747,6 +748,7 @@ fn parse_sectionless_chapter(
     chapter_id: &str,
     division: CllDivision,
     chapter_title: &str,
+    chapter_title_inlines: Vec<CllInline>,
     source_path: &str,
     parse_state: &mut BlockParseState,
 ) -> (
@@ -799,6 +801,7 @@ fn parse_sectionless_chapter(
             division,
             number: section_number,
             title: chapter_title.to_owned(),
+            title_inlines: chapter_title_inlines,
             parent_section_id: None,
             child_section_ids: Vec::new(),
             blocks,
@@ -881,6 +884,7 @@ fn parse_section(
             Some(section_number) => format!("Section {section_number}"),
             None => section_id.clone(),
         });
+    let section_title_fallback = section_title.clone();
     let context = SectionParseContext {
         chapter_id: chapter_id.to_owned(),
         division,
@@ -975,6 +979,7 @@ fn parse_section(
         division: division,
         number: section_number,
         title: section_title,
+        title_inlines: title_inlines(title_node, &section_title_fallback),
         parent_section_id: parent_section_id.map(str::to_owned),
         child_section_ids: child_section_ids,
         blocks: blocks,
@@ -1146,7 +1151,35 @@ pub(crate) fn parse_block(
             .collect();
     }
     if node.has_tag_name("mediaobject") {
-        return parse_media_block(node).into_iter().collect();
+        let block = parse_media_block(node);
+        // A link in the book can point at a figure: chapter 1 links to the
+        // picture of each chapter. The figure's id is then a place in the
+        // section, the same as an anchor. Its label is the figure's title, or
+        // the alternative text when it has no title, which is how a reader
+        // without the image knows the figure.
+        if let Some(CllBlock::Media {
+            id: Some(id),
+            title,
+            alt,
+            ..
+        }) = &block
+        {
+            let label = title
+                .as_ref()
+                .map(|title| normalized_plain_text(&inline_plain_text(title)))
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| normalized_plain_text(alt));
+            if !label.is_empty() {
+                anchors.push((
+                    id.clone(),
+                    new!(CllAnchor {
+                        section_id: context.section_id.clone(),
+                        label,
+                    }),
+                ));
+            }
+        }
+        return block.into_iter().collect();
     }
     if node.has_tag_name("literallayout") {
         let text = preformatted_text(&raw_text(node));
@@ -2152,6 +2185,25 @@ fn parse_inlines(node: Node<'_, '_>) -> Vec<CllInline> {
     parse_inline_nodes(&node.children().collect::<Vec<_>>())
 }
 
+/// The inlines of a chapter or section `<title>`, without its anchors.
+///
+/// The book registers a title's anchors as places in the section, so the
+/// heading does not draw them again. A missing or blank title shows
+/// `fallback`, the same label that the plain title holds.
+#[requires(!fallback.is_empty())]
+#[ensures(!ret.is_empty())]
+#[expensive_ensures(!ret.iter().any(|inline| matches!(inline, CllInline::Anchor { .. })))]
+fn title_inlines(title_node: Option<Node<'_, '_>>, fallback: &str) -> Vec<CllInline> {
+    let mut inlines = title_node.map(parse_inlines).unwrap_or_default();
+    inlines.retain(|inline| !matches!(inline, CllInline::Anchor { .. }));
+    let inlines = trim_inline_runs(merge_adjacent_text_inlines(inlines));
+    if inlines.iter().any(is_visible_inline) {
+        inlines
+    } else {
+        vec![CllInline::Text(fallback.to_owned())]
+    }
+}
+
 /// Inlines of a whole flow, such as a paragraph or a table cell.
 ///
 /// A separator left at either edge of the flow has no visible content on
@@ -2367,26 +2419,30 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
             }
         }
         "link" => {
+            // A `linkend` names a place in the book, so the link resolves
+            // the same way as a cross-reference. Any other target is a URI.
             let target = attr_string(node, "href")
                 .or_else(|| attr_string(node, "url"))
                 .or_else(|| attr_string(node, "xlink:href"))
-                .or_else(|| attr_string(node, "linkend"));
-            if let Some(target) = target {
+                .map(|target| (target, CllLinkKind::External))
+                .or_else(|| {
+                    attr_string(node, "linkend").map(|target| (target, CllLinkKind::Section))
+                });
+            if let Some((target, kind)) = target {
                 let body = wrapper_body(node, &mut request);
-                let body = if body.is_empty() {
+                if body.is_empty() {
                     // The link shows its target. That label is generated, so
                     // it has no authored edge, and a blank body asks for
                     // nothing.
                     request = SeparatorRequest::default();
-                    vec![CllInline::Text(target.clone())]
+                    inlines.push(CllInline::Link {
+                        inlines: vec![CllInline::Text(target.clone())],
+                        target,
+                        kind,
+                    });
                 } else {
-                    body
-                };
-                inlines.push(CllInline::Link {
-                    target,
-                    inlines: body,
-                    kind: CllLinkKind::External,
-                });
+                    push_link_around(inlines, &target, kind, body);
+                }
             }
         }
         "quote" => {
@@ -2554,6 +2610,146 @@ fn push_element_inlines(inlines: &mut Vec<CllInline>, node: Node<'_, '_>) -> Sep
         request.before = true;
     }
     request
+}
+
+/// Pushes a link to `target` around `body`, so that no link holds another.
+///
+/// A link in HTML cannot hold another link, and a reader must reach both
+/// destinations. A word in the body can already link to the dictionary, for
+/// example a cited form inside a link to a section. That word keeps its own
+/// link. The outer link goes on each run of the other items, as a sibling of
+/// the word. A wrapper that holds a link, such as the span of a cited form,
+/// stays a wrapper, and the outer link goes on the runs inside it. Spaces at
+/// the edge of a run go outside the link, and a run with no visible text gets
+/// no link.
+#[requires(!body.is_empty())]
+#[ensures(inlines.len() > old(inlines.len()))]
+#[expensive_ensures(!inlines[old(inlines.len())..].iter().any(inline_nests_link))]
+fn push_link_around(
+    inlines: &mut Vec<CllInline>,
+    target: &str,
+    kind: CllLinkKind,
+    body: Vec<CllInline>,
+) {
+    if !body.iter().any(inline_holds_link) {
+        inlines.push(CllInline::Link {
+            target: target.to_owned(),
+            inlines: body,
+            kind,
+        });
+        return;
+    }
+    let mut run = Vec::new();
+    for item in body {
+        if !inline_holds_link(&item) {
+            run.push(item);
+            continue;
+        }
+        push_link_run(inlines, target, kind, std::mem::take(&mut run));
+        inlines.push(match item {
+            link @ CllInline::Link { .. } => link,
+            mut wrapper => {
+                let children = inline_children_mut(&mut wrapper)
+                    .expect("only a link or a wrapper holds a link");
+                let nested = std::mem::take(children);
+                push_link_around(children, target, kind, nested);
+                wrapper
+            }
+        });
+    }
+    push_link_run(inlines, target, kind, run);
+}
+
+/// Pushes one run of `push_link_around`: the link around the visible part of
+/// `run`, with the spaces at its edges outside the link.
+#[bityzba::expensive_requires(!run.iter().any(inline_holds_link))]
+#[ensures(inlines.len() >= old(inlines.len()))]
+fn push_link_run(
+    inlines: &mut Vec<CllInline>,
+    target: &str,
+    kind: CllLinkKind,
+    mut run: Vec<CllInline>,
+) {
+    if !run.iter().any(is_visible_inline) {
+        inlines.extend(run);
+        return;
+    }
+    let space_before = peel_edge(&mut run, EdgeSide::Start);
+    let space_after = peel_edge(&mut run, EdgeSide::End);
+    if space_before {
+        inlines.push(CllInline::Text(" ".to_owned()));
+    }
+    inlines.push(CllInline::Link {
+        target: target.to_owned(),
+        inlines: run,
+        kind,
+    });
+    if space_after {
+        inlines.push(CllInline::Text(" ".to_owned()));
+    }
+}
+
+/// Whether `inline` is a link or holds one at any depth.
+#[requires(true)]
+#[ensures(matches!(inline, CllInline::Link { .. }) -> ret)]
+pub(crate) fn inline_holds_link(inline: &CllInline) -> bool {
+    match inline {
+        CllInline::Link { .. } => true,
+        CllInline::Emphasis { inlines }
+        | CllInline::Quote { inlines }
+        | CllInline::LanguageSpan { inlines, .. }
+        | CllInline::CiteTitle { inlines }
+        | CllInline::Subscript { inlines }
+        | CllInline::Superscript { inlines }
+        | CllInline::Elidable { inlines, .. } => inlines.iter().any(inline_holds_link),
+        CllInline::Text(_)
+        | CllInline::Code(_)
+        | CllInline::InlineMath { .. }
+        | CllInline::Anchor { .. }
+        | CllInline::Place { .. } => false,
+    }
+}
+
+/// Whether `inline` holds a link inside a link at any depth.
+#[requires(true)]
+#[ensures(ret -> inline_holds_link(inline))]
+pub(crate) fn inline_nests_link(inline: &CllInline) -> bool {
+    match inline {
+        CllInline::Link { inlines, .. } => inlines.iter().any(inline_holds_link),
+        CllInline::Emphasis { inlines }
+        | CllInline::Quote { inlines }
+        | CllInline::LanguageSpan { inlines, .. }
+        | CllInline::CiteTitle { inlines }
+        | CllInline::Subscript { inlines }
+        | CllInline::Superscript { inlines }
+        | CllInline::Elidable { inlines, .. } => inlines.iter().any(inline_nests_link),
+        CllInline::Text(_)
+        | CllInline::Code(_)
+        | CllInline::InlineMath { .. }
+        | CllInline::Anchor { .. }
+        | CllInline::Place { .. } => false,
+    }
+}
+
+/// The children of a wrapper inline. A leaf has none.
+#[requires(true)]
+#[ensures(true)]
+fn inline_children_mut(inline: &mut CllInline) -> Option<&mut Vec<CllInline>> {
+    match inline {
+        CllInline::Emphasis { inlines }
+        | CllInline::Quote { inlines }
+        | CllInline::LanguageSpan { inlines, .. }
+        | CllInline::CiteTitle { inlines }
+        | CllInline::Subscript { inlines }
+        | CllInline::Superscript { inlines }
+        | CllInline::Link { inlines, .. }
+        | CllInline::Elidable { inlines, .. } => Some(inlines),
+        CllInline::Text(_)
+        | CllInline::Code(_)
+        | CllInline::InlineMath { .. }
+        | CllInline::Anchor { .. }
+        | CllInline::Place { .. } => None,
+    }
 }
 
 /// Whether a `<phrase>` is a span of its own: it carries a role or a
@@ -3282,7 +3478,7 @@ fn push_jbo_run(inlines: &mut Vec<CllInline>, run: &str, is_space: bool) {
 /// continues. `natlang` and `para` lines are notes. All lines keep their
 /// source order; each renderer lays them out from that order.
 #[requires(run.first().is_some_and(|head| head.has_tag_name("interlinear-gloss")))]
-#[requires(run.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
+#[bityzba::expensive_requires(run.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
 #[ensures(ret.as_ref().is_none_or(|block| matches!(block, CllBlock::InterlinearGloss { itemized: false, .. })))]
 fn parse_interlinear_gloss_block(
     run: &[Node<'_, '_>],
@@ -3369,7 +3565,7 @@ fn continues_previous_gloss(node: Node<'_, '_>) -> bool {
 /// A gloss and the glosses right after it that continue it.
 #[requires(head.has_tag_name("interlinear-gloss") && !continues_previous_gloss(head))]
 #[ensures(ret.first() == Some(&head))]
-#[ensures(ret.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
+#[expensive_ensures(ret.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
 fn gloss_run<'a, 'input>(head: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
     let mut run = vec![head];
     while let Some(next) = run
@@ -3417,9 +3613,9 @@ struct ReflowedLine<'a, 'input> {
 /// (the book pads them with empty cells), and a gloss that continues an
 /// itemized gloss (checked in [`check_markup`]).
 #[requires(!run.is_empty())]
-#[requires(run.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
-#[ensures(ret.as_ref().is_ok_and(|lines| lines.len() == run.iter().map(|node| interlinear_line_elements(*node).len()).sum::<usize>()) || ret.is_err())]
-#[ensures(ret.as_ref().is_ok_and(|lines| lines.iter().enumerate().all(|(index, line)| line.joins.is_none_or(|target| target < lines[..index].iter().filter(|line| line.joins.is_none()).count()))) || ret.is_err())]
+#[bityzba::expensive_requires(run.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
+#[expensive_ensures(ret.as_ref().is_ok_and(|lines| lines.len() == run.iter().map(|node| interlinear_line_elements(*node).len()).sum::<usize>()) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|lines| lines.iter().enumerate().all(|(index, line)| line.joins.is_none_or(|target| target < lines[..index].iter().filter(|line| line.joins.is_none()).count()))) || ret.is_err())]
 fn reflow_gloss_run<'a, 'input>(
     run: &[Node<'a, 'input>],
 ) -> Result<Vec<ReflowedLine<'a, 'input>>, (Node<'a, 'input>, String)> {
@@ -4042,6 +4238,7 @@ fn parse_cmavo_entry_cell(cell: Node<'_, '_>) -> CllCmavoListCell {
         if element_language(cell).is_some_and(|language| !language.is_lojban()) {
             return new!(CllCmavoListCell::Other {
                 inlines: trim_inline_runs(parse_inlines(cell)),
+                language: element_language(cell),
             });
         }
         if cell.descendants().skip(1).any(|descendant| {
@@ -4050,6 +4247,7 @@ fn parse_cmavo_entry_cell(cell: Node<'_, '_>) -> CllCmavoListCell {
         }) {
             return new!(CllCmavoListCell::Other {
                 inlines: link_jbo_text_inlines(trim_inline_runs(parse_inlines(cell))),
+                language: element_language(cell),
             });
         }
     }
@@ -4083,6 +4281,7 @@ fn parse_cmavo_entry_cell(cell: Node<'_, '_>) -> CllCmavoListCell {
     }
     new!(CllCmavoListCell::Other {
         inlines: trim_inline_runs(parse_inlines(cell)),
+        language: element_language(cell),
     })
 }
 
@@ -4526,6 +4725,7 @@ fn parse_cmavo_list_block(
                         .unwrap_or_else(|| {
                             new!(CllCmavoListCell::Other {
                                 inlines: Vec::new(),
+                                language: None,
                             })
                         })
                 })
@@ -4694,7 +4894,7 @@ fn link_jbo_text_inlines(inlines: Vec<CllInline>) -> Vec<CllInline> {
 /// One term of an index entry, from a `primary`, `secondary`, `tertiary` or
 /// `see` element. A term with no visible text is no term.
 #[requires(node.is_element())]
-#[ensures(ret.as_ref().is_none_or(|term| term.sort_text == visible_text(node)))]
+#[expensive_ensures(ret.as_ref().is_none_or(|term| term.sort_text == visible_text(node)))]
 fn index_term(node: Node<'_, '_>) -> Option<CllIndexTerm> {
     let sort_text = visible_text(node);
     let inlines = trim_inline_runs(parse_inlines(node));
@@ -6427,6 +6627,14 @@ mod tests {
                 CllInline::Link {
                     target: "probe".to_owned(),
                     inlines: vec![text("probe")],
+                    kind: CllLinkKind::Section,
+                },
+            ),
+            (
+                "<para>a<link url=\"https://example.org/\"> </link>b</para>",
+                CllInline::Link {
+                    target: "https://example.org/".to_owned(),
+                    inlines: vec![text("https://example.org/")],
                     kind: CllLinkKind::External,
                 },
             ),
@@ -6512,8 +6720,8 @@ mod tests {
         template
             .replace("{D}", &link("../vlacku/broda", "dictionary", "broda"))
             .replace("{H}", "<span id=\"probe\"></span>")
-            .replace("{L}", &link("probe", "external", "probe"))
-            .replace("{J}", &link("probe", "external", "broda"))
+            .replace("{L}", &link("#probe", "section", "probe"))
+            .replace("{J}", &link("#probe", "section", "broda"))
             .replace("{X}", &link("#probe", "section", "probe"))
     }
 
