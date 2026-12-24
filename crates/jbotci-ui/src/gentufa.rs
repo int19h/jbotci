@@ -2865,9 +2865,12 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
     const toggle = (pair) => (same(refresh(), pair) ? close(false) : show(pair));
     const copiedTimers = new WeakMap();
     const copied = (button) => {
-        // Safari focuses no button on a click. The focus stays in the popup,
-        // so Escape still closes it.
-        button.focus({ preventScroll: true });
+        // Safari focuses no button on a click. The focus goes to the button,
+        // so it stays in the popup and Escape still closes it. Safari counts
+        // a focus by script as a focus by keyboard and draws the focus ring,
+        // so the call asks for no ring. A click already focused the button
+        // in the other browsers, so the call changes nothing there.
+        if (document.activeElement !== button) { button.focus({ preventScroll: true, focusVisible: false }); }
         button.classList.add('is-done');
         button.setAttribute('aria-label', 'Copied');
         button.title = 'Copied';
