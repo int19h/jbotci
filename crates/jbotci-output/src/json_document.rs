@@ -280,12 +280,12 @@ impl JsonDocument {
 
     #[requires(self.root.0 < self.nodes.len())]
     #[ensures(ret.root.0 < ret.nodes.len())]
-    pub(crate) fn compact(&self, show_elided: bool) -> Self {
+    pub(crate) fn compact(&self) -> Self {
         let mut result = Self::new();
         let mut mapped = Vec::with_capacity(self.nodes.len());
         for index in 0..self.nodes.len() {
             let source = JsonHandle(index);
-            let compacted = self.compact_node(source, show_elided, &mut result, &mapped);
+            let compacted = self.compact_node(source, &mut result, &mapped);
             mapped.push(Some(compacted));
         }
         result.finish(mapped[self.root.0].expect("the root was compacted"))
@@ -297,7 +297,6 @@ impl JsonDocument {
     fn compact_node(
         &self,
         source: JsonHandle,
-        show_elided: bool,
         result: &mut Self,
         mapped: &[Option<JsonHandle>],
     ) -> JsonHandle {
@@ -367,6 +366,16 @@ impl JsonDocument {
                     return result.push(JsonNode::Object(compacted));
                 }
 
+                // A generated enum variant serializes as a one-key wrapper,
+                // `{"Variant": payload}`. The key is the only record of the
+                // variant, so it stays even when the payload compacts to null
+                // or `[]`. Otherwise the wrapper becomes `{}`, and plain JSON
+                // gets a different shape from `--show-elided` JSON, which
+                // puts the elided terminator in that payload (#1301).
+                let wraps_variant = matches!(
+                    entries.as_slice(),
+                    [(key, _)] if crate::json::find_generated_variant_schema(key).is_some()
+                );
                 let mut compacted = Vec::new();
                 let mut leading_indicators = None;
                 let mut trailing = None;
@@ -379,11 +388,7 @@ impl JsonDocument {
                         }
                         continue;
                     }
-                    if result.is_omitted(child)
-                        && !(show_elided
-                            && matches!(result.node(child), JsonNode::Null)
-                            && crate::json::variant_wraps_elidable_newtype(key))
-                    {
+                    if result.is_omitted(child) && !wraps_variant {
                         continue;
                     }
                     if key == "trailing" {

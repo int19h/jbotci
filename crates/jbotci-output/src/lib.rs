@@ -391,22 +391,12 @@ pub fn compact_json_value_with_limit<T: Serialize>(
     value: &T,
     limit: budget::ByteLimit,
 ) -> Result<Value, OutputError> {
-    compact_json_value_with_limit_and_elision(value, limit, false)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn compact_json_value_with_limit_and_elision<T: Serialize>(
-    value: &T,
-    limit: budget::ByteLimit,
-    show_elided: bool,
-) -> Result<Value, OutputError> {
     let bytes =
         budget::bounded_json(value, limit).map_err(|error| OutputError::from_json(error, limit))?;
     let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
     deserializer.disable_recursion_limit();
     Value::deserialize(serde_stacker::Deserializer::new(&mut deserializer))
-        .map(|value| compact_json_shape_with_elision(value, show_elided))
+        .map(compact_json_shape)
         .map_err(|error| OutputError::Json(error.to_string()))
 }
 
@@ -439,7 +429,7 @@ pub fn compact_json_string_with_limits<T: Serialize>(
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
     let document =
-        json_document::JsonDocument::from_bounded_serde(value, projection_limit)?.compact(false);
+        json_document::JsonDocument::from_bounded_serde(value, projection_limit)?.compact();
     json_writer::render_document(&document, 0, options, true, text_limit)
 }
 
@@ -458,15 +448,6 @@ pub fn compact_generated_model_json_string_with_limits(
 #[requires(true)]
 #[ensures(true)]
 pub fn compact_json_value<T: Serialize>(value: &T) -> Result<Value, OutputError> {
-    compact_json_value_with_elision(value, false)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn compact_json_value_with_elision<T: Serialize>(
-    value: &T,
-    show_elided: bool,
-) -> Result<Value, OutputError> {
     let mut bytes = Vec::new();
     let mut serializer = serde_json::Serializer::new(&mut bytes);
     let serializer = serde_stacker::Serializer::new(&mut serializer);
@@ -477,7 +458,7 @@ fn compact_json_value_with_elision<T: Serialize>(
     deserializer.disable_recursion_limit();
     let deserializer = serde_stacker::Deserializer::new(&mut deserializer);
     Value::deserialize(deserializer)
-        .map(|value| compact_json_shape_with_elision(value, show_elided))
+        .map(compact_json_shape)
         .map_err(|source| OutputError::Json(source.to_string()))
 }
 
@@ -509,7 +490,7 @@ pub fn compact_morphology_json_string_with_options(
     let unlimited = budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit");
     let document =
         json_builder::morphology_json_document_with_phonemes(words, unlimited, options.phonemes)?
-            .compact(false);
+            .compact();
     json_writer::render_document(&document, 0, options, true, unlimited)
 }
 
@@ -531,8 +512,7 @@ pub fn compact_morphology_json_string_with_limits(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut document =
-        json_builder::morphology_json_document(words, projection_limit)?.compact(false);
+    let mut document = json_builder::morphology_json_document(words, projection_limit)?.compact();
     json_elision::render_phoneme_fields(&mut document, options.phonemes);
     json_writer::render_document(&document, 0, options, true, text_limit)
 }
@@ -551,7 +531,7 @@ pub fn compact_generated_model_json_value(
 ) -> Result<Value, OutputError> {
     let unlimited = budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit");
     let document = json_builder::generated_json_document(tree, unlimited)?;
-    Ok(document.compact(false).into_value())
+    Ok(document.compact().into_value())
 }
 
 #[requires(true)]
@@ -575,7 +555,7 @@ fn render_generated_json_document(
     options: JsonRenderOptions,
     text_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut document = document.compact(options.show_elided);
+    let mut document = document.compact();
     if options.show_elided {
         document = json_elision::insert_elided_terminators(&document, options);
     }
@@ -639,17 +619,11 @@ pub fn pretty_generated_model_brackets_with_options(
 #[requires(true)]
 #[ensures(true)]
 fn compact_json_shape(value: Value) -> Value {
-    compact_json_shape_with_elision(value, false)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
     match value {
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|item| compact_json_shape_with_elision(item, show_elided))
+                .map(compact_json_shape)
                 .filter(|value| !is_omitted_compact_value(value))
                 .collect(),
         ),
@@ -667,7 +641,7 @@ fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
             if let Some(span) = compact_span_object(&object) {
                 return span;
             }
-            if let Some(value) = compact_constructor_object(&object, show_elided) {
+            if let Some(value) = compact_constructor_object(&object) {
                 return value;
             }
             if let Some(constructor) = object
@@ -681,7 +655,7 @@ fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
                         if key == "kind" {
                             return None;
                         }
-                        let value = compact_json_shape_with_elision(value, show_elided);
+                        let value = compact_json_shape(value);
                         (!is_omitted_compact_value(&value)).then_some((key, value))
                     })
                     .collect();
@@ -696,12 +670,8 @@ fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
                 let mut field_value = None;
                 for (key, val) in object {
                     match key.as_str() {
-                        "prefix" => {
-                            prefix = Some(compact_json_shape_with_elision(val, show_elided))
-                        }
-                        "value" => {
-                            field_value = Some(compact_json_shape_with_elision(val, show_elided))
-                        }
+                        "prefix" => prefix = Some(compact_json_shape(val)),
+                        "value" => field_value = Some(compact_json_shape(val)),
                         _ => {}
                     }
                 }
@@ -714,11 +684,19 @@ fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
                 }
                 return Value::Object(compacted);
             }
+            // A generated enum variant serializes as a one-key wrapper. Keep
+            // its key when the payload compacts to null or `[]`, exactly as
+            // `JsonDocument::compact` does (#1301).
+            let wraps_variant = object.len() == 1
+                && object
+                    .keys()
+                    .next()
+                    .is_some_and(|key| json::find_generated_variant_schema(key).is_some());
             let mut compacted = serde_json::Map::new();
             let mut leading_indicators = None;
             let mut trailing = None;
             for (key, value) in object {
-                let value = compact_json_shape_with_elision(value, show_elided);
+                let value = compact_json_shape(value);
                 if key == "leading_indicators" {
                     let value = compact_leading_indicators(value);
                     if !is_omitted_compact_value(&value) {
@@ -726,11 +704,7 @@ fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
                     }
                     continue;
                 }
-                if is_omitted_compact_value(&value)
-                    && !(show_elided
-                        && value.is_null()
-                        && json::variant_wraps_elidable_newtype(&key))
-                {
+                if is_omitted_compact_value(&value) && !wraps_variant {
                     continue;
                 }
                 if key == "trailing" {
@@ -745,7 +719,7 @@ fn compact_json_shape_with_elision(value: Value, show_elided: bool) -> Value {
             if let Some(trailing) = trailing {
                 compacted.insert("trailing".to_owned(), trailing);
             }
-            if let Some(value) = compact_constructor_object(&compacted, show_elided) {
+            if let Some(value) = compact_constructor_object(&compacted) {
                 return value;
             }
             Value::Object(compacted)
@@ -883,26 +857,18 @@ fn is_indicator_record(value: &Value) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn compact_constructor_object(
-    object: &serde_json::Map<String, Value>,
-    show_elided: bool,
-) -> Option<Value> {
+fn compact_constructor_object(object: &serde_json::Map<String, Value>) -> Option<Value> {
     if object.len() != 1 {
         return None;
     }
     let (constructor, payload) = object.iter().next()?;
     let field = json::constructor_single_payload_field(constructor)?;
-    single_payload_field(constructor, payload, field, show_elided)
+    single_payload_field(constructor, payload, field)
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn single_payload_field(
-    constructor: &str,
-    payload: &Value,
-    field: &str,
-    show_elided: bool,
-) -> Option<Value> {
+fn single_payload_field(constructor: &str, payload: &Value, field: &str) -> Option<Value> {
     let Value::Object(payload) = payload else {
         return None;
     };
@@ -912,19 +878,16 @@ fn single_payload_field(
     payload
         .get(field)
         .cloned()
-        .map(|value| compact_constructor_value(constructor, value, show_elided))
+        .map(|value| compact_constructor_value(constructor, value))
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn compact_constructor_value(constructor: &str, payload: Value, show_elided: bool) -> Value {
+fn compact_constructor_value(constructor: &str, payload: Value) -> Value {
     Value::Object(
-        [(
-            constructor.to_owned(),
-            compact_json_shape_with_elision(payload, show_elided),
-        )]
-        .into_iter()
-        .collect(),
+        [(constructor.to_owned(), compact_json_shape(payload))]
+            .into_iter()
+            .collect(),
     )
 }
 
@@ -1048,6 +1011,47 @@ mod tests {
         let value = compact_json_value(&Option::<usize>::None).expect("serialize null");
 
         assert_eq!(value, Value::Null);
+    }
+
+    /// A generated variant serializes as a one-key wrapper. Both compaction
+    /// paths keep that key when the payload compacts to null or `[]`, and
+    /// both drop a field whose value compacts that way (#1301).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compaction_keeps_the_key_of_a_variant_with_an_omitted_payload() {
+        let cases = [
+            (
+                serde_json::json!({ "sumti": { "TaggedElidedSumti": null } }),
+                serde_json::json!({ "sumti": { "TaggedElidedSumti": null } }),
+            ),
+            (
+                serde_json::json!({ "paragraphs": { "TextNihoParagraphs": [] } }),
+                serde_json::json!({ "paragraphs": { "TextNihoParagraphs": [] } }),
+            ),
+            (
+                serde_json::json!({ "sumti": { "TaggedElidedSumti": [null, []] } }),
+                serde_json::json!({ "sumti": { "TaggedElidedSumti": [] } }),
+            ),
+            (
+                serde_json::json!({ "sumti": { "maybe_ku": null } }),
+                serde_json::json!({ "sumti": {} }),
+            ),
+            (
+                serde_json::json!({ "sumti": { "TaggedElidedSumti": null, "vau": 1 } }),
+                serde_json::json!({ "sumti": { "vau": 1 } }),
+            ),
+        ];
+        for (input, expected) in cases {
+            let document =
+                crate::json_document::JsonDocument::from_serde(&input).expect("serde document");
+            assert_eq!(document.compact().into_value(), expected, "{input}");
+            assert_eq!(
+                crate::compact_json_value(&input).expect("serde value"),
+                expected,
+                "{input}"
+            );
+        }
     }
 
     #[test]

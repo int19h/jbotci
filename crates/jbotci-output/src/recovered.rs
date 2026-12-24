@@ -510,7 +510,7 @@ pub fn compact_recovered_morphology_json_string_with_limits(
         );
     }
     let mut document =
-        recovered_morphology_json_document(recovered, source, projection_limit)?.compact(false);
+        recovered_morphology_json_document(recovered, source, projection_limit)?.compact();
     crate::json_elision::render_phoneme_fields(&mut document, options.phonemes);
     crate::json_writer::render_document(&document, 0, options, true, text_limit)
 }
