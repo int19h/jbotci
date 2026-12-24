@@ -51,15 +51,17 @@ pub use segment::rafsi::{
     BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointBlockReasonData, JointContextFailure,
     JointContextFailureData, JointDecision, JointDecisionData, JointEvidence, NameBoundaryProof,
     NameEnding, NameFinalKind, NameHyphenConstraint, NameJoint, NameLink, NameLongShape,
-    NameNonFinalKind, NameOrdinaryShape, OwnedRafsiPlan, RafsiCandidate, RafsiContext,
-    RafsiFailure, RafsiFormKind, RafsiOnset, RafsiOrigin, RafsiProof, RafsiRecognitionSession,
-    RafsiSelection, RafsiSpellingSession, RafsiStressEvidence, RafsiUse, RecognizedRafsi,
+    NameNonFinalKind, NameOrdinaryShape, NamePiecePolicy, OwnedRafsiPlan, RafsiCandidate,
+    RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset, RafsiOrigin, RafsiProof,
+    RafsiRecognitionSession, RafsiSelection, RafsiSpellingSession, RafsiStressEvidence, RafsiUse,
+    RecognizedRafsi,
 };
 pub use segment::rafsi::{
     ChoiceRow, JointRefusal, ParsedPart, PlanPartKind, PlanRejection, PlanRejectionData,
-    RafsiDomain, RafsiLayout, RafsiPlan, RafsiProposalError, RafsiProposalErrorData,
-    RealizationError, RealizationOutcome, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
-    find_name_rafsi_plan, recognize_rafsi_plan, role_permitted_at, visit_rafsi_realizations,
+    RafsiDomain, RafsiLayout, RafsiPieceParts, RafsiPiecePartsData, RafsiPlan, RafsiProposalError,
+    RafsiProposalErrorData, RealizationError, RealizationOutcome, RecognizedRafsiPlan,
+    brivla_rafsi_plan_from_word, find_name_rafsi_plan, recognize_rafsi_plan, role_permitted_at,
+    visit_rafsi_realizations,
 };
 pub use segment::{BorrowingShapeFailure, BorrowingShapeRule};
 mod surface;

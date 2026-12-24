@@ -1760,7 +1760,7 @@ impl<'a> Segmenter<'a> {
         let mut pos = brivla_end;
         let mut matched_following_word = false;
         while pos < candidate_end {
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return start;
             }
             let Some(next_normalized) = self.checked_normalized_candidate(pos, candidate_end)
@@ -1917,7 +1917,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<usize> {
         for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return None;
             }
             let end = start + boundary.relative_end();
@@ -1991,7 +1991,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<usize> {
         for (boundary, stress) in ends {
             count_recognition_work!(WordBoundary, VisitCandidate);
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return None;
             }
             if !crate::segment::ends_with_vocalic_nucleus(
@@ -2253,7 +2253,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<StreamingWordCandidate> {
         for (boundary, stress) in ends {
             count_recognition_work!(WordBoundary, VisitCandidate);
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return None;
             }
             if !crate::segment::ends_with_vocalic_nucleus(
@@ -2370,7 +2370,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<StreamingWordCandidate> {
         for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return None;
             }
             // The walk of a reference check is not a visit of the search.
@@ -2521,7 +2521,7 @@ impl<'a> Segmenter<'a> {
         let word_start = normalized.start_boundary();
         for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return None;
             }
             let end = start + boundary.relative_end();
@@ -3190,10 +3190,9 @@ impl<'a> Segmenter<'a> {
     /// walk of each strict word run, and the window of each trial, which the
     /// word reader walks to find the end of its candidate. The count is linear
     /// in the length of the text after the opening word. It does not count the
-    /// other work inside the strict word reader. For example, the reader looks
-    /// for a pause after each candidate word end, and that scan can walk the
-    /// same commas again for each end. Issue #1143 tracks that scan, which main
-    /// has too.
+    /// other work inside the strict word reader. The `SourceCandidate` and
+    /// `WordBoundary` counters include that work. The pause-scan regression
+    /// test covers the comma run of #1143.
     #[requires(after_open <= self.chars().len())]
     #[ensures(ret.examined <= 3 * (self.chars().len() - after_open))]
     #[ensures(ret.closer.as_ref().is_none_or(|word| after_open < word.span().char_start && word.span().char_end <= self.chars().len()))]
@@ -3857,6 +3856,18 @@ impl<'a> Segmenter<'a> {
                 && self.lojban_word_starts_at(index))
     }
 
+    /// One acquire load for a scan. A reference walk reads the flag without
+    /// stage, counting, or trip instrumentation.
+    #[requires(true)]
+    #[ensures(true)]
+    fn scan_is_cancelled(&self) -> bool {
+        #[cfg(feature = "expensive_contracts")]
+        if crate::segment::reference_checks::checking() {
+            return self.options.cancellation.is_cancelled_uninstrumented();
+        }
+        self.options.cancellation.is_cancelled()
+    }
+
     #[requires(index <= self.chars().len())]
     #[ensures(true)]
     fn pause_at(&self, index: usize) -> bool {
@@ -3884,7 +3895,7 @@ impl<'a> Segmenter<'a> {
     #[ensures(true)]
     fn lojban_word_starts_at(&self, index: usize) -> bool {
         let recognize = || {
-            if self.options.cancellation.is_cancelled() {
+            if self.scan_is_cancelled() {
                 return false;
             }
             let Some((index, candidate_end, normalized)) = self.normalized_word_start(index) else {
@@ -3936,6 +3947,7 @@ impl<'a> Segmenter<'a> {
     #[requires(index <= self.chars().len())]
     #[ensures(ret >= index && ret <= self.chars().len())]
     fn skip_commas_index(&self, index: usize) -> usize {
+        count_recognition_work!(SourceCandidate, Read);
         self.chars()
             .get(index)
             .map_or(self.chars().len(), |source| source.after_commas)
@@ -4440,7 +4452,7 @@ mod candidate {
             let cache = warm
                 .iter()
                 .find(|cache| cache.chars() == chars)
-                .map(|cache| cache.with_cancellation_of(cancellation.clone()))
+                .map(|cache| cache.with_cancellation_of(cancellation))
                 .unwrap_or_else(|| {
                     MorphologyRecognitionCache::with_cancellation(chars, cancellation.clone())
                 });
@@ -5199,8 +5211,8 @@ fn is_y_word(word: &WordLike) -> bool {
 ///
 /// `closer` is the closing delimiter word, when the search found one.
 /// `examined` counts the characters that the lookahead and the trials walked,
-/// as `Segmenter::find_zoi_close` describes. Work inside the word reader is
-/// not counted (#1143).
+/// as `Segmenter::find_zoi_close` describes. It does not count work inside the
+/// word reader.
 /// A closer comes only from a trial, and a trial walks at least the first
 /// character of its word, so a found closer means a nonzero count.
 #[invariant(closer.is_none() || *examined > 0)]
@@ -5951,6 +5963,22 @@ mod tests {
             );
         });
         drop(region);
+    }
+
+    #[cfg(feature = "expensive_contracts")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_walk_scan_polls_are_uninstrumented() {
+        let (token, seen) = jbotci_interrupt::CancellationToken::counting();
+        let options = MorphologyOptions::default().with_cancellation(&token);
+        let segmenter = Segmenter::new("", &options, None);
+        let before = seen.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(crate::segment::reference_checks::compare(|| {
+            assert!(!segmenter.scan_is_cancelled());
+            true
+        }));
+        assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), before);
     }
 
     #[requires(true)]
@@ -7617,9 +7645,7 @@ mod tests {
                 ", ".repeat(repeats).trim_end().to_owned(),
             ),
             // The lookahead walks this run once and the trial charges it once.
-            // The word reader inside that trial still scans the commas again
-            // for each candidate end. The count does not see that scan, which
-            // main has too (#1143), so this case bounds only the lookahead.
+            // The pause-scan regression test bounds the word reader.
             (
                 format!("zoi gy a{} gy", ",".repeat(repeats)),
                 MorphologyOptions::default(),
