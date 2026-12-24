@@ -971,7 +971,7 @@ mod memory_tests {
                 chunk_index: 0,
                 rank: 1,
                 similarity: None,
-                chunk: bityzba::new!(jbotci_cll::CllSearchChunk {
+                chunk: bityzba::new!(struct jbotci_cll::CllSearchChunk {
                     kind: jbotci_cll::CllSearchChunkKind::Section,
                     role: None,
                     section_id: "1".to_owned(),
