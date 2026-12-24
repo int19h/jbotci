@@ -5,7 +5,6 @@ use bityzba::{contract_trait, ensures, invariant, requires};
 use roxmltree::Node;
 
 use crate::visitor::{CllBlockVisitor, walk_block_mut, walk_inline_mut};
-use crate::xml_space::trim_xml_space_start;
 
 use super::*;
 
@@ -41,8 +40,8 @@ pub(super) fn top_level_jbo_parse_href(
 }
 
 /// The Lojban text of the `jbo` and `jbophrase` lines in `nodes`, as one
-/// text to parse. A line after the first drops its leading `…`, the mark of
-/// a line that continues the line before it.
+/// text to parse. A line drops its continuation mark
+/// (`line_text_without_continuation_mark`).
 #[requires(nodes.iter().all(|node| node.is_element()))]
 #[ensures(true)]
 pub(super) fn collect_jbo_snippet(nodes: &[Node<'_, '_>]) -> Option<String> {
@@ -55,21 +54,10 @@ pub(super) fn collect_jbo_snippet(nodes: &[Node<'_, '_>]) -> Option<String> {
         })
         // A comment and a span in another language are not Lojban, so they
         // are not part of the text to parse.
-        .map(lojban_line_text)
+        .map(|line| line_text_without_continuation_mark(line, &lojban_line_text(line)).to_owned())
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
-    let (first, rest) = lines.split_first()?;
-    let mut parts = Vec::with_capacity(lines.len());
-    parts.push(first.clone());
-    parts.extend(rest.iter().map(|line| {
-        trim_xml_space_start(
-            trim_xml_space_start(line)
-                .trim_start_matches("...")
-                .trim_start_matches('\u{2026}'),
-        )
-        .to_owned()
-    }));
-    Some(parts.join(" "))
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 #[requires(true)]

@@ -2124,7 +2124,8 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             (kind != CllExampleLineKind::Text).then_some((descendant, kind))
         })
         .filter_map(|(line, kind)| {
-            let text = line_text_without_comment(line);
+            let text = line_text_without_continuation_mark(line, &line_text_without_comment(line))
+                .to_owned();
             let comment = line
                 .children()
                 .filter(|child| child.is_element() && child.has_tag_name("comment"))
@@ -2145,23 +2146,58 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
 }
 
 /// The Lojban text of an example: its Lojban lines without comments, one
-/// line of text per printed line. A line that starts with the continuation
-/// mark `…` loses the mark. The mark only tells a reader that the line
-/// continues the line before it; it is typography, not Lojban, so it must
-/// not reach the text that fixtures and parsers read.
+/// line of text per printed line. The lines hold no continuation mark
+/// (`line_text_without_continuation_mark`), so neither does this text.
 #[requires(true)]
-#[expensive_ensures(ret.split('\n').all(|line| !line.starts_with('…')))]
+#[expensive_ensures(ret.split('\n').count() <= lines.len().max(1))]
 fn example_lojban_text(lines: &[CllExampleLine]) -> String {
     lines
         .iter()
         .filter(|line| line.kind.is_lojban())
-        .map(|line| match line.text.strip_prefix('…') {
-            Some(rest) => trim_xml_space_start(rest),
-            None => line.text.as_str(),
-        })
+        .map(|line| line.text.as_str())
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `text`, the text of the example line `line`, without the continuation
+/// mark.
+///
+/// In an `<interlinear-gloss>`, a `jbo` or `gloss` line that starts with `…`
+/// continues the line before it, and the book's preprocessing
+/// (`xml_preprocess.rb`) deletes the mark. The mark only tells a reader
+/// where the line goes; it is notation, not text of the line. So every text
+/// that the import builds from example lines (the lines of an example, its
+/// Lojban, gloss and plain text, the section text and the text to parse)
+/// leaves out the mark and the space after it. A `…` anywhere else is a real
+/// ellipsis and stays.
+#[requires(line.is_element())]
+#[ensures(ret.len() <= text.len())]
+#[expensive_ensures(text.ends_with(ret), "only a prefix goes")]
+#[expensive_ensures(!is_interlinear_word_line(line) -> ret == text, "only an interlinear word line loses a mark")]
+pub(crate) fn line_text_without_continuation_mark<'text>(
+    line: Node<'_, '_>,
+    text: &'text str,
+) -> &'text str {
+    if !is_interlinear_word_line(line) {
+        return text;
+    }
+    match trim_xml_space_start(text).strip_prefix('…') {
+        Some(rest) => trim_xml_space_start(rest),
+        None => text,
+    }
+}
+
+/// Whether `line` is a `jbo` or `gloss` line of an `<interlinear-gloss>`:
+/// the only lines that the book's preprocessing reads a continuation mark
+/// on.
+#[requires(line.is_element())]
+#[ensures(ret -> line.has_tag_name("jbo") || line.has_tag_name("gloss"))]
+fn is_interlinear_word_line(line: Node<'_, '_>) -> bool {
+    (line.has_tag_name("jbo") || line.has_tag_name("gloss"))
+        && line
+            .parent_element()
+            .is_some_and(|parent| parent.has_tag_name("interlinear-gloss"))
 }
 
 #[requires(node.is_element())]
@@ -11355,6 +11391,62 @@ mod tests {
         );
         // The example's Lojban text drops the marks too.
         assert_eq!(example.lojban, "ga la .paris.\ngi la .rom.");
+    }
+
+    /// Only the continuation mark goes: a `…` at the start of a `jbo` or
+    /// `gloss` line of an interlinear gloss. Every text built from the
+    /// example lines leaves it out. A real ellipsis stays: inside a gloss
+    /// line, at the start of a translation, and in prose.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn only_the_continuation_mark_leaves_the_example_texts() {
+        let (_, examples) = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>xu do sisti lozu'o</jbo>",
+            "<gloss>is-it-true-that: you cease the-activity-of</gloss></interlinear-gloss>",
+            "<interlinear-gloss><jbo>… do rapydarxi lodo fetspe</jbo>",
+            "<gloss>… you repeat-hitting… your female-spouse?</gloss>",
+            "<natlang>… or have you?</natlang></interlinear-gloss>",
+            "</example>",
+        ))
+        .expect("the probe passes the markup checks");
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        let texts = example
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "xu do sisti lozu'o",
+                "is-it-true-that: you cease the-activity-of",
+                "do rapydarxi lodo fetspe",
+                "you repeat-hitting… your female-spouse?",
+                "… or have you?",
+            ]
+        );
+        assert_eq!(
+            example.lojban,
+            "xu do sisti lozu'o\ndo rapydarxi lodo fetspe"
+        );
+        assert_eq!(example.plain_text, texts.join("\n"));
+        assert_eq!(example.translation_en.as_deref(), Some("… or have you?"));
+        assert_eq!(
+            example.parse_href.as_deref(),
+            jbo_parse_href("xu do sisti lozu'o do rapydarxi lodo fetspe").as_deref()
+        );
+
+        let (blocks, _) = probe_blocks(concat!(
+            "<para>Then… <jbophrase>… do rapydarxi</jbophrase></para>",
+        ));
+        let [CllBlock::Paragraph { text, .. }] = blocks.as_slice() else {
+            panic!("one paragraph: {blocks:?}");
+        };
+        assert_eq!(text, "Then… … do rapydarxi");
     }
 
     /// The import stops where the book's reflow stops with an error.

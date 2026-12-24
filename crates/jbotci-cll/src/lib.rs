@@ -36,7 +36,8 @@ use import::{
 };
 pub(crate) use import::{
     PendingIndexEntry, SectionParseContext, attr_string, attr_value, block_anchor_id_for,
-    child_element, lojban_line_text, raw_text, visible_text, visible_text_raw, xml_id,
+    child_element, line_text_without_continuation_mark, lojban_line_text, raw_text, visible_text,
+    visible_text_raw, xml_id,
 };
 use import::{
     chrestomathy_area_groups, chrestomathy_area_label, chrestomathy_group_id,
@@ -3735,6 +3736,48 @@ mod tests {
         assert!(html.contains(&format!(
             "<pre class=\"cll-code\"><code>{expected}</code></pre>"
         )));
+    }
+
+    /// Example 15.112 continues its first gloss in a second one. No text
+    /// that the import builds from its lines keeps the continuation mark:
+    /// not its lines, its Lojban or plain text, nor the text of section
+    /// 15.10 that holds it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_texts_of_a_continued_example_hold_no_continuation_mark() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let example = cll_lookup_example(site, "c15e10d15").expect("example 15.112 exists");
+        let texts = example
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "xu do sisti lozu'o",
+                "is-it-true-that: you cease the-activity-of",
+                "do rapydarxi lodo fetspe",
+                "you repeat-hitting your female-spouse?",
+                "Have you stopped beating your wife?",
+            ]
+        );
+        assert_eq!(
+            example.lojban,
+            "xu do sisti lozu'o\ndo rapydarxi lodo fetspe"
+        );
+        assert_eq!(example.plain_text, texts.join("\n"));
+        let section =
+            cll_lookup_section(site, "section-metalinguistic-negation").expect("15.10 exists");
+        assert!(
+            section
+                .plain_text
+                .contains("do rapydarxi lodo fetspe you repeat-hitting your"),
+            "{}",
+            section.plain_text
+        );
+        assert!(!section.plain_text.contains("… do rapydarxi"));
     }
 
     #[test]
