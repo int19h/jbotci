@@ -651,6 +651,7 @@ mod memory_tests {
         let [jbotci_server::FinalSample::Finished(usage)] = samples.as_slice() else {
             panic!("expected one final sample, got {samples:?}");
         };
+        assert_eq!(usage.live, 0, "a finished request owns no live bytes");
         (*usage, body)
     }
 
@@ -971,7 +972,7 @@ mod memory_tests {
                 chunk_index: 0,
                 rank: 1,
                 similarity: None,
-                chunk: bityzba::new!(jbotci_cll::CllSearchChunk {
+                chunk: bityzba::new!(struct jbotci_cll::CllSearchChunk {
                     kind: jbotci_cll::CllSearchChunkKind::Section,
                     role: None,
                     section_id: "1".to_owned(),
@@ -1150,6 +1151,42 @@ mod memory_tests {
             "the stage after morphology must cross the morphology-only budget"
         );
         assert_eq!(stage, "after morphology");
+    }
+
+    /// A parse interns its diagnostic payloads on its own thread. Once the
+    /// parse result drops, the account that ran the parse owns no live bytes,
+    /// also for a later parse on the same thread (#1335).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_finished_parse_leaves_no_charged_bytes() {
+        let request = jbotci_web_core::GentufaWebRequest {
+            text: "lu mi klama su do cusku li'u".to_owned(),
+            options: Default::default(),
+        };
+        let source = jbotci_source::IndexedSource::borrowed(&request.text);
+        for parse in ["first", "second"] {
+            let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+            with_budget_scope(Arc::clone(&account), || {
+                let cancellation = account.cancellation_token();
+                let morphology = jbotci_web_core::analyze_gentufa_morphology_indexed(
+                    &source,
+                    &request.options,
+                    &cancellation,
+                )
+                .unwrap();
+                let analysis = jbotci_web_core::complete_gentufa_indexed_analysis(
+                    &source,
+                    &request.options,
+                    morphology,
+                    &cancellation,
+                );
+                drop(analysis);
+            });
+            let usage = account.snapshot_for_test();
+            assert!(usage.peak > 0, "the {parse} parse ran in the scope");
+            assert_eq!(usage.live, 0, "live bytes after the {parse} parse");
+        }
     }
 
     /// A process table that a request builds belongs to no request: the
@@ -1551,11 +1588,9 @@ mod memory_measurement_tests {
         response: ProbeResponse,
     ) {
         let test_case = &loaded.test_case;
-        assert!(
-            response.usage.is_some(),
-            "missing memory measurement for {format} {}",
-            test_case.id
-        );
+        let usage = response
+            .usage
+            .unwrap_or_else(|| panic!("missing memory measurement for {format} {}", test_case.id));
         let row = MeasurementRow {
             id: test_case.id.clone(),
             path: loaded.path.display().to_string(),
@@ -1565,14 +1600,99 @@ mod memory_measurement_tests {
                 .flatten(),
             format,
             utf16_units: text.encode_utf16().count(),
-            peak: response.usage.map(|usage| usage.peak),
-            live: response.usage.map(|usage| usage.live),
+            peak: Some(usage.peak),
+            live: Some(usage.live),
             status: response.status.as_u16(),
             tool_status: response.tool_status,
             error: response.error,
         };
         serde_json::to_writer(&mut *output, &row).unwrap();
         output.write_all(b"\n").unwrap();
+        // A finished request owns no live bytes (#1335). The row is written
+        // first, so the output file shows the failing row.
+        if usage.live != 0 {
+            output.flush().unwrap();
+            panic!(
+                "{} live request bytes after the admission for {format} {}",
+                usage.live, test_case.id
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn representative_sizing_rows_end_with_no_live_request_bytes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("tests/fixtures");
+        let policy = jbotci_server::ServerPolicy::default()
+            .with_request_memory_bytes_for_probe(
+                NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
+                    .unwrap(),
+            )
+            .with_source_total_units_for_probe(usize::MAX)
+            .with_deadline_for_probe(std::time::Duration::from_secs(3600));
+        let (app, probe) =
+            jbotci_server::router_with_policy_for_probe(measurement_config(), policy.clone());
+        let mut live = Vec::new();
+        // The first row of the real-text sweep, in every MCP format.
+        let mcp_path = root.join("adhoc/issues/issue-340-su-lu-boundary.toml");
+        let loaded = xtask_common::fixtures::load_fixture_path(&mcp_path).unwrap();
+        let text = cut_to_server_units(&loaded.test_case.lojban);
+        for format in ["tree", "brackets", "plain", "raw", "json", "svg", "png"] {
+            let response = measure_mcp(&app, &probe, text.clone(), None, format).await;
+            live.push((format, response.usage.expect("MCP final sample").live));
+        }
+        // The same text as a Discord publication. The representation text
+        // below is too long to publish, so only this row assembles a message
+        // and holds the admission in it.
+        for (label, diagram) in [
+            ("discord-text-published", false),
+            ("discord-image-published", true),
+        ] {
+            let probe = jbotci_server::measure_gentufa_publication_for_probe(
+                text.clone(),
+                None,
+                diagram,
+                policy.clone(),
+            )
+            .await;
+            assert!(
+                probe.after_encoding.is_some(),
+                "{label} assembles a message: {}",
+                probe.tool_status
+            );
+            live.push((label, probe.usage.expect("Discord final sample").live));
+        }
+        // The first row of the representation sweep, in every other form.
+        let representation_path = root.join("cll/chrestomathy/alice01.toml");
+        let loaded = xtask_common::fixtures::load_fixture_path(&representation_path).unwrap();
+        let text = cut_to_server_units(&loaded.test_case.lojban);
+        let response = measure_rest(&app, &probe, text.clone(), None).await;
+        live.push(("rest", response.usage.expect("REST final sample").live));
+        for (label, format) in [
+            ("export-svg", jbotci_web_core::GentufaExportFormat::Svg),
+            ("export-png", jbotci_web_core::GentufaExportFormat::Png),
+        ] {
+            let response = measure_export(&app, &probe, text.clone(), None, format).await;
+            live.push((label, response.usage.expect("export final sample").live));
+        }
+        for (label, diagram) in [("discord-text", false), ("discord-image", true)] {
+            let probe = jbotci_server::measure_gentufa_publication_for_probe(
+                text.clone(),
+                None,
+                diagram,
+                policy.clone(),
+            )
+            .await;
+            live.push((label, probe.usage.expect("Discord final sample").live));
+        }
+        live.retain(|(_, bytes)| *bytes != 0);
+        assert!(
+            live.is_empty(),
+            "live request bytes after the admission: {live:?}"
+        );
     }
 
     #[tokio::test]

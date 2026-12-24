@@ -545,6 +545,8 @@ impl ResponseStorage {
         || ServerErrorCode::ALL.iter().any(|code| code.message().as_bytes() == storage.as_bytes())
 }))]
 struct ResponseBytes {
+    // Fields drop in this order: the charged storage is freed before the
+    // context can end the admission and take its final sample.
     storage: ResponseStorage,
     context: Option<AdmittedWorkContext>,
 }
@@ -562,10 +564,10 @@ impl AsRef<[u8]> for ResponseBytes {
 }))]
 #[ensures(true)]
 pub(crate) fn owned_body(bytes: Vec<u8>, context: Option<AdmittedWorkContext>) -> axum::body::Body {
-    axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
+    owned_response_body(new!(ResponseBytes {
         storage: ResponseStorage::Bytes(bytes),
         context,
-    })))
+    }))
 }
 
 #[requires(true)]
@@ -574,10 +576,27 @@ pub(crate) fn owned_output(
     output: jbotci_output::budget::JsonOutput,
     context: Option<AdmittedWorkContext>,
 ) -> axum::body::Body {
-    axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
+    owned_response_body(new!(ResponseBytes {
         storage: ResponseStorage::Output(output),
         context,
-    })))
+    }))
+}
+
+/// Wrap response bytes in a body. The bytes can own the admission.
+///
+/// `Bytes::from_owner` moves `bytes` into an allocation of its own, and
+/// `Body::from` boxes that value again. Each of these allocations can hold
+/// the last context. It ends the admission when it drops, and only then is it
+/// freed. So both are made outside the request account: the account takes
+/// its final sample when the admission ends, and a finished request must own
+/// no live bytes (#1335). The storage inside stays charged and is freed
+/// before the context.
+#[requires(true)]
+#[ensures(true)]
+fn owned_response_body(bytes: ResponseBytes) -> axum::body::Body {
+    crate::memory::outside_budget_scope(|| {
+        axum::body::Body::from(axum::body::Bytes::from_owner(bytes))
+    })
 }
 
 #[requires(true)]
