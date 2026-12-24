@@ -967,8 +967,13 @@ const HOST_CASES = [
         }
         if (output === "mekso") {
           assert.equal(await host.page.locator(".mekso-formula math").count(), 1);
-          await host.page.locator(".mekso-disclosure summary").click();
-          assert.equal(await host.page.locator(".mekso-disclosure[open] .mekso-words").count(), 1);
+          await host.until(() => document.__jbotciMeksoController === true, null, "formula controller");
+          await host.page.locator(".mekso-formula").click();
+          const lojban = host.page.locator('.mekso-popup:not([hidden]) .mekso-pane[data-mekso-tab="lojban"]:not([hidden])');
+          assert.equal(await lojban.count(), 1);
+          assert.equal((await lojban.textContent()).trim(), "re");
+          await host.page.locator(".mekso-formula").click();
+          assert.equal(await host.page.locator(".mekso-popup:not([hidden])").count(), 0);
         }
       }
     },
@@ -994,40 +999,93 @@ const HOST_CASES = [
       await host.clear();
 
       await host.until(() => document.__jbotciMeksoController === true, null, "formula controller");
+      // Each formula sits on the text baseline with no vertical scroll range.
+      for (const scroll of await formulas.evaluateAll((nodes) => nodes.map((node) => [node.scrollHeight, node.clientHeight]))) {
+        assert.ok(scroll[0] <= scroll[1], JSON.stringify(scroll));
+      }
       const formula = formulas.first();
-      const disclosure = host.page.locator(".mekso-disclosure").first();
-      const pairState = () => disclosure.evaluate((node) => ({ open: node.open, state: node.dataset.meksoState ?? "closed" }));
-      const firstOpen = (open) => host.until((open) => document.querySelector(".mekso-disclosure").open === open, open, `first disclosure open=${open}`);
-      // Hover previews the words, and leaving closes them again.
+      const state = (index) =>
+        host.page.evaluate((index) => {
+          const formula = document.querySelectorAll("#gentufa-text-output .mekso-formula")[index];
+          const popup = document.querySelectorAll("#gentufa-text-output .mekso-popup")[index];
+          return {
+            open: !popup.hidden,
+            expanded: formula.getAttribute("aria-expanded"),
+            tab: popup.querySelector('.mekso-tab[aria-selected="true"]').dataset.meksoTab,
+            shown: Array.from(popup.querySelectorAll(".mekso-pane")).filter((pane) => !pane.hidden).map((pane) => pane.dataset.meksoTab),
+          };
+        }, index);
+      const closed = async (index) => assert.deepEqual(await state(index).then(({ open, expanded }) => ({ open, expanded })), { open: false, expanded: "false" });
+      const active = () => host.page.evaluate(() => document.activeElement?.dataset?.meksoTab ?? document.activeElement?.className ?? null);
+      // Hover and focus open nothing.
       await formula.hover();
-      await firstOpen(true);
-      assert.deepEqual(await pairState(), { open: true, state: "preview" });
-      await host.page.mouse.move(0, 0);
-      await firstOpen(false);
-      // Enter on the formula pins the words, and leaving with pointer and
-      // focus keeps them open.
       await formula.focus();
-      await firstOpen(true);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await closed(0);
+      // Enter opens the popup on the first tab of the page load, Lojban, and
+      // leaving with pointer and focus keeps it open.
       await formula.press("Enter");
-      assert.deepEqual(await pairState(), { open: true, state: "pinned" });
+      assert.deepEqual(await state(0), { open: true, expanded: "true", tab: "lojban", shown: ["lojban"] });
       await host.page.locator(".page-find-input").focus();
       await host.page.mouse.move(0, 0);
       await new Promise((resolve) => setTimeout(resolve, 400));
-      assert.deepEqual(await pairState(), { open: true, state: "pinned" });
-      assert.equal(await disclosure.locator(".mekso-linear").count(), 1);
-      // Escape inside the pair closes it and puts focus on the formula,
-      // without a new preview.
-      await disclosure.locator(".mekso-copy-words").focus();
+      assert.equal((await state(0)).open, true);
+      // Tab goes from the formula to the current tab, and the arrows switch
+      // tabs and wrap around.
+      await formula.focus();
+      await host.page.keyboard.press("Tab");
+      assert.equal(await active(), "lojban");
+      for (const [key, tab] of [["ArrowRight", "linear"], ["ArrowRight", "markdown"], ["ArrowRight", "mathml"], ["ArrowRight", "lojban"], ["ArrowLeft", "mathml"]]) {
+        await host.page.keyboard.press(key);
+        assert.equal(await active(), tab, key);
+        assert.deepEqual(await state(0), { open: true, expanded: "true", tab, shown: [tab] });
+      }
+      // The MathML tab shows indented source.
+      const mathml = await host.page.locator('.mekso-popup:not([hidden]) .mekso-pane[data-mekso-tab="mathml"]').textContent();
+      assert.ok(mathml.startsWith('<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">\n  <'), mathml);
+      assert.ok(mathml.trimEnd().endsWith("\n</math>"), mathml);
+      // Escape in the popup closes it and puts focus on the formula.
       await host.page.keyboard.press("Escape");
-      assert.deepEqual(await pairState(), { open: false, state: "closed" });
+      await closed(0);
       assert.equal(await formula.evaluate((node) => document.activeElement === node), true);
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      assert.deepEqual(await pairState(), { open: false, state: "closed" });
-      // The summary pins and closes through the same state.
-      await disclosure.locator("summary").click();
-      assert.deepEqual(await pairState(), { open: true, state: "pinned" });
-      await disclosure.locator("summary").click();
-      assert.deepEqual(await pairState(), { open: false, state: "closed" });
+      // Enter closes an open popup too.
+      await formula.press("Enter");
+      assert.equal((await state(0)).open, true);
+      await formula.press("Enter");
+      await closed(0);
+      // The popup opens on the tab used last, for any formula. A click on
+      // another formula moves the popup there, and a press outside closes it.
+      await formulas.nth(1).click();
+      assert.deepEqual(await state(1), { open: true, expanded: "true", tab: "mathml", shown: ["mathml"] });
+      await formulas.nth(2).click();
+      await closed(1);
+      assert.deepEqual(await state(2), { open: true, expanded: "true", tab: "mathml", shown: ["mathml"] });
+      await host.page.locator(".page-find-input").click();
+      await closed(2);
+      // A click that ends a drag selection over the formula opens nothing.
+      const box = await formula.boundingBox();
+      await host.page.mouse.move(box.x + 2, box.y + box.height / 2);
+      await host.page.mouse.down();
+      await host.page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 8 });
+      await host.page.mouse.up();
+      assert.equal(await host.page.evaluate(() => !window.getSelection().isCollapsed), true, "the drag selects text");
+      await closed(0);
+      await host.page.evaluate(() => window.getSelection().removeAllRanges());
+      // A press on the hover card of a word in the popup is inside it.
+      await formula.click();
+      await host.page.locator('.mekso-popup:not([hidden]) .mekso-tab[data-mekso-tab="lojban"]').click();
+      const word = host.page.locator('.mekso-popup:not([hidden]) .mekso-pane[data-mekso-tab="lojban"] [data-dictionary-tooltip-target]').first();
+      await word.hover();
+      const cardId = await word.getAttribute("data-dictionary-tooltip-target");
+      await host.until((id) => document.getElementById(id)?.querySelector("[data-dictionary-tooltip-active='true']") !== null, cardId, "card of a word in the popup");
+      const card = await host.page.locator(`[id="${cardId}"] .rich-dictionary-tooltip`).boundingBox();
+      await host.page.mouse.move(card.x + card.width / 2, card.y + card.height / 2, { steps: 4 });
+      await host.page.mouse.down();
+      await host.page.mouse.up();
+      assert.equal((await state(0)).open, true);
+      await host.page.keyboard.press("Escape");
+      await formula.press("Escape");
+      await closed(0);
       await host.page.mouse.move(0, 0);
 
       // Ctrl+C on a selection of just the exponent copies the whole formula
@@ -1122,19 +1180,46 @@ const HOST_CASES = [
           } else if (selection === "prose") {
             range.setStart(li, li.data.indexOf("li"));
             range.setEnd(li, li.data.indexOf("li") + 2);
-          } else if (selection === "panel") {
-            range.selectNodeContents(document.querySelector(".mekso-disclosure .mekso-words"));
+          } else if (selection === "popup") {
+            range.selectNodeContents(document.querySelector('.mekso-popup .mekso-pane[data-mekso-tab="lojban"]'));
           }
           return window.__copyRange(range);
         }, selection);
       assert.deepEqual(await copy("denominator"), { prevented: true, text: "1 ÷ 2" });
       assert.deepEqual(await copy("i-to-denominator"), { prevented: true, text: "i 1 ÷ 2" });
       assert.deepEqual(await copy("output"), { prevented: true, text: "li 1 ÷ 2" });
-      // A selection without a formula, or inside the panel, copies as usual.
+      // A selection without a formula, or inside the popup, copies as usual.
       assert.deepEqual(await copy("prose"), { prevented: false, text: "" });
       await host.page.locator(".mekso-formula").click();
-      assert.equal(await host.page.locator(".mekso-disclosure").evaluate((node) => node.dataset.meksoState), "pinned");
-      assert.deepEqual(await copy("panel"), { prevented: false, text: "" });
+      assert.equal(await host.page.locator(".mekso-formula").getAttribute("aria-expanded"), "true");
+      assert.deepEqual(await copy("popup"), { prevented: false, text: "" });
+      // A selection that holds the formula and its open popup copies the
+      // linear text of the formula, never popup text.
+      assert.deepEqual(await copy("output"), { prevented: true, text: "li 1 ÷ 2" });
+      // Copy copies the text of each tab as it shows, and the icon says
+      // Copied for a moment.
+      await host.page.evaluate(() => {
+        window.__copied = undefined;
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async (value) => { window.__copied = value; } },
+        });
+      });
+      for (const tab of ["lojban", "linear", "markdown", "mathml"]) {
+        await host.page.locator(`.mekso-popup .mekso-tab[data-mekso-tab="${tab}"]`).click();
+        const pane = host.page.locator(`.mekso-popup .mekso-pane[data-mekso-tab="${tab}"]`);
+        await host.page.evaluate(() => { window.__copied = undefined; });
+        await pane.locator(".mekso-copy").click();
+        await host.until(() => window.__copied !== undefined, null, `Copy on ${tab}`);
+        const copied = await host.page.evaluate(() => window.__copied);
+        assert.equal(copied, await pane.textContent(), tab);
+        assert.equal(await pane.locator(".mekso-copy").getAttribute("aria-label"), "Copied", tab);
+        const expected = { lojban: "pa fe'i re", linear: "1 ÷ 2" }[tab];
+        if (expected) { assert.equal(copied, expected, tab); }
+        if (tab === "markdown") { assert.match(copied, /^\$[^$\n]+\$$/); }
+        if (tab === "mathml") { assert.match(copied, /^<math [^\n]*>\n  <mfrac>\n/); }
+      }
+      await host.until(() => document.querySelector('.mekso-popup .mekso-pane[data-mekso-tab="mathml"] .mekso-copy').getAttribute("aria-label") === "Copy", null, "the check mark goes back");
       // Find marks do not change what a selection copies.
       checkFound(await host.find("1 ÷ 2"), "the whole formula", { count: 1, wholeMarks: true });
       assert.deepEqual(await copy("denominator"), { prevented: true, text: "1 ÷ 2" });
@@ -1195,39 +1280,50 @@ const HOST_CASES = [
       // overlap, so the 64 ones give 32 hits.
       checkFound(await host.find("1 + 1"), "long-chain repeated hits", { count: 32, wholeMarks: true });
       await host.clear();
-      const dimensions = await host.page.evaluate(() => ({
-        viewport: window.innerWidth,
-        page: document.documentElement.scrollWidth,
-        formula: document.querySelector(".mekso-formula").scrollWidth,
-      }));
+      // The formula scrolls sideways in its own box, never down, and the
+      // page does not get wider.
+      const dimensions = await host.page.evaluate(() => {
+        const formula = document.querySelector(".mekso-formula");
+        return {
+          viewport: window.innerWidth,
+          page: document.documentElement.scrollWidth,
+          scroll: [formula.scrollWidth, formula.clientWidth, formula.scrollHeight, formula.clientHeight],
+        };
+      });
       assert.ok(dimensions.page <= dimensions.viewport, JSON.stringify(dimensions));
-      assert.ok(dimensions.formula > 0);
-      // The open words stay inside the viewport. The last word and Copy
-      // words can be reached, and Copy words copies the original words.
+      const [scrollWidth, clientWidth, scrollHeight, clientHeight] = dimensions.scroll;
+      assert.ok(scrollWidth > clientWidth && scrollHeight <= clientHeight, JSON.stringify(dimensions));
+      // The open popup stays inside the viewport. The last word and Copy
+      // can be reached, and Copy copies the original words.
       await host.until(() => document.__jbotciMeksoController === true, null, "formula controller");
       await host.page.locator(".mekso-formula").focus();
       await host.page.locator(".mekso-formula").press("Enter");
       const open = await host.page.evaluate(() => {
-        const panel = document.querySelector(".mekso-disclosure .mekso-panel").getBoundingClientRect();
-        const words = Array.from(document.querySelectorAll(".mekso-disclosure .mekso-words .bracket-word"));
+        const popup = document.querySelector(".mekso-popup").getBoundingClientRect();
+        const pane = document.querySelector('.mekso-popup .mekso-pane[data-mekso-tab="lojban"]');
+        const words = Array.from(pane.querySelectorAll(".bracket-fragment"));
         const last = words[words.length - 1];
         last.scrollIntoView({ block: "nearest", inline: "nearest" });
         const word = last.getBoundingClientRect();
-        const button = document.querySelector(".mekso-copy-words");
+        const button = pane.querySelector(".mekso-copy");
         button.scrollIntoView({ block: "nearest", inline: "nearest" });
         const copy = button.getBoundingClientRect();
         return {
           viewport: window.innerWidth,
           page: document.documentElement.scrollWidth,
-          panel: [panel.left, panel.right],
+          popup: [popup.left, popup.right],
           word: [word.left, word.right],
           copy: [copy.left, copy.right],
           last: last.textContent.trim(),
+          scrolls: pane.scrollHeight > pane.clientHeight,
+          focusable: pane.tabIndex === 0,
         };
       });
       const inside = ([left, right]) => left >= 0 && right <= open.viewport;
-      assert.ok(open.page <= open.viewport && inside(open.panel) && inside(open.word) && inside(open.copy), JSON.stringify(open));
+      assert.ok(open.page <= open.viewport && inside(open.popup) && inside(open.word) && inside(open.copy), JSON.stringify(open));
       assert.equal(open.last, "pa");
+      // A text that scrolls takes the keyboard focus.
+      assert.equal(open.focusable, open.scrolls, JSON.stringify(open));
       await host.page.evaluate(() => {
         window.__copied = undefined;
         Object.defineProperty(navigator, "clipboard", {
@@ -1235,10 +1331,14 @@ const HOST_CASES = [
           value: { writeText: async (value) => { window.__copied = value; } },
         });
       });
-      await host.page.locator(".mekso-copy-words").click();
-      await host.until(() => window.__copied !== undefined, null, "Copy words");
+      await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="lojban"] .mekso-copy').click();
+      await host.until(() => window.__copied !== undefined, null, "Copy");
       assert.equal(await host.page.evaluate(() => window.__copied), Array(64).fill("pa").join(" su'i "));
-      assert.equal(await host.page.locator(".mekso-disclosure").evaluate((node) => node.open), true);
+      assert.equal(await host.page.locator(".mekso-formula").getAttribute("aria-expanded"), "true");
+      // The indented MathML of the long sum is taller than the text area,
+      // so it scrolls and takes the focus.
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="mathml"]').click();
+      assert.equal(await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="mathml"]').evaluate((pane) => pane.scrollHeight > pane.clientHeight && pane.tabIndex === 0), true);
     },
   },
   {
@@ -1321,9 +1421,9 @@ test(`${engine}: page find on injected page states`, { skip: !hostUrl }, async (
   }
 });
 
-// A tap on a formula pins its words, and Copy words in the open panel
-// copies the original words while the panel stays open.
-test(`${engine}: a tap pins the words of a formula`, { skip: !hostUrl }, async () => {
+// A tap on a formula opens its popup, a tap on Copy copies the original
+// words while the popup stays open, and a tap outside closes it.
+test(`${engine}: a tap opens the popup of a formula`, { skip: !hostUrl }, async () => {
   const browser = await launch();
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 900 }, hasTouch: true });
@@ -1343,16 +1443,16 @@ test(`${engine}: a tap pins the words of a formula`, { skip: !hostUrl }, async (
           value: { writeText: async (value) => { window.__copied = value; } },
         });
       });
-      const disclosure = page.locator(".mekso-disclosure");
+      const popup = page.locator(".mekso-popup");
+      const isOpen = () => popup.evaluate((node) => !node.hidden);
       await page.locator(".mekso-formula").tap();
-      assert.equal(await disclosure.evaluate((node) => node.dataset.meksoState), "pinned");
-      await page.locator(".mekso-copy-words").tap();
-      await host.until(() => window.__copied !== undefined, null, "Copy words");
+      assert.equal(await isOpen(), true);
+      await page.locator('.mekso-pane[data-mekso-tab="lojban"] .mekso-copy').tap();
+      await host.until(() => window.__copied !== undefined, null, "Copy");
       assert.equal(await page.evaluate(() => window.__copied), "pa fe'i re");
-      assert.deepEqual(
-        await disclosure.evaluate((node) => ({ open: node.open, state: node.dataset.meksoState })),
-        { open: true, state: "pinned" },
-      );
+      assert.equal(await isOpen(), true);
+      await page.locator(".page-find-input").tap();
+      assert.equal(await isOpen(), false);
       assert.deepEqual(errors, []);
     } finally {
       await context.close();
@@ -1362,13 +1462,13 @@ test(`${engine}: a tap pins the words of a formula`, { skip: !hostUrl }, async (
   }
 });
 
-// An open panel keeps its place while it stays open: when the width
-// changes, it moves back inside the viewport less the 16px gutters, and the
-// move never changes its state or focus.
-test(`${engine}: an open formula panel stays inside the viewport when the width changes`, { skip: !hostUrl }, async (t) => {
+// An open popup keeps its place while it stays open: it stands under its
+// formula, and when the width changes it moves back inside the viewport less
+// the 16px gutters. The move never changes its state or focus.
+test(`${engine}: an open formula popup stays inside the viewport when the width changes`, { skip: !hostUrl }, async (t) => {
   const browser = await launch();
   const margin = 16;
-  // Two animation frames: the shell places open panels once per frame.
+  // Two animation frames: the shell places the open popup once per frame.
   const frames = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const resize = async (page, width) => {
     await page.setViewportSize({ width, height: 900 });
@@ -1376,30 +1476,41 @@ test(`${engine}: an open formula panel stays inside the viewport when the width 
   };
   const box = (page, index) =>
     page.evaluate((index) => {
-      const disclosure = document.querySelectorAll("#gentufa-text-output .mekso-disclosure")[index];
-      const panel = disclosure.querySelector(".mekso-panel").getBoundingClientRect();
+      const formula = document.querySelectorAll("#gentufa-text-output .mekso-formula")[index];
+      const popup = document.querySelectorAll("#gentufa-text-output .mekso-popup")[index];
+      const anchor = formula.getBoundingClientRect();
+      const rect = popup.getBoundingClientRect();
       return {
-        open: disclosure.open,
-        state: disclosure.dataset.meksoState ?? "closed",
-        left: panel.left,
-        right: panel.right,
+        open: !popup.hidden,
+        expanded: formula.getAttribute("aria-expanded"),
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        anchorLeft: anchor.left,
+        anchorBottom: anchor.bottom,
         viewport: document.documentElement.clientWidth,
         page: document.documentElement.scrollWidth,
       };
     }, index);
-  const placed = (box, label) =>
+  const placed = (box, label) => {
     assert.ok(
       box.open && box.left >= margin - 1 && box.right <= box.viewport - margin + 1 && box.page <= box.viewport,
       `${label}: ${JSON.stringify(box)}`,
     );
-  // The first word, the last word and Copy words of the panel each scroll
+    // Under the formula, and left-aligned with it when there is room.
+    assert.ok(Math.abs(box.top - box.anchorBottom - 5) <= 1, `${label}: ${JSON.stringify(box)}`);
+    const room = box.anchorLeft >= margin && box.anchorLeft + (box.right - box.left) <= box.viewport - margin;
+    if (room) { assert.ok(Math.abs(box.left - box.anchorLeft) <= 1, `${label}: ${JSON.stringify(box)}`); }
+  };
+  // The first word, the last word and Copy of the Lojban tab each scroll
   // into view inside the viewport.
   const reachable = (page, index) =>
     page.evaluate((index) => {
-      const disclosure = document.querySelectorAll("#gentufa-text-output .mekso-disclosure")[index];
-      // Not every word is a link, so the words are the text of the panel.
+      const popup = document.querySelectorAll("#gentufa-text-output .mekso-popup")[index];
+      const pane = popup.querySelector('.mekso-pane[data-mekso-tab="lojban"]');
+      // Not every word is a link, so the words are the text of the tab.
       const texts = [];
-      const walker = document.createTreeWalker(disclosure.querySelector(".mekso-words"), NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {
         if (walker.currentNode.data.trim()) { texts.push(walker.currentNode); }
       }
@@ -1419,7 +1530,7 @@ test(`${engine}: an open formula panel stays inside the viewport when the width 
       return {
         first: first.data.trim().split(/\s+/)[0],
         last: last.data.trim().split(/\s+/).pop(),
-        reachable: [visible(first), visible(last), visible(disclosure.querySelector(".mekso-copy-words"))],
+        reachable: [visible(first), visible(last), visible(pane.querySelector(".mekso-copy"))],
       };
     }, index);
   const stubClipboard = (page) =>
@@ -1447,65 +1558,54 @@ test(`${engine}: an open formula panel stays inside the viewport when the width 
       await context.close();
     }
   };
+  const lojbanCopy = (page, index) =>
+    page.locator("#gentufa-text-output .mekso-popup").nth(index).locator('.mekso-pane[data-mekso-tab="lojban"] .mekso-copy');
   // Formula 4 of the quadratic stands for these words, as plain writes them.
   const fourthWords =
     "veĭ va'a by ku'e su'i ja vu'u fe'a veĭ by bi'e te'a re vu'u vo bi'e pi'i .a bu bi'e pi'i cy ve'o ku'e ve'o fe'i re bi'e pi'i .a bu";
   try {
-    await t.test("a pinned panel follows 520, 900 and 390 px", async () => {
+    await t.test("an open popup follows 520, 900 and 390 px", async () => {
       await withHost(520, "gentufa-mekso-quadratic", async (page, host) => {
         const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
         await formula.focus();
         await formula.press("Enter");
         await frames(page);
         placed(await box(page, 3), "520");
-        assert.equal((await box(page, 3)).state, "pinned");
         await resize(page, 900);
         placed(await box(page, 3), "900");
         await resize(page, 390);
         const narrow = await box(page, 3);
         placed(narrow, "390");
-        assert.equal(narrow.state, "pinned");
+        assert.equal(narrow.expanded, "true");
         assert.deepEqual(await reachable(page, 3), { first: "veĭ", last: "bu", reachable: [true, true, true] });
         await stubClipboard(page);
-        await page.locator("#gentufa-text-output .mekso-disclosure").nth(3).locator(".mekso-copy-words").click();
-        await host.until(() => window.__copied !== undefined, null, "Copy words");
+        await lojbanCopy(page, 3).click();
+        await host.until(() => window.__copied !== undefined, null, "Copy");
         assert.equal(await page.evaluate(() => window.__copied), fourthWords);
-        assert.equal((await box(page, 3)).state, "pinned");
+        assert.equal((await box(page, 3)).open, true);
       });
     });
 
-    await t.test("a preview and a pin of formula 1 follow 700 to 390 px", async () => {
-      await withHost(700, "gentufa-mekso-quadratic", async (page, host) => {
+    await t.test("an open popup of formula 1 follows 700 to 390 px and stays open", async () => {
+      await withHost(700, "gentufa-mekso-quadratic", async (page) => {
         const formula = page.locator("#gentufa-text-output .mekso-formula").first();
-        // Focus previews the words.
-        await formula.focus();
-        await frames(page);
-        assert.equal((await box(page, 0)).state, "preview");
-        await resize(page, 390);
-        placed(await box(page, 0), "preview at 390");
-        assert.equal((await box(page, 0)).state, "preview");
-        // The preview still closes when focus leaves.
-        await page.locator(".page-find-input").focus();
-        await host.until(() => !document.querySelector("#gentufa-text-output .mekso-disclosure").open, null, "preview closes");
-        await resize(page, 700);
-        assert.deepEqual(await box(page, 0).then(({ open, state }) => ({ open, state })), { open: false, state: "closed" });
-        // A pin stays open after the width changes and the pointer and
-        // focus leave.
         await formula.click();
-        assert.equal((await box(page, 0)).state, "pinned");
+        await frames(page);
+        placed(await box(page, 0), "700");
         await resize(page, 390);
-        placed(await box(page, 0), "pin at 390");
+        placed(await box(page, 0), "390");
+        // Focus and pointer leave, and the popup stays open.
         await page.locator(".page-find-input").focus();
         await page.mouse.move(0, 0);
         await new Promise((resolve) => setTimeout(resolve, 400));
-        const pinned = await box(page, 0);
-        placed(pinned, "pin after leaving");
-        assert.equal(pinned.state, "pinned");
+        const open = await box(page, 0);
+        placed(open, "after leaving");
+        assert.equal(open.expanded, "true");
       });
     });
 
     for (const fallback of [false, true]) {
-      await t.test(`Escape after a reflow with Find keeps the panel closed${fallback ? " in the linear fallback" : ""}`, async () => {
+      await t.test(`Escape after a reflow with Find keeps the popup closed${fallback ? " in the linear fallback" : ""}`, async () => {
         await withHost(520, "gentufa-mekso-quadratic", async (page, host) => {
           if (fallback) {
             await page.evaluate(() => window.__host.set_gentufa_view("blocks", "plain", false));
@@ -1529,28 +1629,27 @@ test(`${engine}: an open formula panel stays inside the viewport when the width 
             });
           }
           const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
-          const disclosure = page.locator("#gentufa-text-output .mekso-disclosure").nth(3);
           await formula.focus();
           await formula.press("Enter");
-          assert.equal((await box(page, 3)).state, "pinned");
-          // Find marks reflow the text while the panel is open.
-          checkFound(await host.find("𝑏"), "find while the panel is open", { wholeMarks: true });
+          assert.equal((await box(page, 3)).open, true);
+          // Find marks reflow the text while the popup is open.
+          checkFound(await host.find("𝑏"), "find while the popup is open", { wholeMarks: true });
           await resize(page, 900);
           placed(await box(page, 3), "reflow with Find");
-          await disclosure.locator(".mekso-copy-words").focus();
+          await lojbanCopy(page, 3).focus();
           await page.keyboard.press("Escape");
           const focused = () => formula.evaluate((node) => document.activeElement === node);
           assert.equal(await focused(), true);
           await resize(page, 390);
           await new Promise((resolve) => setTimeout(resolve, 400));
-          assert.deepEqual(await box(page, 3).then(({ open, state }) => ({ open, state })), { open: false, state: "closed" });
+          assert.deepEqual(await box(page, 3).then(({ open, expanded }) => ({ open, expanded })), { open: false, expanded: "false" });
           assert.equal(await focused(), true);
           await host.clear();
         });
       });
     }
 
-    await t.test("a pinned long chain follows 390 and 700 px", async () => {
+    await t.test("an open long chain follows 390 and 700 px", async () => {
       await withHost(390, "gentufa-mekso-long", async (page, host) => {
         const formula = page.locator("#gentufa-text-output .mekso-formula");
         await formula.focus();
@@ -1563,10 +1662,10 @@ test(`${engine}: an open formula panel stays inside the viewport when the width 
         placed(await box(page, 0), "390 again");
         assert.deepEqual(await reachable(page, 0), { first: "pa", last: "pa", reachable: [true, true, true] });
         await stubClipboard(page);
-        await page.locator(".mekso-copy-words").click();
-        await host.until(() => window.__copied !== undefined, null, "Copy words");
+        await lojbanCopy(page, 0).click();
+        await host.until(() => window.__copied !== undefined, null, "Copy");
         assert.equal(await page.evaluate(() => window.__copied), Array(64).fill("pa").join(" su'i "));
-        assert.equal((await box(page, 0)).state, "pinned");
+        assert.equal((await box(page, 0)).open, true);
       });
     });
   } finally {

@@ -1412,8 +1412,13 @@ body::-webkit-scrollbar-thumb:hover,
   max-width: 100%;
 }
 
+/* The stack places the open formula popup. Its one column may shrink below
+   the width of its content: without `minmax(0, 1fr)`, a long formula would
+   make the field wider than the page. */
 .parse-page .brackets-output-stack {
+  position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
   width: 100%;
 }
@@ -1461,12 +1466,38 @@ body::-webkit-scrollbar-thumb:hover,
   display: block;
 }
 
+/* An inline flex box takes its baseline from its content, also when it
+   scrolls. An inline block that scrolls takes its baseline from its bottom
+   edge. So one rule covers both cases: a formula sits on the text baseline,
+   and a formula wider than the line scrolls sideways in its own box. */
 .parse-page .mekso-formula {
-  display: inline-block;
+  display: inline-flex;
   max-width: 100%;
   overflow-x: auto;
-  vertical-align: middle;
+  /* `auto` on one axis turns `visible` on the other into `auto`, which shows
+     a stray vertical scrollbar. The padding keeps ink that reaches out of
+     the math box visible, and the margin takes the space back. */
+  overflow-y: hidden;
+  padding: 0.35em 0.12em;
+  margin: -0.35em -0.12em;
+  vertical-align: baseline;
+  border-radius: 4px;
+  /* The tint covers the formula, not the lines above and below. The
+     shorthand `background` would reset the clip, so the tint rules set
+     `background-color` only. */
+  background-clip: content-box;
   white-space: normal;
+  cursor: pointer;
+}
+
+/* No control shows. The pointer shape and a tint on hover say that the
+   formula reacts, and a stronger tint stays while its popup is open. */
+.parse-page .mekso-formula:hover {
+  background-color: color-mix(in srgb, var(--brackets-text) 12%, transparent);
+}
+
+.parse-page .mekso-formula[aria-expanded="true"] {
+  background-color: color-mix(in srgb, var(--brackets-text) 20%, transparent);
 }
 
 .parse-page .mekso-formula:focus-visible {
@@ -1474,39 +1505,192 @@ body::-webkit-scrollbar-thumb:hover,
   outline-offset: 2px;
 }
 
-.parse-page .mekso-disclosure {
-  display: inline-block;
-  position: relative;
-  margin-left: 0.25rem;
+/* The baseline of this block is the baseline of its text line. Firefox puts
+   the baseline of a bare <math> flex item 1.5px to 8px too low. */
+.parse-page .mekso-math {
+  display: block;
+  flex: none;
 }
 
-.parse-page .mekso-disclosure summary {
+.parse-page .mekso-math math {
+  font-family: var(--math-font);
+  vertical-align: baseline;
+}
+
+/* The popup keeps the dark surface of the field in both themes, because the
+   pale word colors of the Lojban tab need it. It is one step lighter than
+   the field, with a border and a shadow, so it stands out on it. Its width
+   is the same for every tab, so the tabs and the icon do not move on a
+   switch. */
+.parse-page .mekso-popup {
+  --mekso-popup-bg: color-mix(in srgb, var(--brackets-bg) 91%, var(--brackets-text));
+  --mekso-popup-line: color-mix(in srgb, var(--brackets-text) 32%, transparent);
+  position: absolute;
+  z-index: 20;
+  box-sizing: border-box;
+  width: min(32rem, calc(100vw - 2rem));
+  border: 1px solid var(--mekso-popup-line);
+  border-radius: 10px;
+  background: var(--mekso-popup-bg);
+  color: var(--brackets-text);
+  box-shadow: 0 0.6rem 1.6rem rgb(0 0 0 / 0.45);
+  /* The popup sits in the text of the field, so it sets the interface font
+     itself instead of taking the font of the field. */
+  font-family: var(--ui-font);
+  font-size: 0.95rem;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+/* The words of the Lojban tab take the font of the field, which draws
+   zbalermorna. */
+.app-page.orthography-zbalermorna .parse-page .mekso-pane[data-mekso-tab="lojban"] {
+  font-family: var(--lojban-font);
+}
+
+/* The tab shape of Blocks and Tree, standing on the line above the text. */
+.parse-page .mekso-tabs {
+  display: flex;
+  padding: 0.45rem 0.6rem 0;
+  box-shadow: inset 0 -1px var(--mekso-popup-line);
+}
+
+.parse-page .mekso-tab {
+  padding: 0 0.7rem;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--brackets-text) 72%, transparent);
+  font: inherit;
+  font-size: 0.9rem;
+  font-variant: all-small-caps;
   cursor: pointer;
 }
 
-/* The open panel floats below its summary. Its width follows its content up
-   to the viewport less the 16px gutters, and the controller shifts it left
-   until it fits. Long linear text and long word runs wrap, and a tall panel
-   scrolls. */
-.parse-page .mekso-panel {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  box-sizing: border-box;
-  width: max-content;
-  max-width: min(32rem, calc(100vw - 2rem));
-  max-height: 60vh;
-  overflow: auto;
-  padding: 0.5rem;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 4px;
-  background: var(--brackets-bg);
-  white-space: normal;
-  overflow-wrap: anywhere;
+/* Room for the bold label, so the tabs do not move on a switch. */
+.parse-page .mekso-tab::after {
+  content: attr(data-label);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 500;
 }
 
-.parse-page .mekso-copy-words {
-  margin-top: 0.25rem;
+.parse-page .mekso-tab:hover {
+  color: var(--brackets-text);
+}
+
+.parse-page .mekso-tab[aria-selected="true"] {
+  border-color: var(--mekso-popup-line);
+  background: var(--mekso-popup-bg);
+  color: var(--brackets-text);
+  font-weight: 500;
+}
+
+.parse-page .mekso-tab:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: -2px;
+}
+
+/* A long text wraps, and a tall one scrolls. */
+.parse-page .mekso-pane {
+  max-height: min(55vh, 21rem);
+  overflow: auto;
+  padding: 0.5rem 0.6rem;
+  overflow-wrap: anywhere;
+  border-radius: 0 0 10px 10px;
+}
+
+.parse-page .mekso-pane:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: -2px;
+}
+
+.parse-page .mekso-pane[data-mekso-tab="linear"] {
+  font-family: var(--math-font);
+  font-size: 1.05rem;
+}
+
+/* `--code-font` starts with Noto Sans, which is not monospace. */
+.parse-page .mekso-pane[data-mekso-tab="markdown"],
+.parse-page .mekso-pane[data-mekso-tab="mathml"] {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 0.82rem;
+}
+
+/* The MathML tab shows the line breaks and indents of the source. */
+.parse-page .mekso-pane[data-mekso-tab="mathml"] {
+  white-space: pre-wrap;
+}
+
+/* The Copy icon. The invisible tail after the text is as wide as the icon.
+   If the last line has room, the tail fits there and the icon uses that
+   space. If not, the tail wraps and makes a line for the icon. The dock has
+   no height, and it sticks to the bottom of the visible part, so in a long
+   text the icon stays in the corner while the text scrolls under it. */
+.parse-page .mekso-tail {
+  display: inline-block;
+  width: 1.55rem;
+  height: 1px;
+}
+
+.parse-page .mekso-dock {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  height: 0;
+}
+
+.parse-page .mekso-copy {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: 1px solid var(--mekso-popup-line);
+  border-radius: 4px;
+  background: var(--mekso-popup-bg);
+  color: color-mix(in srgb, var(--brackets-text) 78%, transparent);
+  cursor: pointer;
+}
+
+/* A larger touch area around the small icon. */
+.parse-page .mekso-copy::before {
+  content: "";
+  position: absolute;
+  inset: -0.55rem;
+}
+
+.parse-page .mekso-copy:hover,
+.parse-page .mekso-copy.is-done {
+  border-color: color-mix(in srgb, var(--brackets-text) 55%, transparent);
+  color: var(--brackets-text);
+}
+
+.parse-page .mekso-copy:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 1px;
+}
+
+.parse-page .mekso-copy svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
+
+/* After a copy the icon is a check mark for a moment. */
+.parse-page .mekso-copy .mekso-copied-icon,
+.parse-page .mekso-copy.is-done .dictionary-copy-icon {
+  display: none;
+}
+
+.parse-page .mekso-copy.is-done .mekso-copied-icon {
+  display: block;
 }
 
 .parse-page .bracket-fragment {
