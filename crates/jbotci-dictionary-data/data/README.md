@@ -143,3 +143,19 @@ We also examined all 11 new experimental gismu and 24 new experimental cmavo.
 Only `kekna`, `mevmi`, and `tombo` list structured rafsi among those new words.
 Their short forms are `fe'e`, `mev`, and `to'o`, respectively.
 Of those forms, only `to'o` conflicts with the extracted table.
+
+On 2026-12-24, we audited the 34,753-row Lensisku export dated
+2026-12-24T13:26:11Z. We removed `dolna` because definition 72693 now lists
+the experimental rafsi `dol`. We removed `tende` because definition 52737 now
+lists the experimental rafsi `te'e`. Both structured claims agree with the
+extracted claims. The remaining 28 extracted words retain 30 forms.
+
+We compared every definition row, including rows that best-definition selection drops.
+We also examined all 35 new experimental gismu and 19 new experimental cmavo.
+Only `bofcu`, `podjo`, `sa'a'a`, and `si'i'i` list short rafsi among those new words.
+Their short forms are `boc`, `pod`, `saf`, and `sif`, respectively.
+None of those forms conflicts with the extracted table.
+
+The notes of `sfopu` no longer propose `fop` and `fo'u`. No other word claims
+these forms, and the refresh protocol has no rule for a proposal that leaves
+the prose. We retained both forms.
