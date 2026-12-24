@@ -1618,6 +1618,135 @@ test(`${engine}: an open formula panel stays inside the viewport when the width 
   }
 });
 
+// A step asks for a scroll, and its timer fires. Then a signal of the page
+// changes, and the host runs the scroll task before it draws the new view.
+// The index memo still holds the old view then, so the scroll must read the
+// view memo itself, or it scrolls to a mark of a view that is about to go.
+test(`${engine}: a queued scroll is dropped after a pending view change`, { skip: !hostUrl }, async (t) => {
+  const cases = [
+    {
+      name: "diagnostics pane",
+      case: "gentufa-styled-note",
+      query: "red",
+      change: async (host) => host.page.locator(".gentufa-diagnostics-toggle").click(),
+    },
+    {
+      name: "script",
+      case: "vlacku-matrix",
+      query: "spageti",
+      change: async (host) => host.page.evaluate(() => window.__host.set_script("cyrillic")),
+    },
+    {
+      name: "result output",
+      case: "gentufa-outputs",
+      query: "bracket visible",
+      change: async (host) => host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "plain", true)),
+    },
+  ];
+  const browser = await launch();
+  try {
+    for (const hostCase of cases) {
+      await t.test(hostCase.name, async () => {
+        await withPage(browser, WIDTHS[0], async (page) => {
+          const host = await mountHost(page, hostCase.case);
+          await host.find(hostCase.query);
+          await page.evaluate(() => {
+            const timers = new Map();
+            let next = 1;
+            window.setTimeout = (callback) => {
+              const id = next++;
+              timers.set(id, callback);
+              return id;
+            };
+            window.clearTimeout = (id) => timers.delete(id);
+            window.__fire = () => {
+              const pending = [...timers.values()];
+              timers.clear();
+              for (const callback of pending) callback();
+            };
+            window.__flush = () => {
+              while (timers.size) {
+                const pending = [...timers.entries()];
+                timers.clear();
+                for (const [, callback] of pending) callback();
+                window.__host.pump();
+              }
+            };
+            window.__scrolls = [];
+            Element.prototype.scrollIntoView = function () {
+              window.__scrolls.push(Number(this.dataset.pageFindMatchIndex));
+            };
+          });
+          const builds = await page.evaluate(() => window.__host.render_counts()[1]);
+          await host.key("Enter");
+          await page.evaluate(() => window.__fire());
+          await hostCase.change(host);
+          // Render the changed page only after the scroll timer fires.
+          await host.settle();
+          assert.deepEqual(await page.evaluate(() => {
+            window.__flush();
+            return window.__scrolls.splice(0);
+          }), []);
+          assert.ok(await page.evaluate((before) => window.__host.render_counts()[1] > before, builds), "the view changed");
+        });
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+
+// A signal of the page changes, and Enter comes before the host draws the
+// new view. The control still holds the result set of the old view. With
+// other content that set is stale, and the step must not run. With the same
+// content in a new view the set is still current, and the step runs.
+test(`${engine}: a step checks a pending view change`, { skip: !hostUrl }, async (t) => {
+  const browser = await launch();
+  const activeMarks = async (host) => (await host.state()).marks.filter((mark) => mark.active).map((mark) => mark.index);
+  try {
+    await t.test("other content", async () => {
+      await withPage(browser, WIDTHS[0], async (page) => {
+        const host = await mountHost(page, "gentufa-styled-note");
+        checkFound(await host.find("red"), "red", { count: 2 });
+        await page.locator(".gentufa-diagnostics-toggle").click();
+        await page.locator(".page-find-input").press("Enter");
+        await host.until(() => window.__pageFind.counter() === "0/0", null, "collapse removes both marks");
+        assert.deepEqual(await activeMarks(host), []);
+        // The step did not run, so the next step starts from no result.
+        await page.locator(".gentufa-diagnostics-toggle").click();
+        // With no active result the counter shows 1 of the count.
+        await host.until(
+          () => window.__pageFind.counter() === "1/2" && window.__pageFind.marks().length > 0 && !window.__pageFind.marks().some((mark) => mark.active),
+          null,
+          "expand shows both marks, none active",
+        );
+        await host.key("Enter");
+        await host.until(() => window.__pageFind.marks().some((mark) => mark.active), null, "Enter after expand");
+        assert.equal((await host.state()).counter, "1/2");
+        assert.deepEqual(await activeMarks(host), [0]);
+      });
+    });
+    await t.test("same content", async () => {
+      await withPage(browser, WIDTHS[0], async (page) => {
+        const host = await mountHost(page, "vlacku-matrix");
+        await page.evaluate(() => window.__host.set_script("latin"));
+        await host.settle();
+        checkFound(await host.find("spageti"), "spageti", { count: 9 });
+        const builds = await page.evaluate(() => window.__host.render_counts()[1]);
+        await page.evaluate(() => window.__host.set_script("latin"));
+        await page.locator(".page-find-input").press("Enter");
+        await host.until(() => window.__pageFind.marks().some((mark) => mark.active), null, "Enter on the rebuilt view");
+        assert.equal((await host.state()).counter, "1/9");
+        assert.deepEqual(await activeMarks(host), [0]);
+        assert.ok(await page.evaluate((before) => window.__host.render_counts()[1] > before, builds), "the view was built again");
+      });
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
 test(`${engine}: a scroll runs only for the presentation that asked for it`, { skip: !hostUrl }, async () => {
   const browser = await launch();
   try {

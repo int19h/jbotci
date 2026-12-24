@@ -79,24 +79,33 @@ fn set_page_find_query(
     }
 }
 
-/// Step the active result of `route` in `index`, the result set that the
-/// control drew. Enter and both buttons come here.
+/// Step the active result of `route` in `drawn`, the presentation that the
+/// control drew. Enter and both buttons come here. `current_view` is a direct
+/// read of the view memo of the page.
 ///
-/// An event can arrive before the page draws a new query or new results,
-/// and then `index` no longer belongs to the route. A step with its count
-/// could set an active result on an empty query, or one past the end of
-/// the new results. A stale step therefore changes nothing. The return
-/// value tells whether the step ran.
+/// An event can arrive before the page draws a new query, new results or a
+/// new view, and then the result set of `drawn` no longer belongs to the
+/// route. A step with its count could set an active result on an empty
+/// query, or one past the end of the new results. A stale step therefore
+/// changes nothing. The return value tells whether the step ran.
+///
+/// The route state does not show a new view: the sync effect records its
+/// content only after the page draws it. So the step compares the drawn view
+/// with `current_view`. A new view with the same content keeps the result
+/// set, so the step still runs on it. Only then does the step project the
+/// content of `current_view`.
 #[requires(true)]
-#[ensures(ret -> index.is_some_and(|index| state.route_state(route).active_index.is_some_and(|active| active < index.matches.len())))]
+#[ensures(ret -> drawn.paint().index.as_ref().is_some_and(|index| state.route_state(route).active_index.is_some_and(|active| active < index.matches.len())))]
+#[expensive_ensures(ret -> drawn.paint().index.as_ref().is_some_and(|index| index.content == page_find_view_content(current_view)))]
 #[expensive_ensures(!ret -> *state == old(state.clone()))]
 fn step_page_find(
     state: &mut PageFindState,
     route: AppRoute,
     direction: PageFindDirection,
-    index: Option<&PageFindIndex>,
+    drawn: &PageFindPresentation,
+    current_view: &PageFindView,
 ) -> bool {
-    let Some(index) = index else {
+    let Some(index) = drawn.paint().index.as_deref() else {
         return false;
     };
     let route_state = state.route_state(route);
@@ -104,6 +113,9 @@ fn step_page_find(
         || route_state.query != index.query
         || route_state.result_content.as_ref() != Some(&index.content)
     {
+        return false;
+    }
+    if drawn.view() != current_view && page_find_view_content(current_view) != index.content {
         return false;
     }
     update_page_find_active(state, route, direction, index.matches.len());
@@ -1420,6 +1432,48 @@ fn page_find_scroll_target(
     }))
 }
 
+/// The page find of one render of a route: the presentation that the page
+/// and the find control draw, and the view memo that it came from.
+///
+/// An event or a timer can run after a signal of the page changes and before
+/// the page draws again. The presentation then still holds the old view. The
+/// memo computes the new view when it is read, so `current_view` shows a
+/// view that the page has not drawn yet.
+#[invariant(true)]
+#[derive(Clone)]
+struct DrawnPageFind {
+    presentation: PageFindPresentation,
+    view: Memo<PageFindView>,
+}
+
+impl DrawnPageFind {
+    #[requires(true)]
+    #[ensures(true)]
+    fn presentation(&self) -> &PageFindPresentation {
+        &self.presentation
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn paint(&self) -> &PageFindPaint {
+        self.presentation.paint()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_presentation(self) -> PageFindPresentation {
+        self.presentation
+    }
+
+    /// The view that the page draws next. A plain read of the memo computes
+    /// it if a signal of the page changed since the last render.
+    #[requires(true)]
+    #[ensures(true)]
+    fn current_view(&self) -> PageFindView {
+        self.view.read().clone()
+    }
+}
+
 /// Page find for the page of `route`: the frozen view that the page draws,
 /// its index under the route's query, and the marks.
 ///
@@ -1434,7 +1488,7 @@ fn use_page_find_presentation(
     route: Signal<AppRoute>,
     mut state: Signal<PageFindState>,
     build: impl FnMut() -> PageFindView + 'static,
-) -> PageFindPresentation {
+) -> DrawnPageFind {
     let view = use_memo(build);
     let query = use_memo(move || state.read().route_state(*route.read()).query.clone());
     // The view indexed for the query. A new active result reuses it.
@@ -1488,7 +1542,15 @@ fn use_page_find_presentation(
                 if route_state.scroll_request != scroll_request {
                     return false;
                 }
-                // The memo can still hold the presentation of an older
+                // A signal of the page can change after the step and before
+                // this timer, and the page then draws a new view. The index
+                // memo reads the view memo only when it computes again, so it
+                // can still hold the old view. A plain read of the view memo
+                // computes the new view, and the scroll is stale.
+                if *view.read() != target.view {
+                    return false;
+                }
+                // The index memo can still hold the presentation of an older
                 // query, for example after Escape. That presentation is
                 // stale, so the scroll is too.
                 let Some(current) = indexed.read().with_current_route_state(&route_state) else {
@@ -1500,7 +1562,7 @@ fn use_page_find_presentation(
         },
     ));
 
-    presentation
+    DrawnPageFind { presentation, view }
 }
 
 #[requires(true)]

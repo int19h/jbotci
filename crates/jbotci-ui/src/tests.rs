@@ -924,8 +924,13 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
 #[requires(true)]
 #[ensures(true)]
 fn a_page_find_step_runs_only_in_the_current_result_set() {
+    let view = freeze_page_find_view(page_find_text("broda broda"));
     let content = page_find_test_content(&["broda broda"]);
-    let index = build_page_find_index("broda", content.clone());
+    let drawn = PageFindPresentation::new(view.clone(), "broda");
+    assert_eq!(
+        drawn.paint().index.as_ref().map(|index| &index.content),
+        Some(&content)
+    );
     let mut state = PageFindState::default();
     set_page_find_query(
         &mut state,
@@ -938,7 +943,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, None);
 
@@ -947,7 +953,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Previous,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, Some(1));
 
@@ -965,17 +972,43 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state, before);
-    let renamed = build_page_find_index("BRODA", content.clone());
+    let renamed = PageFindPresentation::new(view.clone(), "BRODA");
     assert!(step_page_find(
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&renamed),
+        &renamed,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, Some(0));
+
+    // A signal of the page changes before the page draws again, and the
+    // view memo computes a new view. With other content the drawn result
+    // set is stale. With the same content it is not, so the step runs.
+    let other_view = freeze_page_find_view(page_find_text("broda"));
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        &renamed,
+        &other_view,
+    ));
+    assert_eq!(state, before);
+    let rebuilt = freeze_page_find_view(page_find_text("broda broda"));
+    assert_ne!(rebuilt, view);
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        &renamed,
+        &rebuilt,
+    ));
+    assert_eq!(state.cukta.active_index, Some(1));
 
     // Escape or Clear, and then Enter before the page draws again. The old
     // count must not set an active result on the empty query.
@@ -993,14 +1026,17 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&renamed),
+        &renamed,
+        &view,
     ));
     assert_eq!(state, before);
+    let empty = PageFindPresentation::new(view.clone(), "");
     assert!(!step_page_find(
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        None
+        &empty,
+        &view,
     ));
     assert_eq!(state, before);
 
@@ -1017,7 +1053,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&renamed),
+        &renamed,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, Some(0));
 
@@ -1035,7 +1072,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state, before);
 }

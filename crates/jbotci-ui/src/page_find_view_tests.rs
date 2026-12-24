@@ -1105,7 +1105,7 @@ fn FindHost() -> Element {
     let count = find.paint().match_count();
     rsx! {
         span { "data-index-matches": "{count}" }
-        { render_page_find_presentation(&find) }
+        { render_page_find_presentation(find.presentation()) }
     }
 }
 
