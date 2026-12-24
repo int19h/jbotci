@@ -1732,6 +1732,31 @@ mod tests {
         assert_eq!(link_depth(&web), 1);
     }
 
+    /// An ordinary cmavo-list cell keeps its own language, such as `en` on a
+    /// `pseudo-cmavo` cell, in both HTML paths.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_cmavo_cells_keep_their_own_language() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for (section_id, cited) in [
+            ("section-tense-selmaho-summary", "roi"),
+            ("section-tense-selmaho-summary", "re'u"),
+            ("section-vocative-scales", "mi"),
+        ] {
+            let section = cll_lookup_section(site, section_id).expect("the section exists");
+            for mode in [CllLinkRenderMode::Web, CllLinkRenderMode::Plain] {
+                let html = render_section(site, section, CllRenderTarget::Html(mode));
+                let found = html.match_indices("<td lang=\"en\">").any(|(start, _)| {
+                    let cell = &html[start..];
+                    cell[..cell.find("</td>").expect("the cell closes")]
+                        .contains(&format!(">{cited}<"))
+                });
+                assert!(found, "{section_id} {cited} {mode:?}");
+            }
+        }
+    }
+
     /// A section heading shows the title as the book marks it up: a cited form
     /// keeps its role, its language and its dictionary link, and Discord sets
     /// it in italics. The plain title stays a plain label.
