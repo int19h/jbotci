@@ -1530,12 +1530,7 @@ fn parse_example_block(
     }
     // The Lojban text of the example leaves out comments. Every other text
     // shows each line as the book prints it, comment included.
-    let lojban = lines
-        .iter()
-        .filter(|line| line.kind.is_lojban() && !line.text.is_empty())
-        .map(|line| line.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lojban = example_lojban_text(&lines);
     let gloss_en = lines
         .iter()
         .find(|line| line.kind == CllExampleLineKind::Gloss)
@@ -2147,6 +2142,26 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             }))
         })
         .collect()
+}
+
+/// The Lojban text of an example: its Lojban lines without comments, one
+/// line of text per printed line. A line that starts with the continuation
+/// mark `…` loses the mark. The mark only tells a reader that the line
+/// continues the line before it; it is typography, not Lojban, so it must
+/// not reach the text that fixtures and parsers read.
+#[requires(true)]
+#[ensures(ret.split('\n').all(|line| !line.starts_with('…')))]
+fn example_lojban_text(lines: &[CllExampleLine]) -> String {
+    lines
+        .iter()
+        .filter(|line| line.kind.is_lojban())
+        .map(|line| match line.text.strip_prefix('…') {
+            Some(rest) => trim_xml_space_start(rest),
+            None => line.text.as_str(),
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[requires(node.is_element())]
@@ -11337,6 +11352,8 @@ mod tests {
             interlinear_row_texts(second)[0].1,
             ["gi", "la", ".rom."].map(str::to_owned).to_vec()
         );
+        // The example's Lojban text drops the marks too.
+        assert_eq!(example.lojban, "ga la .paris.\ngi la .rom.");
     }
 
     /// The import stops where the book's reflow stops with an error.
