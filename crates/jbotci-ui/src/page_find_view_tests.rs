@@ -175,6 +175,7 @@ pub(crate) fn gentufa_test_values(
             ..GentufaDisplayState::default()
         },
         script: GentufaScript::Latin,
+        result_serial: GentufaResultSerial::fresh(),
     }
 }
 

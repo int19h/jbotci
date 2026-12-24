@@ -665,6 +665,7 @@ pub(super) fn AppShell() -> Element {
                             state: Some(state),
                             source: Some(IndexedSource::owned(request.text.into())),
                             result,
+                            result_serial: GentufaResultSerial::fresh(),
                             meta: Some(meta),
                             loading: false,
                             error: None,
@@ -2198,6 +2199,7 @@ pub(super) fn route_find_view(
                     output: *pages.gentufa_output.read(),
                     display: *pages.gentufa_display.read(),
                     script,
+                    result_serial: page.result_serial,
                 },
                 base_path,
             )

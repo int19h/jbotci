@@ -2087,6 +2087,33 @@ pub(super) fn rect_anchor_toward(from: ReferenceRect, to: ReferenceRect) -> (f64
     }
 }
 
+/// The name of one result of the gentufa page. Each result that the page
+/// stores takes a new serial. A new render of the same result keeps it. So
+/// the page can tell a new parse from a new render, even when the two show
+/// the same text.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GentufaResultSerial(u64);
+
+impl GentufaResultSerial {
+    /// A serial that no other call returns. The counter cannot wrap: one
+    /// new result each nanosecond takes centuries to reach `u64::MAX`.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl fmt::Display for GentufaResultSerial {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
 /// The signals that the gentufa result region reads and changes.
 #[invariant(true)]
 #[derive(Clone, Copy)]
@@ -2112,6 +2139,8 @@ pub(super) struct GentufaResultValues {
     pub(super) output: GentufaTextOutput,
     pub(super) display: GentufaDisplayState,
     pub(super) script: GentufaScript,
+    /// The result that the region shows.
+    pub(super) result_serial: GentufaResultSerial,
 }
 
 /// The result region of the gentufa page as one page view: the text
@@ -2165,7 +2194,13 @@ fn gentufa_success_view(
     let toolbar_layout = signals.toolbar_layout;
     let output_frame = page_find_wrap(
         page_find_seq(vec![
-            gentufa_surface_output_view(success, values.output, values.script, base_path),
+            gentufa_surface_output_view(
+                success,
+                values.output,
+                values.script,
+                values.result_serial,
+                base_path,
+            ),
             page_find_excluded(PageFindExclusion::Control, move || {
                 let toolbar_layout_value = *toolbar_layout.read();
                 rsx! {
@@ -2246,6 +2281,7 @@ pub(super) fn gentufa_surface_output_view(
     success: &GentufaSuccess,
     output: GentufaTextOutput,
     script: GentufaScript,
+    result_serial: GentufaResultSerial,
     base_path: &str,
 ) -> PageFindNode {
     let mut next_tooltip_id = 0;
@@ -2273,6 +2309,7 @@ pub(super) fn gentufa_surface_output_view(
         GentufaTextOutput::Mekso => match &success.mekso_presentation {
             Some(presentation) => gentufa_mekso_presentation_view(
                 presentation,
+                result_serial,
                 script,
                 base_path,
                 &mut next_tooltip_id,
@@ -2325,6 +2362,7 @@ pub(super) fn gentufa_surface_output_view(
 )]
 fn gentufa_mekso_presentation_view(
     presentation: &GentufaMeksoPresentation,
+    result_serial: GentufaResultSerial,
     script: GentufaScript,
     base_path: &str,
     next_tooltip_id: &mut usize,
@@ -2361,6 +2399,11 @@ fn gentufa_mekso_presentation_view(
                     // The formula and its popup form one pair. The shell
                     // controller finds the pair by `data-mekso-pair` and owns
                     // its state, so neither element has handlers of its own.
+                    // The key names the result as well as the run. A new
+                    // parse can put another formula at the same run, and
+                    // the open popup must then close, not show the new one.
+                    let pair_key = format!("{result_serial}-{index}");
+                    let formula_key = pair_key.clone();
                     let formula = page_find_searchable_math(linear.clone(), move || {
                         // A browser that lays out no MathML shows the linear
                         // spelling instead. Each mount asks the probe again.
@@ -2378,7 +2421,7 @@ fn gentufa_mekso_presentation_view(
                                 aria_expanded: "false",
                                 aria_label: "{linear_data}",
                                 aria_controls: "{controls}",
-                                "data-mekso-pair": "{index}",
+                                "data-mekso-pair": "{formula_key}",
                                 "data-mekso-linear": "{linear_data}",
                                 onmounted: move |_| mekso_formula_mounted(),
                                 {math}
@@ -2403,7 +2446,7 @@ fn gentufa_mekso_presentation_view(
                     // The popup repeats the formula, so find skips it: the
                     // formula itself is searchable by its linear text.
                     let popup = page_find_excluded(PageFindExclusion::Chrome, move || {
-                        mekso_popup_view(index, &popup_id, &words, &texts)
+                        mekso_popup_view(&pair_key, &popup_id, &words, &texts)
                     });
                     // The space before the formula is the one that plain
                     // writes before its words, so a hit can cross it.
@@ -2496,13 +2539,14 @@ impl MeksoPopupTexts {
     }
 }
 
-/// The popup of formula `index`: a tab for each form of the formula, and a
-/// Copy icon in each tab. It renders hidden on the Lojban tab. The shell
-/// controller opens it, places it and switches its tabs.
-#[requires(!popup_id.is_empty())]
+/// The popup of the formula with pair key `pair_key`: a tab for each form
+/// of the formula, and a Copy icon in each tab. It renders hidden on the
+/// Lojban tab. The shell controller opens it, places it and switches its
+/// tabs.
+#[requires(!pair_key.is_empty() && !popup_id.is_empty())]
 #[ensures(true)]
 fn mekso_popup_view(
-    index: usize,
+    pair_key: &str,
     popup_id: &str,
     words: &PageFindNode,
     texts: &MeksoPopupTexts,
@@ -2514,7 +2558,7 @@ fn mekso_popup_view(
             role: "dialog",
             aria_label: "Formula text",
             hidden: true,
-            "data-mekso-pair": "{index}",
+            "data-mekso-pair": "{pair_key}",
             div { class: "mekso-tabs", role: "tablist", aria_label: "Form of the formula",
                 for tab in MeksoTab::ALL {
                     button {
@@ -2751,13 +2795,15 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
     // Finds the open pair again and brings a replaced element back to the
     // open state: a new formula element gets `aria-expanded`, and a new
     // popup element, which renders hidden on the first tab, shows the tab
-    // used last. If the pair is gone, nothing is open, and the old popup, if
-    // it is still in the page, hides.
+    // used last. If the pair is gone, nothing is open. A new parse changes
+    // the key, and the page can keep the old elements for the new pair, so
+    // the old popup hides and the old formula is no longer expanded.
     const refresh = () => {
         if (!open) { return null; }
         const pair = find(open.scope, open.key);
         if (open.popup.isConnected && (!pair || pair.popup !== open.popup)) { open.popup.hidden = true; }
         if (!pair) {
+            if (open.formula.isConnected) { open.formula.setAttribute('aria-expanded', 'false'); }
             open = null;
             return null;
         }

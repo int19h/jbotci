@@ -510,3 +510,36 @@ test("a press on the card of a word in a formula popup keeps the popup open", { 
   await page.locator("#gentufa-text-output").click({ position: { x: 2, y: 2 } });
   assert.equal(await isOpen(), false);
 });
+
+test("a new parse closes the open formula popup", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "li pa fe'i re", output: "mekso" });
+  t.after(() => context.close());
+  await page.waitForFunction(() => document.__jbotciMeksoController === true);
+  const formula = page.locator("#gentufa-text-output .mekso-formula");
+  const oldLinear = await formula.getAttribute("data-mekso-linear");
+  await formula.click();
+  assert.equal(await page.locator("#gentufa-text-output .mekso-popup").evaluate((node) => !node.hidden), true);
+  // The new text has a formula in the same place. A fill types without a
+  // press, so no press outside the popup closes it.
+  await page.locator("#gentufa-text").fill("li re fe'i ci");
+  await page.waitForFunction(
+    (old) => {
+      const formulas = document.querySelectorAll("#gentufa-text-output .mekso-formula");
+      return formulas.length === 1 && formulas[0].dataset.meksoLinear !== old;
+    },
+    oldLinear,
+    { timeout: 60000 },
+  );
+  // The controller checks the open pair once in each frame.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const state = await page.evaluate(() => ({
+    open: Array.from(document.querySelectorAll("#gentufa-text-output .mekso-popup"), (popup) => !popup.hidden),
+    expanded: Array.from(document.querySelectorAll("#gentufa-text-output .mekso-formula"), (node) => node.getAttribute("aria-expanded")),
+  }));
+  assert.deepEqual(state, { open: [false], expanded: ["false"] });
+  // The new formula opens as usual.
+  await formula.click();
+  assert.equal(await page.locator("#gentufa-text-output .mekso-popup").evaluate((node) => !node.hidden), true);
+});

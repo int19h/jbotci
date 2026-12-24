@@ -3586,6 +3586,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "every combination of the current gentufa values is a valid page state",
     ),
     (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultSerial",
+        "a result serial is an opaque counter value, and every u64 names a result",
+    ),
+    (
         "crates/jbotci-ui/src/vlacku.rs:VlackuCardSignals",
         "the struct only bundles the signals that the vlacku card actions write",
     ),
