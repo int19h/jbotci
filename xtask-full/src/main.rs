@@ -17342,7 +17342,7 @@ elif 'build-vector-pack.py' in args[0]:
 
     use bityzba::requires;
     use jbotci_cll::{
-        CllChapter, CllDivision, CllExampleLine, CllMetadata, CllReference, CllSection,
+        CllChapter, CllDivision, CllExampleLine, CllInline, CllMetadata, CllReference, CllSection,
     };
 
     #[test]
@@ -17836,6 +17836,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             division: CllDivision::Appendix,
             number: None,
             title: "The North Wind and the Sun".to_owned(),
+            title_inlines: vec![CllInline::Text("The North Wind and the Sun".to_owned())],
             parent_section_id: None,
             child_section_ids: Vec::new(),
             blocks: Vec::new(),
@@ -17978,6 +17979,10 @@ const generatedWasmPath = "assets/missing.wasm";"#,
 
             if !sections_by_id.contains_key(&reference.section_id) {
                 section_order.push(reference.section_id.clone());
+                let title = match &reference.section_number {
+                    Some(section_number) => format!("Section {section_number}"),
+                    None => reference.section_id.clone(),
+                };
                 sections_by_id.insert(
                     reference.section_id.clone(),
                     new!(CllSection {
@@ -17985,10 +17990,8 @@ const generatedWasmPath = "assets/missing.wasm";"#,
                         chapter_id: chapter_id.clone(),
                         division: reference.division,
                         number: reference.section_number.clone(),
-                        title: match &reference.section_number {
-                            Some(section_number) => format!("Section {section_number}"),
-                            None => reference.section_id.clone(),
-                        },
+                        title: title.clone(),
+                        title_inlines: vec![CllInline::Text(title)],
                         parent_section_id: None,
                         child_section_ids: Vec::new(),
                         blocks: Vec::new(),
