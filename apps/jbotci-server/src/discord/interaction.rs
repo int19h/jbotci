@@ -51,9 +51,11 @@ use super::transport::{DiscordApi, InteractionToken, PreparedDelivery, Transport
 use crate::ToolServices;
 use crate::work::{WorkError, WorkGovernor, WorkKeepalive};
 
-/// How long opening a form may take. Discord drops an interaction that is not
-/// answered within three seconds, and only an immediate answer can be a form.
-const MODAL_BUDGET: Duration = Duration::from_millis(2200);
+/// How long opening a form may take in production. Discord drops an
+/// interaction that is not answered within three seconds, and only an
+/// immediate answer can be a form. The service reads the budget from
+/// `DiscordConfig::form_budget`.
+pub(super) const MODAL_BUDGET: Duration = Duration::from_millis(2200);
 /// Most bytes a source attachment may carry back into a form.
 const SOURCE_ATTACHMENT_CAP: usize = 1 << 20;
 /// How long to wait for Discord to create the message its acknowledgement
@@ -69,6 +71,7 @@ const WAITERS_PER_MESSAGE: usize = 4;
 /// Where this deployment's Discord app lives.
 #[invariant(!public_key.is_empty())]
 #[invariant(!api_base.is_empty() && !public_base_url.is_empty())]
+#[invariant(!form_budget.is_zero())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiscordConfig {
     /// The application's Ed25519 public key, hex, for request signatures.
@@ -77,6 +80,12 @@ pub(crate) struct DiscordConfig {
     pub(crate) api_base: String,
     /// The public root of the web app, for "Open in app" links.
     pub(crate) public_base_url: String,
+    /// How long reading a message's published state may take when a click
+    /// opens a form, turns a page, or submits a form. Production uses
+    /// `MODAL_BUDGET`. The budget is also the real socket timeout of the
+    /// attachment fetch, so a test that does not test the budget sets a long
+    /// one: a paused Tokio clock does not stop the socket timeout.
+    pub(crate) form_budget: Duration,
 }
 
 /// Everything one interaction needs, shared by every handler.
@@ -484,7 +493,7 @@ impl DiscordService {
                 );
             }
         };
-        let deadline = Instant::now() + MODAL_BUDGET;
+        let deadline = Instant::now() + self.config.form_budget;
         let keepalive: WorkKeepalive = Arc::new(ticket);
         let published = match self
             .published_state(&component.message, deadline, Some(keepalive.clone()))
@@ -566,7 +575,7 @@ impl DiscordService {
                 );
             }
         };
-        let deadline = Instant::now() + MODAL_BUDGET;
+        let deadline = Instant::now() + self.config.form_budget;
         let ticket = Arc::new(ticket);
         let keepalive: WorkKeepalive = ticket.clone();
         let published = match self
@@ -811,7 +820,7 @@ impl DiscordService {
                 "Only the person who ran this command can change it. Run your own /jbotci to work with these settings.",
             );
         }
-        let deadline = Instant::now() + MODAL_BUDGET;
+        let deadline = Instant::now() + self.config.form_budget;
         let ticket = Arc::new(ticket);
         let keepalive: WorkKeepalive = ticket.clone();
         let published = match self
@@ -1696,6 +1705,7 @@ impl DiscordService {
             public_key: "00".repeat(32),
             api_base: "http://127.0.0.1:9".to_owned(),
             public_base_url: "https://jbotci.app".to_owned(),
+            form_budget: MODAL_BUDGET,
         });
         let api = DiscordApi::with_limit(
             "http://127.0.0.1:9",
@@ -1829,6 +1839,7 @@ impl DiscordService {
             public_key: "00".repeat(32),
             api_base: "http://127.0.0.1:9".to_owned(),
             public_base_url: "https://jbotci.app".to_owned(),
+            form_budget: MODAL_BUDGET,
         });
         let service = DiscordService::new(config, tools);
         let api = service.api.clone().with_script(script.clone());
@@ -2426,6 +2437,12 @@ mod tests {
     };
     use crate::work::{WorkError, WorkGovernor, WorkLane};
 
+    /// The form budget of every test service. No test tests the real
+    /// `MODAL_BUDGET`. The budget is also a real socket timeout, which a
+    /// paused Tokio clock does not stop, so a long budget keeps a loaded
+    /// runner from failing a form that fetches an attachment (#1312).
+    const TEST_FORM_BUDGET: Duration = Duration::from_secs(60);
+
     const ACTOR: &str = "123456789012345678";
     const OTHER_ACTOR: &str = "222222222222222222";
     const APPLICATION: &str = "111111111111111111";
@@ -2528,6 +2545,7 @@ mod tests {
             public_key: "00".repeat(32),
             api_base: "http://127.0.0.1:1".to_owned(),
             public_base_url: "https://jbotci.app".to_owned(),
+            form_budget: TEST_FORM_BUDGET,
         });
         let tools = ToolServices::with_worker_and_execution(
             crate::execution::ServerExecution::new(policy),
@@ -3130,6 +3148,7 @@ mod tests {
             public_key: "00".repeat(32),
             api_base: discord.base_url.clone(),
             public_base_url: "https://jbotci.app".to_owned(),
+            form_budget: TEST_FORM_BUDGET,
         });
         Arc::new(DiscordService::new(config, ToolServices::new()))
     }
@@ -3144,6 +3163,7 @@ mod tests {
             public_key: "00".repeat(32),
             api_base: discord.base_url.clone(),
             public_base_url: "https://jbotci.app".to_owned(),
+            form_budget: TEST_FORM_BUDGET,
         });
         let tools = ToolServices::with_worker_and_execution(
             crate::execution::ServerExecution::new(policy),
@@ -3855,11 +3875,14 @@ mod tests {
         });
     }
 
-    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
-    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
-    // Tokio time. On a real clock, a stalled test runner can spend them and
-    // change the outcome. Tokio does not advance a paused clock while a
-    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    // The form budget and the wait for the original message
+    // (`ORIGINAL_CREATION_BUDGET`) are deadlines on the Tokio clock. The clock
+    // is paused, and Tokio does not advance a paused clock while a blocking
+    // call runs, so a stalled runner cannot spend them. The form budget is
+    // also the real socket timeout of an attachment fetch, and the paused
+    // clock does not stop that timeout. The test service therefore sets the
+    // form budget to `TEST_FORM_BUDGET` (60 s). Other Discord calls get the
+    // policy deadline (20 s) as their socket timeout (#1312).
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
@@ -4345,11 +4368,14 @@ mod tests {
         );
     }
 
-    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
-    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
-    // Tokio time. On a real clock, a stalled test runner can spend them and
-    // change the outcome. Tokio does not advance a paused clock while a
-    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    // The form budget and the wait for the original message
+    // (`ORIGINAL_CREATION_BUDGET`) are deadlines on the Tokio clock. The clock
+    // is paused, and Tokio does not advance a paused clock while a blocking
+    // call runs, so a stalled runner cannot spend them. The form budget is
+    // also the real socket timeout of an attachment fetch, and the paused
+    // clock does not stop that timeout. The test service therefore sets the
+    // form budget to `TEST_FORM_BUDGET` (60 s). Other Discord calls get the
+    // policy deadline (20 s) as their socket timeout (#1312).
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
@@ -4370,8 +4396,8 @@ mod tests {
             "the source is a file"
         );
         // The fake serves that file from its own address, so opening the form
-        // has to fetch it back. The paused clock keeps the form budget from
-        // running out during that fetch, so the form opens on the exact source.
+        // has to fetch it back. The fetch has `TEST_FORM_BUDGET` as its socket
+        // timeout, so the form opens on the exact source.
         let modal = modal_of(
             service
                 .handle(&component_interaction("101", &published, ACTOR))
@@ -5019,11 +5045,14 @@ mod tests {
         assert!(discord.private_messages().is_empty());
     }
 
-    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
-    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
-    // Tokio time. On a real clock, a stalled test runner can spend them and
-    // change the outcome. Tokio does not advance a paused clock while a
-    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    // The form budget and the wait for the original message
+    // (`ORIGINAL_CREATION_BUDGET`) are deadlines on the Tokio clock. The clock
+    // is paused, and Tokio does not advance a paused clock while a blocking
+    // call runs, so a stalled runner cannot spend them. The form budget is
+    // also the real socket timeout of an attachment fetch, and the paused
+    // clock does not stop that timeout. The test service therefore sets the
+    // form budget to `TEST_FORM_BUDGET` (60 s). Other Discord calls get the
+    // policy deadline (20 s) as their socket timeout (#1312).
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
@@ -5138,11 +5167,14 @@ mod tests {
         new!(DeliverySizes { json, wire })
     }
 
-    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
-    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
-    // Tokio time. On a real clock, a stalled test runner can spend them and
-    // change the outcome. Tokio does not advance a paused clock while a
-    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    // The form budget and the wait for the original message
+    // (`ORIGINAL_CREATION_BUDGET`) are deadlines on the Tokio clock. The clock
+    // is paused, and Tokio does not advance a paused clock while a blocking
+    // call runs, so a stalled runner cannot spend them. The form budget is
+    // also the real socket timeout of an attachment fetch, and the paused
+    // clock does not stop that timeout. The test service therefore sets the
+    // form budget to `TEST_FORM_BUDGET` (60 s). Other Discord calls get the
+    // policy deadline (20 s) as their socket timeout (#1312).
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
@@ -5211,11 +5243,14 @@ mod tests {
         new!(DeliverySizes { json, wire })
     }
 
-    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
-    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
-    // Tokio time. On a real clock, a stalled test runner can spend them and
-    // change the outcome. Tokio does not advance a paused clock while a
-    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    // The form budget and the wait for the original message
+    // (`ORIGINAL_CREATION_BUDGET`) are deadlines on the Tokio clock. The clock
+    // is paused, and Tokio does not advance a paused clock while a blocking
+    // call runs, so a stalled runner cannot spend them. The form budget is
+    // also the real socket timeout of an attachment fetch, and the paused
+    // clock does not stop that timeout. The test service therefore sets the
+    // form budget to `TEST_FORM_BUDGET` (60 s). Other Discord calls get the
+    // policy deadline (20 s) as their socket timeout (#1312).
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]

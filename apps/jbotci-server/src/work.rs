@@ -90,9 +90,10 @@ pub(crate) enum WorkError {
     /// only at or after the deadline. That closure returns without calling
     /// the job. After admission, the deadline belongs to the work and not to
     /// the wait for capacity: the lane permits are the admission control, and
-    /// an admitted admission reports its own deadline stop as this error too
-    /// (`AdmissionStop::Deadline`). So the caller sees one error for one event,
-    /// whether the deadline timer or the late closure finishes first.
+    /// an admission that the lane has accepted reports its own deadline stop
+    /// as this error too (`AdmissionStop::Deadline`). So the caller sees one
+    /// error for one event, whether the deadline timer or the late closure
+    /// finishes first.
     TimedOut {
         lane: WorkLane,
     },
