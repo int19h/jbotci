@@ -182,6 +182,12 @@ jobs:
       - name: Run workspace tests with import feature
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook
 
+      # The memory probe tests check that a finished request owns no live
+      # bytes (#1335). They need the memory_probe feature, which only this
+      # crate has, so the workspace run above does not reach them.
+      - name: Run server memory probe tests
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p jbotci-server --features memory_probe
+
       - name: Check strict and recovered fixture output parity
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p xtask-full --test tree_parity -- --ignored --nocapture
 

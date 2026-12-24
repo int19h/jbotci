@@ -227,6 +227,10 @@ class CiWorkflowSplitTests(unittest.TestCase):
         )
         self.assertIn("cargo test -r --locked --workspace", self.test_workflow)
         self.assertIn(
+            "cargo test -r --locked -p jbotci-server --features memory_probe",
+            self.test_workflow,
+        )
+        self.assertIn(
             "cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
             self.test_workflow,
         )
@@ -662,7 +666,7 @@ class TracedTargetTests(unittest.TestCase):
                                 command=command,
                             ):
                                 self.assertIn("--locked", command)
-        self.assertEqual(checked, 15)
+        self.assertEqual(checked, 16)
 
 
 if __name__ == "__main__":
