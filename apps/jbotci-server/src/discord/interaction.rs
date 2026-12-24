@@ -3855,7 +3855,12 @@ mod tests {
         });
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
+    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
+    // Tokio time. On a real clock, a stalled test runner can spend them and
+    // change the outcome. Tokio does not advance a paused clock while a
+    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_command_publishes_a_result_that_its_form_can_reopen() {
@@ -4340,7 +4345,12 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
+    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
+    // Tokio time. On a real clock, a stalled test runner can spend them and
+    // change the outcome. Tokio does not advance a paused clock while a
+    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_form_reopens_a_result_whose_source_travelled_as_a_file() {
@@ -4360,27 +4370,20 @@ mod tests {
             "the source is a file"
         );
         // The fake serves that file from its own address, so opening the form
-        // has to fetch it back.
-        let response = service
-            .handle(&component_interaction("101", &published, ACTOR))
-            .await;
-        // Without a reachable attachment the form says so rather than opening
-        // on a guess; with one it opens on the exact source.
-        match response {
-            InteractionResponse::Modal(modal) => {
-                let ModalComponent::Label(labeled) = &modal.components[1] else {
-                    panic!("the text field");
-                };
-                let ModalControl::TextInput(input) = &labeled.control else {
-                    panic!("a text input");
-                };
-                assert_eq!(input.value.as_deref(), Some(long.as_str()));
-            }
-            InteractionResponse::EphemeralText { content } => {
-                assert!(content.contains("attached source"), "{content}");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+        // has to fetch it back. The paused clock keeps the form budget from
+        // running out during that fetch, so the form opens on the exact source.
+        let modal = modal_of(
+            service
+                .handle(&component_interaction("101", &published, ACTOR))
+                .await,
+        );
+        let ModalComponent::Label(labeled) = &modal.components[1] else {
+            panic!("the text field");
+        };
+        let ModalControl::TextInput(input) = &labeled.control else {
+            panic!("a text input");
+        };
+        assert_eq!(input.value.as_deref(), Some(long.as_str()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -5016,7 +5019,12 @@ mod tests {
         assert!(discord.private_messages().is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
+    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
+    // Tokio time. On a real clock, a stalled test runner can spend them and
+    // change the outcome. Tokio does not advance a paused clock while a
+    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn json_preflight_precedes_delivery_preparation() {
@@ -5130,7 +5138,12 @@ mod tests {
         new!(DeliverySizes { json, wire })
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
+    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
+    // Tokio time. On a real clock, a stalled test runner can spend them and
+    // change the outcome. Tokio does not advance a paused clock while a
+    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn settings_edit_delivery_failure_preserves_main_effects() {
@@ -5198,7 +5211,12 @@ mod tests {
         new!(DeliverySizes { json, wire })
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    // A paused clock: the form budget (`MODAL_BUDGET`) and the wait for the
+    // original message (`ORIGINAL_CREATION_BUDGET`) are a few seconds of
+    // Tokio time. On a real clock, a stalled test runner can spend them and
+    // change the outcome. Tokio does not advance a paused clock while a
+    // blocking fetch runs, so these budgets cannot run out here (#1312).
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn page_turn_delivery_failure_preserves_main_effects() {
