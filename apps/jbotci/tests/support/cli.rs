@@ -2215,6 +2215,64 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
     let _ = fs::remove_file(path);
 }
 
+/// The Markdown tab of a formula popup in the web view shows exactly what
+/// the CLI mekso output prints for that formula. The CLI output holds the
+/// Markdown of every formula of the web view, in the same order, for valid
+/// and recovered texts and with or without elided terminators.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_web_markdown_matches_the_cli_formulas() {
+    let long = format!("li {}", vec!["pa"; 64].join(" su'i "));
+    for text in [
+        "li ci su'i vo pi'i mu du li cimu",
+        "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu",
+        "zoi gy. price $5 .gy cu jdima li re",
+        "li pa fe'i re",
+        long.as_str(),
+        "xy re boi klama .i li re su'i",
+        "re boi xi ci boi xi vo prenu .i li re su'i",
+    ] {
+        for show_elided in [false, true] {
+            let mut args = vec!["jbotci", "gentufa", "--format", "mekso"];
+            if show_elided {
+                args.push("--show-elided");
+            }
+            args.push(text);
+            let cli = run_cli_capture(&args, false).stdout;
+            let options = jbotci_web_core::GentufaWebOptions {
+                show_elided,
+                ..jbotci_web_core::GentufaWebOptions::default()
+            };
+            let jbotci_web_core::GentufaWebResult::Success(web) =
+                jbotci_web_core::parse_gentufa_indexed_for_web(
+                    &jbotci_source::IndexedSource::borrowed(text),
+                    &options,
+                )
+            else {
+                panic!("the web view parses {text}");
+            };
+            let presentation = web.mekso_presentation.expect("mekso view");
+            let mut rest = cli.as_str();
+            let mut formulas = 0;
+            for run in &presentation.runs {
+                if let bityzba::data!(jbotci_web_core::GentufaMeksoRun::Formula { markdown, .. }) =
+                    run.as_data()
+                {
+                    let at = rest.find(markdown.as_str()).unwrap_or_else(|| {
+                        panic!("{markdown:?} after {formulas} formulas in {cli:?} ({text})")
+                    });
+                    rest = &rest[at + markdown.len()..];
+                    formulas += 1;
+                }
+            }
+            assert!(formulas > 0, "{text}");
+            // No formula of the CLI output is left over.
+            assert!(!rest.contains('$'), "{rest:?} in {cli:?} ({text})");
+        }
+    }
+}
+
 /// A sumti before a broken clause renders as in the strict tree when the
 /// text goes through recovery. The broken clause keeps plain's supplied
 /// markers, its dangling operator and its error, with its number run as a
