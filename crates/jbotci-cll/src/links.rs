@@ -114,11 +114,10 @@ pub(super) fn collect_child_anchors(
 }
 
 #[requires(node.is_element())]
-#[ensures(true)]
-pub(super) fn first_anchor_id(node: Node<'_, '_>) -> Option<String> {
+#[ensures(ret.is_none_or(|anchor| anchor.has_tag_name("anchor")))]
+pub(super) fn first_anchor<'a, 'input>(node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
     node.children()
         .find(|child| child.is_element() && child.has_tag_name("anchor"))
-        .and_then(xml_id)
 }
 
 /// Groups the chapters' index terms into the book's index, ordered by key.

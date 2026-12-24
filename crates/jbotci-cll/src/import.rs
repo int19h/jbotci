@@ -1166,7 +1166,26 @@ pub(crate) fn parse_block(
     if node.has_tag_name("bridgehead") {
         let mut inlines = parse_inlines(node);
         let title = inline_plain_text(&inlines);
-        let id = first_anchor_id(node)
+        let anchor = first_anchor(node);
+        // The anchor of a bridgehead names the heading, and links in the
+        // book point at it (the selma'o catalog in chapter 20 links each
+        // selma'o to its entry). A link to it shows the anchor's `xreflabel`,
+        // as in the book's DocBook build.
+        if !title.is_empty()
+            && let Some((anchor_id, anchor)) =
+                anchor.and_then(|anchor| Some((xml_id(anchor)?, anchor)))
+        {
+            anchors.push((
+                anchor_id,
+                new!(CllAnchor {
+                    section_id: context.section_id.clone(),
+                    label: attr_string(anchor, "xreflabel")
+                        .unwrap_or_else(|| normalized_plain_text(&title)),
+                }),
+            ));
+        }
+        let id = anchor
+            .and_then(xml_id)
             .or_else(|| block_anchor_id_for("heading", anchor_mode, context, node));
         inlines.retain(|inline| !matches!(inline, CllInline::Anchor { .. }));
         return (!title.is_empty())
@@ -1455,7 +1474,7 @@ fn parse_example_block(
     let explicit_title = title_node
         .map(visible_text)
         .filter(|value| !value.is_empty());
-    let title_anchor = title_node.and_then(first_anchor_id);
+    let title_anchor = title_node.and_then(first_anchor).and_then(self::xml_id);
     let anchor_id = title_anchor.or(xml_id.clone()).unwrap_or_else(|| {
         format!(
             "{}-example-{}",
@@ -11182,5 +11201,24 @@ mod tests {
             assert_eq!(rows[0].1.join(" "), jbo, "{example_id}");
             assert_eq!(rows[0].1.len(), rows[1].1.len(), "{example_id}");
         }
+    }
+
+    /// The anchors of the selma'o catalog headings are link targets: a link
+    /// to one shows its `xreflabel` and goes to the heading.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bridgehead_anchors_are_link_targets() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let anchor = site
+            .anchors_by_id
+            .get("BAI")
+            .expect("the BAI heading anchor");
+        assert_eq!(anchor.label, "BAI");
+        assert_eq!(anchor.section_id, "section-index");
+        assert_eq!(
+            crate::cll_link_href(site, CllLinkKind::Section, "BAI"),
+            "section/section-index#BAI"
+        );
     }
 }

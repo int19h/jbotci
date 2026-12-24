@@ -65,8 +65,8 @@ pub use cmavo_table::{CllCmavoWordCell, CllCmavoWordPart};
 mod links;
 use links::{
     AnchorMode, build_example_reference_index, build_index_entries, build_section_reference_index,
-    collect_child_anchors, collect_jbo_snippet, first_anchor_id, jbo_parse_href,
-    resolve_site_links, top_level_jbo_parse_href,
+    collect_child_anchors, collect_jbo_snippet, first_anchor, jbo_parse_href, resolve_site_links,
+    top_level_jbo_parse_href,
 };
 pub use links::{
     cll_link_href, cll_resolve_example_reference, cll_resolve_section_reference,
