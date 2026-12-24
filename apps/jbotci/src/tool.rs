@@ -877,7 +877,7 @@ impl TryFrom<ToolVlackuRequest> for Command {
             word_types: request.word_types,
             min_votes: request.min_votes,
             min_similarity: request.min_similarity,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             decompose_lujvo: request.decompose_lujvo,
             show_etymology: request.show_etymology,
             requests: command_query.requests,

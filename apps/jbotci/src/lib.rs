@@ -73,11 +73,11 @@ pub use tool::*;
 pub mod test_harness {
     pub use super::commands::VlackuRenderOptions;
     pub use super::{
-        Cli, CliCollisionScope, CliColorPolicy, CliGlideMark, CliStatus, CliStressMark,
-        CliSumtiPlaces, CliTracePhase, CliUsePrecomputed, Command, CuktaCliFormat, CuktaInput,
-        GentufaFormat, GentufaImageOutputType, GentufaInput, GimfihiCliFormat,
-        GimfihiCliNormalizer, GimfihiCliScorer, GimfihiInput, GimfihiSourceWordKind, JvozbaInput,
-        SetupInput, ToolAlineNormalizer, ToolAlineSaliences, ToolCollisionScope, ToolCuktaFormat,
+        Cli, CliCollisionScope, CliColorPolicy, CliGlideMark, CliPlaces, CliStatus, CliStressMark,
+        CliTracePhase, CliUsePrecomputed, Command, CuktaCliFormat, CuktaInput, GentufaFormat,
+        GentufaImageOutputType, GentufaInput, GimfihiCliFormat, GimfihiCliNormalizer,
+        GimfihiCliScorer, GimfihiInput, GimfihiSourceWordKind, JvozbaInput, SetupInput,
+        ToolAlineNormalizer, ToolAlineSaliences, ToolCollisionScope, ToolCuktaFormat,
         ToolCuktaMode, ToolCuktaRequest, ToolExecutionContext, ToolGimfihiFormat,
         ToolGimfihiRequest, ToolGimfihiScorer, ToolGimfihiSource, ToolJvozbaMode, ToolJvozbaPart,
         ToolJvozbaPartKind, ToolJvozbaRequest, ToolStatus, ToolVlackuMode, ToolVlackuRequest,
@@ -398,7 +398,7 @@ pub enum GentufaFormat {
     /// Normalized words with TeX math in Markdown.
     Mekso,
     Blocks,
-    #[value(alias = "vipcihe", help = "alias: vipcihe")]
+    #[value(alias = "vipcihe")]
     Tree,
     Raw,
     #[value(alias = "djeisone")]
@@ -728,8 +728,8 @@ pub struct VlaseiInput {
     #[arg(long = "trace-list")]
     pub trace_list: bool,
     #[arg(
-        long = "turtai",
-        visible_alias = "format",
+        long = "format",
+        alias = "turtai",
         default_value_t = VlaseiFormat::Brackets,
         value_enum
     )]
@@ -800,8 +800,8 @@ pub struct VlataiInput {
     #[arg(long = "detailed-errors")]
     pub detailed_errors: bool,
     #[arg(
-        long = "turtai",
-        visible_alias = "format",
+        long = "format",
+        alias = "turtai",
         default_value_t = VlataiFormat::Text,
         value_enum
     )]
@@ -850,8 +850,8 @@ pub struct GentufaInput {
     #[arg(long = "trace-list")]
     pub trace_list: bool,
     #[arg(
-        long = "turtai",
-        visible_alias = "format",
+        long = "format",
+        alias = "turtai",
         default_value_t = GentufaFormat::Brackets,
         value_enum
     )]
@@ -894,10 +894,10 @@ pub struct GentufaInput {
     /// been written. Supported by every format except raw.
     #[arg(long = "show-elided")]
     pub show_elided: bool,
-    /// Add an English gloss row under each word of a `--turtai blocks` image.
+    /// Add an English gloss row under each word of a `--format blocks` image.
     #[arg(long = "show-glosses")]
     pub show_glosses: bool,
-    /// Keep every word as its own leaf of a `--turtai blocks` image instead of
+    /// Keep every word as its own leaf of a `--format blocks` image instead of
     /// merging dictionary-attested compounds such as `pa moi` into one leaf.
     #[arg(long = "no-compounds", action = ArgAction::SetFalse)]
     pub show_compounds: bool,
@@ -966,8 +966,8 @@ pub struct CuktaInput {
     #[arg(long = "examples")]
     pub target_examples: bool,
     #[arg(
-        long = "turtai",
-        visible_alias = "format",
+        long = "format",
+        alias = "turtai",
         default_value_t = CuktaCliFormat::Markdown,
         value_enum
     )]
@@ -1073,12 +1073,12 @@ impl From<CuktaCliFormat> for CllRenderTarget {
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CliSumtiPlaces {
+pub enum CliPlaces {
     Raw,
     Index,
 }
 
-impl CliSumtiPlaces {
+impl CliPlaces {
     #[requires(true)]
     #[ensures(true)]
     fn parse(value: &str) -> Option<Self> {
@@ -1098,7 +1098,7 @@ pub struct VlackuInput {
     pub word_types: Vec<String>,
     pub min_votes: Option<i32>,
     pub min_similarity: Option<f32>,
-    pub sumti_places: CliSumtiPlaces,
+    pub places: CliPlaces,
     pub decompose_lujvo: bool,
     pub show_etymology: bool,
     pub requests: Vec<VlackuRequest>,
@@ -1225,8 +1225,9 @@ fn augment_vlacku_args(command: ClapCommand) -> ClapCommand {
                 .value_parser(value_parser!(f32)),
         )
         .arg(
-            Arg::new("sumti_places")
-                .long("sumti-places")
+            Arg::new("places")
+                .long("places")
+                .alias("sumti-places")
                 .value_name("STYLE")
                 .value_parser(["raw", "index"]),
         )
@@ -1327,10 +1328,10 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
             .unwrap_or_default(),
         min_votes: matches.get_one::<i32>("min_votes").copied(),
         min_similarity: matches.get_one::<f32>("min_similarity").copied(),
-        sumti_places: matches
-            .get_one::<String>("sumti_places")
-            .and_then(|value| CliSumtiPlaces::parse(value))
-            .unwrap_or(CliSumtiPlaces::Index),
+        places: matches
+            .get_one::<String>("places")
+            .and_then(|value| CliPlaces::parse(value))
+            .unwrap_or(CliPlaces::Index),
         decompose_lujvo: matches.get_flag("decompose_lujvo"),
         show_etymology: matches.get_flag("show_etymology"),
         requests: positional_meaning_request
@@ -1836,7 +1837,7 @@ fn phoneme_render_options(
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()> {
     if input.format == VlaseiFormat::Ipa && glyphs == GlyphStyle::Ascii {
-        return Err(anyhow!("`--ascii` is not compatible with `--turtai ipa`"));
+        return Err(anyhow!("`--ascii` is not compatible with `--format ipa`"));
     }
     validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
     // `--show-refs` is intentionally absent from vlasei: morphology has no
@@ -1849,21 +1850,21 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
             }
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree` or `--turtai brackets`",
+                "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
             )?;
         }
         VlaseiFormat::Json => {
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree` or `--turtai brackets`",
+                "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
             )?;
         }
         VlaseiFormat::Tree => {}
@@ -1875,11 +1876,11 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
             validate_no_phoneme_projection(input.mark_stress, input.mark_glides, "IPA")?;
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree` or `--turtai brackets`",
+                "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
             )?;
         }
         VlaseiFormat::Brackets => {
@@ -1889,7 +1890,7 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
             )?;
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
         }
     }
@@ -1903,16 +1904,16 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
     if input.format != GentufaFormat::Blocks {
         validate_not_present(
             input.output_type.is_some(),
-            "`--output-type` is only supported with `--turtai blocks`",
+            "`--output-type` is only supported with `--format blocks`",
         )?;
         validate_not_present(
             input.show_glosses,
-            "`--show-glosses` is only supported with `--turtai blocks`",
+            "`--show-glosses` is only supported with `--format blocks`",
         )?;
         // `show_compounds` is false exactly when `--no-compounds` was typed.
         validate_not_present(
             !input.show_compounds,
-            "`--no-compounds` is only supported with `--turtai blocks`",
+            "`--no-compounds` is only supported with `--format blocks`",
         )?;
     }
     match input.format {
@@ -1923,36 +1924,36 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             }
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.show_refs,
-                "`--show-refs` is only supported with `--turtai tree`",
+                "`--show-refs` is only supported with `--format tree`",
             )?;
             // Raw dumps the parsed model, in which elided terminators do not
             // exist (the other renderers synthesize them), so the flag could
             // never take effect.
             validate_not_present(
                 input.show_elided,
-                "`--show-elided` is not supported with `--turtai raw`",
+                "`--show-elided` is not supported with `--format raw`",
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, `--turtai plain`, or `--turtai mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
             )?;
         }
         GentufaFormat::Json => {
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.show_refs,
-                "`--show-refs` is only supported with `--turtai tree`",
+                "`--show-refs` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, `--turtai plain`, or `--turtai mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
             )?;
         }
         GentufaFormat::Blocks => {
@@ -1962,19 +1963,19 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.show_defs,
-                "`--show-defs` is not supported with `--turtai blocks`",
+                "`--show-defs` is not supported with `--format blocks`",
             )?;
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.show_refs,
-                "`--show-refs` is only supported with `--turtai tree`",
+                "`--show-refs` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, `--turtai plain`, or `--turtai mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
             )?;
             let _ = resolve_gentufa_blocks_output_type(input)?;
         }
@@ -1986,11 +1987,11 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.show_spans,
-                "`--show-spans` is only supported with `--turtai tree`",
+                "`--show-spans` is only supported with `--format tree`",
             )?;
             validate_not_present(
                 input.show_refs,
-                "`--show-refs` is only supported with `--turtai tree`",
+                "`--show-refs` is only supported with `--format tree`",
             )?;
         }
     }

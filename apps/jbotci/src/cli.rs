@@ -397,7 +397,7 @@ mod tests {
         let cli = Cli::try_parse_from([
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "json",
             "--indent",
             "0",
@@ -471,7 +471,7 @@ mod tests {
             "jbotci",
             "--color=never",
             "vlasei",
-            "--turtai",
+            "--format",
             "raw",
             "--indent",
             "0",

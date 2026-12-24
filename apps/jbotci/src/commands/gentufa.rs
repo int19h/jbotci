@@ -735,7 +735,7 @@ mod tests {
         ] {
             for show_elided in [false, true] {
                 for show_compounds in [false, true] {
-                    let mut args = vec!["jbotci", "gentufa", "--turtai", "blocks"];
+                    let mut args = vec!["jbotci", "gentufa", "--format", "blocks"];
                     if show_elided {
                         args.push("--show-elided");
                     }
