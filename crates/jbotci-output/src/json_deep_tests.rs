@@ -221,7 +221,7 @@ fn emphasized_mixed_clean_word_stays_on_two_mib_stack() {
             };
             let mut document = JsonDocument::from_serde(&words)
                 .expect("mixed clean Serde reference")
-                .compact(false);
+                .compact();
             crate::json_elision::render_phoneme_fields(&mut document, options.phonemes);
             let expected =
                 crate::json_writer::render_document(&document, 0, options, true, unlimited)
@@ -395,7 +395,7 @@ fn nested_clean_morphology_json_stays_on_two_mib_stack() {
                     };
                     let mut document = JsonDocument::from_serde(&words)
                         .expect("independent Serde morphology reference")
-                        .compact(false);
+                        .compact();
                     crate::json_elision::render_phoneme_fields(&mut document, options.phonemes);
                     crate::json_writer::render_document(&document, 0, options, true, unlimited)
                         .expect("reference morphology rendering")
@@ -537,7 +537,7 @@ fn deep_json_rendering_finishes_at_four_times_server_cap() {
                         ..JsonRenderOptions::default()
                     };
                     for document in &documents {
-                        let mut document = document.compact(options.show_elided);
+                        let mut document = document.compact();
                         if options.show_elided {
                             document =
                                 crate::json_elision::insert_elided_terminators(&document, options);
