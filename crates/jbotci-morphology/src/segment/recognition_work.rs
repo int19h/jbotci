@@ -447,10 +447,13 @@ impl WorkSnapshot {
 /// constant multiple of these two numbers, so the whole allowance is
 /// linear in the input length.
 ///
-/// The one exception is `name_pairs`. The name decomposition of a `klam`
-/// cmevla still bonds and emits a quadratic number of joints. Issue #1268
-/// tracks that work. `name_pairs` is 0 for a request that does not search
-/// for a name.
+/// `name_pairs` bounds the joints and emitted pieces of a name search. The
+/// dictionary-backed search of a request (#1268) tries each layout once, so
+/// its allowance is linear. A caller of the generic `find_name_plan` callback
+/// can ask for every plan of a name, and the total length of those plans can
+/// grow as the square of the length, so the matrix rows of that entry point
+/// set their own quadratic allowance. `name_pairs` is 0 for a request that
+/// does not search for a name.
 ///
 /// Each bound is at least twice the largest count for each position in the
 /// family matrix of `tests/matrix.rs`. The bounds catch a count that is far
@@ -478,7 +481,7 @@ impl MatrixCapacity {
             source_positions: n,
             name_pairs: match names {
                 NameSearch::Absent => 0,
-                NameSearch::Quadratic | NameSearch::QuadraticWithStateControl => n * n,
+                NameSearch::Present | NameSearch::PresentWithStateControl => 8 * n,
             },
         }
     }
@@ -604,7 +607,7 @@ impl MatrixCapacity {
             },
             NameDecomposition => match operation {
                 Evaluate | VisitCandidate | Follow => 8 * n,
-                // Issue #1268: quadratic for a name request, 0 otherwise.
+                // See `name_pairs`: 0 without a name search.
                 Bond | Emit => self.name_pairs,
                 Read | CompareEndpoint | RetainEndpoint | AllocatePath => 0,
             },
@@ -765,7 +768,10 @@ impl WorkSnapshot {
         assert!(self.total() <= capacity.total());
     }
 
-    /// The work of the name decomposition, which #1268 tracks.
+    /// The work of the name decomposition. The matrix leaves the generic
+    /// all-plans name search out of its growth check, because that search
+    /// can deliver plans whose total length grows as the square of the input.
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(ret <= self.total())]
     fn name_decomposition(&self) -> u64 {
@@ -784,31 +790,20 @@ pub enum NameSearch {
     /// The request does not decompose a name. Its name joints have no
     /// allowance.
     Absent,
-    /// The request may decompose a name. Its joints get the quadratic
-    /// allowance of #1268.
-    Quadratic,
-    /// As `Quadratic`. The test also checks that the name search visits at
+    /// The request may decompose a name with the dictionary-backed search.
+    /// Its joints get a linear allowance.
+    Present,
+    /// As `Present`. The test also checks that the name search visits at
     /// least one state and at most one state for each letter.
-    QuadraticWithStateControl,
+    PresentWithStateControl,
 }
 
 /// The counted work of one request.
-#[invariant(*name_decomposition <= *total)]
+#[invariant(true)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecognitionWorkCount {
-    /// All counted operations.
+    /// All counted operations, the name search included.
     pub total: u64,
-    /// The operations of the name decomposition, which #1268 tracks.
-    pub name_decomposition: u64,
-}
-
-impl RecognitionWorkCount {
-    /// The work outside the name decomposition. It must grow linearly.
-    #[requires(true)]
-    #[ensures(ret <= self.total)]
-    pub fn linear(&self) -> u64 {
-        self.total - self.name_decomposition
-    }
 }
 
 /// Run one decomposition or build request with the morphology work counters.
@@ -826,7 +821,7 @@ pub fn with_recognition_work<T>(
     let result = run();
     let snapshot = WorkSnapshot::read();
     snapshot.assert_within(&label, capacity);
-    if names == NameSearch::QuadraticWithStateControl {
+    if names == NameSearch::PresentWithStateControl {
         let visits = snapshot
             .operations
             .get(&WorkKey {
@@ -842,11 +837,12 @@ pub fn with_recognition_work<T>(
     }
     assert_eq!(snapshot.total(), work.total());
     eprintln!("{label} total={} work={snapshot:?}", work.total());
-    let count = bityzba::new!(RecognitionWorkCount {
-        total: snapshot.total(),
-        name_decomposition: snapshot.name_decomposition(),
-    });
-    (result, count)
+    (
+        result,
+        RecognitionWorkCount {
+            total: snapshot.total(),
+        },
+    )
 }
 
 #[cfg(test)]

@@ -21,6 +21,33 @@ pub struct RafsiLayout {
     pub constraint: NameHyphenConstraint,
 }
 
+/// The parts that one piece contributes to a plan: its rafsi, then its
+/// hyphen when it writes one.
+#[invariant(matches!(rafsi, crate::LujvoPart::Rafsi(_)))]
+#[invariant(hyphen.as_ref().is_none_or(|hyphen| matches!(hyphen, crate::LujvoPart::Hyphen(_))))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RafsiPieceParts {
+    pub rafsi: crate::LujvoPart,
+    pub hyphen: Option<crate::LujvoPart>,
+}
+
+impl RafsiLayout {
+    /// The parts of this piece over `phonemes`, or `None` when a part is not
+    /// canonical phoneme text. `RafsiPlan::parts` joins these parts, so a
+    /// caller that decides one piece at a time reads the same parts.
+    #[requires(self.hyphen_end <= phonemes.len())]
+    #[ensures(ret.as_ref().is_none_or(|parts| parts.hyphen.is_some() == (self.body_end != self.hyphen_end)))]
+    pub fn parts(&self, phonemes: &[char]) -> Option<RafsiPieceParts> {
+        let rafsi = rafsi_part(phonemes, self.start, self.body_end)?;
+        let hyphen = if self.body_end != self.hyphen_end {
+            Some(hyphen_part(phonemes, self.body_end, self.hyphen_end)?)
+        } else {
+            None
+        };
+        Some(new!(RafsiPieceParts { rafsi, hyphen }))
+    }
+}
+
 #[invariant(pieces.len() >= 2)]
 #[invariant(pieces.first().is_some_and(|piece| piece.start == 0))]
 #[invariant(pieces.last().is_some_and(|piece| piece.hyphen_end == phonemes.len()))]
@@ -38,14 +65,9 @@ impl<'a> RafsiPlan<'a> {
     pub fn parts(&self) -> Option<Vec<crate::LujvoPart>> {
         let mut parts = Vec::with_capacity(self.pieces.len() * 2);
         for piece in self.pieces {
-            parts.push(rafsi_part(self.phonemes, piece.start, piece.body_end)?);
-            if piece.body_end != piece.hyphen_end {
-                parts.push(hyphen_part(
-                    self.phonemes,
-                    piece.body_end,
-                    piece.hyphen_end,
-                )?);
-            }
+            let data!(RafsiPieceParts { rafsi, hyphen }) = piece.parts(self.phonemes)?.into_data();
+            parts.push(rafsi);
+            parts.extend(hyphen);
         }
         Some(parts)
     }
