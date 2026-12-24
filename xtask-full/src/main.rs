@@ -56,12 +56,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use xtask_common::fixtures::{
-    self, CllLojbanDivergence, CllSelector, ExpectationStatus, Expectations, Facet, FacetResult,
-    FixtureBackend, FixtureProfile, FixtureSelector, FixtureSelectorData, LoadedTestCase,
-    MorphologyExpectation, MuplisForm, MuplisSelector, Provenance, ProvenanceData, RunSummary,
-    SyntaxExpectation, TestCase, TextExpectation, fixture_matches_selector, fixture_paths,
-    import_export_file, load_fixture_path, load_profile, validate_fixture_tree, visit_fixture_tree,
-    write_fixture_file,
+    self, CllFormerExample, CllLojbanDivergence, CllSelector, ExpectationStatus, Expectations,
+    Facet, FacetResult, FixtureBackend, FixtureProfile, FixtureSelector, FixtureSelectorData,
+    LoadedTestCase, MorphologyExpectation, MuplisForm, MuplisSelector, Provenance, ProvenanceData,
+    RunSummary, SyntaxExpectation, TestCase, TextExpectation, fixture_matches_selector,
+    fixture_paths, import_export_file, load_fixture_path, load_profile, validate_fixture_tree,
+    visit_fixture_tree, write_fixture_file,
 };
 use xtask_common::service_worker::{
     RELEASE_SERVICE_WORKER_TEMPLATE, render_release_service_worker,
@@ -8094,6 +8094,7 @@ fn export_long_text_fixtures(args: ExportLongTextFixturesArgs) -> Result<()> {
                 example_id: None,
                 source_path: Some(format!("vendor/cll/chapters/{}", section.source_path)),
                 lojban_divergence: None,
+                former_cll_example: None,
             })],
             expectations: Expectations {
                 morphology: Some(MorphologyExpectation {
@@ -8144,6 +8145,9 @@ enum CllFixtureMetadataAuditStatus {
     /// The fixture keeps its `lojban` text on purpose, and the book prints
     /// the form that the fixture's divergence record names.
     KnownDivergence,
+    /// The fixture comes from an example that the current book no longer
+    /// has, and neither the former id nor the fixture's text is in the book.
+    FormerCllExample,
 }
 
 impl CllFixtureMetadataAuditStatus {
@@ -8159,6 +8163,7 @@ impl CllFixtureMetadataAuditStatus {
             Self::MissingCllSection => "missing_cll_section",
             Self::ProvenanceMismatch => "provenance_mismatch",
             Self::KnownDivergence => "known_divergence",
+            Self::FormerCllExample => "former_cll_example",
         }
     }
 }
@@ -8505,11 +8510,26 @@ fn audit_cll_fixture_section_provenance(
     let data!(Provenance::Cll {
         section_id,
         source_path,
+        former_cll_example,
         ..
     }) = provenance.as_data()
     else {
         return Ok(());
     };
+    if let Some(former) = former_cll_example {
+        let comparison =
+            compare_cll_fixture_former_example(site, former, &fixture.test_case.lojban);
+        rows.push(cll_fixture_metadata_audit_row(
+            fixture,
+            provenance,
+            "provenance.former-cll-example",
+            comparison.status,
+            comparison.severity,
+            &former.id,
+            &[],
+            &comparison.note,
+        )?);
+    }
     let Some(section) = site.sections_by_id.get(section_id) else {
         rows.push(cll_fixture_metadata_audit_row(
             fixture,
@@ -9033,6 +9053,65 @@ fn compare_cll_fixture_lojban_divergence(
             note: format!(
                 "fixture records that the book prints `{}` ({reason}), but no embedded CLL candidate matches it",
                 divergence.book_text
+            ),
+        }
+    }
+}
+
+/// Checks a fixture's record of a former CLL example against the book. The
+/// record holds while the book has no example with the former id and no
+/// example whose Lojban matches the fixture's text. Otherwise the fixture
+/// must point at that example, so the record is a provenance mismatch.
+#[requires(true)]
+#[ensures(ret.status == CllFixtureMetadataAuditStatus::FormerCllExample || ret.status == CllFixtureMetadataAuditStatus::ProvenanceMismatch)]
+#[ensures((ret.status == CllFixtureMetadataAuditStatus::FormerCllExample) == (ret.severity == CllFixtureMetadataAuditSeverity::Info))]
+fn compare_cll_fixture_former_example(
+    site: &CllSite,
+    former: &CllFormerExample,
+    fixture_lojban: &str,
+) -> CllFixtureMetadataTextComparison {
+    if site.examples_by_id.contains_key(&former.id) {
+        return CllFixtureMetadataTextComparison {
+            status: CllFixtureMetadataAuditStatus::ProvenanceMismatch,
+            severity: CllFixtureMetadataAuditSeverity::Error,
+            note: format!(
+                "the book has example `{}` again; point the fixture at it",
+                former.id
+            ),
+        };
+    }
+    let fixture_text = normalized_nonempty_cll_fixture_metadata_text(fixture_lojban);
+    let matching_ids = site
+        .examples_by_id
+        .iter()
+        .filter(|(_, example)| {
+            fixture_text.as_ref().is_some_and(|fixture_text| {
+                cll_fixture_metadata_field_values(example, CllFixtureMetadataField::Lojban)
+                    .iter()
+                    .any(|value| {
+                        normalized_nonempty_cll_fixture_metadata_text(value).as_ref()
+                            == Some(fixture_text)
+                    })
+            })
+        })
+        .map(|(id, _)| id.as_str())
+        .collect::<Vec<_>>();
+    if matching_ids.is_empty() {
+        CllFixtureMetadataTextComparison {
+            status: CllFixtureMetadataAuditStatus::FormerCllExample,
+            severity: CllFixtureMetadataAuditSeverity::Info,
+            note: format!(
+                "fixture comes from example `{}` of an earlier edition, which the book no longer has",
+                former.id
+            ),
+        }
+    } else {
+        CllFixtureMetadataTextComparison {
+            status: CllFixtureMetadataAuditStatus::ProvenanceMismatch,
+            severity: CllFixtureMetadataAuditSeverity::Error,
+            note: format!(
+                "the book prints the fixture's text in example {}; point the fixture at it",
+                matching_ids.join(", ")
             ),
         }
     }
@@ -17552,6 +17631,41 @@ const generatedWasmPath = "assets/missing.wasm";"#,
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn cll_metadata_former_example_holds_only_while_it_is_gone() {
+        let site = jbotci_cll::embedded_cll_site().expect("embedded CLL should load");
+        let former = |id: &str| {
+            new!(CllFormerExample {
+                id: id.to_owned(),
+                edition: xtask_common::fixtures::CllEdition::V1_1,
+            })
+        };
+        let gone = compare_cll_fixture_former_example(site, &former("c6e2d2"), "le zarci cu barda");
+        assert_eq!(gone.status, CllFixtureMetadataAuditStatus::FormerCllExample);
+        assert_eq!(gone.severity, CllFixtureMetadataAuditSeverity::Info);
+
+        let id_is_back =
+            compare_cll_fixture_former_example(site, &former("c6e4d5"), "le zarci cu barda");
+        assert_eq!(
+            id_is_back.status,
+            CllFixtureMetadataAuditStatus::ProvenanceMismatch
+        );
+
+        let text_is_back =
+            compare_cll_fixture_former_example(site, &former("c6e4d1"), "lo ratcu cu bunre");
+        assert_eq!(
+            text_is_back.status,
+            CllFixtureMetadataAuditStatus::ProvenanceMismatch
+        );
+        assert!(
+            text_is_back.note.contains("c6e4d5"),
+            "{}",
+            text_is_back.note
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn cll_metadata_compare_accepts_exact_match() {
         let comparison = compare_cll_fixture_metadata_text(
             Some("Some cat is a dog."),
@@ -17788,6 +17902,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             example_id: None,
             source_path: Some("vendor/cll/chapters/a01.xml".to_owned()),
             lojban_divergence: None,
+            former_cll_example: None,
         });
         // The stale shape passes structural validation; only the site sees it.
         assert!(!cll_provenance_references_example(&stale));
@@ -17834,6 +17949,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             example_id: None,
             source_path: Some("vendor/cll/chapters/a01.xml".to_owned()),
             lojban_divergence: None,
+            former_cll_example: None,
         });
         let fixture = test_loaded_case("north-wind", migrated.clone());
         let mut rows = Vec::new();
@@ -18089,6 +18205,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             example_id: example_id.map(str::to_owned),
             source_path: Some("chapter-6.xml".to_owned()),
             lojban_divergence: None,
+            former_cll_example: None,
         })
     }
 

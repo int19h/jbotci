@@ -421,8 +421,10 @@ impl TestCase {
         && !section_id.is_empty()
         && example_number.as_ref().is_none_or(|number| !number.is_empty())
         && example_id.as_ref().is_none_or(|id| !id.is_empty())
-        && source_path.as_ref().is_none_or(|path| !path.is_empty()),
-    "CLL provenance names exactly one division - a numbered chapter with the section number the book prints, or an appendix by its stable id - and every recorded identifier is non-empty"
+        && source_path.as_ref().is_none_or(|path| !path.is_empty())
+        && (former_cll_example.is_none()
+            || (example_number.is_none() && example_id.is_none() && lojban_divergence.is_none())),
+    "CLL provenance names exactly one division - a numbered chapter with the section number the book prints, or an appendix by its stable id - every recorded identifier is non-empty, and a fixture whose example left the book claims no current example and no divergence from one"
 )]
 #[invariant(
     ::Muplis => !collection_id.is_empty()
@@ -478,6 +480,14 @@ pub enum Provenance {
         /// as a mismatch, once it finds `book-text` in the book.
         #[serde(default, rename = "lojban-divergence")]
         lojban_divergence: Option<CllLojbanDivergence>,
+        /// Set when the fixture comes from an example that an earlier
+        /// edition of the book had and the current edition removed or
+        /// rewrote. Such a fixture claims no current example. The CLL
+        /// metadata audit reports the record, and reports an error when the
+        /// former id or the fixture's text is in the book again, because the
+        /// fixture must then point at that example.
+        #[serde(default, rename = "former-cll-example")]
+        former_cll_example: Option<CllFormerExample>,
     },
     Muplis {
         #[serde(rename = "collection-id")]
@@ -528,6 +538,33 @@ impl Provenance {
     pub fn is_cll(&self) -> bool {
         matches!(self.as_data(), data!(Provenance::Cll { .. }))
     }
+}
+
+/// The example of an earlier CLL edition that a fixture comes from.
+#[invariant(
+    id.strip_prefix('c')
+        .and_then(|rest| rest.split_once('e'))
+        .and_then(|(chapter, rest)| rest.split_once('d').map(|(section, example)| [chapter, section, example]))
+        .is_some_and(|parts| parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))),
+    "a former example id has the book's c<chapter>e<section>d<example> form"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct CllFormerExample {
+    /// The example's anchor id in `edition`, for example `c6e2d2`.
+    pub id: String,
+    /// The edition whose example the fixture text matches.
+    pub edition: CllEdition,
+}
+
+/// An earlier edition of the CLL that fixture provenance can name.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CllEdition {
+    /// The 1.1 edition. Its example ids stayed in the 1.2 releases, and the
+    /// 1.3 releases removed or rewrote some of these examples.
+    #[serde(rename = "1.1")]
+    V1_1,
 }
 
 /// A CLL fixture's `lojban` text that the book now prints in another form.
