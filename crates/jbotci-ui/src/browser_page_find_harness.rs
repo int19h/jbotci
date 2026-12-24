@@ -398,13 +398,22 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             inject_cukta(
                 pages,
                 cukta_test_page(CuktaPageKind::Index {
-                    entries: vec![jbotci_web_core::CuktaIndexEntry {
-                        key: "needle".to_owned(),
-                        references: vec![jbotci_web_core::CuktaSectionLink {
-                            label: "needle".to_owned(),
-                            href: "/cukta/needle".to_owned(),
-                        }],
-                    }],
+                    entries: vec![new!(struct jbotci_web_core::CuktaIndexEntry {
+                        anchor_id: None,
+                        path: new!(struct jbotci_cll::CllIndexPath {
+                            terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                                inlines: vec![CllInline::Text("needle".to_owned())],
+                                language: None,
+                                sort_text: "needle".to_owned(),
+                            })],
+                        }),
+                        target: new!(jbotci_web_core::CuktaIndexTarget::References {
+                            references: vec![jbotci_web_core::CuktaSectionLink {
+                                label: "needle".to_owned(),
+                                href: "/cukta/needle".to_owned(),
+                            }],
+                        }),
+                    })],
                 }),
             );
             AppRoute::Cukta

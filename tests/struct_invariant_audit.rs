@@ -1090,6 +1090,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a test visitor that counts one link kind",
     ),
     (
+        "crates/jbotci-cll/src/lib.rs:LinkShapeVisitor",
+        "a test visitor that collects nested links and book link targets",
+    ),
+    (
         "crates/jbotci-cll/src/lib.rs:ModelCmavoList",
         "test view of one imported cmavo list. The rows already belong to the loaded site",
     ),
