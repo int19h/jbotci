@@ -50,6 +50,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The guard borrows its region and clears the unfinished entry when it drops.",
     ),
     (
+        "crates/jbotci-morphology/src/segment/rafsi/reader.rs:NameLayoutId",
+        "The start and the index are a key. Only the search that holds the proposals at that start can relate them.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/reader.rs:RefuseBodies",
+        "A test policy: any list of bodies can be refused.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/rafsi/reader.rs:NamePathGuard",
         "The guard holds the exclusive path borrow and removes its last piece when it drops.",
     ),
@@ -100,6 +108,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/segment/recognition_work/tests/matrix.rs:Family",
         "The table selects a generator, its optional decorations, and the reader to call.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:RecognitionWorkCount",
+        "The count has one field, and any total is a valid count.",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_work.rs:WorkSnapshot",

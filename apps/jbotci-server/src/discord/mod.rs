@@ -280,6 +280,7 @@ pub(crate) fn configured_service(tools: crate::ToolServices) -> Option<Arc<Disco
         public_key,
         api_base: discord_api_base(),
         public_base_url: public_base_url(),
+        form_budget: interaction::MODAL_BUDGET,
     });
     Some(Arc::new(DiscordService::new(config, tools)))
 }

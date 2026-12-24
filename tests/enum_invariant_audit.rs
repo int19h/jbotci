@@ -78,6 +78,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Every morphology error kind can reject a spelling.",
     ),
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Found",
+        "A test record: any joint and any number of extra pieces can be expected.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Missing",
+        "A test record without fields.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Unchecked",
+        "A test record without fields.",
+    ),
+    (
         "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::Found",
         "A context can find a word or none.",
     ),
@@ -92,6 +104,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::Searched",
         "A search can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PiecePosition::Inner",
+        "Any inner piece can have a prescribed bonding hyphen after it or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PiecePosition::Last",
+        "The last position has no fields.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PieceRefusal::Interrupted",
+        "The interruption has no fields.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:CandidateListError::Refused",
@@ -1542,7 +1566,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "trybuild failure fixture intentionally uses placeholder syntax",
     ),
     (
-        "crates/bityzba/tests/ui/fail/enum_tuple_variant_requires_pattern.rs:Choice::Pair",
+        "crates/bityzba/tests/ui/fail/enum_tuple_variant_requires_pattern.rs:Value::Pair",
         "trybuild failure fixture intentionally uses placeholder syntax",
     ),
     (
@@ -1552,6 +1576,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/bityzba/tests/ui/fail/enum_unknown_variant_invariant.rs:Choice::Named",
         "trybuild failure fixture intentionally uses placeholder syntax",
+    ),
+    (
+        "crates/bityzba/tests/ui/pass/enum_tuple_variant_suggested_pattern.rs:Value::Pair",
+        "trybuild pass fixture compiles the placeholder arm that the missing-invariant error suggests",
     ),
     (
         "crates/jbotci-cll/build.rs:EmbeddedDivision::Chapter",
