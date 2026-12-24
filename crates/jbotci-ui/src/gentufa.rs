@@ -2671,7 +2671,10 @@ fn mekso_formula_mounted() {
 /// resizes, Find marks change the text, or fonts and MathML lay out late,
 /// and none of these has one event. So the controller places the open popup
 /// again on each animation frame while it is open. A pass writes only
-/// offsets that changed, and it never changes a state or focus.
+/// offsets that changed, and it never moves the focus. A new render, such
+/// as Find marks around a formula, can replace the formula or the popup
+/// element. The pass finds the open pair again by its key and gives a new
+/// element the open state back. If the pair is gone, the popup closes.
 ///
 /// Copying a selection that meets a formula copies that whole formula once,
 /// as its linear text, in document order with the selected prose around it.
@@ -2697,30 +2700,83 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         const word = jbotciShell.querySelector(`[data-dictionary-tooltip-target="${CSS.escape(card.id)}"]`);
         return word ? word.closest('.mekso-popup') : null;
     };
+    // A pair is found by its key in its output, never kept by element: a
+    // new render, such as Find marks around a formula, can replace the
+    // formula or the popup element while the pair stays the same.
+    const find = (scope, key) => {
+        if (!scope.isConnected) { return null; }
+        const escaped = CSS.escape(key);
+        const formula = scope.querySelector(`.mekso-formula[data-mekso-pair="${escaped}"]`);
+        const popup = scope.querySelector(`.mekso-popup[data-mekso-pair="${escaped}"]`);
+        return formula && popup ? { scope, key, formula, popup } : null;
+    };
     const pairOf = (node) => {
         const element = elementOf(node);
         const member = element && memberOf(element);
         if (!member) { return null; }
-        const scope = member.closest('#gentufa-text-output') || jbotciShell;
-        const key = CSS.escape(member.dataset.meksoPair ?? '');
-        const formula = scope.querySelector(`.mekso-formula[data-mekso-pair="${key}"]`);
-        const popup = scope.querySelector(`.mekso-popup[data-mekso-pair="${key}"]`);
-        return formula && popup ? { formula, popup } : null;
+        return find(member.closest('#gentufa-text-output') || jbotciShell, member.dataset.meksoPair ?? '');
     };
+    const same = (pair, other) => !!pair && !!other && pair.scope === other.scope && pair.key === other.key;
     const tabsOf = (popup) => Array.from(popup.querySelectorAll(':scope > .mekso-tabs > .mekso-tab'));
-    let open = null;
     // The tab used last. `null` until the first switch: the first tab.
     let lastTab = null;
+    const currentTab = (popup) => {
+        const tabs = tabsOf(popup);
+        return tabs.some((button) => button.dataset.meksoTab === lastTab) ? lastTab : tabs[0].dataset.meksoTab;
+    };
+    // A text that scrolls takes focus, so the keyboard can scroll it. Fonts
+    // and MathML can lay out after the popup opens, so each placement pass
+    // asks again.
+    const focusable = (pane) => {
+        const scrolls = pane.scrollHeight > pane.clientHeight;
+        if (scrolls && pane.tabIndex !== 0) { pane.tabIndex = 0; }
+        if (!scrolls && pane.hasAttribute('tabindex')) { pane.removeAttribute('tabindex'); }
+    };
+    const select = (pair, tab, focus) => {
+        lastTab = tab;
+        for (const button of tabsOf(pair.popup)) {
+            const selected = button.dataset.meksoTab === tab;
+            button.setAttribute('aria-selected', selected ? 'true' : 'false');
+            button.tabIndex = selected ? 0 : -1;
+            if (selected && focus) { button.focus(); }
+        }
+        for (const pane of pair.popup.querySelectorAll(':scope > .mekso-pane')) {
+            pane.hidden = pane.dataset.meksoTab !== tab;
+            if (pane.hidden) { continue; }
+            pane.scrollTop = 0;
+            focusable(pane);
+        }
+    };
+    let open = null;
+    // Finds the open pair again and brings a replaced element back to the
+    // open state: a new formula element gets `aria-expanded`, and a new
+    // popup element, which renders hidden on the first tab, shows the tab
+    // used last. If the pair is gone, nothing is open, and the old popup, if
+    // it is still in the page, hides.
+    const refresh = () => {
+        if (!open) { return null; }
+        const pair = find(open.scope, open.key);
+        if (open.popup.isConnected && (!pair || pair.popup !== open.popup)) { open.popup.hidden = true; }
+        if (!pair) {
+            open = null;
+            return null;
+        }
+        if (pair.popup.hidden) {
+            pair.popup.hidden = false;
+            select(pair, currentTab(pair.popup), false);
+        }
+        if (pair.formula.getAttribute('aria-expanded') !== 'true') { pair.formula.setAttribute('aria-expanded', 'true'); }
+        open = pair;
+        return pair;
+    };
     let frame = 0;
     const place = () => {
         frame = 0;
-        if (!open) { return; }
-        const { formula, popup } = open;
-        if (!formula.isConnected || !popup.isConnected || popup.hidden) {
-            // A new render replaced or reset the pair, so nothing is open.
-            open = null;
-            return;
-        }
+        const pair = refresh();
+        if (!pair) { return; }
+        const { formula, popup } = pair;
+        const pane = popup.querySelector(':scope > .mekso-pane:not([hidden])');
+        if (pane) { focusable(pane); }
         const host = popup.offsetParent;
         if (host) {
             // The offsets are from the padding box of the positioned
@@ -2738,25 +2794,10 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         }
         frame = requestAnimationFrame(place);
     };
-    const select = (pair, tab, focus) => {
-        lastTab = tab;
-        for (const button of tabsOf(pair.popup)) {
-            const selected = button.dataset.meksoTab === tab;
-            button.setAttribute('aria-selected', selected ? 'true' : 'false');
-            button.tabIndex = selected ? 0 : -1;
-            if (selected && focus) { button.focus(); }
-        }
-        for (const pane of pair.popup.querySelectorAll(':scope > .mekso-pane')) {
-            pane.hidden = pane.dataset.meksoTab !== tab;
-            if (pane.hidden) { continue; }
-            pane.scrollTop = 0;
-            // A text that scrolls takes focus, so the keyboard can scroll it.
-            if (pane.scrollHeight > pane.clientHeight + 1) { pane.tabIndex = 0; } else { pane.removeAttribute('tabindex'); }
-        }
-    };
     const close = (focus) => {
-        if (!open) { return; }
-        const { formula, popup } = open;
+        const pair = refresh();
+        if (!pair) { return; }
+        const { formula, popup } = pair;
         open = null;
         cancelAnimationFrame(frame);
         frame = 0;
@@ -2769,14 +2810,13 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         open = pair;
         pair.popup.hidden = false;
         pair.formula.setAttribute('aria-expanded', 'true');
-        const tabs = tabsOf(pair.popup);
-        select(pair, tabs.some((button) => button.dataset.meksoTab === lastTab) ? lastTab : tabs[0].dataset.meksoTab, false);
+        select(pair, currentTab(pair.popup), false);
         // The first placement runs at once, so the popup never paints at its
         // old place.
         place();
         pair.popup.scrollIntoView({ block: 'nearest' });
     };
-    const toggle = (pair) => (open && open.popup === pair.popup ? close(false) : show(pair));
+    const toggle = (pair) => (same(refresh(), pair) ? close(false) : show(pair));
     const copiedTimers = new WeakMap();
     const copied = (button) => {
         // Safari focuses no button on a click. The focus stays in the popup,
@@ -2812,9 +2852,8 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         if (copy && pair.popup.contains(copy)) { copied(copy); }
     });
     jbotciShell.addEventListener('pointerdown', (event) => {
-        if (!open) { return; }
-        const pair = pairOf(event.target);
-        if (!pair || pair.popup !== open.popup) { close(false); }
+        if (!refresh()) { return; }
+        if (!same(pairOf(event.target), open)) { close(false); }
     });
     jbotciShell.addEventListener('keydown', (event) => {
         const element = elementOf(event.target);
@@ -2822,9 +2861,9 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         if (!element || element.closest('.bracket-dictionary-tooltip-external')) { return; }
         const pair = pairOf(element);
         if (event.key === 'Escape') {
-            const inside = !!open && !!pair && pair.popup === open.popup;
+            const current = refresh();
             const unfocused = element === document.body || element === document.documentElement;
-            if (open && (inside || unfocused)) {
+            if (current && (same(pair, current) || unfocused)) {
                 event.preventDefault();
                 close(true);
             }

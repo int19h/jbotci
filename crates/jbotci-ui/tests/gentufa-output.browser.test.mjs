@@ -481,3 +481,32 @@ test("Tab skips an open card that fits and has no links", { skip: !baseUrl }, as
   await page.keyboard.press("Tab");
   assert.deepEqual(await focusOwner(page), { word: 3 });
 });
+
+// The hover card of a word in the popup of a formula counts as inside the
+// popup, so a press on it keeps the popup open. A press outside closes it.
+test("a press on the card of a word in a formula popup keeps the popup open", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "li pa fe'i re", output: "mekso" });
+  t.after(() => context.close());
+  await page.waitForFunction(() => document.__jbotciMeksoController === true);
+  const popup = page.locator("#gentufa-text-output .mekso-popup");
+  const isOpen = () => popup.evaluate((node) => !node.hidden);
+  await page.locator("#gentufa-text-output .mekso-formula").click();
+  assert.equal(await isOpen(), true);
+  const host = popup.locator('.mekso-pane[data-mekso-tab="lojban"] [data-dictionary-tooltip-target]').first();
+  const cardId = await host.getAttribute("data-dictionary-tooltip-target");
+  await host.hover();
+  await page.waitForFunction((id) => {
+    const card = document.getElementById(id)?.querySelector(".rich-dictionary-tooltip");
+    return !!card && card.hasAttribute("data-jbotci-position-ready") && getComputedStyle(card).visibility === "visible";
+  }, cardId);
+  const card = await page.locator(`[id="${cardId}"] .rich-dictionary-tooltip`).boundingBox();
+  // A corner of the card holds no link.
+  await page.mouse.move(card.x + card.width - 3, card.y + card.height - 3, { steps: 4 });
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(await isOpen(), true);
+  await page.locator("#gentufa-text-output").click({ position: { x: 2, y: 2 } });
+  assert.equal(await isOpen(), false);
+});

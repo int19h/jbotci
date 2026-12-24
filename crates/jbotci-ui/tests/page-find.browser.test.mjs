@@ -1071,21 +1071,6 @@ const HOST_CASES = [
       assert.equal(await host.page.evaluate(() => !window.getSelection().isCollapsed), true, "the drag selects text");
       await closed(0);
       await host.page.evaluate(() => window.getSelection().removeAllRanges());
-      // A press on the hover card of a word in the popup is inside it.
-      await formula.click();
-      await host.page.locator('.mekso-popup:not([hidden]) .mekso-tab[data-mekso-tab="lojban"]').click();
-      const word = host.page.locator('.mekso-popup:not([hidden]) .mekso-pane[data-mekso-tab="lojban"] [data-dictionary-tooltip-target]').first();
-      await word.hover();
-      const cardId = await word.getAttribute("data-dictionary-tooltip-target");
-      await host.until((id) => document.getElementById(id)?.querySelector("[data-dictionary-tooltip-active='true']") !== null, cardId, "card of a word in the popup");
-      const card = await host.page.locator(`[id="${cardId}"] .rich-dictionary-tooltip`).boundingBox();
-      await host.page.mouse.move(card.x + card.width / 2, card.y + card.height / 2, { steps: 4 });
-      await host.page.mouse.down();
-      await host.page.mouse.up();
-      assert.equal((await state(0)).open, true);
-      await host.page.keyboard.press("Escape");
-      await formula.press("Escape");
-      await closed(0);
       await host.page.mouse.move(0, 0);
 
       // Ctrl+C on a selection of just the exponent copies the whole formula
@@ -1142,7 +1127,7 @@ const HOST_CASES = [
       // whole formula too.
       assert.deepEqual(
         await host.page.evaluate(() => {
-          const text = document.querySelector("#gentufa-text-output .mekso-formula").firstChild;
+          const text = document.querySelector("#gentufa-text-output .mekso-formula .mekso-math").firstChild;
           const range = document.createRange();
           range.setStart(text, 1);
           range.setEnd(text, 2);
@@ -1217,7 +1202,9 @@ const HOST_CASES = [
         const expected = { lojban: "pa fe'i re", linear: "1 ÷ 2" }[tab];
         if (expected) { assert.equal(copied, expected, tab); }
         if (tab === "markdown") { assert.match(copied, /^\$[^$\n]+\$$/); }
-        if (tab === "mathml") { assert.match(copied, /^<math [^\n]*>\n  <mfrac>\n/); }
+        if (tab === "mathml") {
+          assert.equal(copied, '<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">\n  <mfrac><mn>1</mn><mn>2</mn></mfrac>\n</math>');
+        }
       }
       await host.until(() => document.querySelector('.mekso-popup .mekso-pane[data-mekso-tab="mathml"] .mekso-copy').getAttribute("aria-label") === "Copy", null, "the check mark goes back");
       // Find marks do not change what a selection copies.
