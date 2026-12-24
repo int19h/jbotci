@@ -1698,9 +1698,14 @@ test(`${engine}: a queued scroll is dropped after a pending view change`, { skip
 
 
 // A signal of the page changes, and Enter comes before the host draws the
-// new view. The control still holds the result set of the old view. With
-// other content that set is stale, and the step must not run. With the same
-// content in a new view the set is still current, and the step runs.
+// new view. The control still holds the result set of the old view.
+// With other content, that set is stale. This case shows what the reader
+// sees: no stale active mark, and the next step starts from no result. It
+// cannot show the step check itself, because the sync effect clears a stale
+// step before any render draws it. The unit test
+// `a_page_find_step_runs_only_in_the_current_result_set` pins that check.
+// With the same content in a new view, the set is still current, so the
+// step must run. That case fails if the check is too strict.
 test(`${engine}: a step checks a pending view change`, { skip: !hostUrl }, async (t) => {
   const browser = await launch();
   const activeMarks = async (host) => (await host.state()).marks.filter((mark) => mark.active).map((mark) => mark.index);
@@ -1713,7 +1718,7 @@ test(`${engine}: a step checks a pending view change`, { skip: !hostUrl }, async
         await page.locator(".page-find-input").press("Enter");
         await host.until(() => window.__pageFind.counter() === "0/0", null, "collapse removes both marks");
         assert.deepEqual(await activeMarks(host), []);
-        // The step did not run, so the next step starts from no result.
+        // No stale active mark shows, and the next step starts from no result.
         await page.locator(".gentufa-diagnostics-toggle").click();
         // With no active result the counter shows 1 of the count.
         await host.until(
