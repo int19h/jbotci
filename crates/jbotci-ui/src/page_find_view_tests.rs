@@ -833,6 +833,18 @@ pub(crate) fn cll_test_heading(
     (html, texts)
 }
 
+/// The HTML and the result count of a section heading under `query`.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn cll_test_heading_find(
+    query: &str,
+    heading: &jbotci_web_core::CuktaSectionHeading,
+    script: GentufaScript,
+) -> (String, usize) {
+    let heading = heading.clone();
+    render_page_find_view_case(query, move || cll_test_heading_view(&heading, script))
+}
+
 /// The leaf texts of a list of inlines, in page order.
 #[requires(true)]
 #[ensures(true)]

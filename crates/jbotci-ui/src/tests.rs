@@ -1340,7 +1340,7 @@ fn a_lojban_table_cell_draws_its_text_in_the_reader_script() {
 /// A section heading draws its number and the title as the book marks it
 /// up: the cited `mi` keeps its role, its language and its dictionary link,
 /// and it is drawn in the reader's script. Find reads the number and the
-/// title as one run.
+/// title as one run, so a query for the whole heading finds one result.
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -1365,13 +1365,39 @@ fn a_section_heading_keeps_its_cited_forms_in_the_app() {
     );
     let (_, cyrillic) =
         crate::page_find_view_tests::cll_test_heading(&heading, GentufaScript::Cyrillic);
-    assert_eq!(
-        cyrillic.concat(),
-        format!(
-            "7.2. Personal pro-sumti: the {}-series",
-            display_cmavo_word(GentufaScript::Cyrillic, "mi")
-        )
+    let cyrillic_heading = format!(
+        "7.2. Personal pro-sumti: the {}-series",
+        display_cmavo_word(GentufaScript::Cyrillic, "mi")
     );
+    assert_eq!(cyrillic.concat(), cyrillic_heading);
+
+    // The heading has more than one leaf, so one result for the whole
+    // heading shows that its leaves form one run. The marks of that result
+    // cover the number, the cited word and the suffix.
+    for (script, expected, leaves) in [
+        (
+            GentufaScript::Latin,
+            "7.2. Personal pro-sumti: the mi-series".to_owned(),
+            texts.len(),
+        ),
+        (GentufaScript::Cyrillic, cyrillic_heading, cyrillic.len()),
+    ] {
+        assert!(leaves > 2, "{script:?}: the heading has {leaves} leaves");
+        let (html, count) =
+            crate::page_find_view_tests::cll_test_heading_find(&expected, &heading, script);
+        assert_eq!(count, 1, "{script:?}: {html}");
+        let indexes = crate::page_find_view_tests::page_find_mark_indexes(&html);
+        assert!(indexes.len() > 1, "{script:?}: {indexes:?}");
+        assert!(
+            indexes.iter().all(|index| *index == 0),
+            "{script:?}: {indexes:?}"
+        );
+        assert_eq!(
+            crate::page_find_view_tests::page_find_marked_texts(&html).concat(),
+            expected,
+            "{script:?}"
+        );
+    }
 }
 
 #[requires(true)]
@@ -3501,9 +3527,28 @@ fn the_app_crisa_font_is_the_cll_books_build() {
         app_font == book_font,
         "crisa-cll.otf differs from the pinned CLL book's file"
     );
+
+    // The face that the font stacks name must load the book's build. The
+    // expected URL comes from a separate asset of the same file, so it does
+    // not depend on `CRISA` and holds no build hash. In a native test an
+    // asset URL is the path of its source file, so the test can also read
+    // the bytes that the face loads.
+    let css = font_face_css();
+    let face = css
+        .split("@font-face")
+        .find(|face| face.contains("font-family: \"Crisa\";"))
+        .expect("the font stacks name the family \"Crisa\"");
+    let src = face
+        .split_once("src: url(\"")
+        .and_then(|(_, rest)| rest.split_once("\")"))
+        .map(|(url, _)| url)
+        .expect("the Crisa face has a source URL");
+    let book_asset = asset!("/assets/fonts/crisa-cll.otf").to_string();
+    assert_eq!(src, book_asset, "the Crisa face loads another file");
+    let loaded = std::fs::read(src).expect("a native asset URL is a readable path");
     assert!(
-        font_face_css().contains("font-family: \"Crisa\";"),
-        "the font stacks name the family \"Crisa\""
+        loaded == book_font,
+        "the Crisa face loads a file that differs from the pinned CLL book's file"
     );
 }
 
