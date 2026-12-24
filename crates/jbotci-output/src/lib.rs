@@ -25,6 +25,7 @@ mod json_writer;
 mod markdown;
 #[cfg(test)]
 mod measurement;
+pub mod mekso;
 mod places;
 mod recovered;
 mod references;

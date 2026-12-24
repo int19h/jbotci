@@ -1461,6 +1461,54 @@ body::-webkit-scrollbar-thumb:hover,
   display: block;
 }
 
+.parse-page .mekso-formula {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.parse-page .mekso-formula:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 2px;
+}
+
+.parse-page .mekso-disclosure {
+  display: inline-block;
+  position: relative;
+  margin-left: 0.25rem;
+}
+
+.parse-page .mekso-disclosure summary {
+  cursor: pointer;
+}
+
+/* The open panel floats below its summary. Its width follows its content up
+   to the viewport less the 16px gutters, and the controller shifts it left
+   until it fits. Long linear text and long word runs wrap, and a tall panel
+   scrolls. */
+.parse-page .mekso-panel {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 2rem));
+  max-height: 60vh;
+  overflow: auto;
+  padding: 0.5rem;
+  border: 1px solid var(--app-border-strong);
+  border-radius: 4px;
+  background: var(--brackets-bg);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.parse-page .mekso-copy-words {
+  margin-top: 0.25rem;
+}
+
 .parse-page .bracket-fragment {
   font-weight: inherit;
 }

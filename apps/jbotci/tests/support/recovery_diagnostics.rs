@@ -348,6 +348,8 @@ fn run_tool_gentufa_returns_partial_stdout_and_full_stderr_for_structural_format
     for format in [
         ToolGentufaFormat::Tree,
         ToolGentufaFormat::Brackets,
+        ToolGentufaFormat::Plain,
+        ToolGentufaFormat::Mekso,
         ToolGentufaFormat::Raw,
         ToolGentufaFormat::Json,
     ] {
@@ -442,7 +444,7 @@ fn assert_recovered_tool_stdout(format: ToolGentufaFormat, stdout: &str) {
         ToolGentufaFormat::Brackets => {
             assert_eq!(stdout, "(mi [‼ku‼ {(.i do) ‼ku‼ (.i [mi kláma])}])\n")
         }
-        ToolGentufaFormat::Plain => {
+        ToolGentufaFormat::Plain | ToolGentufaFormat::Mekso => {
             assert_eq!(stdout, "mi ‼ku‼ .i do ‼ku‼ .i mi kláma\n")
         }
         ToolGentufaFormat::Tree => {

@@ -484,6 +484,28 @@ pub(crate) fn generated_model_bracket_sexpr(
     visitor.finish()
 }
 
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|occurrences| occurrences.iter().enumerate().all(|(index, occurrence)| occurrence.id == index)) || ret.is_err())]
+pub(crate) fn generated_model_plain_occurrences<T: GeneratedSyntaxTreeNode>(
+    tree: &T,
+    options: BracketRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Vec<crate::mekso::PlainOccurrence>, OutputError> {
+    let context = BracketContext::new(options, leaf_budget.clone());
+    let mut visitor = GeneratedBracketVisitor::with_occurrences(&context, cancellation);
+    let _ = tree.try_visit_in_order(&mut visitor);
+    if visitor.cancelled {
+        return Err(OutputError::Interrupted);
+    }
+    if let Some(error) = visitor.limit_error {
+        return Err(error);
+    }
+    Ok(visitor
+        .occurrences
+        .expect("occurrence projection enables occurrence storage"))
+}
+
 #[invariant(true)]
 #[derive(Debug)]
 struct GeneratedBracketFrame {
@@ -501,6 +523,7 @@ struct GeneratedBracketVisitor<'source> {
     cancellation: jbotci_interrupt::CancellationToken,
     cancelled: bool,
     limit_error: Option<OutputError>,
+    occurrences: Option<Vec<crate::mekso::PlainOccurrence>>,
 }
 
 impl<'source> GeneratedBracketVisitor<'source> {
@@ -518,6 +541,27 @@ impl<'source> GeneratedBracketVisitor<'source> {
             cancellation: cancellation.clone(),
             cancelled: false,
             limit_error: None,
+            occurrences: None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.occurrences.as_ref().is_some_and(Vec::is_empty))]
+    fn with_occurrences(
+        source: &'source BracketContext,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Self {
+        let mut visitor = Self::with_cancellation(source, cancellation);
+        visitor.occurrences = Some(Vec::new());
+        visitor
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn record_occurrence(&mut self, expr: &sexpr::SExpr) {
+        if let Some(occurrences) = &mut self.occurrences {
+            let id = occurrences.len();
+            occurrences.push(sexpr::plain_occurrence(id, expr));
         }
     }
 
@@ -652,11 +696,14 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
         let Some(cmavo) = elidable_terminator_for_field(field) else {
             return;
         };
-        let Some(frame) = self.stack.last_mut() else {
-            return;
-        };
         match elided_terminator_leaf_at_byte_end(cmavo, self.last_byte_end, self.source) {
-            Ok(leaf) => frame.children.push(leaf),
+            Ok(leaf) => {
+                self.record_occurrence(&leaf);
+                let Some(frame) = self.stack.last_mut() else {
+                    return;
+                };
+                frame.children.push(leaf);
+            }
             Err(error) => self.limit_error = Some(error),
         }
     }
@@ -673,7 +720,10 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
                     self.last_byte_end = Some(span.byte_end);
                 }
                 match word(token, self.source) {
-                    Ok(expr) => self.push_expr(expr),
+                    Ok(expr) => {
+                        self.record_occurrence(&expr);
+                        self.push_expr(expr);
+                    }
                     Err(error) => self.limit_error = Some(error),
                 }
             }

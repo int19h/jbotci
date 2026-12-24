@@ -159,7 +159,7 @@ pub fn set_script(script: String) {
 }
 
 /// Show the gentufa result as `blocks` or `tree`, with the text output
-/// `groups`, `plain` or `ipa`, and with or without glosses.
+/// `groups`, `plain`, `mekso` or `ipa`, and with or without glosses.
 #[requires(true)]
 #[ensures(true)]
 #[wasm_bindgen]
@@ -172,6 +172,7 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
     let output = match output.as_str() {
         "groups" => GentufaTextOutput::Groups,
         "plain" => GentufaTextOutput::Plain,
+        "mekso" => GentufaTextOutput::Mekso,
         "ipa" => GentufaTextOutput::Ipa,
         other => panic!("unknown gentufa output {other}"),
     };
@@ -580,6 +581,20 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 "lo mlatu",
                 GentufaWebResult::Success(gentufa_outputs_success()),
             );
+            AppRoute::Gentufa
+        }
+        "gentufa-mekso-quadratic" | "gentufa-mekso-long" | "gentufa-mekso-division" => {
+            let source = match case {
+                "gentufa-mekso-quadratic" => "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu".to_owned(),
+                "gentufa-mekso-division" => "li pa fe'i re".to_owned(),
+                _ => format!("li {}", vec!["pa"; 64].join(" su'i ")),
+            };
+            let result = jbotci_web_core::parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(&source),
+                &GentufaWebOptions::default(),
+            );
+            assert!(matches!(&result, GentufaWebResult::Success(_)));
+            inject_gentufa(pages, &source, result);
             AppRoute::Gentufa
         }
         "gentufa-blank" => {

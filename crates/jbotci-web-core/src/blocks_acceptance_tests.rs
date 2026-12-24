@@ -1113,8 +1113,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                     display_text: text.to_owned(),
                     glosses: Vec::new(),
                     definition: None,
-                    computed_gloss: None,
-                    tooltip: None,
+                            tooltip: None,
                 })
             };
             let mk_container = |id: &str, col: usize, nid: usize| {
@@ -1142,8 +1141,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                     display_text: String::new(),
                     glosses: Vec::new(),
                     definition: None,
-                    computed_gloss: None,
-                    tooltip: None,
+                            tooltip: None,
                 })
             };
             let root = new!(struct jbotci_gentufa::GentufaBlock::<(), ()> {
@@ -1170,8 +1168,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
                 display_text: String::new(),
                 glosses: Vec::new(),
                 definition: None,
-                computed_gloss: None,
-                tooltip: None,
+                    tooltip: None,
             });
             let blocks = vec![
                 mk_leaf("n3", "n1", 0, ".a"),
@@ -1258,8 +1255,7 @@ fn verify_synthetic_ku_recipients_and_fragments() {
                 display_text: "ku".to_owned(),
                 glosses: Vec::new(),
                 definition: None,
-                computed_gloss: None,
-                tooltip: None,
+                    tooltip: None,
             }
         )
     };
@@ -1288,7 +1284,6 @@ fn verify_synthetic_ku_recipients_and_fragments() {
             display_text: String::new(),
             glosses: Vec::new(),
             definition: None,
-            computed_gloss: None,
             tooltip: None,
         }
     );
@@ -2234,7 +2229,6 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
                     display_text: "x".to_owned(),
                     glosses: Vec::new(),
                     definition: None,
-                    computed_gloss: None,
                     tooltip: None,
                 })
             })
