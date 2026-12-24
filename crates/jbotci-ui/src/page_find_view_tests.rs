@@ -1186,10 +1186,12 @@ fn active_mark_indexes(html: &str) -> Vec<usize> {
 #[ensures(true)]
 fn page_find_work_grows_linearly_and_a_highlight_keeps_the_view() {
     // The page find of the base scanned every earlier entry for each new
-    // leaf: 0, 120, 2,016 and 32,640 visits for these sizes. Each leaf is
-    // now read once to project it and once to index it, and each result
-    // goes into the list of its leaf once. The counts are taken at the
-    // reads and at the insertions, so a scan there would show.
+    // leaf: 0, 120, 2,016 and 32,640 visits for these sizes. The counters
+    // show that each leaf is now read once to project it and once to index
+    // it, and that each result piece is pushed once. They count reads and
+    // pushes only. A search for the piece list of a leaf before the push is
+    // not counted, so a scan there would not show. The index takes that list
+    // by the leaf ID instead.
     for count in [1_usize, 16, 64, 256] {
         take_page_find_work();
         let (mut dom, signals) = find_host(count, "");
