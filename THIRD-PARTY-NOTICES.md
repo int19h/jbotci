@@ -39,7 +39,17 @@ Version 1.1**. The copyright notices for the bundled families are:
   Copyright © 2022 Google LLC.
 - **Crisa** — a Modified Version of **Lato** —
   Copyright © 2011–2015 tyPoland Łukasz Dziedzic (<http://www.typoland.com/>),
-  with Reserved Font Name "Lato".
+  with Reserved Font Name "Lato". Jack Humbert made Lato into Crisa for
+  Lojban Zbalermorna in 2019. Gentufa exports embed this upstream file,
+  `crates/jbotci-ui/assets/fonts/crisa-regular.otf`.
+- **Crisa CLL** — a Modified Version of **Crisa** —
+  the same copyright notice and Reserved Font Name "Lato". The CLL project
+  (<https://github.com/int19h/cll>) added a dotted circle glyph (U+25CC) with
+  mark anchors for the bare Zbalermorna vowel marks, and renamed the font. The
+  UI uses this font. `crates/jbotci-ui/assets/fonts/crisa-cll.otf` is a
+  byte-for-byte copy of `vendor/cll/assets/fonts/crisa-cll.otf` (SHA-256
+  `123f53d65c3fb870e714cb7e7a2c22e6ca17e1aeafba7b1968d28a9b0ab491d9`), which
+  the book's `scripts/make-crisa-cll.py` makes from the upstream Crisa file.
 
 The full text of the license follows.
 

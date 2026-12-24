@@ -3488,6 +3488,25 @@ fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
     &rule_tail[..rule_end]
 }
 
+// The app loads the CLL book's own build of Crisa, so that the bare
+// Zbalermorna vowel marks of CLL section 3.12 sit on its dotted circle. A pin
+// move that changes the book's font must bring the new file along.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn the_app_crisa_font_is_the_cll_books_build() {
+    let app_font: &[u8] = include_bytes!("../assets/fonts/crisa-cll.otf");
+    let book_font: &[u8] = include_bytes!("../../../vendor/cll/assets/fonts/crisa-cll.otf");
+    assert!(
+        app_font == book_font,
+        "crisa-cll.otf differs from the pinned CLL book's file"
+    );
+    assert!(
+        font_face_css().contains("font-family: \"Crisa\";"),
+        "the font stacks name the family \"Crisa\""
+    );
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
