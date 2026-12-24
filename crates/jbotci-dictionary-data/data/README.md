@@ -112,9 +112,10 @@ experimental rafsi `maz`, which a user-contributed definition of the official
 cmavo `ma` proposes, does not reach jbotci's `ma`. The fail-closed audit still
 reads every row, so it is deliberately stricter than the rafsi index: the
 extracted table can never claim `maz`, but gimfihi reports `maz` as free
-because no selected definition holds it. A word whose own standing is
-experimental cannot hold an official rafsi, and a form listed in both columns
-has no single standing; the import rejects both.
+because no selected definition holds it. If one row lists the same form in both
+columns, the form is official, and the entry holds it once. A word whose own
+standing is experimental cannot hold an official rafsi, so the import rejects
+such a row, also when the form is in both columns.
 Lensisku also lists a gismu's 4-letter rafsi (the gismu minus its final vowel)
 as a structured rafsi. jbotci derives that form itself, so the importer
 discards exactly the derived form.

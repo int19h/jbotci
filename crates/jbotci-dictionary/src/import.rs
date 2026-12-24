@@ -146,8 +146,16 @@ impl ImportedDictionary {
 ///
 /// Built by [`parse_lensisku_json`] from an export row that is a word, so
 /// downstream code never encounters a non-word row.
+#[invariant(
+    rafsi.iter().enumerate().all(|(index, claim)| {
+        let form = StoredKey::of(&claim.form);
+        rafsi[..index]
+            .iter()
+            .all(|earlier| StoredKey::of(&earlier.form) != form)
+    }),
+    "an entry lists each rafsi form once, so each form has one standing"
+)]
 #[derive(Debug, Clone, PartialEq)]
-#[invariant(true)]
 pub struct ImportedDictionaryEntry {
     pub word: String,
     pub word_type: WordType,
@@ -159,7 +167,8 @@ pub struct ImportedDictionaryEntry {
     pub place_keywords: Vec<ImportedKeyword>,
     /// The row's structured rafsi, each with the standing of the Lensisku
     /// column it came from (`rafsi` is official, `experimental_rafsi` is
-    /// experimental), less the derived 4-letter form.
+    /// experimental), less the derived 4-letter form. A form that the row
+    /// lists in both columns is official.
     pub rafsi: Vec<ImportedRafsi>,
     pub selmaho: Option<String>,
     pub etymology: Option<String>,
@@ -179,7 +188,7 @@ pub struct ImportedRafsi {
 ///
 /// Lensisku records rafsi in two columns: `rafsi` for official assignments and
 /// `experimental_rafsi` for experimental ones. [`Self::into_entry`] keeps each
-/// form with its column's standing.
+/// form with its column's standing. A form in both columns is official.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[invariant(true)]
@@ -211,12 +220,13 @@ struct LensiskuRow {
 impl LensiskuRow {
     /// Convert a word row into an entry of type `word_type`.
     ///
-    /// Each form keeps the standing of the column it came from. An
-    /// experimental rafsi may sit on any word (Lensisku gives the official
-    /// cmavo `ma` the experimental rafsi `maz`), but a word whose own standing
-    /// is experimental cannot hold an official assignment, and a form listed
-    /// in both columns has no single standing. The conversion refuses both
-    /// rather than guessing.
+    /// Each form keeps the standing of the column it came from. If the row
+    /// lists a form in both columns, the form is official: an official claim
+    /// takes priority over an experimental claim on the same form, here as in
+    /// the rafsi index. An experimental rafsi may sit on any word (Lensisku
+    /// gives the official cmavo `ma` the experimental rafsi `maz`). But a word
+    /// whose own standing is experimental cannot hold an official rafsi, so
+    /// the conversion refuses such a row.
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|entry| {
         entry.word_type == word_type
@@ -243,51 +253,46 @@ impl LensiskuRow {
                 word_type,
             });
         }
-        // Compared by stored key, like the derived-form discard, so two
-        // spellings of one form (`ma'z`, `mahz`) cannot take both standings.
-        // Two forms with no readable letters (`#`, `,`) are distinct.
-        if let Some(form) = official.iter().find(|form| {
-            let form = StoredKey::of(form);
-            experimental
-                .iter()
-                .any(|other| StoredKey::of(other) == form)
-        }) {
-            return Err(LensiskuImportError::RafsiListedTwice {
-                word: self.word,
-                definition_id: self.definition_id.get(),
-                form: form.clone(),
-            });
-        }
-        let rafsi = official
+        // Official claims come first, and the first claim on a form wins.
+        // Forms are compared by stored key, like the derived-form discard, so
+        // two spellings of one form (`ma'z`, `mahz`) are one claim. Two forms
+        // with no readable letters (`#`, `,`) are distinct.
+        let claims = official
             .into_iter()
             .map(|form| (form, RafsiClaimKind::Official))
             .chain(
                 experimental
                     .into_iter()
                     .map(|form| (form, RafsiClaimKind::Experimental)),
-            )
-            .map(|(form, standing)| {
-                new!(ImportedRafsi {
+            );
+        let mut rafsi: Vec<ImportedRafsi> = Vec::new();
+        for (form, standing) in claims {
+            let key = StoredKey::of(&form);
+            if rafsi
+                .iter()
+                .all(|earlier| StoredKey::of(&earlier.form) != key)
+            {
+                rafsi.push(new!(ImportedRafsi {
                     form: form,
                     standing: standing
-                })
-            })
-            .collect();
-        Ok(ImportedDictionaryEntry {
+                }));
+            }
+        }
+        Ok(new!(ImportedDictionaryEntry {
             word: self.word,
-            word_type,
+            word_type: word_type,
             definition: self.definition,
             definition_id: self.definition_id,
             notes: self.notes,
             score: self.score,
             gloss_keywords: self.gloss_keywords,
             place_keywords: self.place_keywords,
-            rafsi,
+            rafsi: rafsi,
             selmaho: self.selmaho,
             etymology: self.etymology,
             jargon: self.jargon,
             user: self.user,
-        })
+        }))
     }
 }
 
@@ -418,7 +423,6 @@ fn discard_universal_short_rafsi(word: &str, word_type: WordType, forms: &mut Ve
 #[invariant(::Json(..) => true)]
 #[invariant(::NonWordRowWithWordData { .. } => true)]
 #[invariant(::RafsiStandingMismatch { .. } => true)]
-#[invariant(::RafsiListedTwice { .. } => true)]
 pub enum LensiskuImportError {
     #[error("failed to parse Lensisku dictionary JSON: {0}")]
     Json(#[from] serde_json::Error),
@@ -441,17 +445,6 @@ pub enum LensiskuImportError {
         word: String,
         definition_id: u64,
         word_type: WordType,
-    },
-    /// A form appears in both rafsi columns of one row, so it has no single
-    /// standing.
-    #[error(
-        "Lensisku row `{word}` (definition {definition_id}) lists rafsi `{form}` as both \
-         official and experimental"
-    )]
-    RafsiListedTwice {
-        word: String,
-        definition_id: u64,
-        form: String,
     },
 }
 
@@ -549,7 +542,19 @@ fn split_rafsi_text(value: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use bityzba::data;
+
     use super::*;
+
+    #[requires(true)]
+    #[ensures(ret.len() == entry.rafsi.len())]
+    fn rafsi_claims(entry: &ImportedDictionaryEntry) -> Vec<(&str, RafsiClaimKind)> {
+        entry
+            .rafsi
+            .iter()
+            .map(|rafsi| (rafsi.form.as_str(), rafsi.standing))
+            .collect()
+    }
 
     #[requires(true)]
     #[ensures(ret.len() == entry.rafsi.len())]
@@ -564,7 +569,7 @@ mod tests {
     #[requires(!word.is_empty())]
     #[ensures(ret.word == word && ret.definition_id == DefinitionId(definition_id))]
     fn entry(word: &str, definition_id: u64, score: f64) -> ImportedDictionaryEntry {
-        ImportedDictionaryEntry {
+        new!(ImportedDictionaryEntry {
             word: word.to_owned(),
             word_type: WordType::Gismu,
             definition: format!("definition {definition_id}"),
@@ -581,15 +586,16 @@ mod tests {
                 username: "tester".to_owned(),
                 realname: None,
             },
-        }
+        })
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn undefined_entries_are_discarded_before_selection() {
-        let mut blank = entry("mlatu", 10, 5.0);
-        blank.definition = String::new();
+        let blank = entry("mlatu", 10, 5.0).with_data(data! {
+            definition: String::new(),
+        });
         let mut dictionary = ImportedDictionary {
             entries: vec![blank, entry("mlatu", 11, 1.0)],
             non_word_row_count: 0,
@@ -605,8 +611,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn a_word_with_only_undefined_entries_drops_out() {
-        let mut blank = entry("mlatu", 10, 0.0);
-        blank.definition = String::new();
+        let blank = entry("mlatu", 10, 0.0).with_data(data! {
+            definition: String::new(),
+        });
         let mut dictionary = ImportedDictionary {
             entries: vec![blank, entry("broda", 11, 0.0)],
             non_word_row_count: 0,
@@ -971,16 +978,12 @@ mod tests {
         ]"#;
 
         let dictionary = parse_lensisku_json(json).expect("valid entries");
-        let standings = |index: usize| {
-            dictionary.entries[index]
-                .rafsi
-                .iter()
-                .map(|rafsi| (rafsi.form.as_str(), rafsi.standing))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(standings(0), [("maz", RafsiClaimKind::Experimental)]);
         assert_eq!(
-            standings(1),
+            rafsi_claims(&dictionary.entries[0]),
+            [("maz", RafsiClaimKind::Experimental)]
+        );
+        assert_eq!(
+            rafsi_claims(&dictionary.entries[1]),
             [
                 ("cke", RafsiClaimKind::Official),
                 ("kej", RafsiClaimKind::Official),
@@ -1017,23 +1020,78 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn rejects_a_rafsi_listed_in_both_columns() {
+    fn a_rafsi_in_both_columns_is_official() {
+        // The shape of Lensisku definition 92468 of `trene`, which copies the
+        // official rafsi (the derived `tren` included) into the experimental
+        // column. `ren` and `tre` show that the other forms keep their own
+        // standing.
         let json = r#"[
             {
-                "word": "ma",
-                "word_type": "cmavo",
+                "word": "trene",
+                "word_type": "gismu",
                 "definition": "x",
                 "definition_id": 3,
                 "score": 1.0,
-                "rafsi": "maz",
-                "experimental_rafsi": "maz",
+                "rafsi": "re'e ren tren",
+                "experimental_rafsi": "tre rehe tren",
+                "user": {"username": "test"}
+            }
+        ]"#;
+        let dictionary = parse_lensisku_json(json).expect("valid entry");
+        assert_eq!(
+            rafsi_claims(&dictionary.entries[0]),
+            [
+                ("re'e", RafsiClaimKind::Official),
+                ("ren", RafsiClaimKind::Official),
+                ("tre", RafsiClaimKind::Experimental),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_derived_form_in_both_columns_is_still_discarded() {
+        // The shape of Lensisku definition 92467 of `dansu`.
+        let json = r#"[
+            {
+                "word": "dansu",
+                "word_type": "gismu",
+                "definition": "x",
+                "definition_id": 4,
+                "score": 1.0,
+                "rafsi": "dans",
+                "experimental_rafsi": "dans",
+                "user": {"username": "test"}
+            }
+        ]"#;
+        let dictionary = parse_lensisku_json(json).expect("valid entry");
+        assert!(dictionary.entries[0].rafsi.is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rejects_a_rafsi_in_both_columns_of_an_experimental_word() {
+        let json = r#"[
+            {
+                "word": "kenjo",
+                "word_type": "experimental gismu",
+                "definition": "x",
+                "definition_id": 5,
+                "score": 1.0,
+                "rafsi": "kej",
+                "experimental_rafsi": "kej",
                 "user": {"username": "test"}
             }
         ]"#;
         assert!(matches!(
             parse_lensisku_json(json),
-            Err(LensiskuImportError::RafsiListedTwice { definition_id: 3, ref form, .. })
-                if form == "maz"
+            Err(LensiskuImportError::RafsiStandingMismatch {
+                definition_id: 5,
+                word_type: WordType::ExperimentalGismu,
+                ..
+            })
         ));
     }
 

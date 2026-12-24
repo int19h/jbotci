@@ -1186,10 +1186,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "raw Lensisku import shape is validated at parse and fixture-import boundaries",
     ),
     (
-        "crates/jbotci-dictionary/src/import.rs:ImportedDictionaryEntry",
-        "raw Lensisku entry shape is normalized before becoming dictionary model data",
-    ),
-    (
         "crates/jbotci-dictionary/src/import.rs:ImportedDictionaryUser",
         "raw Lensisku user metadata preserves upstream scalar shape",
     ),

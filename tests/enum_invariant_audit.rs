@@ -1866,10 +1866,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "error report echoes the offending upstream row's word and id verbatim, whatever they are",
     ),
     (
-        "crates/jbotci-dictionary/src/import.rs:LensiskuImportError::RafsiListedTwice",
-        "error report echoes the offending row; its form comes from whitespace splitting, so it is never empty",
-    ),
-    (
         "crates/jbotci-dictionary/src/import.rs:LensiskuImportError::RafsiStandingMismatch",
         "error report echoes the offending row; the mismatched column is implied by word_type",
     ),
