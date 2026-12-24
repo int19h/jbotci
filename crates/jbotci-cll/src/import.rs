@@ -2150,7 +2150,7 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
 /// continues the line before it; it is typography, not Lojban, so it must
 /// not reach the text that fixtures and parsers read.
 #[requires(true)]
-#[ensures(ret.split('\n').all(|line| !line.starts_with('…')))]
+#[expensive_ensures(ret.split('\n').all(|line| !line.starts_with('…')))]
 fn example_lojban_text(lines: &[CllExampleLine]) -> String {
     lines
         .iter()
@@ -3578,7 +3578,8 @@ fn continues_previous_gloss(node: Node<'_, '_>) -> bool {
 }
 
 /// A gloss and the glosses right after it that continue it.
-#[requires(head.has_tag_name("interlinear-gloss") && !continues_previous_gloss(head))]
+#[requires(head.has_tag_name("interlinear-gloss"))]
+#[bityzba::expensive_requires(!continues_previous_gloss(head), "the callers start a run only at a gloss that continues no other gloss")]
 #[ensures(ret.first() == Some(&head))]
 #[expensive_ensures(ret.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
 fn gloss_run<'a, 'input>(head: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
