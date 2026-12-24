@@ -195,6 +195,10 @@ const ALLOWED_SCANS: &[(&str, &str)] = &[
         "The constructor builds these pieces, which are the rafsi of one word.",
     ),
     (
+        "crates/jbotci-morphology/src/segment/rafsi/reader.rs:NameSearchFrame:proposals",
+        "The proposals are the layouts of one start. name_proposals gives at most one final, one extended and two hyphen choices for each of at most six ordinary ends, so at most 14 layouts.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/rafsi/reader.rs:OwnedRafsiPlan:pieces",
         "The constructor builds these pieces, which are the rafsi of one word.",
     ),
