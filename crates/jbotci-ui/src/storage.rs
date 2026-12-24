@@ -391,31 +391,31 @@ pub(super) fn session_storage_set(key: &str, value: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) static NATIVE_SESSION_STORAGE: OnceLock<
+pub(super) static NATIVE_SESSION_STORAGE: jbotci_process_table::ProcessTable<
     Mutex<std::collections::HashMap<String, String>>,
-> = OnceLock::new();
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn native_session_storage() -> &'static Mutex<std::collections::HashMap<String, String>>
 {
-    NATIVE_SESSION_STORAGE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+    &*NATIVE_SESSION_STORAGE
 }
 
 // Test builds keep native settings in memory. No test can read or write
 // the real user settings file, and no test must ask for this isolation.
 #[cfg(all(not(target_arch = "wasm32"), test))]
-pub(super) static NATIVE_SETTINGS_STORAGE: OnceLock<
+pub(super) static NATIVE_SETTINGS_STORAGE: jbotci_process_table::ProcessTable<
     Mutex<std::collections::BTreeMap<String, String>>,
-> = OnceLock::new();
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(std::collections::BTreeMap::new()));
 
 #[cfg(all(not(target_arch = "wasm32"), test))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn native_settings_storage() -> &'static Mutex<std::collections::BTreeMap<String, String>>
 {
-    NATIVE_SETTINGS_STORAGE.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+    &*NATIVE_SETTINGS_STORAGE
 }
 
 #[cfg(not(target_arch = "wasm32"))]

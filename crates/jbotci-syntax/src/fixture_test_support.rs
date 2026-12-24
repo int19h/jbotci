@@ -16,7 +16,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
@@ -100,34 +99,35 @@ struct GrammarRuleSchemaIndex {
 #[requires(true)]
 #[ensures(true)]
 fn grammar_rule_schema_index() -> &'static GrammarRuleSchemaIndex {
-    static INDEX: OnceLock<GrammarRuleSchemaIndex> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut by_rule_name = HashMap::new();
-        let mut by_ast_constructor = HashMap::new();
-        for rule in SYNTAX_GRAMMAR_RULES {
-            if rule.kind != "struct" {
-                continue;
+    static INDEX: jbotci_process_table::ProcessTable<GrammarRuleSchemaIndex> =
+        jbotci_process_table::ProcessTable::new(|| {
+            let mut by_rule_name = HashMap::new();
+            let mut by_ast_constructor = HashMap::new();
+            for rule in SYNTAX_GRAMMAR_RULES {
+                if rule.kind != "struct" {
+                    continue;
+                }
+                let schema = build_struct_rule_schema(rule);
+                let expected_field_refs: Vec<(Option<&'static str>, usize)> =
+                    if schema.stored_fields.len() == 1 {
+                        vec![(None, 0)]
+                    } else {
+                        schema
+                            .stored_fields
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &name)| (Some(name), idx))
+                            .collect()
+                    };
+                by_ast_constructor.insert(rule.output, expected_field_refs);
+                by_rule_name.insert(rule.name, schema);
             }
-            let schema = build_struct_rule_schema(rule);
-            let expected_field_refs: Vec<(Option<&'static str>, usize)> =
-                if schema.stored_fields.len() == 1 {
-                    vec![(None, 0)]
-                } else {
-                    schema
-                        .stored_fields
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, &name)| (Some(name), idx))
-                        .collect()
-                };
-            by_ast_constructor.insert(rule.output, expected_field_refs);
-            by_rule_name.insert(rule.name, schema);
-        }
-        new!(GrammarRuleSchemaIndex {
-            by_rule_name,
-            by_ast_constructor,
-        })
-    })
+            new!(GrammarRuleSchemaIndex {
+                by_rule_name,
+                by_ast_constructor,
+            })
+        });
+    &*INDEX
 }
 
 #[requires(rule.kind == "struct")]

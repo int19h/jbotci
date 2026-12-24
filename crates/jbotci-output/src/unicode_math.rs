@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
 use math_core::{LatexToMathML, MathCoreConfig, MathDisplay};
@@ -11,7 +9,11 @@ use roxmltree::{Document, Node};
 /// generated MathML keeps TeX parsing in one place while making the plain-text faithfulness
 /// boundary explicit: any node this renderer cannot represent without losing structure rejects
 /// the entire island.
-static CONVERTER: OnceLock<LatexToMathML> = OnceLock::new();
+static CONVERTER: jbotci_process_table::ProcessTable<LatexToMathML> =
+    jbotci_process_table::ProcessTable::new(|| {
+        LatexToMathML::new(MathCoreConfig::default(), Vec::new())
+            .expect("math_core's macro-free default configuration must be valid")
+    });
 
 /// Render one delimiter-free LaTeX island, rejecting any unfaithful representation.
 #[requires(true)]
@@ -20,10 +22,7 @@ pub(crate) fn render(source: &str) -> Option<String> {
     if source.is_empty() {
         return None;
     }
-    let converter = CONVERTER.get_or_init(|| {
-        LatexToMathML::new(MathCoreConfig::default(), Vec::new())
-            .expect("math_core's macro-free default configuration must be valid")
-    });
+    let converter = &*CONVERTER;
     let mathml = converter
         .convert_with_local_state(source, MathDisplay::Inline)
         .ok()?

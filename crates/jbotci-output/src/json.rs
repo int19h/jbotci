@@ -1,7 +1,6 @@
 //! Compact JSON DOM builders over generated tree traversal.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -541,8 +540,9 @@ fn build_generated_model_schema_index() -> GeneratedModelSchemaIndex {
 #[requires(true)]
 #[ensures(true)]
 fn generated_model_schema_index() -> &'static GeneratedModelSchemaIndex {
-    static INDEX: OnceLock<GeneratedModelSchemaIndex> = OnceLock::new();
-    INDEX.get_or_init(build_generated_model_schema_index)
+    static INDEX: jbotci_process_table::ProcessTable<GeneratedModelSchemaIndex> =
+        jbotci_process_table::ProcessTable::new(build_generated_model_schema_index);
+    &*INDEX
 }
 
 #[requires(!constructor.is_empty())]

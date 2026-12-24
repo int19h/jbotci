@@ -24,7 +24,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 #[allow(unused_imports)]
 use bityzba::{
@@ -140,12 +140,12 @@ const NATIVE_F2LLM_MODELS: &[NativeF2LlmModel] = &[
     },
 ];
 
-static DICTIONARY_CORPUS_CACHE: OnceLock<
+static DICTIONARY_CORPUS_CACHE: jbotci_process_table::ProcessTable<
     Mutex<HashMap<LoadedCorpusCacheKey, Arc<LoadedCorpus<DictionaryEmbeddingItem>>>>,
-> = OnceLock::new();
-static CLL_CORPUS_CACHE: OnceLock<
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(HashMap::new()));
+static CLL_CORPUS_CACHE: jbotci_process_table::ProcessTable<
     Mutex<HashMap<LoadedCorpusCacheKey, Arc<LoadedCorpus<CllEmbeddingItem>>>>,
-> = OnceLock::new();
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Error)]
 #[invariant(::Environment { .. } => true)]
@@ -3972,9 +3972,8 @@ pub fn preflight_native_export_setup(
 #[requires(true)]
 #[ensures(true)]
 fn current_native_corpus_identity() -> Result<&'static NativeCorpusIdentity, EmbeddingError> {
-    static IDENTITY: OnceLock<Result<NativeCorpusIdentity, String>> = OnceLock::new();
-    IDENTITY
-        .get_or_init(|| {
+    static IDENTITY: jbotci_process_table::ProcessTable<Result<NativeCorpusIdentity, String>> =
+        jbotci_process_table::ProcessTable::new(|| {
             jbotci_cll::embedded_cll_site()
                 .map(|site| {
                     native_corpus_identity(
@@ -3983,7 +3982,8 @@ fn current_native_corpus_identity() -> Result<&'static NativeCorpusIdentity, Emb
                     )
                 })
                 .map_err(|error| error.to_string())
-        })
+        });
+    IDENTITY
         .as_ref()
         .map_err(|message| EmbeddingError::InvalidIndex {
             message: message.clone(),
@@ -4635,14 +4635,14 @@ where
 #[ensures(true)]
 fn dictionary_corpus_cache()
 -> &'static Mutex<HashMap<LoadedCorpusCacheKey, Arc<LoadedCorpus<DictionaryEmbeddingItem>>>> {
-    DICTIONARY_CORPUS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    &*DICTIONARY_CORPUS_CACHE
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn cll_corpus_cache()
 -> &'static Mutex<HashMap<LoadedCorpusCacheKey, Arc<LoadedCorpus<CllEmbeddingItem>>>> {
-    CLL_CORPUS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    &*CLL_CORPUS_CACHE
 }
 
 #[requires(true)]

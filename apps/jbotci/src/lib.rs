@@ -34,31 +34,32 @@ mod output;
 mod tool;
 
 /// Help for `--dialect`, shared by every command that takes it.
-static DIALECT_HELP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let mut help = String::from(
-        "Dialect to use. Give a builtin dialect name, such as cbm or ce-ki-tau. You can also give a formula in parentheses, such as (cbm ce-ki-tau). A formula combines dialect names. In a formula, +NAME turns on one grammar feature, such as (+na-joik). ",
-    );
-    help.push_str("The grammar features are ");
-    for (index, feature) in jbotci_dialect::DialectFeature::all().iter().enumerate() {
-        if index > 0 {
-            help.push_str(
-                if index + 1 == jbotci_dialect::DialectFeature::all().len() {
-                    " and "
-                } else {
-                    ", "
-                },
-            );
+static DIALECT_HELP: jbotci_process_table::ProcessTable<String> =
+    jbotci_process_table::ProcessTable::new(|| {
+        let mut help = String::from(
+            "Dialect to use. Give a builtin dialect name, such as cbm or ce-ki-tau. You can also give a formula in parentheses, such as (cbm ce-ki-tau). A formula combines dialect names. In a formula, +NAME turns on one grammar feature, such as (+na-joik). ",
+        );
+        help.push_str("The grammar features are ");
+        for (index, feature) in jbotci_dialect::DialectFeature::all().iter().enumerate() {
+            if index > 0 {
+                help.push_str(
+                    if index + 1 == jbotci_dialect::DialectFeature::all().len() {
+                        " and "
+                    } else {
+                        ", "
+                    },
+                );
+            }
+            help.push_str(feature.name());
         }
-        help.push_str(feature.name());
-    }
-    help.push_str(". ");
-    for feature in jbotci_dialect::DialectFeature::all() {
-        help.push_str(feature.description());
-        help.push(' ');
-    }
-    help.push_str("Omit the option for standard Lojban.");
-    help
-});
+        help.push_str(". ");
+        for feature in jbotci_dialect::DialectFeature::all() {
+            help.push_str(feature.description());
+            help.push(' ');
+        }
+        help.push_str("Omit the option for standard Lojban.");
+        help
+    });
 
 #[cfg(test)]
 mod windows_stack;

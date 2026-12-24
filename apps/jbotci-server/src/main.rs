@@ -1152,6 +1152,69 @@ mod memory_tests {
         assert_eq!(stage, "after morphology");
     }
 
+    /// A process table that a request builds belongs to no request: the
+    /// account that is active while it builds is not charged (#1335).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_process_table_built_in_a_scope_is_not_charged() {
+        static TABLE: jbotci_process_table::ProcessTable<Vec<u8>> =
+            jbotci_process_table::ProcessTable::new(|| vec![7; 4096]);
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let read = with_budget_scope(Arc::clone(&account), || (TABLE.len(), TABLE[4095]));
+        assert_eq!(read, (4096, 7), "the table is readable");
+        let usage = account.snapshot_for_test();
+        assert_eq!((usage.live, usage.peak), (0, 0));
+    }
+
+    /// The control for the test above: the same table as a raw `LazyLock`
+    /// stays charged to the request that built it. So the test above can
+    /// tell the two apart.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_raw_lazy_static_built_in_a_scope_stays_charged() {
+        static RAW: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| vec![7; 4096]);
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let read = with_budget_scope(Arc::clone(&account), || (RAW.len(), RAW[4095]));
+        assert_eq!(read, (4096, 7));
+        assert!(account.snapshot_for_test().live >= 4096);
+    }
+
+    /// A block that a request owns keeps its owner when it grows while a
+    /// process table builds, and its bytes come back when it drops.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_request_block_grown_during_a_table_build_stays_charged() {
+        thread_local! {
+            static BLOCK: std::cell::RefCell<Option<Vec<u8>>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        // The first access registers the slot's destructor, which can
+        // allocate. It happens here, outside the account.
+        BLOCK.with(|_| ());
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        with_budget_scope(Arc::clone(&account), || {
+            BLOCK.with(|block| *block.borrow_mut() = Some(Vec::with_capacity(16)));
+            jbotci_process_table::build_outside_request(|| {
+                BLOCK.with(|block| {
+                    block
+                        .borrow_mut()
+                        .as_mut()
+                        .expect("the block was stored")
+                        .reserve(1 << 16)
+                })
+            });
+        });
+        assert!(
+            account.snapshot_for_test().live >= 1 << 16,
+            "the grown block stays charged to its account"
+        );
+        drop(BLOCK.with(|block| block.borrow_mut().take()));
+        assert_eq!(account.snapshot_for_test().live, 0);
+    }
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
