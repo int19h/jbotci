@@ -205,9 +205,9 @@ mod tests {
         assert_eq!(english_metadata().entry_count(), english().entries().len());
         assert_eq!(
             english_metadata().lensisku_created_at(),
-            "2026-10-30T17:00:44Z"
+            "2026-12-24T13:26:11Z"
         );
-        assert_eq!(english_metadata().definition_count(), 34316);
+        assert_eq!(english_metadata().definition_count(), 34753);
         assert!(english_metadata().definition_count() > english_metadata().entry_count());
         assert!(!english_metadata().positive_scores_only());
     }
@@ -297,13 +297,15 @@ mod tests {
         // Sound preprocessing rejects unopened LEhU and unfinished replacement markers.
         // Issue #1093 adds 33 sound entries. Camxes accepts 25 of those fu'ivla.
         // The other 8 are experimental consonant-glide fu'ivla. Camxes rejects those 8.
-        assert_eq!(english().sound_index().len(), 31_384);
-        assert_eq!(english().lujvo_index().len(), 13_131);
+        assert_eq!(english().sound_index().len(), 31_795);
+        assert_eq!(english().lujvo_index().len(), 13_332);
 
         // The decomposition index is audited by word type and not only in
         // total, because a shift between the two that left the total alone
         // would otherwise pass unnoticed. The lujvo are every lujvo entry
-        // except `refgau`, which does not decompose. #1093 adds
+        // except three that morphology rejects: `refgau`, and the new
+        // `jarmoldruyzbisna` and `ranmoldruyzbisna` of the 2026-12-24
+        // snapshot, which write a `y` after the CCV rafsi `dru`. #1093 adds
         // `islenskygu'e`. Camxes accepts that lujvo. The extended rafsi is
         // `islensky`. The final rafsi is `gu'e`. jbotci stores `islensk`,
         // the hyphen `y`, and `gú'e` from `gugde`. #914 restored 102 cmevla.
@@ -313,7 +315,11 @@ mod tests {
         // #1161 round 11 gives the cmevla reader the fu'ivla
         // decomposition, so `no'ordo'yxas` (a whole fu'ivla before its
         // hyphen, then `xas` from `xamsi`, every rafsi sourced) enters
-        // the index as one more cmevla.
+        // the index as one more cmevla. The 2026-12-24 snapshot adds six
+        // cmevla that split into rafsi with known sources: `bastip`,
+        // `berLIN`, `ladlut`, `mextcad`, `tuksolj`, and `zanxes`. It also
+        // adds the phrase `vlali'i fa'o`. `fa'o` ends the text, so the
+        // morphology reads that entry as the single lujvo `vlali'i`.
         let entries = english().entries();
         let word_types = english()
             .lujvo_index()
@@ -326,30 +332,32 @@ mod tests {
                 .iter()
                 .filter(|word_type| **word_type == WordType::Lujvo)
                 .count(),
-            13_025
+            13_219
         );
         assert_eq!(
             word_types
                 .iter()
                 .filter(|word_type| **word_type == WordType::Cmevla)
                 .count(),
-            105
+            111
         );
         assert_eq!(
             english()
                 .lujvo_index()
                 .iter()
-                .filter(|row| entries[row.entry_index.get()].word_type == WordType::Fuivla)
-                .map(|row| (entries[row.entry_index.get()].word, row.source_words))
+                .map(|row| (&entries[row.entry_index.get()], row.source_words))
+                .filter(|(entry, _)| !matches!(entry.word_type, WordType::Lujvo | WordType::Cmevla))
+                .map(|(entry, source_words)| (entry.word, entry.word_type, source_words))
                 .collect::<Vec<_>>(),
-            [("xinsovyctisince", &["xindo", "sovda", "citka", "since"][..])]
-        );
-        assert!(
-            word_types.iter().all(|word_type| matches!(
-                word_type,
-                WordType::Lujvo | WordType::Cmevla | WordType::Fuivla
-            )),
-            "an unaudited word type entered the decomposition index"
+            [
+                ("vlali'i fa'o", WordType::Phrase, &["valsi", "linji"][..]),
+                (
+                    "xinsovyctisince",
+                    WordType::Fuivla,
+                    &["xindo", "sovda", "citka", "since"][..]
+                ),
+            ],
+            "an unaudited entry entered the decomposition index"
         );
     }
 
@@ -897,7 +905,7 @@ mod compound_tests {
     #[ensures(true)]
     fn embedded_cmavo_sequence_index_has_audited_coverage() {
         let dictionary = english();
-        assert_eq!(dictionary.cmavo_sequence_index().len(), 736);
+        assert_eq!(dictionary.cmavo_sequence_index().len(), 742);
         assert_eq!(dictionary.max_cmavo_sequence_len(), 8);
         assert!(!dictionary.lookup_cmavo_sequence(&["na", "a"]).is_empty());
         for headword in ["ma;u", "madagasikara", "fa'onai", "o'ebu", "la dontu'u"] {

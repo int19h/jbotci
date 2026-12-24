@@ -439,13 +439,15 @@ fn grouped_acceptance_examples_and_annotations_match_design_table() {
                 "le me mi moi cu broda .i ku",
                 "le [me mi moi] ~me'u@12 ~ku cu broda ~vau i !{ku} !{}",
             ),
+            // The dictionary has the cmavo compound `melo` since the 2026-12-24
+            // snapshot, so `me lo` is a compound here.
             (
                 "le me lo me mi moi cu broda .i ku",
-                "le me lo [me mi moi] ~me'u@18 ~ku@18 ~me'u@18 ~ku@18 cu broda ~vau i !{ku} !{}",
+                "le [me lo] [me mi moi] ~me'u@18 ~ku@18 ~me'u@18 ~ku@18 cu broda ~vau i !{ku} !{}",
             ),
             (
                 "le me lo me mi moi",
-                "le me lo [me mi moi] ~me'u@18 ~ku@18 ~me'u@18 ~ku@18",
+                "le [me lo] [me mi moi] ~me'u@18 ~ku@18 ~me'u@18 ~ku@18",
             ),
             ("li ro da broda", "li ~boi@2 ~lo'o@2 [ro da] broda ~vau"),
             (
