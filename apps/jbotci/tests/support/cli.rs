@@ -2234,6 +2234,11 @@ fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
             "$x_{2}$ klama .i li $2$ su'i ‼‼\n",
             "$x$ boi xi $2$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
         ),
+        (
+            "re boi xi ci boi xi vo prenu .i li re su'i",
+            "$2_{3_{4}}$ prenu .i li $2$ su'i ‼‼\n",
+            "$2$ boi xi $3$ boi xi $4$ boi prenu ku vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+        ),
     ] {
         for (show_elided, expected) in [(None, normal), (Some("--show-elided"), elided)] {
             let run = |format: &str| {

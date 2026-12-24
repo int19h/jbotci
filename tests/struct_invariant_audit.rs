@@ -1930,6 +1930,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a test row of literal inputs and expectations; any strings are a valid row",
     ),
     (
+        "crates/jbotci-output/src/mekso/projection.rs:AttachmentRow",
+        "a test row of literal inputs and expectations; any strings are a valid row",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:Attachments",
+        "a stack of base frames that changes on every base; enter, leave and owns state the frame bounds",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/projection.rs:InterleavingScan",
+        "walk state of one scan: the base frames of the walk and one flag that only turns on; every combination is reachable",
+    ),
+    (
         "crates/jbotci-output/src/mekso/projection.rs:Projection",
         "walker state changes on every event; the methods that change it state the stack, mode and cursor rules",
     ),

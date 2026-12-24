@@ -347,6 +347,7 @@ impl SpannedOperator {
 #[invariant(::Expr(_) => true, "any reduced formula")]
 #[invariant(::Operator(_) => true, "any reduced operator")]
 #[invariant(::Prose(_) => true, "any prose row")]
+#[invariant(::Index(_) => true, "any reduced XI argument")]
 #[derive(Debug)]
 enum Value {
     Expr(MeksoExpr),
@@ -354,6 +355,9 @@ enum Value {
     /// Embedded prose: words and nested formulas of a MOhE sumti or a NIhE or
     /// NAhU selbri.
     Prose(MeksoExpr),
+    /// The argument of one XI that the grammar attaches to a number or letter
+    /// base. Only the reduction of that base reads it (§2.1, §4).
+    Index(MeksoExpr),
 }
 
 /// The values that the children of one node pushed, in source order.
@@ -368,7 +372,7 @@ impl Children {
     fn expr(&mut self) -> Option<MeksoExpr> {
         match self.values.next()? {
             Value::Expr(expression) => Some(expression),
-            Value::Operator(_) | Value::Prose(_) => None,
+            Value::Operator(_) | Value::Prose(_) | Value::Index(_) => None,
         }
     }
 
@@ -377,7 +381,7 @@ impl Children {
     fn operator(&mut self) -> Option<SpannedOperator> {
         match self.values.next()? {
             Value::Operator(operator) => Some(operator),
-            Value::Expr(_) | Value::Prose(_) => None,
+            Value::Expr(_) | Value::Prose(_) | Value::Index(_) => None,
         }
     }
 
@@ -386,7 +390,7 @@ impl Children {
     fn prose(&mut self) -> Option<MeksoExpr> {
         match self.values.next()? {
             Value::Prose(prose) => Some(prose),
-            Value::Expr(_) | Value::Operator(_) => None,
+            Value::Expr(_) | Value::Operator(_) | Value::Index(_) => None,
         }
     }
 }
@@ -510,6 +514,12 @@ struct Projection<'o> {
     /// and simple operator symbols become formulas, so every structural word
     /// and marker stays where plain shows it.
     source_order: usize,
+    /// Plain-mode depth inside a subtree that an `InterleavingScan` found
+    /// free of interleaving. A failed candidate inside it needs no scan of
+    /// its own, so each word is scanned at most once.
+    scanned: usize,
+    /// The modifiers that the bases of the current build attach.
+    attachments: Attachments,
     /// Visited tokens and leftover skip records, for the work tests.
     #[cfg(test)]
     work: Work,
@@ -572,6 +582,8 @@ impl<'o> Projection<'o> {
             math_depth: 0,
             operator_words: 0,
             source_order: 0,
+            scanned: 0,
+            attachments: Attachments::default(),
             #[cfg(test)]
             work: Work::default(),
         }
@@ -885,14 +897,25 @@ impl<'o> Projection<'o> {
     /// such as a MOhE sumti, starts outside every mekso again: its letters are
     /// words, and its chains do not inherit the outer operator words.
     #[requires(self.mode == Mode::Plain)]
-    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words) && self.source_order == old(self.source_order))]
+    #[ensures(self.math_depth == old(self.math_depth) && self.operator_words == old(self.operator_words) && self.source_order == old(self.source_order) && self.scanned == old(self.scanned))]
     fn outside_math(&mut self, descend: impl FnOnce(&mut Self)) {
-        let saved = (self.math_depth, self.operator_words, self.source_order);
+        let saved = (
+            self.math_depth,
+            self.operator_words,
+            self.source_order,
+            self.scanned,
+        );
         self.math_depth = 0;
         self.operator_words = 0;
         self.source_order = 0;
+        self.scanned = 0;
         descend(self);
-        (self.math_depth, self.operator_words, self.source_order) = saved;
+        (
+            self.math_depth,
+            self.operator_words,
+            self.source_order,
+            self.scanned,
+        ) = saved;
     }
 
     /// Plain-mode descent below an entry role whose compact form failed.
@@ -934,14 +957,34 @@ impl<'o> Projection<'o> {
             self.doomed.pop();
         }
         let mark = self.doomed.len();
-        let interleaved = if !doomed && allowed {
-            match self.try_formula(node) {
-                Attempt::Done => return,
-                Attempt::Failed => false,
-                Attempt::Interleaved => true,
-            }
+        let attempt = if !doomed && allowed {
+            self.try_formula(node)
         } else {
-            false
+            Attempt::Failed
+        };
+        // A candidate that failed without interleaving stopped at its first
+        // failure. Interleaving after that point still puts the expression in
+        // source order (§4). One scan decides it for the whole subtree: the
+        // descent of a clean subtree scans nothing again. Source order needs
+        // no scan, and a doomed or disallowed node lies inside a decided
+        // descent or holds no expression of its own.
+        let scan = attempt == Attempt::Failed
+            && !doomed
+            && allowed
+            && !self.in_source_order()
+            && self.scanned == 0;
+        let interleaved = match attempt {
+            Attempt::Done => return,
+            Attempt::Interleaved => true,
+            Attempt::Failed if scan => {
+                let found = InterleavingScan::of(node);
+                #[cfg(test)]
+                {
+                    self.work.tokens += found.tokens;
+                }
+                found.found
+            }
+            Attempt::Failed => false,
         };
         // After interleaving, the expression renders in source order down to
         // its operands. A doomed node lies inside the descent of the failed
@@ -950,6 +993,10 @@ impl<'o> Projection<'o> {
             self.source_order += 1;
             descend(self);
             self.source_order -= 1;
+        } else if scan {
+            self.scanned += 1;
+            descend(self);
+            self.scanned -= 1;
         } else {
             descend(self);
         }
@@ -1087,7 +1134,7 @@ impl<'o> Projection<'o> {
         let expression = match value {
             Some(Value::Expr(expression)) => Some(expression),
             Some(Value::Operator(operator)) => Some(operator.into_display()),
-            Some(Value::Prose(_)) | None => None,
+            Some(Value::Prose(_) | Value::Index(_)) | None => None,
         };
         (
             expression.filter(|expression| expression.words().is_some()),
@@ -1147,16 +1194,27 @@ impl<'o> Projection<'o> {
             // A candidate around this one walked the body already.
             Some(&end) => end,
             None => {
-                let saved = (self.math_depth, self.operator_words, self.source_order);
+                let saved = (
+                    self.math_depth,
+                    self.operator_words,
+                    self.source_order,
+                    self.scanned,
+                );
                 // The prose starts outside every mekso: its letters are words
                 // again, and its own expressions decide their form afresh.
                 self.mode = Mode::Plain;
                 self.math_depth = 0;
                 self.operator_words = 0;
                 self.source_order = 0;
+                self.scanned = 0;
                 descend(self);
                 self.mode = Mode::Build;
-                (self.math_depth, self.operator_words, self.source_order) = saved;
+                (
+                    self.math_depth,
+                    self.operator_words,
+                    self.source_order,
+                    self.scanned,
+                ) = saved;
                 if self.error.is_some() {
                     return;
                 }
@@ -1313,17 +1371,185 @@ impl<'tree> model::TreeWalker<'tree> for MeksoShape {
     }
 }
 
-/// Whether an XI subscript attaches directly to a number or letter string
-/// (§2.1). Any other free modifier stays outside notation.
 #[requires(true)]
-#[ensures(ret -> !free_modifiers.is_empty())]
-fn has_xi(free_modifiers: &[std::sync::Arc<model::FreeModifierSyntax>]) -> bool {
-    free_modifiers.iter().any(|modifier| {
-        matches!(
-            modifier.as_ref(),
-            model::FreeModifierSyntax::XiFreeModifier(_)
-        )
-    })
+#[ensures(ret == matches!(modifier, model::FreeModifierSyntax::XiFreeModifier(_)))]
+fn is_xi(modifier: &model::FreeModifierSyntax) -> bool {
+    matches!(modifier, model::FreeModifierSyntax::XiFreeModifier(_))
+}
+
+/// The free modifiers that the grammar attaches to a number base, in source
+/// order: those of the written BOI, then the quantifier's own list (§2.1).
+/// Without a written BOI the grammar puts them all in the quantifier's list.
+#[requires(true)]
+#[ensures(true)]
+fn number_base_modifiers(
+    node: &model::PaRunQuantifierSyntax,
+) -> impl Iterator<Item = &model::FreeModifierSyntax> {
+    node.boi
+        .iter()
+        .flat_map(|boi| boi.free_modifiers.iter())
+        .chain(node.free_modifiers.iter())
+        .map(|modifier| modifier.as_ref())
+}
+
+/// The free modifiers that the grammar attaches to a letter base: the list
+/// after its optional BOI, which has none of its own (§2.1).
+#[requires(true)]
+#[ensures(true)]
+fn letter_base_modifiers(
+    free_modifiers: &[std::sync::Arc<model::FreeModifierSyntax>],
+) -> impl Iterator<Item = &model::FreeModifierSyntax> {
+    free_modifiers.iter().map(|modifier| modifier.as_ref())
+}
+
+/// The free modifiers that the grammar attaches to each base that a walk is
+/// inside, by node identity (§2.1). Only the innermost base owns a modifier:
+/// an XI inside an index belongs to the base of that index. A modifier of
+/// any other token, such as an operator, a marker or an XI itself, is owned
+/// by no base. The keys are compared and never dereferenced. Their frames
+/// change on every base, so the bounds are stated on the methods.
+#[invariant(true)]
+#[derive(Default)]
+struct Attachments {
+    keys: Vec<*const model::FreeModifierSyntax>,
+    /// The first key of each base, innermost last.
+    frames: Vec<usize>,
+}
+
+impl Attachments {
+    #[requires(self.frames.last().is_none_or(|start| *start <= self.keys.len()))]
+    #[ensures(self.frames.len() == old(self.frames.len()) + 1 && self.frames.last() == Some(&old(self.keys.len())))]
+    fn enter<'a>(&mut self, modifiers: impl Iterator<Item = &'a model::FreeModifierSyntax>) {
+        self.frames.push(self.keys.len());
+        self.keys.extend(modifiers.map(std::ptr::from_ref));
+    }
+
+    #[requires(self.frames.last().is_some_and(|start| *start <= self.keys.len()))]
+    #[ensures(self.frames.len() + 1 == old(self.frames.len()))]
+    fn leave(&mut self) {
+        if let Some(start) = self.frames.pop() {
+            self.keys.truncate(start);
+        }
+    }
+
+    /// Whether the innermost base attaches `modifier`.
+    #[requires(self.frames.last().is_none_or(|start| *start <= self.keys.len()))]
+    #[ensures(ret -> !self.frames.is_empty())]
+    fn owns(&self, modifier: &model::FreeModifierSyntax) -> bool {
+        self.frames.last().is_some_and(|start| {
+            self.keys[*start..]
+                .iter()
+                .any(|key| std::ptr::eq(*key, modifier))
+        })
+    }
+}
+
+/// Whether a subtree whose candidate failed without interleaving still holds
+/// interleaving after that failure (§4): an attached indicator or emphasis, a
+/// free modifier other than an XI of its own base, or an XI anywhere else.
+/// The build stops at its first failure and never sees such a word, so the
+/// plain descent would leave the rest of the expression compact around it.
+/// The scan does not enter embedded prose or the inside of a free modifier,
+/// where the build reads no interleaving either. It visits each token of
+/// the subtree once.
+#[invariant(true)]
+#[derive(Default)]
+struct InterleavingScan {
+    attachments: Attachments,
+    found: bool,
+    #[cfg(test)]
+    tokens: usize,
+}
+
+impl InterleavingScan {
+    #[requires(true)]
+    #[ensures(true)]
+    fn of<T>(node: &T) -> Self
+    where
+        T: for<'tree> model::TreeWalkable<'tree>,
+    {
+        let mut scan = Self::default();
+        node.walk_with(&mut scan);
+        scan
+    }
+
+    #[requires(true)]
+    #[ensures(self.attachments.frames.len() == old(self.attachments.frames.len()))]
+    fn within_base<'a>(
+        &mut self,
+        modifiers: impl Iterator<Item = &'a model::FreeModifierSyntax>,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        if self.found {
+            return;
+        }
+        self.attachments.enter(modifiers);
+        walk(self);
+        self.attachments.leave();
+    }
+}
+
+impl<'tree> model::TreeWalker<'tree> for InterleavingScan {
+    #[requires(true)]
+    #[ensures(old(self.found) -> self.found)]
+    fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
+        let model::AtomRef::Token(token) = atom;
+        #[cfg(test)]
+        {
+            self.tokens += 1;
+        }
+        if !matches!(
+            token.as_indicators().as_data(),
+            WithIndicatorsData::Plain(_)
+        ) {
+            self.found = true;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.found) -> self.found)]
+    fn walk_free_modifier(&mut self, node: &'tree model::FreeModifierSyntax) {
+        if self.found {
+            return;
+        }
+        if is_xi(node) && self.attachments.owns(node) {
+            model::walk::free_modifier(self, node);
+        } else {
+            self.found = true;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.found == old(self.found))]
+    fn walk_sumti(&mut self, _node: &'tree model::SumtiSyntax) {}
+
+    #[requires(true)]
+    #[ensures(self.found == old(self.found))]
+    fn walk_selbri(&mut self, _node: &'tree model::SelbriSyntax) {}
+
+    #[requires(true)]
+    #[ensures(old(self.found) -> self.found)]
+    fn walk_pa_run_quantifier(&mut self, node: &'tree model::PaRunQuantifierSyntax) {
+        self.within_base(number_base_modifiers(node), |this| {
+            model::walk::pa_run_quantifier(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.found) -> self.found)]
+    fn walk_lerfu_string_mekso(&mut self, node: &'tree model::LerfuStringMeksoSyntax) {
+        self.within_base(letter_base_modifiers(&node.free_modifiers), |this| {
+            model::walk::lerfu_string_mekso(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.found) -> self.found)]
+    fn walk_lerfu_string_sumti(&mut self, node: &'tree model::LerfuStringSumtiSyntax) {
+        self.within_base(letter_base_modifiers(&node.free_modifiers), |this| {
+            model::walk::lerfu_string_sumti(this, node)
+        });
+    }
 }
 
 /// Whether a letter string holds digits, which make it an identifier (§2.1).
@@ -1464,14 +1690,17 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        // Only an XI subscript belongs to notation. Any other free modifier
-        // keeps the source order, and an expression inside it is independent
-        // math with decisions of its own (§4).
-        if matches!(node, model::FreeModifierSyntax::XiFreeModifier(_)) {
-            return model::walk::free_modifier(self, node);
-        }
+        // Only an XI that the grammar attaches to a number or letter base
+        // belongs to notation, as one index of that base. Any other free
+        // modifier, or an XI on an operator, a connective, a marker or an XI
+        // itself, keeps the source order before its values can reach a
+        // reduction (§2.1, §4). In plain mode an XI keeps the math context,
+        // and an expression inside any other modifier is independent math
+        // with decisions of its own.
         match self.mode {
+            Mode::Build if is_xi(node) && self.attachments.owns(node) => self.attached_index(node),
             Mode::Build => self.fail_interleaved(None),
+            Mode::Plain if is_xi(node) => model::walk::free_modifier(self, node),
             Mode::Plain => self.outside_math(|this| model::walk::free_modifier(this, node)),
         }
     }
@@ -1611,16 +1840,20 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         if self.mode == Mode::Plain {
             // An independent quantifier keeps its BOI outside the formula:
-            // the formula starts at the number words. Only an attached XI
-            // makes the quantifier itself the candidate (§4).
-            let allowed = !self.in_source_order() && has_xi(&node.free_modifiers);
+            // the formula starts at the number words. Only an XI that the
+            // grammar attaches to it, on the written BOI or after it, makes
+            // the quantifier itself the candidate (§4). The build reads the
+            // same modifiers.
+            let allowed = !self.in_source_order() && number_base_modifiers(node).any(is_xi);
             return self.visit_role(EntryRole::PaRunQuantifier, allowed, node, |this| {
                 model::walk::pa_run_quantifier(this, node)
             });
         }
         self.in_role(EntryRole::PaRunQuantifier, |this| {
             let frame = this.frame();
-            model::walk::pa_run_quantifier(this, node);
+            this.within_base(number_base_modifiers(node), |this| {
+                model::walk::pa_run_quantifier(this, node)
+            });
             this.reduce_subscripted(frame);
         });
     }
@@ -1661,7 +1894,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         self.in_role(EntryRole::LerfuStringMekso, |this| {
             let frame = this.frame();
-            model::walk::lerfu_string_mekso(this, node);
+            this.within_base(letter_base_modifiers(&node.free_modifiers), |this| {
+                model::walk::lerfu_string_mekso(this, node)
+            });
             this.reduce_subscripted(frame);
         });
     }
@@ -1679,7 +1914,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             // or a subscript make the letters an identifier, even outside
             // LI. A pure letter anaphor such as `xy boi` stays words, also
             // with a free modifier other than XI after it.
-            let indexed = has_xi(&node.free_modifiers);
+            let indexed = letter_base_modifiers(&node.free_modifiers).any(is_xi);
             let allowed = !self.in_source_order() && indexed;
             let mathematical = indexed || has_pa_continuation(&node.words);
             return self.visit_role(EntryRole::LerfuStringSumti, allowed, node, |this| {
@@ -1692,7 +1927,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         self.in_role(EntryRole::LerfuStringSumti, |this| {
             let frame = this.frame();
-            model::walk::lerfu_string_sumti(this, node);
+            this.within_base(letter_base_modifiers(&node.free_modifiers), |this| {
+                model::walk::lerfu_string_sumti(this, node)
+            });
             this.reduce_subscripted(frame);
         });
     }
@@ -2655,14 +2892,49 @@ impl Projection<'_> {
         self.push_expr(written_parentheses(words, body));
     }
 
-    /// Attach the XI subscripts that follow a number or letter string (§2.1).
-    /// Only the XI children of this frame attach, and consecutive indices
-    /// nest to the right, so they fold from the right. Every attachment
-    /// fences its base when the base needs it, and each argument stays as it
-    /// was built: a cardinal, a radix numeral, a signed value or a group is
-    /// never taken apart.
-    #[requires(true)]
-    #[ensures(true)]
+    /// Build one XI that the innermost base attaches: its argument reduces
+    /// to exactly one expression, which becomes one index value for that
+    /// base alone. A modifier of the XI word itself is owned by no base, so it
+    /// fails the build by interleaving.
+    #[requires(self.mode == Mode::Build && is_xi(node))]
+    #[ensures(self.failed || self.error.is_some() || self.values.len() == old(self.values.len()) + 1)]
+    fn attached_index(&mut self, node: &model::FreeModifierSyntax) {
+        let frame = self.frame();
+        model::walk::free_modifier(self, node);
+        if !self.building() {
+            return;
+        }
+        let Some(index) = self
+            .children(frame.base, 1)
+            .and_then(|mut children| children.expr())
+        else {
+            return self.fail();
+        };
+        self.push(Value::Index(index));
+    }
+
+    /// Build-mode walk of a number or letter base: the modifiers that its own
+    /// fields attach are the only ones that `walk` may read as indices.
+    #[requires(self.mode == Mode::Build)]
+    #[ensures(self.attachments.frames.len() == old(self.attachments.frames.len()))]
+    fn within_base<'a>(
+        &mut self,
+        modifiers: impl Iterator<Item = &'a model::FreeModifierSyntax>,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        self.attachments.enter(modifiers);
+        walk(self);
+        self.attachments.leave();
+    }
+
+    /// Attach the XI subscripts of a number or letter base (§2.1). The base
+    /// reads exactly the index values of the XI that its own fields attach,
+    /// and consecutive indices nest to the right, so they fold from the
+    /// right. Every attachment fences its base when the base needs it, and
+    /// each argument stays as it was built: a cardinal, a radix numeral, a
+    /// signed value or a group is never taken apart.
+    #[requires(frame.base <= self.values.len() && frame.start <= self.cursor)]
+    #[ensures(self.failed || self.error.is_some() || self.values.len() == frame.base + 1)]
     fn reduce_subscripted(&mut self, frame: Frame) {
         if !self.building() {
             return;
@@ -2671,10 +2943,12 @@ impl Projection<'_> {
         let Some(base) = children.expr() else {
             return self.fail();
         };
+        // The base reads exactly the XI arguments that its own modifier
+        // lists attach, each as one index value, in source order.
         let mut scripts = Vec::with_capacity(children.values.len() + 1);
         scripts.push(base);
         for value in children.values {
-            let Value::Expr(index) = value else {
+            let Value::Index(index) = value else {
                 return self.fail();
             };
             scripts.push(index);
@@ -3069,9 +3343,9 @@ impl RecoveredProjection<'_> {
     }
 }
 
-/// Whether a recovered letter sumti is mixed or indexed: its letter string
-/// holds a digit, or an XI subscript follows it. The walk does not enter a
-/// free modifier, so it reads only the letter words.
+/// Whether a recovered letter sumti is mixed or indexed, as in the strict
+/// walk: its letter words hold a digit, or its own modifier list holds an XI
+/// (§2.1). Only the letter words are walked.
 #[invariant(true)]
 #[derive(Default)]
 struct RecoveredLetterSumti {
@@ -3082,21 +3356,20 @@ impl RecoveredLetterSumti {
     #[requires(true)]
     #[ensures(true)]
     fn is_mathematical(node: &recovered::LerfuStringSumtiSyntax) -> bool {
+        let indexed = node.free_modifiers.payload().iter().any(|modifier| {
+            matches!(
+                modifier.as_ref(),
+                jbotci_tree::Recovered::Valid(modifier)
+                    if matches!(**modifier, recovered::FreeModifierSyntax::XiFreeModifier(_))
+            )
+        });
         let mut shape = Self::default();
-        recovered::walk::lerfu_string_sumti(&mut shape, node);
-        shape.mathematical
+        recovered::TreeWalkable::walk_with(&node.words, &mut shape);
+        indexed || shape.mathematical
     }
 }
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredLetterSumti {
-    #[requires(true)]
-    #[ensures(matches!(node, recovered::FreeModifierSyntax::XiFreeModifier(_)) -> self.mathematical)]
-    fn walk_free_modifier(&mut self, node: &'tree recovered::FreeModifierSyntax) {
-        if matches!(node, recovered::FreeModifierSyntax::XiFreeModifier(_)) {
-            self.mathematical = true;
-        }
-    }
-
     #[requires(true)]
     #[ensures(self.mathematical)]
     fn walk_letter_string_pa_continuation(
@@ -5782,7 +6055,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn nested_bodies_cost_linear_work() {
-        let generators: [(&str, fn(usize) -> String); 4] = [
+        let generators: [(&str, fn(usize) -> String); 6] = [
             ("mo'e", |depth| {
                 let mut body = "pa".to_owned();
                 for _ in 0..depth {
@@ -5807,6 +6080,22 @@ mod tests {
             ("vei", |depth| {
                 format!("li {}pa .ui{}", "vei ".repeat(depth), " ve'o".repeat(depth))
             }),
+            // A number in the tense of a connective fails each build without
+            // interleaving, so the interleaving scan decides each level.
+            ("tense", |depth| {
+                let mut body = "pa".to_owned();
+                for _ in 0..depth {
+                    body = format!("vei {body} su'i joi pa roi ke pi'i ke'e re boi ve'o");
+                }
+                format!("li {body} su'i ci boi .ui")
+            }),
+            ("tense mo'e", |depth| {
+                let mut body = "pa".to_owned();
+                for _ in 0..depth {
+                    body = format!("mo'e li {body} su'i joi pa roi ke pi'i ke'e re boi lo'o te'u");
+                }
+                format!("li {body} su'i ci boi")
+            }),
         ];
         for (name, generator) in generators {
             let ratios = [8usize, 16, 32].map(|depth| {
@@ -5825,8 +6114,8 @@ mod tests {
 
     /// The bound on token visits per occurrence for the nesting tests. A
     /// linear walk visits each token a fixed number of times: the plain walk,
-    /// one shape walk, and the two builds of one candidate. The generators
-    /// measure between 2 and 3.
+    /// one shape walk, one interleaving scan, and the two builds of one
+    /// candidate. The generators measure between 2 and 3.4.
     const WORK_PER_OCCURRENCE: f64 = 4.0;
 
     /// The generators at depth 2 keep the output of round 1, apart from the
@@ -6216,6 +6505,263 @@ mod tests {
 
     /// Consecutive indices nest to the right, and each attachment fences its
     /// own base. An index argument stays as it was built (§2.1).
+    /// The inline MathML of every formula of `source` in normal view.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn formula_mathml(source: &str) -> Vec<String> {
+        project(source, acceptance_options())
+            .runs
+            .iter()
+            .filter_map(|run| match run.as_data() {
+                data!(MeksoRun::Formula { expression, .. }) => {
+                    let mut output = Vec::new();
+                    crate::mekso::write_inline_mathml(expression, &mut output).expect("MathML");
+                    Some(String::from_utf8(output).expect("MathML is UTF-8"))
+                }
+                data!(MeksoRun::Plain { .. }) => None,
+            })
+            .collect()
+    }
+
+    /// A compact frame consumes exactly the XI that the grammar attaches to
+    /// its own base: those on the written BOI, then those after it. A
+    /// modifier of any other token, including an XI on an operator or on an
+    /// XI word, forces source order and keeps every written word (§2.1, §4).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_index_belongs_only_to_the_base_that_the_grammar_attaches_it_to() {
+        #[invariant(true)]
+        struct AttachmentRow {
+            source: &'static str,
+            normal: &'static str,
+            normal_outlines: &'static [&'static str],
+            mathml: &'static [&'static str],
+            linear: &'static str,
+            /// The show-elided Markdown and outlines, where the table names
+            /// them.
+            elided: Option<(&'static str, &'static [&'static str])>,
+        }
+        const MATH: &str = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">";
+        let math = |body: &str| format!("{MATH}{body}</math>");
+        for row in [
+            // re0 boi1 xi2 ci3 prenu4. In show elided the supplied boi after
+            // ci is word 4.
+            AttachmentRow {
+                source: "re boi xi ci prenu",
+                normal: "$2_{3}$ prenu",
+                normal_outlines: &["index 0..4 (num 2 0..1, num 3 3..4)"],
+                mathml: &["<msub><mn>2</mn><mn>3</mn></msub>"],
+                linear: "2₃ prenu",
+                elided: Some((
+                    "$2$ boi xi $3$ boi prenu ku vau",
+                    &["num 2 0..1", "num 3 3..4"],
+                )),
+            },
+            // re0 xi1 ci2 prenu3. In show elided the supplied boi after re
+            // is word 1.
+            AttachmentRow {
+                source: "re xi ci prenu",
+                normal: "$2_{3}$ prenu",
+                normal_outlines: &["index 0..3 (num 2 0..1, num 3 2..3)"],
+                mathml: &["<msub><mn>2</mn><mn>3</mn></msub>"],
+                linear: "2₃ prenu",
+                elided: Some((
+                    "$2$ boi xi $3$ boi prenu ku vau",
+                    &["num 2 0..1", "num 3 3..4"],
+                )),
+            },
+            // mi0 viska1 re2 boi3 xi4 ci5 lo6 prenu7
+            AttachmentRow {
+                source: "mi viska re boi xi ci lo prenu",
+                normal: "mi viska $2_{3}$ lo prenu",
+                normal_outlines: &["index 2..6 (num 2 2..3, num 3 5..6)"],
+                mathml: &["<msub><mn>2</mn><mn>3</mn></msub>"],
+                linear: "mi viska 2₃ lo prenu",
+                elided: None,
+            },
+            // re0 boi1 xi2 by3 boi4 prenu5
+            AttachmentRow {
+                source: "re boi xi by boi prenu",
+                normal: "$2_{b}$ prenu",
+                normal_outlines: &["index 0..5 (num 2 0..1, id b 3..5)"],
+                mathml: &["<msub><mn>2</mn><mi>b</mi></msub>"],
+                linear: "2_(𝑏) prenu",
+                elided: None,
+            },
+            // re0 boi1 xi2 vei3 ci4 su'i5 vo6 ve'o7 prenu8
+            AttachmentRow {
+                source: "re boi xi vei ci su'i vo ve'o prenu",
+                normal: "$2_{(3+4)}$ prenu",
+                normal_outlines: &[
+                    "index 0..8 (num 2 0..1, written-group 3..8 (chain 4..7 (num 3 4..5, num 4 6..7)))",
+                ],
+                mathml: &[
+                    "<msub><mn>2</mn><mrow><mo>(</mo><mrow><mn>3</mn><mo>+</mo><mn>4</mn></mrow><mo>)</mo></mrow></msub>",
+                ],
+                linear: "2_(3 + 4) prenu",
+                elided: None,
+            },
+            // re0 boi1 xi2 ci3 boi4 xi5 vo6 prenu7: the second XI is on the
+            // BOI of ci, so ci owns it.
+            AttachmentRow {
+                source: "re boi xi ci boi xi vo prenu",
+                normal: "$2_{3_{4}}$ prenu",
+                normal_outlines: &["index 0..7 (num 2 0..1, index 3..7 (num 3 3..4, num 4 6..7))"],
+                mathml: &["<msub><mn>2</mn><msub><mn>3</mn><mn>4</mn></msub></msub>"],
+                linear: "2_(3₄) prenu",
+                elided: None,
+            },
+            // li0 re1 boi2 xi3 xi4 ci5 boi6 mu7: the inner XI is on the
+            // outer XI word, which no base owns.
+            AttachmentRow {
+                source: "li re boi xi xi ci boi mu",
+                normal: "li $2$ boi xi xi $3$ boi $5$",
+                normal_outlines: &["num 2 1..2", "num 3 5..6", "num 5 7..8"],
+                mathml: &["<mn>2</mn>", "<mn>3</mn>", "<mn>5</mn>"],
+                linear: "li 2 boi xi xi 3 boi 5",
+                elided: None,
+            },
+            AttachmentRow {
+                source: "li by boi xi xi ci boi mu",
+                normal: "li $b$ boi xi xi $3$ boi $5$",
+                normal_outlines: &["id b 1..2", "num 3 5..6", "num 5 7..8"],
+                mathml: &["<mi>b</mi>", "<mn>3</mn>", "<mn>5</mn>"],
+                linear: "li 𝑏 boi xi xi 3 boi 5",
+                elided: None,
+            },
+            // li0 re1 boi2 xi3 ci4 boi5 xi6 mu7
+            AttachmentRow {
+                source: "li re boi xi ci boi xi mu",
+                normal: "li $2_{3_{5}}$",
+                normal_outlines: &["index 1..8 (num 2 1..2, index 4..8 (num 3 4..5, num 5 7..8))"],
+                mathml: &["<msub><mn>2</mn><msub><mn>3</mn><mn>5</mn></msub></msub>"],
+                linear: "li 2_(3₅)",
+                elided: None,
+            },
+            // li0 pa1 boi2 su'i3 xi4 ci5 re6 boi7 pi'i8 vo9 boi10 .ui: the XI
+            // is on the operator, and the indicator follows the last BOI.
+            // Normal view equals show elided without the supplied ku'e,
+            // lo'o and vau. The interval of su'i holds its XI, so su'i stays
+            // a word. The bare pi'i becomes a symbol, because the chain has
+            // one infix operation.
+            AttachmentRow {
+                source: "li pa boi su'i xi ci re boi pi'i vo boi .ui",
+                normal: "li $1$ boi su'i xi $32$ boi $\\times$ $4$ boi .ui",
+                normal_outlines: &["num 1 1..2", "num 32 5..7", "op × 8..9", "num 4 9..10"],
+                mathml: &["<mn>1</mn>", "<mn>32</mn>", "<mo>×</mo>", "<mn>4</mn>"],
+                linear: "li 1 boi su'i xi 32 boi × 4 boi .ui",
+                elided: Some((
+                    "li $1$ boi su'i xi $32$ boi $\\times$ $4$ boi .ui ku'e lo'o vau",
+                    &["num 1 1..2", "num 32 5..7", "op × 8..9", "num 4 9..10"],
+                )),
+            },
+            // re0 boi1 xi2 ci3 boi4 .ui prenu5
+            AttachmentRow {
+                source: "re boi xi ci boi .ui prenu",
+                normal: "$2$ boi xi $3$ boi .ui prenu",
+                normal_outlines: &["num 2 0..1", "num 3 3..4"],
+                mathml: &["<mn>2</mn>", "<mn>3</mn>"],
+                linear: "2 boi xi 3 boi .ui prenu",
+                elided: None,
+            },
+            // re0 boi1 sei2 mi3 cusku4 se'u5 xi6 ci7 prenu8: the XI is on
+            // se'u inside the SEI, so it does not index 2.
+            AttachmentRow {
+                source: "re boi sei mi cusku se'u xi ci prenu",
+                normal: "$2$ boi sei mi cusku se'u xi $3$ prenu",
+                normal_outlines: &["num 2 0..1", "num 3 7..8"],
+                mathml: &["<mn>2</mn>", "<mn>3</mn>"],
+                linear: "2 boi sei mi cusku se'u xi 3 prenu",
+                elided: None,
+            },
+        ] {
+            let source = row.source;
+            assert_eq!(render(source), row.normal, "{source}");
+            assert_eq!(formula_outlines(source), row.normal_outlines, "{source}");
+            let mathml: Vec<String> = row.mathml.iter().map(|body| math(body)).collect();
+            assert_eq!(formula_mathml(source), mathml, "{source}");
+            assert_eq!(render_linear(source), row.linear, "{source}");
+            if let Some((elided, outlines)) = row.elided {
+                assert_eq!(render_with_elision(source), elided, "{source}");
+                assert_eq!(elided_outlines(source), outlines, "{source}");
+            }
+            for show_elided in [false, true] {
+                assert_eq!(
+                    project_like_the_cli(source, show_elided),
+                    Some(false),
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    /// A candidate that fails without interleaving stops at that failure,
+    /// so a later indicator still puts the whole expression in source order,
+    /// and every written BOI stays. Without the indicator the operands keep
+    /// their compact form. An XI on a closing marker or on an XI word keeps
+    /// source order in the same way (§4).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn interleaving_after_an_unsupported_reduction_keeps_source_order() {
+        for (source, normal, linear) in [
+            // The number of `pa roi` has no reduction inside the tense, and
+            // the chain has one infix operation, so its operators become
+            // symbols.
+            (
+                "li ci boi su'i joi pa roi ke pi'i ke'e re boi .ui",
+                "li $3$ boi $+$ joi $1$ roi ke $\\times$ ke'e $2$ boi .ui",
+                "li 3 boi + joi 1 roi ke × ke'e 2 boi .ui",
+            ),
+            (
+                "li ci boi su'i joi pa roi ke pi'i ke'e re boi",
+                "li $3$ $+$ joi $1$ roi ke $\\times$ ke'e $2$",
+                "li 3 + joi 1 roi ke × ke'e 2",
+            ),
+            // The XI is on ve'o, and the chain of two operations keeps its
+            // operator words.
+            (
+                "li vei re ve'o xi pa su'i ci boi .ui pi'i vo boi",
+                "li vei $2$ ve'o xi $1$ su'i $3$ boi .ui pi'i $4$ boi",
+                "li vei 2 ve'o xi 1 su'i 3 boi .ui pi'i 4 boi",
+            ),
+            (
+                "li pa boi su'i vei re ve'o xi pa pi'i ci boi .ui",
+                "li $1$ boi su'i vei $2$ ve'o xi $1$ pi'i $3$ boi .ui",
+                "li 1 boi su'i vei 2 ve'o xi 1 pi'i 3 boi .ui",
+            ),
+            // The second XI is on the XI word of the first.
+            (
+                "li re boi xi ci boi xi xi pa boi mu",
+                "li $2$ boi xi $3$ boi xi xi $1$ boi $5$",
+                "li 2 boi xi 3 boi xi xi 1 boi 5",
+            ),
+        ] {
+            assert_eq!(render(source), normal, "{source}");
+            assert_eq!(render_linear(source), linear, "{source}");
+            assert_eq!(project_like_the_cli(source, false), Some(false), "{source}");
+        }
+    }
+
+    /// A strict first clause keeps its attachment decision when a later
+    /// clause needs recovery (§4).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_text_keeps_the_attachment_rule() {
+        let source = "re boi xi ci boi xi vo prenu .i li re su'i";
+        assert_eq!(
+            render_recovered(source, false),
+            "$2_{3_{4}}$ prenu .i li $2$ su'i ‼‼"
+        );
+        assert_eq!(
+            render_recovered(source, true),
+            "$2$ boi xi $3$ boi xi $4$ boi prenu ku vau .i li $2$ boi lo'o su'i ‼‼ vau"
+        );
+        assert_eq!(project_like_the_cli(source, false), Some(true));
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
