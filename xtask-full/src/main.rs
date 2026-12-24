@@ -56,11 +56,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use xtask_common::fixtures::{
-    self, CllSelector, ExpectationStatus, Expectations, Facet, FacetResult, FixtureBackend,
-    FixtureProfile, FixtureSelector, FixtureSelectorData, LoadedTestCase, MorphologyExpectation,
-    MuplisForm, MuplisSelector, Provenance, ProvenanceData, RunSummary, SyntaxExpectation,
-    TestCase, TextExpectation, fixture_matches_selector, fixture_paths, import_export_file,
-    load_fixture_path, load_profile, validate_fixture_tree, visit_fixture_tree, write_fixture_file,
+    self, CllLojbanDivergence, CllSelector, ExpectationStatus, Expectations, Facet, FacetResult,
+    FixtureBackend, FixtureProfile, FixtureSelector, FixtureSelectorData, LoadedTestCase,
+    MorphologyExpectation, MuplisForm, MuplisSelector, Provenance, ProvenanceData, RunSummary,
+    SyntaxExpectation, TestCase, TextExpectation, fixture_matches_selector, fixture_paths,
+    import_export_file, load_fixture_path, load_profile, validate_fixture_tree, visit_fixture_tree,
+    write_fixture_file,
 };
 use xtask_common::service_worker::{
     RELEASE_SERVICE_WORKER_TEMPLATE, render_release_service_worker,
@@ -8092,6 +8093,7 @@ fn export_long_text_fixtures(args: ExportLongTextFixturesArgs) -> Result<()> {
                 example_number: None,
                 example_id: None,
                 source_path: Some(format!("vendor/cll/chapters/{}", section.source_path)),
+                lojban_divergence: None,
             })],
             expectations: Expectations {
                 morphology: Some(MorphologyExpectation {
@@ -8139,6 +8141,9 @@ enum CllFixtureMetadataAuditStatus {
     MissingCllExample,
     MissingCllSection,
     ProvenanceMismatch,
+    /// The fixture keeps its `lojban` text on purpose, and the book prints
+    /// the form that the fixture's divergence record names.
+    KnownDivergence,
 }
 
 impl CllFixtureMetadataAuditStatus {
@@ -8153,6 +8158,7 @@ impl CllFixtureMetadataAuditStatus {
             Self::MissingCllExample => "missing_cll_example",
             Self::MissingCllSection => "missing_cll_section",
             Self::ProvenanceMismatch => "provenance_mismatch",
+            Self::KnownDivergence => "known_divergence",
         }
     }
 }
@@ -8412,10 +8418,22 @@ fn audit_cll_fixture_provenance(
     };
 
     push_cll_fixture_provenance_audit_rows(site, fixture, provenance, &resolved, rows)?;
+    let data!(Provenance::Cll {
+        lojban_divergence,
+        ..
+    }) = provenance.as_data()
+    else {
+        bail!("expected CLL provenance")
+    };
     for field in CLL_FIXTURE_METADATA_FIELDS {
         let fixture_value = field.fixture_value(fixture);
         let cll_values = cll_fixture_metadata_field_values(resolved.example, *field);
-        let comparison = compare_cll_fixture_metadata_text(fixture_value, &cll_values);
+        let comparison = match (field, lojban_divergence) {
+            (CllFixtureMetadataField::Lojban, Some(divergence)) => {
+                compare_cll_fixture_lojban_divergence(fixture_value, divergence, &cll_values)
+            }
+            _ => compare_cll_fixture_metadata_text(fixture_value, &cll_values),
+        };
         rows.push(cll_fixture_metadata_audit_row(
             fixture,
             provenance,
@@ -8965,6 +8983,57 @@ fn compare_cll_fixture_metadata_text(
                     ),
                 }
             }
+        }
+    }
+}
+
+/// Compares a fixture's `lojban` text that has a divergence record with the
+/// book. The record holds only when the book prints its `book-text` and the
+/// fixture's own text is not in the book; the fixture loader has already
+/// checked that the two texts differ as the record's reason says. A record
+/// that does not hold is a mismatch, so a stale record cannot hide a change.
+#[requires(true)]
+#[ensures(ret.status == CllFixtureMetadataAuditStatus::KnownDivergence || ret.status == CllFixtureMetadataAuditStatus::Mismatch)]
+fn compare_cll_fixture_lojban_divergence(
+    fixture_value: Option<&str>,
+    divergence: &CllLojbanDivergence,
+    cll_values: &[String],
+) -> CllFixtureMetadataTextComparison {
+    let book = cll_values
+        .iter()
+        .filter_map(|value| normalized_nonempty_cll_fixture_metadata_text(value))
+        .collect::<BTreeSet<_>>();
+    let fixture_in_book = fixture_value
+        .and_then(normalized_nonempty_cll_fixture_metadata_text)
+        .is_some_and(|value| book.contains(&value));
+    let book_text_in_book = normalized_nonempty_cll_fixture_metadata_text(&divergence.book_text)
+        .is_some_and(|value| book.contains(&value));
+    let reason = divergence.reason.as_str();
+    if fixture_in_book {
+        CllFixtureMetadataTextComparison {
+            status: CllFixtureMetadataAuditStatus::Mismatch,
+            severity: CllFixtureMetadataAuditSeverity::Error,
+            note: format!(
+                "fixture records a {reason} divergence, but the book prints the fixture's own text"
+            ),
+        }
+    } else if book_text_in_book {
+        CllFixtureMetadataTextComparison {
+            status: CllFixtureMetadataAuditStatus::KnownDivergence,
+            severity: CllFixtureMetadataAuditSeverity::Info,
+            note: format!(
+                "fixture keeps its text on purpose; the book prints `{}` ({reason})",
+                divergence.book_text
+            ),
+        }
+    } else {
+        CllFixtureMetadataTextComparison {
+            status: CllFixtureMetadataAuditStatus::Mismatch,
+            severity: CllFixtureMetadataAuditSeverity::Error,
+            note: format!(
+                "fixture records that the book prints `{}` ({reason}), but no embedded CLL candidate matches it",
+                divergence.book_text
+            ),
         }
     }
 }
@@ -17449,6 +17518,37 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         assert!(pages.is_empty());
     }
 
+    /// A recorded Lojban divergence is a known divergence only while the
+    /// book prints the recorded form and not the fixture's own form.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cll_metadata_lojban_divergence_is_known_only_while_it_holds() {
+        let divergence = new!(CllLojbanDivergence {
+            book_text: "cid,jr,spageti".to_owned(),
+            reason: xtask_common::fixtures::CllLojbanDivergenceReason::CommaPlacement,
+        });
+        let book = ["cid,jr,spageti".to_owned(), "spageti".to_owned()];
+        let known =
+            compare_cll_fixture_lojban_divergence(Some("cidj,r,spageti"), &divergence, &book);
+        assert_eq!(known.status, CllFixtureMetadataAuditStatus::KnownDivergence);
+        assert_eq!(known.severity, CllFixtureMetadataAuditSeverity::Info);
+
+        let stale = compare_cll_fixture_lojban_divergence(
+            Some("cidj,r,spageti"),
+            &divergence,
+            &["cidj,r,spageti".to_owned()],
+        );
+        assert_eq!(stale.status, CllFixtureMetadataAuditStatus::Mismatch);
+
+        let moved = compare_cll_fixture_lojban_divergence(
+            Some("cidj,r,spageti"),
+            &divergence,
+            &["ci,djr,spageti".to_owned()],
+        );
+        assert_eq!(moved.status, CllFixtureMetadataAuditStatus::Mismatch);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -17687,6 +17787,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             example_number: None,
             example_id: None,
             source_path: Some("vendor/cll/chapters/a01.xml".to_owned()),
+            lojban_divergence: None,
         });
         // The stale shape passes structural validation; only the site sees it.
         assert!(!cll_provenance_references_example(&stale));
@@ -17732,6 +17833,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             example_number: None,
             example_id: None,
             source_path: Some("vendor/cll/chapters/a01.xml".to_owned()),
+            lojban_divergence: None,
         });
         let fixture = test_loaded_case("north-wind", migrated.clone());
         let mut rows = Vec::new();
@@ -17986,6 +18088,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             example_number: example_number.map(str::to_owned),
             example_id: example_id.map(str::to_owned),
             source_path: Some("chapter-6.xml".to_owned()),
+            lojban_divergence: None,
         })
     }
 

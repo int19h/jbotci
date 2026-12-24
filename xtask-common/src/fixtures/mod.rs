@@ -117,6 +117,7 @@ impl TestCase {
     #[requires(true)]
     #[ensures(ret -> !self.id.is_empty())]
     #[ensures(ret -> self.validate_xfail_metadata().is_ok())]
+    #[ensures(ret -> self.validate_cll_lojban_divergence().is_ok())]
     #[ensures(ret -> self.dialect_definition().is_ok())]
     // Provenance validity is not checked here: `Provenance` is an
     // invariant-bearing type, so a `TestCase` cannot hold a malformed one -
@@ -128,6 +129,7 @@ impl TestCase {
                 .as_deref()
                 .is_none_or(|formula| parse_dialect_definition(formula).is_ok())
             && self.validate_xfail_metadata().is_ok()
+            && self.validate_cll_lojban_divergence().is_ok()
     }
 
     #[requires(true)]
@@ -268,6 +270,36 @@ impl TestCase {
                 id: self.id.clone(),
                 message: xfail.invalid_reason_for_status(syntax.status),
             });
+        }
+        Ok(())
+    }
+
+    /// Checks that each CLL divergence that the fixture records holds for
+    /// its `lojban` text.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn validate_cll_lojban_divergence(&self) -> Result<(), FixtureError> {
+        for provenance in &self.provenance {
+            if let data!(Provenance::Cll {
+                lojban_divergence: Some(divergence),
+                ..
+            }) = provenance.as_data()
+                && !divergence.reason.holds(
+                    &self.lojban,
+                    &divergence.book_text,
+                    &fixture_morphology_options(&self.id, &self.dialect_definition()?)?,
+                )
+            {
+                return Err(FixtureError::InvalidCllDivergence {
+                    id: self.id.clone(),
+                    message: format!(
+                        "`{}` and the book's `{}` do not differ by {}",
+                        self.lojban,
+                        divergence.book_text,
+                        divergence.reason.as_str()
+                    ),
+                });
+            }
         }
         Ok(())
     }
@@ -440,6 +472,12 @@ pub enum Provenance {
         example_id: Option<String>,
         #[serde(default, rename = "source-path")]
         source_path: Option<String>,
+        /// Set when the fixture keeps its `lojban` text on purpose although
+        /// the book now prints the example in another form. The CLL
+        /// metadata audit reports such a fixture as a known divergence, not
+        /// as a mismatch, once it finds `book-text` in the book.
+        #[serde(default, rename = "lojban-divergence")]
+        lojban_divergence: Option<CllLojbanDivergence>,
     },
     Muplis {
         #[serde(rename = "collection-id")]
@@ -489,6 +527,82 @@ impl Provenance {
     #[ensures(ret == (self.kind_name() == "cll"))]
     pub fn is_cll(&self) -> bool {
         matches!(self.as_data(), data!(Provenance::Cll { .. }))
+    }
+}
+
+/// A CLL fixture's `lojban` text that the book now prints in another form.
+/// The fixture stays a test of its own form, and the divergence records how
+/// the book differs, so that the CLL metadata audit can report it.
+#[invariant(!book_text.trim().is_empty(), "the book's form is a text")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct CllLojbanDivergence {
+    /// The text that the book prints in place of the fixture's `lojban`.
+    pub book_text: String,
+    /// How the fixture's text differs from `book_text`.
+    pub reason: CllLojbanDivergenceReason,
+}
+
+/// How a CLL fixture's `lojban` text differs from the book's text.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CllLojbanDivergenceReason {
+    /// The two texts place their commas differently. A comma only marks a
+    /// syllable break, so both texts are the same words with the same
+    /// stress, and the fixture keeps its comma places as a morphology test.
+    /// A capital letter marks a stressed syllable, so a letter that a comma
+    /// moves into or out of that syllable can change its case.
+    CommaPlacement,
+}
+
+impl CllLojbanDivergenceReason {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CommaPlacement => "comma-placement",
+        }
+    }
+
+    /// Whether `fixture_text` and `book_text` differ in the way that this
+    /// reason says. For [`Self::CommaPlacement`], the texts must differ,
+    /// hold the same letters in the same order once the commas are removed
+    /// and case is ignored, and give the same words to the morphology
+    /// parser, with the same phonemes and stress.
+    #[requires(true)]
+    #[ensures(ret -> fixture_text != book_text)]
+    pub fn holds(
+        self,
+        fixture_text: &str,
+        book_text: &str,
+        options: &jbotci_morphology::MorphologyOptions,
+    ) -> bool {
+        match self {
+            Self::CommaPlacement => {
+                let letters = |text: &str| {
+                    text.chars()
+                        .filter(|character| *character != ',')
+                        .map(|character| character.to_ascii_lowercase())
+                        .collect::<String>()
+                };
+                let words = |text: &str| {
+                    jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id(
+                        text, options, None,
+                    )
+                    .ok()
+                    .and_then(|words| serde_json::to_value(words).ok())
+                    .map(|mut words| {
+                        crate::tree_comparison::remove_source_span_fields(&mut words);
+                        words
+                    })
+                };
+                fixture_text != book_text
+                    && letters(fixture_text) == letters(book_text)
+                    && words(fixture_text)
+                        .is_some_and(|words_of_fixture| words(book_text) == Some(words_of_fixture))
+            }
+        }
     }
 }
 
@@ -1181,6 +1295,7 @@ pub struct LoadedTestCase {
 #[invariant(::UnknownFacet => true)]
 #[invariant(::InvalidDialect => true)]
 #[invariant(::InvalidXfail => true)]
+#[invariant(::InvalidCllDivergence => true)]
 #[invariant(::InvalidLojbanSource => true)]
 #[invariant(::LegacyExpectationFormat => true)]
 pub enum FixtureError {
@@ -1230,6 +1345,8 @@ pub enum FixtureError {
     },
     #[error("fixture `{id}` has invalid syntax xfail metadata: {message}")]
     InvalidXfail { id: String, message: String },
+    #[error("fixture `{id}` has an invalid CLL Lojban divergence: {message}")]
+    InvalidCllDivergence { id: String, message: String },
     #[error("fixture `{path}` has invalid Lojban source declaration: {message}")]
     InvalidLojbanSource { path: PathBuf, message: String },
     #[error("fixture `{path}` uses legacy expectation format: {message}")]
@@ -1526,6 +1643,7 @@ pub fn validate_fixture_tree(root: impl AsRef<Path>) -> Result<FixtureSummary, F
         let test_case = load_fixture_file(&path)?;
         test_case.dialect_definition()?;
         test_case.validate_xfail_metadata()?;
+        test_case.validate_cll_lojban_divergence()?;
         if let Some(first) = seen.insert(test_case.id.clone(), path.clone()) {
             return Err(FixtureError::DuplicateId {
                 id: test_case.id,

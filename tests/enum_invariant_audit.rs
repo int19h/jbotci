@@ -4126,6 +4126,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "fixture error wrapper carries TOML encoder diagnostics",
     ),
     (
+        "xtask-common/src/fixtures/mod.rs:FixtureError::InvalidCllDivergence",
+        "fixture error wrapper carries CLL Lojban divergence diagnostics",
+    ),
+    (
         "xtask-common/src/fixtures/mod.rs:FixtureError::InvalidDialect",
         "fixture error wrapper carries dialect diagnostics",
     ),

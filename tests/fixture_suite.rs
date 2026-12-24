@@ -911,6 +911,7 @@ fn profile_filters_cll_chapter_and_muplis_form() {
                 example_number: Some("18.12".into()),
                 example_id: Some("c18e3d1".into()),
                 source_path: Some("vendor/cll/chapters/18.xml".into()),
+                lojban_divergence: None,
             })],
             expectations: Expectations::default(),
         },
