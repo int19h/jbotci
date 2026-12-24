@@ -977,14 +977,17 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
     ));
     assert_eq!(state.cukta.active_index, Some(0));
 
-    // A clear followed by Enter before the page draws again. The old count
-    // must not set an active result on the empty query.
+    // Escape or Clear, and then Enter before the page draws again. The old
+    // count must not set an active result on the empty query.
     set_page_find_query(
         &mut state,
         AppRoute::Cukta,
         String::new(),
         PageFindRouteQueryUpdate::Clear,
     );
+    assert_eq!(state.cukta.query, "");
+    assert_eq!(state.cukta.active_index, None);
+    assert_eq!(state.cukta.result_content, Some(content.clone()));
     let before = state.clone();
     assert!(!step_page_find(
         &mut state,
@@ -999,6 +1002,24 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         PageFindDirection::Next,
         None
     ));
+    assert_eq!(state, before);
+
+    // Then a new query before the page draws. The sync effect sees the same
+    // route, content and count, so it does not run again. The clear kept
+    // the content, so the result set of the new query can step.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "BRODA".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        Some(&renamed),
+    ));
+    assert_eq!(state.cukta.active_index, Some(0));
 
     // Other results under the same query own the route after the sync.
     set_page_find_query(

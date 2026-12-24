@@ -45,6 +45,7 @@ impl PageFindState {
 #[requires(true)]
 #[ensures(update == PageFindRouteQueryUpdate::Clear -> state.route_state(route).query.is_empty() && state.route_state(route).active_index.is_none())]
 #[expensive_ensures(state.route_state(route).query != old(state.route_state(route).query.clone()) -> state.route_state(route).active_index.is_none())]
+#[ensures(state.route_state(route).result_content == old(state.route_state(route).result_content.clone()))]
 fn set_page_find_query(
     state: &mut PageFindState,
     route: AppRoute,
@@ -53,10 +54,12 @@ fn set_page_find_query(
 ) {
     let route_state = state.route_state_mut(route);
     match update {
-        // A new query keeps `result_content`: it names the content of the
-        // view, and the view does not change with the query. The sync effect
-        // runs again only when the content or the count changes, so a
-        // cleared value would stay cleared, and no later step would show.
+        // Neither update changes `result_content`. It names the content of
+        // the view, and the view does not change with the query, so only the
+        // sync effect writes it. The effect runs again only when the route,
+        // the content or the count changes. A clear and a new query before
+        // the next render leave all three as they were, so a value that the
+        // clear erased would never come back, and no later step would run.
         PageFindRouteQueryUpdate::Replace => {
             if route_state.query != query {
                 *route_state = route_state.clone().with_data(data! {
@@ -70,7 +73,6 @@ fn set_page_find_query(
                 *route_state = route_state.clone().with_data(data! {
                     query: String::new(),
                     active_index: None,
-                    result_content: None,
                 });
             }
         }

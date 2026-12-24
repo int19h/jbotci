@@ -613,6 +613,40 @@ const GIMFIHI_HOST = {
   negatives: [{ text: "possible rafsi", within: ".gimfihi-results-table thead" }],
 };
 
+// Escape or Clear, and then a new query, all before the host renders. The
+// sync effect then sees the same route, content and count as before, so it
+// does not run again. The clear must not erase the content that the steps
+// check against, or Enter and Next would never run on the new query.
+async function clearAndReplaceBeforeRender(host, action) {
+  checkFound(await host.find("needle"), "needle", { count: 2 });
+  await host.page.evaluate((action) => {
+    const input = document.querySelector(".page-find-input");
+    if (action === "escape") {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    } else {
+      document.querySelector(".page-find-clear").click();
+    }
+    input.value = "NEEDLE";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, action);
+  await host.settle();
+  // With no active result the counter shows 1 of the count.
+  await host.until(
+    () => window.__pageFind.counter() === "1/2" && window.__pageFind.marks().length > 0 && !window.__pageFind.marks().some((mark) => mark.active),
+    null,
+    `${action}: replacement results`,
+  );
+  checkFound(await host.state(), "NEEDLE", { count: 2 });
+  await host.key("Enter");
+  await host.until(() => window.__pageFind.marks().some((mark) => mark.active), null, `${action}: Enter`);
+  assert.equal((await host.state()).counter, "1/2");
+  assert.deepEqual((await host.state()).marks.filter((mark) => mark.active).map((mark) => mark.index), [0]);
+  await host.page.locator(".page-find-next").click();
+  await host.settle();
+  await host.until(() => window.__pageFind.counter() === "2/2", null, `${action}: Next`);
+  assert.deepEqual((await host.state()).marks.filter((mark) => mark.active).map((mark) => mark.index), [1]);
+}
+
 // The injected cases. Each mounts one route of the test host with a page
 // state, then checks literal queries.
 const HOST_CASES = [
@@ -673,6 +707,16 @@ const HOST_CASES = [
   {
     case: "cukta-index",
     run: async (host) => checkFound(await host.find("needle"), "needle", { count: 2 }),
+  },
+  {
+    case: "cukta-index",
+    name: "Escape and a replacement before a render",
+    run: async (host) => clearAndReplaceBeforeRender(host, "escape"),
+  },
+  {
+    case: "cukta-index",
+    name: "Clear and a replacement before a render",
+    run: async (host) => clearAndReplaceBeforeRender(host, "button"),
   },
   {
     case: "cukta-search",
