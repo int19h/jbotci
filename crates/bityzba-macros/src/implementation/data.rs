@@ -211,9 +211,9 @@ enum Payload {
 fn construct_value(input: TokenStream, mode: ConstructionMode) -> Result<TokenStream> {
     let TaggedInput { tagged, tokens } = syn::parse2(input)?;
     let (path, qself, payload) = if let Ok(expression) = syn::parse2::<ExprStruct>(tokens.clone()) {
-        if expression.rest.is_some() {
+        if let Some(dot2_token) = expression.dot2_token {
             return Err(syn::Error::new_spanned(
-                expression,
+                dot2_token,
                 "new! and try_new! require an explicit full field list",
             ));
         }

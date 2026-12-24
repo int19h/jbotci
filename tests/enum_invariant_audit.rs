@@ -1534,7 +1534,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "trybuild failure fixture intentionally uses placeholder syntax",
     ),
     (
-        "crates/bityzba/tests/ui/fail/enum_tuple_variant_requires_pattern.rs:Choice::Pair",
+        "crates/bityzba/tests/ui/fail/enum_tuple_variant_requires_pattern.rs:Value::Pair",
         "trybuild failure fixture intentionally uses placeholder syntax",
     ),
     (
@@ -1544,6 +1544,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/bityzba/tests/ui/fail/enum_unknown_variant_invariant.rs:Choice::Named",
         "trybuild failure fixture intentionally uses placeholder syntax",
+    ),
+    (
+        "crates/bityzba/tests/ui/pass/enum_tuple_variant_suggested_pattern.rs:Value::Pair",
+        "trybuild pass fixture compiles the placeholder arm that the missing-invariant error suggests",
     ),
     (
         "crates/jbotci-cll/build.rs:EmbeddedDivision::Chapter",
