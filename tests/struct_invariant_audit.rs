@@ -1114,10 +1114,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "site metadata pairs a validated CllEdition with a chapter count that CllSite already ties to the loaded chapters",
     ),
     (
-        "crates/jbotci-cll/src/render/markdown.rs:PendingGlossTable",
-        "Private renderer state: any jbo and gloss rows form a valid pending table.",
-    ),
-    (
         "crates/jbotci-cll/src/search.rs:CllSearchMatch",
         "CLL search matches are ranked only by cukta_word_search_matches after target filtering",
     ),

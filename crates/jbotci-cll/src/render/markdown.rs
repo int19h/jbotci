@@ -750,20 +750,13 @@ fn table_cell_markdown_text(
     )
 }
 
-/// A Markdown table of an interlinear gloss that a later continuation row
-/// can still extend: its `jbo` rows, then its `gloss` rows.
-#[invariant(true)]
-struct PendingGlossTable {
-    jbo: Vec<Vec<String>>,
-    gloss: Vec<Vec<String>>,
-}
-
 /// GitHub Markdown for an interlinear gloss, laid out the way the book's
 /// Markdown build lays it out (`render_gloss_group` in
 /// `scripts/docbook_to_gfm.rb`, tag v1.5.0): lines keep source order. In an
 /// aligned gloss, a run of `jbo` rows and the run of `gloss` rows after it
-/// form one table, and a group with a continuation row joins its cells to
-/// the table before it. Every other line flushes the table and stands alone.
+/// form one table. Every other line stands alone. The book's build joins a
+/// continuation group to the table before it; the import already joined
+/// each continuation line to the row that it continues.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_markdown(
@@ -806,56 +799,28 @@ fn render_interlinear_markdown(
         return;
     }
 
-    let mut pending: Option<PendingGlossTable> = None;
-    let flush = |pending: &mut Option<PendingGlossTable>,
-                 output: &mut jbotci_budget::TextBuffer| {
-        if let Some(PendingGlossTable { jbo, gloss }) = pending.take() {
-            let rows = jbo.into_iter().chain(gloss).collect::<Vec<_>>();
-            let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-            render_markdown_table_rows(rows, output, width);
-        }
-    };
     let mut index = 0;
     while index < lines.len() {
         match &lines[index] {
             CllInterlinearLine::Row { row } if row.kind == CllInterlinearRowKind::Jbo => {
-                let mut jbo = Vec::new();
-                let mut gloss = Vec::new();
-                let mut continuation = false;
-                for (kind, rows) in [
-                    (CllInterlinearRowKind::Jbo, &mut jbo),
-                    (CllInterlinearRowKind::Gloss, &mut gloss),
-                ] {
+                let mut rows = Vec::new();
+                for kind in [CllInterlinearRowKind::Jbo, CllInterlinearRowKind::Gloss] {
                     while let Some(CllInterlinearLine::Row { row }) = lines.get(index)
                         && row.kind == kind
                     {
-                        continuation |= row.continuation;
-                        rows.push(row.cells.iter().map(|cell| cell_text(cell)).collect());
+                        rows.push(
+                            row.cells
+                                .iter()
+                                .map(|cell| cell_text(cell))
+                                .collect::<Vec<_>>(),
+                        );
                         index += 1;
                     }
                 }
-                match pending.as_mut() {
-                    Some(PendingGlossTable {
-                        jbo: pending_jbo,
-                        gloss: pending_gloss,
-                    }) if continuation => {
-                        for (pending_rows, rows) in [(pending_jbo, jbo), (pending_gloss, gloss)] {
-                            for (position, row) in rows.into_iter().enumerate() {
-                                match pending_rows.get_mut(position) {
-                                    Some(pending_row) => pending_row.extend(row),
-                                    None => pending_rows.push(row),
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        flush(&mut pending, output);
-                        pending = Some(PendingGlossTable { jbo, gloss });
-                    }
-                }
+                let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+                render_markdown_table_rows(rows, output, width);
             }
             line => {
-                flush(&mut pending, output);
                 match line {
                     CllInterlinearLine::Row { row } => {
                         let body = scope.join(
@@ -893,14 +858,12 @@ fn render_interlinear_markdown(
             }
         }
     }
-    flush(&mut pending, output);
 }
 
 /// Discord keeps every gloss as one labelled list line, aligned or not: the
 /// client wraps table-like content on narrow screens, so word-by-word column
-/// alignment cannot be relied on there. Lines keep source order. A row that
-/// continues the row of the same kind before it joins that row, as the
-/// GitHub table joins it.
+/// alignment cannot be relied on there. Lines keep source order. The import
+/// already joined each continuation line to the row that it continues.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_discord(
@@ -909,44 +872,23 @@ fn render_interlinear_discord(
 ) {
     let scope = output.scope();
     let dialect = CllMarkdownDialect::Discord;
-    // (row kind for a row, label, body)
-    let mut entries: Vec<(Option<CllInterlinearRowKind>, &'static str, String)> = Vec::new();
     for line in lines {
-        match line {
-            CllInterlinearLine::Row { row } => {
-                let body = scope.join(
+        let (label, body) = match line {
+            CllInterlinearLine::Row { row } => (
+                row.kind.as_str(),
+                scope.join(
                     row.cells
                         .iter()
                         .map(|cell| render_inlines_markdown(cell, dialect, &scope))
                         .filter(|cell| !cell.is_empty()),
                     " ",
-                );
-                let continued = row.continuation.then(|| {
-                    entries
-                        .iter_mut()
-                        .rev()
-                        .find(|(kind, _, _)| *kind == Some(row.kind))
-                });
-                match continued.flatten() {
-                    Some((_, _, previous)) => {
-                        if !body.is_empty() {
-                            if !previous.is_empty() {
-                                previous.push(' ');
-                            }
-                            previous.push_str(&body);
-                        }
-                    }
-                    None => entries.push((Some(row.kind), row.kind.as_str(), body)),
-                }
-            }
-            CllInterlinearLine::Note { note } => entries.push((
-                None,
+                ),
+            ),
+            CllInterlinearLine::Note { note } => (
                 note.kind.as_str(),
                 render_inlines_markdown(&note.inlines, dialect, &scope),
-            )),
-        }
-    }
-    for (_, label, body) in entries {
+            ),
+        };
         if !body.is_empty() {
             output.push_str("- **");
             output.push_str(label);

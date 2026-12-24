@@ -503,6 +503,18 @@ fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'inp
                 }
                 if name == "interlinear-gloss" {
                     check_interlinear_widths(node)?;
+                    if !continues_previous_gloss(node) {
+                        reflow_gloss_run(&gloss_run(node))?;
+                    } else if node
+                        .prev_sibling_element()
+                        .is_some_and(|previous| previous.has_tag_name("interlinear-gloss-itemized"))
+                    {
+                        return Err((
+                            node,
+                            "a gloss continues an itemized gloss, which the import cannot join"
+                                .to_owned(),
+                        ));
+                    }
                 }
             }
             "mmlmath"
@@ -1213,7 +1225,12 @@ pub(crate) fn parse_block(
             .collect();
     }
     if node.has_tag_name("interlinear-gloss") {
-        return parse_interlinear_gloss_block(node, context, anchor_mode)
+        // A gloss that continues the gloss before it is part of the block of
+        // that gloss.
+        if continues_previous_gloss(node) {
+            return Vec::new();
+        }
+        return parse_interlinear_gloss_block(&gloss_run(node), context, anchor_mode)
             .into_iter()
             .collect();
     }
@@ -1512,7 +1529,7 @@ fn parse_example_block(
         label: display_label.clone(),
         anchor_id: anchor_id.clone(),
         title: explicit_title,
-        parse_href: collect_jbo_snippet(node).and_then(|snippet| jbo_parse_href(&snippet)),
+        parse_href: collect_jbo_snippet(&[node]).and_then(|snippet| jbo_parse_href(&snippet)),
         blocks,
         lojban,
         gloss_en,
@@ -3235,52 +3252,284 @@ fn push_jbo_run(inlines: &mut Vec<CllInline>, run: &str, is_space: bool) {
 
 /// An interlinear gloss, laid out the way the book's own HTML build lays it
 /// out (`scripts/xml_preprocess.rb`, the `interlinear-gloss` handler, at tag
-/// v1.5.0).
+/// v1.5.0), after the screen reflow (`scripts/interlinear_reflow.rb`).
 ///
-/// When the gloss has a `gloss` line, it is aligned: every `jbo` and
-/// `gloss` line becomes one row of word cells (`scripts/gloss-cells.rb`,
-/// `table_row_by_words`), and every `jbophrase` and `mmlmath` line becomes a
-/// full-width row. A `jbo` or `gloss` line that starts with `…` continues
-/// the line before it. `natlang` and `para` lines are notes. All lines keep
-/// their source order; each renderer lays them out from that order.
-#[requires(node.has_tag_name("interlinear-gloss"))]
+/// `run` is a gloss and the glosses right after it that continue it
+/// ([`gloss_run`]). When the run has a `gloss` line, it is aligned: every
+/// `jbo` and `gloss` line becomes one row of word cells
+/// (`scripts/gloss-cells.rb`, `table_row_by_words`), and every `jbophrase`
+/// and `mmlmath` line becomes a full-width row. A line that continues
+/// another ([`reflow_gloss_run`]) adds its cells to the row that it
+/// continues. `natlang` and `para` lines are notes. All lines keep their
+/// source order; each renderer lays them out from that order.
+#[requires(run.first().is_some_and(|head| head.has_tag_name("interlinear-gloss")))]
+#[requires(run.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
 #[ensures(ret.as_ref().is_none_or(|block| matches!(block, CllBlock::InterlinearGloss { itemized: false, .. })))]
 fn parse_interlinear_gloss_block(
-    node: Node<'_, '_>,
+    run: &[Node<'_, '_>],
     context: &SectionParseContext,
     anchor_mode: AnchorMode,
 ) -> Option<CllBlock> {
-    let line_elements = interlinear_line_elements(node);
-    let aligned = line_elements.iter().any(|line| line.has_tag_name("gloss"));
-    let lines = line_elements
+    let head = run[0];
+    let reflowed =
+        reflow_gloss_run(run).expect("interlinear continuations are checked before chapter import");
+    let aligned = run
         .iter()
-        .filter_map(|line| {
+        .flat_map(|node| interlinear_line_elements(*node))
+        .any(|line| line.has_tag_name("gloss"));
+    // The lines that join each line that keeps its place, by its position
+    // among those lines.
+    let mut joined: Vec<Vec<Node<'_, '_>>> = Vec::new();
+    for line in &reflowed {
+        match line.joins {
+            None => joined.push(Vec::new()),
+            Some(target) => joined[target].push(line.line),
+        }
+    }
+    let lines = reflowed
+        .iter()
+        .filter(|line| line.joins.is_none())
+        .zip(joined)
+        .filter_map(|(kept, joined)| {
+            let line = kept.line;
             if let Some(kind) = CllInterlinearNoteKind::parse_tag(line.tag_name().name()) {
-                return interlinear_note(*line, kind);
+                return interlinear_note(line, kind);
             }
             let kind = CllInterlinearRowKind::parse_tag(line.tag_name().name())
                 .expect("interlinear lines are checked before chapter import");
             let cells = if aligned && kind.is_word_aligned() {
-                interlinear_source_cells(*line)
+                let mut cells = interlinear_source_cells(line);
+                for continuation in joined {
+                    cells.extend(interlinear_source_cells(continuation));
+                }
+                cells
             } else {
-                plain_interlinear_row_cells(*line, kind)
+                plain_interlinear_row_cells(line, kind)
             };
             (!cells.is_empty()).then(|| CllInterlinearLine::Row {
-                row: new!(CllInterlinearRow {
-                    kind,
-                    continuation: kind.is_word_aligned() && starts_with_ellipsis(*line),
-                    cells,
-                }),
+                row: new!(CllInterlinearRow { kind, cells }),
             })
         })
         .collect::<Vec<_>>();
     (!lines.is_empty()).then_some(CllBlock::InterlinearGloss {
-        id: block_anchor_id_for("interlinear", anchor_mode, context, node),
+        id: block_anchor_id_for("interlinear", anchor_mode, context, head),
         aligned,
         itemized: false,
-        parse_href: top_level_jbo_parse_href(anchor_mode, node),
+        parse_href: top_level_jbo_parse_href(anchor_mode, run),
         lines,
     })
+}
+
+/// Whether the line is a `jbo` or `gloss` line: a row of word cells, which
+/// a continuation can join.
+#[requires(line.is_element())]
+#[ensures(ret == (line.has_tag_name("jbo") || line.has_tag_name("gloss")))]
+fn is_word_line(line: Node<'_, '_>) -> bool {
+    line.has_tag_name("jbo") || line.has_tag_name("gloss")
+}
+
+/// Whether a gloss continues the gloss before it, as the book's screen
+/// editions join it (`scripts/interlinear_reflow.rb`, rule 2): its first
+/// `jbo` line starts with `…`, and the element right before it is an
+/// interlinear gloss. Such a gloss is part of the block of the gloss that
+/// it continues.
+#[requires(node.is_element())]
+#[ensures(true)]
+fn continues_previous_gloss(node: Node<'_, '_>) -> bool {
+    node.has_tag_name("interlinear-gloss")
+        && interlinear_line_elements(node)
+            .into_iter()
+            .find(|line| line.has_tag_name("jbo"))
+            .is_some_and(starts_with_ellipsis)
+        && node.prev_sibling_element().is_some_and(|previous| {
+            previous.has_tag_name("interlinear-gloss")
+                || previous.has_tag_name("interlinear-gloss-itemized")
+        })
+}
+
+/// A gloss and the glosses right after it that continue it.
+#[requires(head.has_tag_name("interlinear-gloss") && !continues_previous_gloss(head))]
+#[ensures(ret.first() == Some(&head))]
+#[ensures(ret.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
+fn gloss_run<'a, 'input>(head: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+    let mut run = vec![head];
+    while let Some(next) = run
+        .last()
+        .and_then(|last| last.next_sibling_element())
+        .filter(|next| continues_previous_gloss(*next))
+    {
+        run.push(next);
+    }
+    run
+}
+
+/// One line of a gloss run in the screen layout of the book.
+#[invariant(joins.is_none() || line.has_tag_name("jbo") || line.has_tag_name("gloss"), "only a jbo or gloss line joins another row")]
+#[derive(Debug, Clone, Copy)]
+struct ReflowedLine<'a, 'input> {
+    line: Node<'a, 'input>,
+    /// `None` when the line keeps its own place. Otherwise the line adds
+    /// its cells to a row: the value is the position of that row among the
+    /// lines that keep their place.
+    joins: Option<usize>,
+}
+
+/// The screen layout of a gloss run, as `scripts/interlinear_reflow.rb`
+/// (`join!`, at tag v1.5.0) makes it for the online HTML. Returns each line
+/// of the run in source order, with the row that it joins.
+///
+/// The rows of the word table form printed lines: a run of `jbo` rows and
+/// the `gloss` rows after it. Notes are not part of a printed line, because
+/// the book moves them to a second table (`table_split`). Rule 1: a printed
+/// line whose first `jbo` line starts with `…` joins the printed line before
+/// it. Rule 2: a gloss that continues the gloss before it
+/// ([`continues_previous_gloss`]) joins the last printed line of that gloss.
+/// A join adds the n-th row of each kind to the n-th row of that kind. The
+/// other lines of a joined gloss keep their place. Rule 3: a `…` with
+/// nothing to join only loses its mark.
+///
+/// The book's build stops with an error on a marked `gloss` line without a
+/// marked `jbo` line before it, on a joined gloss after a gloss with other
+/// lines than word lines, and on a row with no row to join. This import
+/// stops on the same cases. It also stops on cases that the book does not
+/// have and that the joined row model cannot show as the book does: a join
+/// in a run without a `gloss` line, a gloss that continues another and
+/// has a line that does not continue, a join into rows of different widths
+/// (the book pads them with empty cells), and a gloss that continues an
+/// itemized gloss (checked in [`check_markup`]).
+#[requires(!run.is_empty())]
+#[requires(run.iter().skip(1).all(|node| continues_previous_gloss(*node)))]
+#[ensures(ret.as_ref().is_ok_and(|lines| lines.len() == run.iter().map(|node| interlinear_line_elements(*node).len()).sum::<usize>()) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|lines| lines.iter().enumerate().all(|(index, line)| line.joins.is_none_or(|target| target < lines[..index].iter().filter(|line| line.joins.is_none()).count()))) || ret.is_err())]
+fn reflow_gloss_run<'a, 'input>(
+    run: &[Node<'a, 'input>],
+) -> Result<Vec<ReflowedLine<'a, 'input>>, (Node<'a, 'input>, String)> {
+    let aligned = run
+        .iter()
+        .flat_map(|node| interlinear_line_elements(*node))
+        .any(|line| line.has_tag_name("gloss"));
+    let mut reflowed: Vec<ReflowedLine<'a, 'input>> = Vec::new();
+    // The lines that keep their place, in order.
+    let mut kept: Vec<Node<'a, 'input>> = Vec::new();
+    // The rows of the printed line that a continuation joins, as positions
+    // in `kept`.
+    let mut target: Vec<usize> = Vec::new();
+    for (position, node) in run.iter().enumerate() {
+        if position > 0
+            && let Some(line) = interlinear_line_elements(run[position - 1])
+                .into_iter()
+                .find(|line| !is_word_line(*line))
+        {
+            return Err((
+                line,
+                "a gloss that the next gloss continues has only jbo and gloss lines".to_owned(),
+            ));
+        }
+        let mut marked_jbo = false;
+        let mut started = false;
+        let mut after_gloss = false;
+        let mut joining = false;
+        let mut joined_jbo = 0;
+        let mut joined_gloss = 0;
+        for line in interlinear_line_elements(*node) {
+            if !is_word_line(line) {
+                reflowed.push(new!(ReflowedLine { line, joins: None }));
+                kept.push(line);
+                continue;
+            }
+            let gloss = line.has_tag_name("gloss");
+            let marked = starts_with_ellipsis(line);
+            if gloss && marked && !marked_jbo {
+                return Err((
+                    line,
+                    "a continuation gloss line has no continuation jbo line before it".to_owned(),
+                ));
+            }
+            marked_jbo |= marked && !gloss;
+            if !started || (after_gloss && !gloss) {
+                joining = if started {
+                    marked && !gloss
+                } else {
+                    position > 0
+                };
+                if joining && gloss {
+                    return Err((
+                        line,
+                        "a gloss that continues another starts with its jbo line".to_owned(),
+                    ));
+                }
+                if position > 0 && !joining {
+                    return Err((
+                        line,
+                        "every line of a gloss that continues another continues it".to_owned(),
+                    ));
+                }
+                if joining {
+                    if !aligned {
+                        return Err((
+                            line,
+                            "a continuation line needs a gloss line in its gloss".to_owned(),
+                        ));
+                    }
+                    let width = |row: usize| {
+                        interlinear_source_cells(kept[row]).len()
+                            + reflowed
+                                .iter()
+                                .filter(|line| line.joins == Some(row))
+                                .map(|line| interlinear_source_cells(line.line).len())
+                                .sum::<usize>()
+                    };
+                    let widths = target.iter().map(|row| width(*row)).collect::<Vec<_>>();
+                    if widths.is_empty()
+                        || widths.contains(&0)
+                        || widths.iter().any(|width| *width != widths[0])
+                    {
+                        return Err((
+                            line,
+                            format!(
+                                "the rows that a continuation joins have one width and cells, found widths {widths:?}"
+                            ),
+                        ));
+                    }
+                    joined_jbo = 0;
+                    joined_gloss = 0;
+                } else {
+                    target.clear();
+                }
+                started = true;
+            }
+            after_gloss = gloss;
+            if joining {
+                let count = if gloss {
+                    &mut joined_gloss
+                } else {
+                    &mut joined_jbo
+                };
+                let kind = line.tag_name().name();
+                let Some(row) = target
+                    .iter()
+                    .copied()
+                    .filter(|row| kept[*row].has_tag_name(kind))
+                    .nth(*count)
+                else {
+                    return Err((
+                        line,
+                        format!("a continuation <{kind}> line has no <{kind}> row to join"),
+                    ));
+                };
+                *count += 1;
+                reflowed.push(new!(ReflowedLine {
+                    line,
+                    joins: Some(row),
+                }));
+            } else {
+                target.push(kept.len());
+                reflowed.push(new!(ReflowedLine { line, joins: None }));
+                kept.push(line);
+            }
+        }
+    }
+    Ok(reflowed)
 }
 
 /// The line elements of an interlinear gloss, in source order.
@@ -3606,7 +3855,7 @@ fn parse_interlinear_gloss_itemized_block(
         id: block_anchor_id_for("interlinear", anchor_mode, context, node),
         aligned: true,
         itemized: true,
-        parse_href: top_level_jbo_parse_href(anchor_mode, node),
+        parse_href: top_level_jbo_parse_href(anchor_mode, &[node]),
         lines,
     })
 }
@@ -3622,11 +3871,7 @@ fn itemized_interlinear_row(line: Node<'_, '_>) -> Option<CllInterlinearRow> {
         .map(trim_inline_runs)
         .filter(|cell| !cell.is_empty())
         .collect::<Vec<_>>();
-    (!cells.is_empty()).then_some(new!(CllInterlinearRow {
-        kind,
-        continuation: false,
-        cells,
-    }))
+    (!cells.is_empty()).then_some(new!(CllInterlinearRow { kind, cells }))
 }
 
 /// One cell of an itemized row. A Lojban cell keeps its typed inlines, such
@@ -7488,7 +7733,9 @@ mod tests {
             })
             .expect("the first interlinear block");
         assert!(*aligned);
-        assert!(rows.iter().all(|row| row.cells.len() == 6));
+        // The second gloss of the example continues the first, so each row
+        // holds the 6 cells of the first gloss and the 3 cells of the second.
+        assert!(rows.iter().all(|row| row.cells.len() == 9));
         for row in rows {
             assert_eq!(inline_plain_text(&row.cells[4]), "lo ninmu cu morsi");
         }
@@ -10693,5 +10940,247 @@ mod tests {
             example.plain_text,
             "spaghetti (from Italian)\nspageti (Lojbanize)"
         );
+    }
+
+    /// The flat text of each cell of each row of an interlinear block.
+    #[requires(true)]
+    #[ensures(true)]
+    fn interlinear_row_texts(block: &CllBlock) -> Vec<(CllInterlinearRowKind, Vec<String>)> {
+        let CllBlock::InterlinearGloss { lines, .. } = block else {
+            panic!("an interlinear gloss block: {block:?}");
+        };
+        interlinear_rows(lines)
+            .into_iter()
+            .map(|row| {
+                (
+                    row.kind,
+                    row.cells.iter().map(|cell| flat_text(cell)).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The screen reflow joins a gloss that starts with `…` to the gloss
+    /// before it (rule 2), and a line inside a gloss that starts with `…` to
+    /// the line before it (rule 1), as `scripts/interlinear_reflow.rb` does.
+    /// The shape is example c6e10d9 (06.xml:1579).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn continuation_glosses_join_the_rows_that_they_continue() {
+        let (blocks, examples) = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>mi ce do girzu</jbo>",
+            "<gloss>I in-a-set-with you are-a-set.</gloss></interlinear-gloss>",
+            "<interlinear-gloss><jbo>… .i lu'o ri gunma</jbo>",
+            "<gloss>… - The-group-of it is-a-group.</gloss>",
+            "<jbo>… .i vu'i ri porsi</jbo>",
+            "<gloss>… - The-sequence-of it is-a-sequence</gloss>",
+            "<natlang>The set is a set.</natlang></interlinear-gloss>",
+            "</example>",
+        ))
+        .expect("the probe passes the markup checks");
+        assert!(matches!(blocks.as_slice(), [CllBlock::Example { .. }]));
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        let [block] = example.blocks.as_slice() else {
+            panic!("the two glosses form one block: {:?}", example.blocks);
+        };
+        assert_eq!(
+            interlinear_row_texts(block),
+            vec![
+                (
+                    CllInterlinearRowKind::Jbo,
+                    [
+                        "mi", "ce", "do", "girzu", ".i", "lu'o", "ri", "gunma", ".i", "vu'i", "ri",
+                        "porsi"
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ),
+                (
+                    CllInterlinearRowKind::Gloss,
+                    [
+                        "I",
+                        "in-a-set-with",
+                        "you",
+                        "are-a-set.",
+                        "",
+                        "The-group-of",
+                        "it",
+                        "is-a-group.",
+                        "",
+                        "The-sequence-of",
+                        "it",
+                        "is-a-sequence",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ),
+            ]
+        );
+        let CllBlock::InterlinearGloss { lines, .. } = block else {
+            unreachable!("checked above");
+        };
+        assert!(matches!(
+            lines.last(),
+            Some(CllInterlinearLine::Note { note }) if note.kind == CllInterlinearNoteKind::Natlang
+        ));
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let github = markdown_of(site, block, CllMarkdownDialect::GitHub);
+        assert_eq!(
+            github
+                .lines()
+                .filter(|line| line.starts_with("| --- "))
+                .count(),
+            1,
+            "one table: {github}"
+        );
+        let discord = markdown_of(site, block, CllMarkdownDialect::Discord);
+        assert!(
+            discord.contains("- **jbo**: mi ce do girzu .i lu'o ri gunma .i vu'i ri porsi\n"),
+            "{discord}"
+        );
+    }
+
+    /// A line inside one gloss that starts with `…` joins the line before
+    /// it (example c10e3d5, 10.xml:474), and the "…" leaves no cell.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn continuation_lines_join_inside_one_gloss() {
+        let (blocks, _) = checked_probe_blocks(concat!(
+            "<interlinear-gloss><jbo>lo nanmu ca'u</jbo>",
+            "<gloss>The man [front]</gloss>",
+            "<jbo>… ne'i batci</jbo>",
+            "<gloss>… [within] bites</gloss>",
+            "<natlang>The man bites.</natlang></interlinear-gloss>",
+        ))
+        .expect("the probe passes the markup checks");
+        let [block] = blocks.as_slice() else {
+            panic!("one block: {blocks:?}");
+        };
+        assert_eq!(
+            interlinear_row_texts(block),
+            vec![
+                (
+                    CllInterlinearRowKind::Jbo,
+                    ["lo", "nanmu", "ca'u", "ne'i", "batci"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+                (
+                    CllInterlinearRowKind::Gloss,
+                    ["The", "man", "[front]", "[within]", "bites"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+            ]
+        );
+    }
+
+    /// A `…` with nothing to join only loses its mark (rule 3): the first
+    /// gloss of an example, or a gloss after an element that is not a gloss.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn continuation_marks_with_nothing_to_join_are_dropped() {
+        let (_, examples) = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>… ga la .paris.</jbo>",
+            "<gloss>… either that-named Paris</gloss></interlinear-gloss>",
+            "<para>text</para>",
+            "<interlinear-gloss><jbo>… gi la .rom.</jbo>",
+            "<gloss>… or that-named Rome</gloss></interlinear-gloss>",
+            "</example>",
+        ))
+        .expect("the probe passes the markup checks");
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        let [first, CllBlock::Paragraph { .. }, second] = example.blocks.as_slice() else {
+            panic!("the glosses stay apart: {:?}", example.blocks);
+        };
+        assert_eq!(
+            interlinear_row_texts(first)[0].1,
+            ["ga", "la", ".paris."].map(str::to_owned).to_vec()
+        );
+        assert_eq!(
+            interlinear_row_texts(second)[0].1,
+            ["gi", "la", ".rom."].map(str::to_owned).to_vec()
+        );
+    }
+
+    /// The import stops where the book's reflow stops with an error.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn continuation_errors_match_the_books_reflow() {
+        let error = checked_probe_blocks(concat!(
+            "<interlinear-gloss><jbo>mi klama</jbo><gloss>I go</gloss>",
+            "<jbo>lo zarci</jbo><gloss>… the market</gloss></interlinear-gloss>",
+        ))
+        .expect_err("a marked gloss line needs a marked jbo line");
+        assert!(error.contains("no continuation jbo line"), "{error}");
+
+        let error = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>mi klama</jbo><gloss>I go</gloss>",
+            "<natlang>I go.</natlang></interlinear-gloss>",
+            "<interlinear-gloss><jbo>… lo zarci</jbo><gloss>… the market</gloss>",
+            "</interlinear-gloss></example>",
+        ))
+        .expect_err("a continued gloss has only word lines");
+        assert!(error.contains("only jbo and gloss lines"), "{error}");
+
+        let error = checked_probe_blocks(concat!(
+            "<interlinear-gloss><jbo>mi klama</jbo><gloss>I go</gloss>",
+            "<jbo>… lo zarci</jbo><gloss>… the market</gloss>",
+            "<gloss>… to-the market</gloss></interlinear-gloss>",
+        ))
+        .expect_err("each joined row needs a row to join");
+        assert!(error.contains("no <gloss> row to join"), "{error}");
+    }
+
+    /// The vendored book: the continuation lines of examples c6e10d9,
+    /// c10e3d5 and c10e15d7 join their rows, and the two glosses of
+    /// example c10e15d6 form one block.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vendored_continuations_join_as_in_the_books_html() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for (example_id, jbo) in [
+            (
+                "c6e10d9",
+                "mi ce do girzu .i lu'o ri gunma .i vu'i ri porsi",
+            ),
+            (
+                "c10e3d5",
+                "lo nanmu ca'u vi ni'a va ri'u vu ne'i batci lo gerku",
+            ),
+            (
+                "c10e15d6",
+                "la .djan. ca cusku lo se du'u la .djordj. pu klama lo zarci",
+            ),
+            (
+                "c10e15d7",
+                "la .djan. pu cusku lo se du'u la .djordj. ca klama lo zarci",
+            ),
+        ] {
+            let example = cll_lookup_example(site, example_id).expect("the example exists");
+            let [block] = example.blocks.as_slice() else {
+                panic!("{example_id} has one gloss block: {:?}", example.blocks);
+            };
+            let rows = interlinear_row_texts(block);
+            assert_eq!(
+                rows.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+                [CllInterlinearRowKind::Jbo, CllInterlinearRowKind::Gloss],
+                "{example_id}"
+            );
+            assert_eq!(rows[0].1.join(" "), jbo, "{example_id}");
+            assert_eq!(rows[0].1.len(), rows[1].1.len(), "{example_id}");
+        }
     }
 }

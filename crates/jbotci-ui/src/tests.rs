@@ -1649,7 +1649,6 @@ fn cll_find_keeps_aligned_gloss_cells_separate() {
             lines: vec![CllInterlinearLine::Row {
                 row: new!(struct jbotci_cll::CllInterlinearRow {
                     kind: jbotci_cll::CllInterlinearRowKind::Jbo,
-                    continuation: false,
                     cells: vec![
                         vec![CllInline::Text("mi".to_owned())],
                         vec![CllInline::Text("klama".to_owned())],
@@ -1802,7 +1801,6 @@ fn render_cll_english_in_lojban_probe(script: GentufaScript) -> Element {
         lines: vec![CllInterlinearLine::Row {
             row: new!(struct jbotci_cll::CllInterlinearRow {
                 kind: jbotci_cll::CllInterlinearRowKind::Jbo,
-                continuation: false,
                 cells: vec![vec![
                     // A whole utterance: the script converter keeps a text
                     // that does not parse (such as `zoi` with no quote) in

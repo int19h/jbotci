@@ -2253,7 +2253,6 @@ mod tests {
             lines: vec![CllInterlinearLine::Row {
                 row: new!(CllInterlinearRow {
                     kind: CllInterlinearRowKind::Jbo,
-                    continuation: false,
                     cells: vec![coi],
                 }),
             }],

@@ -993,18 +993,15 @@ impl CllInterlinearRowKind {
 
 /// One row of an interlinear gloss.
 ///
-/// `continuation` is true when the source line starts with `…`: the row
-/// continues the row of the same kind before it. The book's HTML build
-/// marks such a row and keeps it in the same table; the Markdown edition
-/// joins it to the row that it continues.
+/// A source line that starts with `…` continues the line before it. The
+/// import joins such a line to the row that it continues, the way the
+/// book's screen editions do (`scripts/interlinear_reflow.rb`), so a row
+/// is always a whole line as the reader sees it.
 #[invariant(!cells.is_empty())]
 #[invariant(cells.iter().all(|cell| !cell.is_empty()))]
-#[invariant(!continuation || kind.is_word_aligned(), "only a jbo or gloss line can continue another")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CllInterlinearRow {
     pub kind: CllInterlinearRowKind,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub continuation: bool,
     pub cells: Vec<Vec<CllInline>>,
 }
 
@@ -1292,7 +1289,11 @@ pub enum CllBlock {
     },
     /// An interlinear gloss.
     ///
-    /// `lines` are the rows and notes in source order. When `aligned` is
+    /// One block holds a source gloss and the glosses after it that
+    /// continue it, joined the way the book's screen editions join them
+    /// (`scripts/interlinear_reflow.rb`). `lines` are the rows and notes in
+    /// source order, with each continuation line joined to the row that it
+    /// continues. When `aligned` is
     /// true, the `jbo` and `gloss` rows hold one cell per word position,
     /// and `mmlmath` and `jbophrase` rows hold one full-width cell.
     /// Otherwise every row is one line of one cell. The web layout follows

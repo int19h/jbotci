@@ -3137,9 +3137,8 @@ fn cll_interlinear_view(
                             })
                         })
                         .collect();
-                    let row_class = class_names(
-                        &format!("cll-ig-row cll-ig-{kind} cll-interlinear-row cll-interlinear-row-{kind}"),
-                        &[("continuation", row.continuation)],
+                    let row_class = format!(
+                        "cll-ig-row cll-ig-{kind} cll-interlinear-row cll-interlinear-row-{kind}"
                     );
                     page_find_wrap(page_find_seq(cells), move |children| {
                         rsx! { tr { class: "{row_class}", {children} } }

@@ -546,8 +546,8 @@ fn render_simple_list_table_html(
 /// HTML for an interlinear gloss, laid out the way the book's HTML build
 /// lays it out: the rows form one table, and the notes follow it in source
 /// order (`table_split` in `scripts/xml_preprocess.rb`). In an aligned
-/// table, a full-width row spans every column, and a continuation row keeps
-/// its own row with the class `continuation`.
+/// table, a full-width row spans every column. The import already joined
+/// each continuation line to the row that it continues.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_html(
@@ -598,9 +598,6 @@ fn render_interlinear_html(
             for row in &rows {
                 output.push_str("<tr class=\"cll-interlinear-row cll-interlinear-row-");
                 output.push_str(row.kind.as_str());
-                if row.continuation {
-                    output.push_str(" continuation");
-                }
                 output.push_str("\">");
                 if row.kind.is_word_aligned() {
                     for cell in &row.cells {

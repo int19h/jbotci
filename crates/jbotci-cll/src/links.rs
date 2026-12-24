@@ -29,22 +29,26 @@ pub(super) fn jbo_parse_href(snippet: &str) -> Option<String> {
     (!snippet.is_empty()).then(|| format!("../gentufa?text={}", percent_encode_plain(snippet)))
 }
 
-#[requires(node.is_element())]
+#[requires(nodes.iter().all(|node| node.is_element()))]
 #[ensures(ret.as_ref().is_none_or(|href| href.starts_with("../gentufa?text=")))]
 pub(super) fn top_level_jbo_parse_href(
     anchor_mode: AnchorMode,
-    node: Node<'_, '_>,
+    nodes: &[Node<'_, '_>],
 ) -> Option<String> {
     (anchor_mode == AnchorMode::TopLevel)
-        .then(|| collect_jbo_snippet(node).and_then(|snippet| jbo_parse_href(&snippet)))
+        .then(|| collect_jbo_snippet(nodes).and_then(|snippet| jbo_parse_href(&snippet)))
         .flatten()
 }
 
-#[requires(node.is_element())]
+/// The Lojban text of the `jbo` and `jbophrase` lines in `nodes`, as one
+/// text to parse. A line after the first drops its leading `…`, the mark of
+/// a line that continues the line before it.
+#[requires(nodes.iter().all(|node| node.is_element()))]
 #[ensures(true)]
-pub(super) fn collect_jbo_snippet(node: Node<'_, '_>) -> Option<String> {
-    let lines = node
-        .descendants()
+pub(super) fn collect_jbo_snippet(nodes: &[Node<'_, '_>]) -> Option<String> {
+    let lines = nodes
+        .iter()
+        .flat_map(|node| node.descendants())
         .filter(|descendant| {
             descendant.is_element()
                 && (descendant.has_tag_name("jbo") || descendant.has_tag_name("jbophrase"))
