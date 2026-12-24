@@ -1,7 +1,11 @@
 :root {
   --ui-font: "Noto Sans", "STIX Two Math", "Crisa", Verdana, sans-serif;
   --lojban-font: "Crisa", "Noto Sans", "STIX Two Math", Verdana, sans-serif;
-  --math-font: "STIX Two Text", "STIX Two Math", "Noto Sans", "Crisa", math, serif;
+  /* STIX Two Text has no OpenType MATH table. With it first, Chromium and Safari
+     draw no root sign and do not stretch parentheses, so STIX Two Math comes first. */
+  --math-font: "STIX Two Math", "STIX Two Text", "Noto Sans", "Crisa", math, serif;
+  /* Diagnostic codes are normal text, not math. They keep STIX Two Text first. */
+  --diagnostic-code-font: "STIX Two Text", "STIX Two Math", "Noto Sans", "Crisa", math, serif;
   --math-symbol-font: "STIX Two Math", "Noto Sans", "Crisa", Verdana, sans-serif;
   --code-font: "Noto Sans", "STIX Two Math", "Crisa", monospace;
   font-family: var(--ui-font);
@@ -1797,7 +1801,7 @@ body::-webkit-scrollbar-thumb:hover,
   border-radius: 4px;
   color: inherit;
   background: var(--diagnostic-code-bg);
-  font-family: var(--math-font);
+  font-family: var(--diagnostic-code-font);
   font-size: 0.78rem;
   overflow-wrap: anywhere;
 }
