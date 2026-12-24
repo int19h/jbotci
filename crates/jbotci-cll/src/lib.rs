@@ -4536,14 +4536,16 @@ mod tests {
             place_conversion,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
         );
-        // Two gloss lines under one Lojban line form one table, and a place
-        // joins the word it is written against.
+        // Two gloss lines under one Lojban line form one table, the line that
+        // starts with "…" joins the line before it, and a place joins the
+        // word it is written against.
         assert!(
             place_conversion_plain.contains(concat!(
-                "| lo | zarci | cu | se |\n",
-                "| --- | --- | --- | --- |\n",
-                "| The | market |  | is-a-[swap x₁/x₂] |\n",
-                "| The | market |  |  |\n",
+                "| lo | zarci | cu | se | ke | cadzu | klama | [ke'e] | la | .alis. |\n",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+                "| The | market |  | is-a-[swap x₁/x₂] | ( | walker | type-of-goer-to | ) ",
+                "| that-named | Alice. |\n",
+                "| The | market |  |  |  | is-walkingly | gone-to-by |  | that-named | Alice. |\n",
             )),
             "{place_conversion_plain}"
         );
