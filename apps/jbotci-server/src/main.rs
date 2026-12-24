@@ -519,17 +519,30 @@ mod memory_tests {
                 });
             }
         });
-        let other_result = other_rx.recv_timeout(std::time::Duration::from_secs(1));
+        // The other allocation either finishes, or enters this account's pause
+        // and waits there for good. Wait for whichever event comes first. The
+        // short timeout only paces the check of the pause count, so load on
+        // the runner cannot change the outcome.
+        let other_finished = loop {
+            match other_rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                Ok(()) => break true,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if pause.entered() == 2 => {}
+                Err(_) => break false,
+            }
+        };
+        let entered = pause.entered();
         let overlapping = account.snapshot();
         pause.release();
         let first = first_thread.join().unwrap();
         let second = second_thread.join().unwrap();
-        other_thread.join().unwrap();
         drop(pause);
+        // A failed check leaves the other thread blocked in the pause, so the
+        // test joins it only after the check.
         assert!(
-            other_result.is_ok(),
+            other_finished && entered == 2,
             "an allocation on another account must not join the pause"
         );
+        other_thread.join().unwrap();
         assert!(overlapping.is_none());
         let usage = account.snapshot().unwrap();
         assert_eq!((usage.live, usage.peak), (80, 112));

@@ -48,6 +48,9 @@ struct ReservePause;
 #[invariant(true)]
 #[derive(Debug)]
 struct ReservePause {
+    /// How many reservations reached the pause. A test reads it to see that a
+    /// reservation entered the pause without a wait on real time.
+    entered: AtomicUsize,
     started: std::sync::Barrier,
     release: std::sync::Barrier,
 }
@@ -165,6 +168,7 @@ impl BudgetAccount {
     #[ensures(true)]
     pub fn pause_next_reservations_for_test(&self, parties: usize) -> ReservePauseHandle<'_> {
         let pause = Arc::new(ReservePause {
+            entered: AtomicUsize::new(0),
             started: std::sync::Barrier::new(parties),
             release: std::sync::Barrier::new(parties),
         });
@@ -238,6 +242,7 @@ impl BudgetAccount {
         let pause = self.pause.lock().unwrap().clone();
         #[cfg(feature = "memory_probe")]
         if let Some(pause) = pause {
+            pause.entered.fetch_add(1, Ordering::AcqRel);
             pause.started.wait();
             pause.release.wait();
         }
@@ -272,6 +277,13 @@ impl ReservePauseHandle<'_> {
     #[ensures(true)]
     pub fn wait_started(&self) {
         self.pause.started.wait();
+    }
+
+    /// How many reservations on the account reached this pause so far.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn entered(&self) -> usize {
+        self.pause.entered.load(Ordering::Acquire)
     }
 
     #[requires(true)]
