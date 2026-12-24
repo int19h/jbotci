@@ -2558,17 +2558,47 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
     const hovered = new WeakSet();
     const timers = new WeakMap();
     let restoringFocus = false;
-    const place = (pair) => {
-        const panel = pair.disclosure.querySelector('.mekso-panel');
-        if (!panel) { return; }
-        panel.style.left = '0px';
-        const margin = 16;
+    // Placement lasts while a panel is open. Its anchor moves when lines
+    // wrap, the window resizes, Find marks change the text, or fonts and
+    // MathML lay out late, and none of these has one event. So the shell
+    // places every open panel again on each animation frame while any is
+    // open, and stops when none is. Each pass reads all panels first and
+    // then writes only the offsets that changed, so it forces no extra
+    // layout. A pass only moves panels: it never changes a state or focus.
+    const live = new Set();
+    let frame = 0;
+    const margin = 16;
+    const placeLive = () => {
+        frame = 0;
         const limit = document.documentElement.clientWidth - margin;
-        const rect = panel.getBoundingClientRect();
-        let shift = 0;
-        if (rect.right > limit) { shift = limit - rect.right; }
-        if (rect.left + shift < margin) { shift = margin - rect.left; }
-        panel.style.left = `${shift}px`;
+        const moves = [];
+        for (const disclosure of live) {
+            const panel = disclosure.querySelector('.mekso-panel');
+            if (!disclosure.isConnected || !disclosure.open || (disclosure.dataset.meksoState || 'closed') === 'closed' || !panel) {
+                live.delete(disclosure);
+                continue;
+            }
+            // The origin is where the panel stands without a shift, so the
+            // result does not depend on the shift of an earlier pass.
+            const current = parseFloat(panel.style.left) || 0;
+            const rect = panel.getBoundingClientRect();
+            const origin = rect.left - current;
+            let shift = 0;
+            if (origin + rect.width > limit) { shift = limit - origin - rect.width; }
+            if (origin + shift < margin) { shift = margin - origin; }
+            // Layout rounds positions to a fraction of a pixel, so a smaller
+            // difference is the same place.
+            if (Math.abs(shift - current) > 0.5) { moves.push([panel, shift]); }
+        }
+        for (const [panel, shift] of moves) { panel.style.left = `${shift}px`; }
+        if (live.size > 0) { frame = requestAnimationFrame(placeLive); }
+    };
+    const track = (disclosure) => {
+        live.add(disclosure);
+        // The first placement runs at once, so an opening panel never paints
+        // at its old place.
+        cancelAnimationFrame(frame);
+        placeLive();
     };
     const apply = (pair, state) => {
         clearTimeout(timers.get(pair.disclosure));
@@ -2576,7 +2606,7 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         const open = state !== 'closed';
         pair.disclosure.open = open;
         pair.formula.setAttribute('aria-expanded', open ? 'true' : 'false');
-        if (open) { place(pair); }
+        if (open) { track(pair.disclosure); } else { live.delete(pair.disclosure); }
     };
     const stateOf = (pair) => pair.disclosure.dataset.meksoState || 'closed';
     const preview = (pair) => { if (stateOf(pair) === 'closed') { apply(pair, 'preview'); } };
