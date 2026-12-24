@@ -473,7 +473,7 @@ fn pause_scans_over_a_comma_run_are_linear() {
             || segment(&input),
         )
         .1
-        .linear()
+        .total
     });
     let second = [0, 1, 2].map(|at| work[at + 1] as i128 - 2 * work[at] as i128);
     assert!(
