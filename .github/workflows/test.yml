@@ -195,8 +195,17 @@ jobs:
       - name: Run server memory probe tests
         run: |
           python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook,jbotci-server/memory_probe --lib --bins --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/memory-probe-build.jsonl"
-          jq -r 'select(.reason == "compiler-artifact" and .profile.test and (.manifest_path | endswith("/apps/jbotci-server/Cargo.toml"))) | .executable' \
-            "${RUNNER_TEMP}/memory-probe-build.jsonl" > "${RUNNER_TEMP}/memory-probe-tests.txt"
+          python3 -c '
+          import json, sys
+          for line in open(sys.argv[1], encoding="utf-8"):
+              message = json.loads(line)
+              if (
+                  message["reason"] == "compiler-artifact"
+                  and message["profile"]["test"]
+                  and message["manifest_path"].endswith("/apps/jbotci-server/Cargo.toml")
+              ):
+                  print(message["executable"])
+          ' "${RUNNER_TEMP}/memory-probe-build.jsonl" > "${RUNNER_TEMP}/memory-probe-tests.txt"
           if [ "$(wc -l < "${RUNNER_TEMP}/memory-probe-tests.txt")" -ne 2 ]; then
             echo "::error::Expected the lib and bin test binaries of jbotci-server." >&2
             cat "${RUNNER_TEMP}/memory-probe-tests.txt" >&2
