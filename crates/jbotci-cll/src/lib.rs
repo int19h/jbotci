@@ -2044,6 +2044,49 @@ mod tests {
         assert!(html.contains("class=\"cll-search-preview\""));
     }
 
+    /// The title and the place of a GitHub search hit follow the rule for book
+    /// text: each `<` and `&` gets a backslash, so a tag or an entity written
+    /// as text in the book stays text.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_search_hits_escape_angle_brackets_and_ampersands() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let chunk = cll_search_all_chunks(site)
+            .iter()
+            .find(|chunk| chunk.kind == CllSearchChunkKind::Section)
+            .expect("the corpus has section chunks")
+            .clone()
+            .with_data(bityzba::data! {
+                label: "a <b> & c".to_owned(),
+                section_title: "x <y> &amp;".to_owned(),
+            });
+        let output = CuktaSearchOutput {
+            mode: CuktaSearchMode::Word,
+            query: "test".to_owned(),
+            count: 1,
+            matches: vec![CllSearchMatch {
+                chunk_index: 0,
+                rank: 1,
+                similarity: None,
+                chunk,
+            }],
+            message: None,
+            has_more: false,
+        };
+
+        let markdown = render_search_output(
+            &output,
+            CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+        );
+
+        assert!(
+            markdown.starts_with("### 1. a \\<b> \\& c\n\n"),
+            "{markdown}"
+        );
+        assert!(markdown.contains(" x \\<y> \\&amp;\n\n"), "{markdown}");
+    }
+
     /// The presentational role is a canonical name by construction, so serde
     /// cannot smuggle in a value that shadows the status-note designation.
     #[test]
@@ -2482,7 +2525,7 @@ mod tests {
             ),
             (
                 "ebnf-text",
-                "51a6a22b0b1ada901aa3fbbedb8395337b420bf0af986302b7f1a2747805fcdc",
+                "e9637fd1b342c708d9f59f73c9eb704451487b91d1e957fdb4d489ad3deacf1f",
             ),
         ];
 

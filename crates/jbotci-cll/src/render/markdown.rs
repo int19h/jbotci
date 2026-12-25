@@ -2,10 +2,11 @@
 //!
 //! GitHub-flavoured Markdown is what the CLI and the MCP tool emit: pipe
 //! tables, math in the forms of `jbotci_github_markdown`, Unicode or HTML sub-
-//! and superscripts, and the book's text verbatim. A joined run of cmavo parts is not book prose. That run uses one
-//! GitHub escaper so markup in the run stays text. Discord's dialect has none
-//! of those, escapes ordinary text so the
-//! client cannot misread it as formatting, and folds tabular content into code
+//! and superscripts, and the book's text with a backslash before each `<`
+//! and `&`. A joined run of cmavo parts is not book prose. That run goes
+//! through the shared literal escaper, so markup in the run stays text.
+//! Discord's dialect has none of those, escapes ordinary text so the client
+//! cannot misread it as formatting, and folds tabular content into code
 //! blocks. Both dialects omit link destinations. HTML rendering is separate
 //! and can keep them. Which link kinds survive, how a rule-status note is
 //! labelled, and the example line kinds are shared between the two dialects.
@@ -316,7 +317,7 @@ pub(crate) fn render_block_markdown_to(
 /// An example: its label, then its content blocks, or its legacy line list
 /// when the book carries no blocks for it.
 #[requires(true)]
-#[ensures(output.scope().is_exceeded() || output.contains(dialect_text_in_scope(&example.label, dialect, &output.scope()).as_ref()) || dialect == CllMarkdownDialect::Discord)]
+#[ensures(dialect == CllMarkdownDialect::Discord || output.scope().is_exceeded() || output.contains(dialect_text_in_scope(&example.label, dialect, &output.scope()).as_ref()))]
 #[expensive_ensures(
     output.scope().is_exceeded() || !output[old(output.len())..].contains(NO_BREAK_SPACE),
     "Markdown writes U+00A0 as an ordinary space"
@@ -1057,8 +1058,8 @@ fn render_cmavo_list_markdown(
 
 /// `text` as literal GitHub Markdown, through the shared GitHub escaper.
 ///
-/// Book prose does not use it: the dialect keeps the book's text as it is.
-/// A cmavo-part run does use it. If `text` begins a line, pass
+/// Book prose does not use it: book text keeps its markup, and only each
+/// `<` and `&` gets a backslash. A cmavo-part run does use it. If `text` begins a line, pass
 /// `at_line_start` as true. The line before `text` is taken as blank, so a
 /// setext underline on line zero stays as it is. A dictionary token such as
 /// `.ui` is unchanged.
@@ -1225,12 +1226,20 @@ fn render_ebnf_markdown(entries: &[CllEbnfEntry], output: &mut jbotci_budget::Te
             output.push_str("\"></a>");
         }
         output.push_str("**");
-        output.push_str(&plain_prose_text(&entry.rule_name));
+        output.push_str(&dialect_text_in_scope(
+            &entry.rule_name,
+            CllMarkdownDialect::GitHub,
+            &scope,
+        ));
         output.push_str("** ⩴\n");
         for line in wrap_ebnf_choice_lines(&entry.rhs) {
             output.push_str("  ");
             for token in &line {
-                output.push_str(&plain_prose_text(ebnf_token_body(token)));
+                output.push_str(&dialect_text_in_scope(
+                    ebnf_token_body(token),
+                    CllMarkdownDialect::GitHub,
+                    &scope,
+                ));
             }
             output.push('\n');
         }
