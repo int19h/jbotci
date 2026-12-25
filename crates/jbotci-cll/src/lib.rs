@@ -5212,10 +5212,6 @@ mod tests {
         }
     }
 
-    /// Only the MathML of a formula keeps the invisible operators, U+2061 to
-    /// U+2064. Every text that the import builds, such as the lines and the
-    /// translation of an example, the text of a section and the text of a
-    /// formula, reads a formula as its linear text, which leaves them out.
     /// The book example with the given label, such as `Example 18.8`.
     #[requires(!label.is_empty())]
     #[ensures(ret.label == label)]
@@ -5378,6 +5374,10 @@ mod tests {
         );
     }
 
+    /// Only the MathML of a formula keeps the invisible operators, U+2061 to
+    /// U+2064. Every text that the import builds, such as the lines and the
+    /// translation of an example, the text of a section and the text of a
+    /// formula, reads a formula as its linear text, which leaves them out.
     #[test]
     #[requires(true)]
     #[ensures(true)]
