@@ -1886,6 +1886,26 @@ mod budget_integration_tests {
             assert!(!has_private_use(&text), "{format}");
             assert!(text.contains(r"\u{ED8A}"), "{format}: {text}");
         }
+        // A successful tool writes its warnings to stderr, and stderr goes out
+        // as its own plain text item, before stdout. The warning quotes the source, so the
+        // plain text item is escaped too.
+        let result = call_tool(
+            params(
+                "vlasei",
+                json!({ "text": ".an,iis. zoi gy \u{ED8A} gy", "format": "tree" }),
+            ),
+            tools.clone(),
+        )
+        .await;
+        assert!(
+            matches!(&result.payload, ToolPayload::Output(output)
+                if output.status == ToolStatus::Success && !output.stderr.is_empty()),
+            "the CgV warning goes to stderr of a successful run"
+        );
+        let [stderr, stdout] = content_texts(&result).try_into().unwrap();
+        assert!(!has_private_use(&stdout), "{stdout}");
+        assert!(!has_private_use(&stderr), "{stderr}");
+        assert!(stderr.contains(r"\u{ED8A}"), "{stderr}");
     }
 
     #[tokio::test]
