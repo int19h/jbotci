@@ -600,6 +600,12 @@ impl TextRole {
     fn font_family(self, script: GentufaScript) -> &'static str {
         match (self, script) {
             (Self::LeafLabel | Self::NonleafLabel, GentufaScript::Zbalermorna) => "Crisa",
+            // A Zbalermorna reference label quotes words, so Crisa must come
+            // before the generic family. STIX stays first for the arrows,
+            // the digits and the brackets.
+            (Self::Reference, GentufaScript::Zbalermorna) => {
+                "STIX Two Text, STIX Two Math, Crisa, serif"
+            }
             (Self::Reference, _) => "STIX Two Text, STIX Two Math, serif",
             _ => "Noto Sans, STIX Two Math, sans-serif",
         }
