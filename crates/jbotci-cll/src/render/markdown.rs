@@ -1943,10 +1943,51 @@ mod tests {
         assert!(output.ends_with("\n\n2\\. word\n2. word\n\n"), "{output}");
     }
 
+    /// Renders `inlines` at a GitHub block start at every limit up to the
+    /// full length. Each run either reports the limit through the scope or
+    /// gives the full output, with no contract failure. Returns the full
+    /// output.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn assert_block_start_limits(inlines: &[CllInline]) -> String {
+        let limited = |limit: usize| {
+            jbotci_budget::TextScope::new(
+                jbotci_budget::ByteLimit::new(limit).expect("positive limit"),
+            )
+        };
+        let unlimited = limited(usize::MAX);
+        let full = render_inlines_markdown(
+            inlines,
+            CllMarkdownDialect::GitHub,
+            InlinePosition::BlockStart,
+            &unlimited,
+        );
+        assert!(!unlimited.is_exceeded());
+        for limit in 1..=full.len() {
+            let scope = limited(limit);
+            let output = render_inlines_markdown(
+                inlines,
+                CllMarkdownDialect::GitHub,
+                InlinePosition::BlockStart,
+                &scope,
+            );
+            // The renderer writes into a buffer of the scope, so a limit
+            // below the full length always fails.
+            assert!(
+                limit == full.len() || scope.is_exceeded(),
+                "{inlines:?} at {limit}"
+            );
+            assert!(
+                scope.is_exceeded() || output == full,
+                "{inlines:?} at {limit}"
+            );
+        }
+        full
+    }
+
     /// A limited buffer keeps only part of the output. At every limit up to
     /// the full length, each block-start path either reports the limit
     /// through the scope or gives the full output, with no contract failure.
-    /// This includes a scope that fails while the second pass escapes.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -1966,52 +2007,8 @@ mod tests {
                     inlines: vec![text(" x")],
                 },
             ],
-            // The scope fails in the second pass, after which a text with
-            // `&` comes back empty, so the literal text is shorter than in
-            // the first pass. Next comes markup, or a text in a phrase that
-            // adds no markup.
-            vec![
-                text("# a&b"),
-                CllInline::Emphasis {
-                    inlines: vec![text(&"c".repeat(40))],
-                },
-            ],
-            vec![
-                text("# a&b"),
-                CllInline::LanguageSpan {
-                    kind: CllLanguageSpanKind::Phrase { role: None },
-                    language: CllLanguage::parse("en"),
-                    inlines: vec![text("xyz")],
-                },
-            ],
         ] {
-            let unlimited = limited(usize::MAX);
-            let full = render_inlines_markdown(
-                &inlines,
-                CllMarkdownDialect::GitHub,
-                InlinePosition::BlockStart,
-                &unlimited,
-            );
-            assert!(!unlimited.is_exceeded());
-            for limit in 1..=full.len() {
-                let scope = limited(limit);
-                let output = render_inlines_markdown(
-                    &inlines,
-                    CllMarkdownDialect::GitHub,
-                    InlinePosition::BlockStart,
-                    &scope,
-                );
-                // The renderer writes into a buffer of the scope, so a limit
-                // below the full length always fails.
-                assert!(
-                    limit == full.len() || scope.is_exceeded(),
-                    "{inlines:?} at {limit}"
-                );
-                assert!(
-                    scope.is_exceeded() || output == full,
-                    "{inlines:?} at {limit}"
-                );
-            }
+            assert_block_start_limits(&inlines);
         }
         for (line, under_text) in [("# word", false), ("2. word", true), ("    code", false)] {
             let unlimited = limited(usize::MAX);
@@ -2035,6 +2032,44 @@ mod tests {
                 assert!(scope.is_exceeded() || output == full, "{line:?} at {limit}");
             }
         }
+    }
+
+    /// At a cut just after the first text, the scope fails in the first
+    /// pass, which still finds the escape. The second pass then starts with
+    /// a failed scope, and the text with `&` comes back empty, because it
+    /// needs a scope buffer. So the escape is still pending when the
+    /// emphasis ends the literal text. `push_literal` ends the escape first,
+    /// or `end_literal` fails its precondition.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_failed_scope_ends_the_escape_before_markup() {
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        assert_block_start_limits(&[
+            text("# a&b"),
+            CllInline::Emphasis {
+                inlines: vec![text(&"c".repeat(40))],
+            },
+        ]);
+    }
+
+    /// As above, but a cited title follows. On GitHub it writes its text
+    /// with no markup and as its own literal text, so the second pass gives
+    /// `xyz` to the escape writer at an offset that the first pass measured
+    /// for `\# a\&b`. `push_literal` ends the escape first, or the writer
+    /// fails its punctuation precondition.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_failed_scope_ends_the_escape_before_more_literal_text() {
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        let full = assert_block_start_limits(&[
+            text("# a&b"),
+            CllInline::CiteTitle {
+                inlines: vec![text("xyz")],
+            },
+        ]);
+        assert_eq!(full, "\\# a\\&bxyz");
     }
 
     /// The measurement of the literal text at a block start stops at the
