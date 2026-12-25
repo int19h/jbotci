@@ -494,6 +494,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The completed value keeps its lease until the value is handed off or discarded.",
     ),
     (
+        "apps/jbotci-server/src/work.rs:AdmittedCompletion",
+        "The completed value keeps its lease and its admission until the value is handed off or discarded.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ChargedValue",
+        "Test memory charge of any size that releases its own bytes when it drops.",
+    ),
+    (
         "crates/jbotci-budget/src/bytes.rs:BudgetedWriter",
         "A writer is closed or owns a buffer with validated bounds. A panic closes it.",
     ),

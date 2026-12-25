@@ -1195,6 +1195,21 @@ struct CompletedWork<T> {
     _lease: WorkLease,
 }
 
+/// A finished admitted job's value, with the slot and the admission that it
+/// belongs to.
+///
+/// Fields drop in declaration order. The value can own memory that the
+/// admission's account charged, so it drops first. The admission drops last,
+/// and when it is the last owner, it takes the final memory sample. A caller
+/// that took the value keeps its own context, so the admission does not end
+/// here.
+#[invariant(true)]
+struct AdmittedCompletion<T> {
+    value: T,
+    _lease: WorkLease,
+    _admission: std::sync::Arc<crate::execution::AdmissionCancellation>,
+}
+
 /// Record how long after `deadline` a cancelled worker released its permit.
 ///
 /// Set `JBOTCI_WORK_TRACE` to print one line. The permit drops when the
@@ -1295,7 +1310,13 @@ where
     let cancellation_owner = std::sync::Arc::clone(cancellation);
     let worker_account = std::sync::Arc::clone(&account);
     let handle = tokio::task::spawn_blocking(move || {
-        let _cancellation_owner = cancellation_owner;
+        // Locals drop in reverse declaration order, and they drop before the
+        // closure's other captures. The admission is declared first, so a job
+        // that does not run drops its captures, and the slot is released,
+        // before the admission can take the final sample.
+        let admission = cancellation_owner;
+        let lease = lease;
+        let job = job;
         if admission_error(&worker_account).is_some() {
             return None;
         }
@@ -1305,10 +1326,10 @@ where
         }
         let value = crate::memory::with_budget_scope(worker_account, job);
         trace_permit_release(&token, deadline);
-        drop(_cancellation_owner);
-        Some(CompletedWork {
+        Some(AdmittedCompletion {
             value,
             _lease: lease,
+            _admission: admission,
         })
     });
     match tokio::time::timeout_at(deadline, handle).await {
