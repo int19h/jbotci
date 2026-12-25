@@ -1006,7 +1006,8 @@ fn cmavo_parts_plain_text(
 ///
 /// A word cell keeps a bracketed word as `[word]`. Adjacent valsi parts stay
 /// side by side, so `roi` and `nai` read as `roinai`. An ordinary cell uses
-/// the same walk as a paragraph, so `[ klama ]` keeps its spaces.
+/// the same walk as a paragraph, so it keeps the spaces of the source, as in
+/// `[ klama ]`.
 #[requires(true)]
 #[ensures(true)]
 fn cmavo_list_cell_plain_text_in_scope(
@@ -1025,6 +1026,11 @@ fn cmavo_list_cell_plain_text_in_scope(
     inline_plain_text_in_scope(cell.inlines(), scope)
 }
 
+/// Writes the plain text of an inline run. A space stands only where the
+/// book has XML whitespace: the import keeps that whitespace in the text
+/// inlines and places each separator outside the wrappers (#1401), so the
+/// visitor adds no space at an inline boundary. A formula or an emphasis
+/// before a comma reads `φ, phi`, as the book prints it.
 #[invariant(true)]
 struct InlinePlainTextVisitor {
     output: jbotci_budget::TextBuffer,
@@ -1045,7 +1051,6 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
         match inline {
             CllInline::Text(text) | CllInline::Code(text) | CllInline::InlineMath { text, .. } => {
                 self.output.push_str(text);
-                self.output.push(' ');
             }
             CllInline::Quote { inlines } => {
                 // A quotation reads with its marks, the way the book shows
@@ -1061,7 +1066,6 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
                 self.output.push(marks.open);
                 self.output.push_str(&body);
                 self.output.push(marks.close);
-                self.output.push(' ');
             }
             CllInline::Emphasis { inlines, .. }
             | CllInline::LanguageSpan { inlines, .. }
@@ -1070,7 +1074,6 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
             | CllInline::Superscript { inlines }
             | CllInline::Link { inlines, .. } => {
                 self.visit_inline_run(inlines);
-                self.output.push(' ');
             }
             CllInline::Elidable { shown, inlines, .. } => {
                 if inlines.is_empty() {
@@ -1078,14 +1081,12 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
                 } else {
                     self.visit_inline_run(inlines);
                 }
-                self.output.push(' ');
             }
             CllInline::Anchor { .. } => {}
             CllInline::Place { place } => {
                 // People type `x1` when they search, so the plain form is
                 // what search text and embedding input hold.
                 self.output.push_str(&place.plain_text());
-                self.output.push(' ');
             }
         }
     }
@@ -1457,14 +1458,17 @@ mod tests {
     fn edition_version_must_match_the_pinned_release_tag_exactly() {
         let check = vendor_metadata::check_version_matches_release_tag;
 
-        assert!(check("colojban-1.3.2", "v1.3.2").is_ok());
-        assert!(check("colojban-1.3.3", "v1.3.3").is_ok());
-        assert!(check("1.3.2", "v1.3.2").is_err(), "no edition prefix");
-        assert!(check("colojban-1.3.2", "1.3.2").is_err(), "tag without v");
-        assert!(check("-1.3.2", "v1.3.2").is_err(), "empty edition prefix");
-        assert!(check("colojban1.3.2", "v1.3.2").is_err(), "missing hyphen");
-        assert!(check("colojban-1.3.2", "v1.3.3").is_err(), "version drift");
-        assert!(check("colojban-1.3.2", "v").is_err(), "empty tag version");
+        assert!(check("cabjbo-1.5.0", "v1.5.0").is_ok());
+        assert!(check("cabjbo-1.5.1", "v1.5.1").is_ok());
+        // The check does not name the edition. Releases before 1.5.0 used the
+        // prefix `colojban`, and they still match their own tags.
+        assert!(check("colojban-1.3.7", "v1.3.7").is_ok());
+        assert!(check("1.5.0", "v1.5.0").is_err(), "no edition prefix");
+        assert!(check("cabjbo-1.5.0", "1.5.0").is_err(), "tag without v");
+        assert!(check("-1.5.0", "v1.5.0").is_err(), "empty edition prefix");
+        assert!(check("cabjbo1.5.0", "v1.5.0").is_err(), "missing hyphen");
+        assert!(check("cabjbo-1.5.0", "v1.5.1").is_err(), "version drift");
+        assert!(check("cabjbo-1.5.0", "v").is_err(), "empty tag version");
     }
 
     #[test]
@@ -2409,15 +2413,15 @@ mod tests {
         let cases = [
             (
                 "1.8",
-                "e1c65317fc1bea35fe097d9eed51576a26561f5e0f8b535a472aa2fd2c8412fe",
+                "bbbc08e0d22cfa21f28db90f2d57e3222f66181d5fb4dcb845c36fc82cb69be0",
             ),
             (
                 "2.1",
-                "9853b51212e08a77482e6aa63bbb49d7c377feef06ca7c1cf3739bd1fc39819e",
+                "6beb0580db33b6685fd4277d7e58ac8c53c66f8027ec59fbf363476771bf520f",
             ),
             (
                 "9.6",
-                "798662e58e208e6920c712d0839e28542252bd1143d47554fda46a374a4dc773",
+                "073effe74ad577831ba70421fe5bbf8d226c5acbf7fb664a6f07e6ce281aa489",
             ),
             (
                 "section-EBNF",
@@ -2425,7 +2429,7 @@ mod tests {
             ),
             (
                 "ebnf-text",
-                "b654ebaea620130ebc437de7bd899fcc5d0f03fb977a7d4f8a2ad4b6da7cc36a",
+                "a1e7ac10f8bed063b3d419048649aa3643c0fcddbe42ce79a1053681de4ac69e",
             ),
         ];
 
@@ -2505,7 +2509,7 @@ mod tests {
     #[ensures(true)]
     fn web_html_matches_reviewed_section_hashes() {
         let site = embedded_cll_site().expect("embedded CLL should load");
-        // These hashes pin the reviewed v1.3.7 source. The grammar rules keep
+        // These hashes pin the reviewed CLL 1.5.0 source. The grammar rules keep
         // their subsection pages. Section 9.6 now uses the xorlo descriptors.
         let cases = [
             (
@@ -4470,7 +4474,7 @@ mod tests {
             ],
             "[jundi]",
         );
-        assert_eq!(inline_plain_text(paragraph_inlines(&linked)), "[ jundi ]");
+        assert_eq!(inline_plain_text(paragraph_inlines(&linked)), "[jundi]");
         assert_eq!(cmavo_cell_plain_text(paragraph_inlines(&linked)), "[jundi]");
         let markdown = github_markdown(site, &linked);
         assert_eq!(markdown, "[jundi]\n\n");
@@ -4485,21 +4489,22 @@ mod tests {
         assert_eq!(github_markdown(site, &phrase), "[cmavo: mi]\n\n");
     }
 
-    /// An ordinary cell keeps paragraph spacing. An unlinked bracket word cell
-    /// keeps the Lojban span. An empty link target does not panic.
+    /// An ordinary cell keeps paragraph spacing, which is the spacing of the
+    /// source. An unlinked bracket word cell keeps the Lojban span. An empty
+    /// link target does not panic.
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn ordinary_cells_keep_spaces_and_unlinked_brackets_keep_lojban_style() {
         let site = embedded_cll_site().expect("embedded CLL should load");
         let klama = vec![
-            CllInline::Text("[".to_owned()),
+            CllInline::Text("[ ".to_owned()),
             CllInline::Link {
                 target: "klama".to_owned(),
                 inlines: vec![CllInline::Text("klama".to_owned())],
                 kind: CllLinkKind::Dictionary,
             },
-            CllInline::Text("]".to_owned()),
+            CllInline::Text(" ]".to_owned()),
         ];
         let block = CllBlock::CmavoList {
             id: None,
@@ -4718,7 +4723,7 @@ mod tests {
         assert!(!html.contains("href=\"../vlacku/-----\""));
     }
 
-    /// The vendored book has 917 cmavo-entry rows. This counts the links.
+    /// The vendored book has 997 cmavo-entry rows. This counts the links.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -5352,7 +5357,7 @@ mod tests {
             .as_deref()
             .expect("the example has a gloss");
         assert!(
-            gloss.contains("are-the-referent-of \u{201c}that-named \u{2018}John\u{2019} .\u{201d}"),
+            gloss.contains("are-the-referent-of \u{201c}that-named \u{2018}John\u{2019}.\u{201d}"),
             "{gloss}"
         );
         let translation = book_example(site, "Example 18.130")
@@ -5376,6 +5381,59 @@ mod tests {
                 == "name equivalent for \u{201c}typical\u{201d}; rationale for lack of"),
             "the index term keeps its marks"
         );
+    }
+
+    /// The book's plain text has a space only where the source has XML
+    /// whitespace (#1411). A translation that ends in a quotation or a
+    /// foreign phrase keeps its period on it, in the example and in both
+    /// chunks. In section text a formula before a comma reads `φ, phi`, a
+    /// plural `s` stays on the word element before it, and the space that
+    /// the book writes before an element stays.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_plain_text_spaces_only_where_the_source_has_whitespace() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for (id, translation) in [
+            ("c6e14d4", "I say \u{201c}I'm John\u{201d}."),
+            ("c19e10d10", "Goethe is a Homo sapiens."),
+        ] {
+            let example = &site.examples_by_id[id];
+            assert_eq!(example.translation_en.as_deref(), Some(translation), "{id}");
+            assert!(
+                example.plain_text.contains(translation),
+                "{id}: {}",
+                example.plain_text
+            );
+            for chunk in example_and_section_chunks(site, example) {
+                assert!(
+                    chunk.text.contains(translation),
+                    "{id} {:?} chunk: {}",
+                    chunk.kind,
+                    chunk.text
+                );
+            }
+        }
+        let chunks = cll_search_all_chunks(site);
+        for (section_id, text) in [
+            (
+                "section-constants",
+                "golden ratio, \u{3c6}, phi, (1+\u{221a}(5))/2",
+            ),
+            ("section-rafsi", "by removing the zeis from it"),
+            (
+                "section-signs-punctuation",
+                "between successive ki'os, in which",
+            ),
+        ] {
+            let chunk = chunks
+                .iter()
+                .find(|chunk| {
+                    chunk.kind == CllSearchChunkKind::Section && chunk.section_id == section_id
+                })
+                .unwrap_or_else(|| panic!("{section_id} should have a chunk"));
+            assert!(chunk.text.contains(text), "{section_id}: {}", chunk.text);
+        }
     }
 
     #[test]

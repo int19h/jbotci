@@ -99,8 +99,8 @@ malformed provenance, so downstream code may rely on the shape.
 **Staleness, in the audit.** Load-time validation is deliberately
 *structural only*: it never consults the CLL. A block such as `chapter = 22` /
 `section-number = "22.1"` on a chrestomathy section is perfectly well shaped -
-it just names a division the book does not put that section in, and since
-colojban chapter 22 is a real chapter. Only a site-aware check can see that, so
+it just names a division the book does not put that section in, and in the
+vendored edition chapter 22 is a real chapter. Only a site-aware check can see that, so
 `cargo run -r -p xtask-full -- cll-fixture-metadata-audit` resolves each
 fixture's section in the embedded CLL and reports any division or section-number
 disagreement as a `provenance_mismatch` **error**. For division fields, one side
