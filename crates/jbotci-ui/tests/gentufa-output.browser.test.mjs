@@ -568,7 +568,8 @@ function meksoPairState(page, index) {
       popup: box(popup),
       copy: box(copy),
       viewport: window.innerHeight,
-      scrollY: window.scrollY,
+      // The main area of the app scrolls, not the window.
+      scroll: document.querySelector("main.spa-main").scrollTop,
     };
   }, index);
 }
@@ -683,10 +684,12 @@ for (const keyboard of [false, true]) {
       await popup.locator('.mekso-tab[data-mekso-tab="mathml"]').click();
     }
     await nextFrames(page);
-    // Nothing in the test scrolls Copy into view before this measure.
+    // Nothing in the test scrolls Copy into view before this measure. A
+    // scroll moves by whole pixels, so the popup can end a fraction of a
+    // pixel past the window.
     const state = await meksoPairState(page, 3);
     assert.equal(await popup.locator(':scope > .mekso-pane[data-mekso-tab="mathml"]').isVisible(), true);
-    assert.ok(state.popup.bottom <= state.viewport, `popup bottom ${state.popup.bottom} in a ${state.viewport} px window`);
+    assert.ok(state.popup.bottom < state.viewport + 1, `popup bottom ${state.popup.bottom} in a ${state.viewport} px window`);
     assert.ok(state.copy.top >= 0 && state.copy.bottom <= state.viewport, `Copy at ${state.copy.top}-${state.copy.bottom}`);
     assert.ok(Math.abs(state.popup.top - state.formula.bottom - 5) <= 0.5, `gap ${state.popup.top - state.formula.bottom}`);
   });
@@ -702,23 +705,28 @@ test("393 x 650 px: a popup that opens on a tall tab shows once, and a scroll aw
   await formula.click();
   await page.locator("#gentufa-text-output .mekso-popup").nth(3).locator('.mekso-tab[data-mekso-tab="mathml"]').click();
   await page.keyboard.press("Escape");
-  await page.evaluate(() => window.scrollTo(0, 0));
+  const main = page.locator("main.spa-main");
+  await main.evaluate((node) => {
+    node.scrollTop = 0;
+  });
   await nextFrames(page);
-  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.equal(await main.evaluate((node) => node.scrollTop), 0);
 
   // The popup opens on MathML, the tab used last, and the page shows it.
   await formula.click();
   await nextFrames(page);
   let state = await meksoPairState(page, 3);
   assert.equal(state.open, true);
-  assert.ok(state.scrollY > 0, "the open scrolls the page");
+  assert.ok(state.scroll > 0, "the open scrolls the page");
   assert.ok(state.copy.bottom <= state.viewport, `Copy bottom ${state.copy.bottom} in a ${state.viewport} px window`);
 
-  // A scroll by the user stays where the user put it.
-  await page.mouse.move(200, 40);
-  await page.mouse.wheel(0, -state.scrollY);
-  await page.waitForFunction(() => window.scrollY === 0);
+  // A scroll by the user, with the wheel over the formula, stays where the
+  // user put it.
+  const anchor = await formula.boundingBox();
+  await page.mouse.move(anchor.x + anchor.width / 2, anchor.y + anchor.height / 2);
+  await page.mouse.wheel(0, -state.scroll);
+  await page.waitForFunction(() => document.querySelector("main.spa-main").scrollTop === 0);
   await page.waitForTimeout(500);
   state = await meksoPairState(page, 3);
-  assert.deepEqual({ open: state.open, scrollY: state.scrollY }, { open: true, scrollY: 0 });
+  assert.deepEqual({ open: state.open, scroll: state.scroll }, { open: true, scroll: 0 });
 });
