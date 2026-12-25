@@ -1410,7 +1410,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
-        "apps/jbotci/src/tool.rs:ToolGentufaFormat::Mekso",
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::MeksoGfm",
+        "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
+    ),
+    (
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::MeksoMathml",
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (

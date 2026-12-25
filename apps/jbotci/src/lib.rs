@@ -395,8 +395,12 @@ pub enum GentufaFormat {
     Brackets,
     /// The same normalized words as brackets, without structural brackets.
     Plain,
-    /// Normalized words with TeX math in Markdown.
-    Mekso,
+    /// Normalized words with TeX math in GitHub-flavored Markdown.
+    #[value(name = "mekso/gfm")]
+    MeksoGfm,
+    /// Normalized words with MathML formulas, as an HTML fragment.
+    #[value(name = "mekso/mathml")]
+    MeksoMathml,
     Blocks,
     #[value(alias = "vipcihe")]
     Tree,
@@ -410,13 +414,23 @@ impl GentufaFormat {
     #[ensures(ret == match self {
         Self::Brackets => Some(TextLayout::Groups),
         Self::Plain => Some(TextLayout::Plain),
-        Self::Mekso | Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+        Self::MeksoGfm
+        | Self::MeksoMathml
+        | Self::Blocks
+        | Self::Tree
+        | Self::Raw
+        | Self::Json => None,
     })]
     pub(crate) fn text_layout(self) -> Option<TextLayout> {
         match self {
             Self::Brackets => Some(TextLayout::Groups),
             Self::Plain => Some(TextLayout::Plain),
-            Self::Mekso | Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+            Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks
+            | Self::Tree
+            | Self::Raw
+            | Self::Json => None,
         }
     }
 }
@@ -1900,6 +1914,12 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<()> {
+    // `--ascii` selects ASCII TeX notation. MathML has no such notation.
+    if input.format == GentufaFormat::MeksoMathml && glyphs == GlyphStyle::Ascii {
+        return Err(anyhow!(
+            "`--ascii` is not compatible with `--format mekso/mathml`"
+        ));
+    }
     validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
     if input.format != GentufaFormat::Blocks {
         validate_not_present(
@@ -1939,7 +1959,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
             )?;
         }
         GentufaFormat::Json => {
@@ -1953,13 +1973,13 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
             )?;
         }
         GentufaFormat::Blocks => {
             validate_no_indent(
                 input.indent,
-                "`--indent` is only supported with raw, JSON, and tree output",
+                "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
             )?;
             validate_not_present(
                 input.show_defs,
@@ -1975,16 +1995,26 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
             )?;
             let _ = resolve_gentufa_blocks_output_type(input)?;
         }
         GentufaFormat::Tree => {}
-        GentufaFormat::Brackets | GentufaFormat::Plain | GentufaFormat::Mekso => {
+        GentufaFormat::Brackets | GentufaFormat::Plain | GentufaFormat::MeksoGfm => {
             validate_no_indent(
                 input.indent,
-                "`--indent` is only supported with raw, JSON, and tree output",
+                "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
             )?;
+            validate_not_present(
+                input.show_spans,
+                "`--show-spans` is only supported with `--format tree`",
+            )?;
+            validate_not_present(
+                input.show_refs,
+                "`--show-refs` is only supported with `--format tree`",
+            )?;
+        }
+        GentufaFormat::MeksoMathml => {
             validate_not_present(
                 input.show_spans,
                 "`--show-spans` is only supported with `--format tree`",
