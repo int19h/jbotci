@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 #[allow(unused_imports)]
 use bityzba::expensive_ensures;
-use bityzba::{invariant, new, requires};
+use bityzba::{expensive_invariant, invariant, new, requires};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
@@ -146,7 +146,7 @@ impl ImportedDictionary {
 ///
 /// Built by [`parse_lensisku_json`] from an export row that is a word, so
 /// downstream code never encounters a non-word row.
-#[invariant(
+#[expensive_invariant(
     rafsi.iter().enumerate().all(|(index, claim)| {
         let form = StoredKey::of(&claim.form);
         rafsi[..index]
@@ -239,7 +239,7 @@ impl LensiskuRow {
                     .iter()
                     .all(|rafsi| rafsi.standing == RafsiClaimKind::Experimental))
     }) || ret.is_err())]
-    #[ensures(
+    #[expensive_ensures(
         ret.iter().flat_map(|entry| &entry.rafsi).all(|claim| {
             (claim.standing == RafsiClaimKind::Official)
                 == old(self.rafsi.iter().map(|form| StoredKey::of(form)).collect::<Vec<_>>())
@@ -1055,6 +1055,35 @@ mod tests {
                 ("re'e", RafsiClaimKind::Official),
                 ("ren", RafsiClaimKind::Official),
                 ("tre", RafsiClaimKind::Experimental),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_rafsi_twice_in_one_column_is_one_claim() {
+        // `ma'z` and `mahz` are two spellings of one form. The first spelling
+        // stays.
+        let json = r#"[
+            {
+                "word": "ckeji",
+                "word_type": "gismu",
+                "definition": "x",
+                "definition_id": 6,
+                "score": 1.0,
+                "rafsi": "cke kej cke",
+                "experimental_rafsi": "ma'z mahz",
+                "user": {"username": "test"}
+            }
+        ]"#;
+        let dictionary = parse_lensisku_json(json).expect("valid entry");
+        assert_eq!(
+            rafsi_claims(&dictionary.entries[0]),
+            [
+                ("cke", RafsiClaimKind::Official),
+                ("kej", RafsiClaimKind::Official),
+                ("ma'z", RafsiClaimKind::Experimental),
             ]
         );
     }
