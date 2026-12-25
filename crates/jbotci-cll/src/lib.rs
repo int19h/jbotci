@@ -1458,14 +1458,17 @@ mod tests {
     fn edition_version_must_match_the_pinned_release_tag_exactly() {
         let check = vendor_metadata::check_version_matches_release_tag;
 
-        assert!(check("colojban-1.3.2", "v1.3.2").is_ok());
-        assert!(check("colojban-1.3.3", "v1.3.3").is_ok());
-        assert!(check("1.3.2", "v1.3.2").is_err(), "no edition prefix");
-        assert!(check("colojban-1.3.2", "1.3.2").is_err(), "tag without v");
-        assert!(check("-1.3.2", "v1.3.2").is_err(), "empty edition prefix");
-        assert!(check("colojban1.3.2", "v1.3.2").is_err(), "missing hyphen");
-        assert!(check("colojban-1.3.2", "v1.3.3").is_err(), "version drift");
-        assert!(check("colojban-1.3.2", "v").is_err(), "empty tag version");
+        assert!(check("cabjbo-1.5.0", "v1.5.0").is_ok());
+        assert!(check("cabjbo-1.5.1", "v1.5.1").is_ok());
+        // The check does not name the edition. Releases before 1.5.0 used the
+        // prefix `colojban`, and they still match their own tags.
+        assert!(check("colojban-1.3.7", "v1.3.7").is_ok());
+        assert!(check("1.5.0", "v1.5.0").is_err(), "no edition prefix");
+        assert!(check("cabjbo-1.5.0", "1.5.0").is_err(), "tag without v");
+        assert!(check("-1.5.0", "v1.5.0").is_err(), "empty edition prefix");
+        assert!(check("cabjbo1.5.0", "v1.5.0").is_err(), "missing hyphen");
+        assert!(check("cabjbo-1.5.0", "v1.5.1").is_err(), "version drift");
+        assert!(check("cabjbo-1.5.0", "v").is_err(), "empty tag version");
     }
 
     #[test]
@@ -2506,7 +2509,7 @@ mod tests {
     #[ensures(true)]
     fn web_html_matches_reviewed_section_hashes() {
         let site = embedded_cll_site().expect("embedded CLL should load");
-        // These hashes pin the reviewed v1.3.7 source. The grammar rules keep
+        // These hashes pin the reviewed CLL 1.5.0 source. The grammar rules keep
         // their subsection pages. Section 9.6 now uses the xorlo descriptors.
         let cases = [
             (
@@ -4720,7 +4723,7 @@ mod tests {
         assert!(!html.contains("href=\"../vlacku/-----\""));
     }
 
-    /// The vendored book has 917 cmavo-entry rows. This counts the links.
+    /// The vendored book has 997 cmavo-entry rows. This counts the links.
     #[test]
     #[requires(true)]
     #[ensures(true)]
