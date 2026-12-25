@@ -14,7 +14,7 @@ use crate::cmavo_table::{
     bracketed_dictionary_word, cmavo_or_gismu_cell_inlines, cmavo_valsi_part_inline,
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
-use crate::quote::{QuotationMarks, QuoteDepth};
+use crate::quote::QuoteDepth;
 use crate::visitor::{CllBlockVisitor, walk_inline_mut, walk_through_phrase_spans};
 use crate::xml_space::{
     NO_BREAK_SPACE, collapse_xml_space, is_all_xml_space, is_xml_space, plain_text_projection,
@@ -3442,11 +3442,11 @@ fn synthetic_anchor_id(prefix: &str, context: &SectionParseContext, node: Node<'
     hasher.update(context.section_id.as_bytes());
     hasher.update(b"|");
     // The id names the block, so it must not change when the text readers
-    // change how they write the block. The marks of quotations came to the
-    // plain text after these ids were published, and links to the ids must
-    // keep working, so the hash reads the text without them.
+    // change how they write the block. Links to the published ids must keep
+    // working, so the hash reads the text as it was when the ids were
+    // published (`XmlTextReading::BlockId`).
     hasher.update(
-        normalized_plain_text(&visible_text_raw_with(node, QuotationMarks::Omitted)).as_bytes(),
+        normalized_plain_text(&visible_text_raw_with(node, XmlTextReading::BlockId)).as_bytes(),
     );
     let digest = hasher.finalize();
     let hex = base16ct::lower::encode_string(&digest[..10]);
@@ -5090,35 +5090,54 @@ pub(crate) fn visible_text(node: Node<'_, '_>) -> String {
 #[requires(node.is_element())]
 #[ensures(true)]
 pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
-    visible_text_raw_with(node, QuotationMarks::Written)
+    visible_text_raw_with(node, XmlTextReading::Book)
 }
 
-/// The visible text of `node`, with or without the marks of its
-/// quotations.
+/// How a reader of the book's XML writes the visible text.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XmlTextReading {
+    /// Every text that people read, search or embed. A quotation has its
+    /// marks, and a space stands only where the source has XML whitespace,
+    /// the same rule as the inline model (#1401). An element boundary adds
+    /// no space, so a word before a period reads `John.`.
+    Book,
+    /// Only the hash behind a synthetic block id. The published ids were
+    /// hashed from text without quotation marks and with a space on each
+    /// side of every child element other than a formula. Links to the ids
+    /// must keep working, so this reading keeps that text.
+    BlockId,
+}
+
+/// The visible text of `node` in the given reading.
 #[requires(node.is_element())]
 #[ensures(true)]
-fn visible_text_raw_with(node: Node<'_, '_>, quotation_marks: QuotationMarks) -> String {
+fn visible_text_raw_with(node: Node<'_, '_>, reading: XmlTextReading) -> String {
     if is_math_root(node) {
         return render_math_text(node);
     }
     let mut output = String::new();
-    if quotation_marks == QuotationMarks::Written && node.has_tag_name("quote") {
+    if reading == XmlTextReading::Book && node.has_tag_name("quote") {
         // A quotation reads with its marks, the way the book shows it
         // (`crate::quote`). The marks hold the quoted text tight, so the
-        // body loses the XML whitespace at its two ends. A quotation with
-        // no visible text gives no inline (see `push_element_inlines`), so
-        // it gives no marks either.
+        // XML whitespace at the two ends of the body goes outside them, as
+        // the inline model places it (#1401). A quotation with no visible
+        // text gives no marks, so only its whitespace stays.
         let mut body = String::new();
-        append_visible_children(node, quotation_marks, |_| true, &mut body);
-        let body = trim_xml_space(&body);
-        if !body.is_empty() {
+        append_visible_children(node, reading, |_| true, &mut body);
+        let quoted = trim_xml_space(&body);
+        if quoted.is_empty() {
+            output = body;
+        } else {
             let marks = QuoteDepth::of_node(node).marks();
+            output.push_str(&body[..body.len() - trim_xml_space_start(&body).len()]);
             output.push(marks.open);
-            output.push_str(body);
+            output.push_str(quoted);
             output.push(marks.close);
+            output.push_str(&body[trim_xml_space_end(&body).len()..]);
         }
     } else {
-        append_visible_children(node, quotation_marks, |_| true, &mut output);
+        append_visible_children(node, reading, |_| true, &mut output);
     }
     output
 }
@@ -5142,7 +5161,7 @@ pub(crate) fn line_text_without_comment(line: Node<'_, '_>) -> String {
     let mut text = String::new();
     append_visible_children(
         line,
-        QuotationMarks::Written,
+        XmlTextReading::Book,
         |child| !child.has_tag_name("comment"),
         &mut text,
     );
@@ -5163,7 +5182,7 @@ pub(crate) fn lojban_line_text(line: Node<'_, '_>) -> String {
     let mut text = String::new();
     append_visible_children(
         line,
-        QuotationMarks::Written,
+        XmlTextReading::Book,
         |child| {
             if child.has_tag_name("comment") {
                 return false;
@@ -5185,11 +5204,15 @@ pub(crate) fn lojban_line_text(line: Node<'_, '_>) -> String {
 /// Append the visible text of `node`'s children to `output`, the same as
 /// [`visible_text_raw_with`], but leave out each child element that
 /// `include` rejects.
+///
+/// In the book reading, the text around a child element holds its own
+/// spaces, so a child adds none: `<valsi>John</valsi>.` reads `John.`, and
+/// a formula before a period reads `2+2=4.`.
 #[requires(node.is_element())]
 #[ensures(output.len() >= old(output.len()))]
 fn append_visible_children(
     node: Node<'_, '_>,
-    quotation_marks: QuotationMarks,
+    reading: XmlTextReading,
     include: impl Fn(Node<'_, '_>) -> bool,
     output: &mut String,
 ) {
@@ -5197,15 +5220,13 @@ fn append_visible_children(
         if child.is_text() {
             output.push_str(child.text().unwrap_or_default());
         } else if child.is_element() && !is_skipped_text_child(child) && include(child) {
-            if is_math_root(child) {
-                // A formula reads as its linear text, in the place where the
-                // book writes it. The text around it holds its own spaces,
-                // so a formula before a period reads `2+2=4.`.
-                output.push_str(&render_math_text(child));
+            let text = visible_text_raw_with(child, reading);
+            if reading == XmlTextReading::BlockId && !is_math_root(child) {
+                output.push(' ');
+                output.push_str(&text);
+                output.push(' ');
             } else {
-                output.push(' ');
-                output.push_str(&visible_text_raw_with(child, quotation_marks));
-                output.push(' ');
+                output.push_str(&text);
             }
         }
     }
@@ -6531,8 +6552,9 @@ mod tests {
     }
 
     /// The text of `inlines` joined exactly as written. Unlike
-    /// `inline_plain_text`, it adds no space after a wrapper, so it shows
-    /// whether the importer kept or lost a space.
+    /// `inline_plain_text`, it does not join runs of whitespace and writes no
+    /// quotation marks, so it shows whether the importer kept, lost or
+    /// doubled a space.
     #[requires(true)]
     #[ensures(true)]
     fn flat_text(inlines: &[CllInline]) -> String {
@@ -6926,9 +6948,9 @@ mod tests {
             assert_eq!(output, expected, "{name} of {xml:?}: {inlines:?}");
         }
         // The tree holds the same words and spaces as the plain-link HTML
-        // without its tags. `flat_text` adds no separator of its own, so a
-        // lost or doubled space shows here even where the plain projection
-        // hides it.
+        // without its tags. `flat_text` does not join whitespace, so a
+        // doubled space shows here even though the plain projection joins
+        // it.
         let mut untagged = String::new();
         let mut in_tag = false;
         for ch in expected[1].chars() {
@@ -7129,7 +7151,7 @@ mod tests {
                 "A <q><em>broda</em> now</q>.",
                 "A “*broda* now”.",
                 "A “*broda* now”.",
-                "A \u{201c}broda now\u{201d} .",
+                "A \u{201c}broda now\u{201d}.",
             ],
         ),
         (
@@ -7147,7 +7169,7 @@ mod tests {
         ),
         (
             "A<emphasis><emphasis>{S}</emphasis>broda</emphasis>.",
-            ["A <em>broda</em>.", "A *broda*.", "A *broda*.", "A broda ."],
+            ["A <em>broda</em>.", "A *broda*.", "A *broda*.", "A broda."],
         ),
         (
             "A<valsi>{S}broda{S}{I}</valsi>B",
@@ -7199,12 +7221,7 @@ mod tests {
         ),
         (
             "A<emphasis>bro{S}da</emphasis>.",
-            [
-                "A<em>bro da</em>.",
-                "A*bro da*.",
-                "A*bro da*.",
-                "A bro da .",
-            ],
+            ["A<em>bro da</em>.", "A*bro da*.", "A*bro da*.", "Abro da."],
         ),
         (
             "{S}<emphasis>{S}broda{S}{I}</emphasis>{S}",
@@ -7216,36 +7233,36 @@ mod tests {
                 "of <q>{D}</q>.",
                 "of “broda”.",
                 "of “broda”.",
-                "of \u{201c}broda\u{201d} .",
+                "of \u{201c}broda\u{201d}.",
             ],
         ),
         // Padding at the start of the first text and a space after a link
         // go at input trim, as before.
         (
             "A<emphasis> broda</emphasis> B",
-            ["A<em>broda</em> B", "A*broda* B", "A*broda* B", "A broda B"],
+            ["A<em>broda</em> B", "A*broda* B", "A*broda* B", "Abroda B"],
         ),
         (
             "A <emphasis>{V} </emphasis>B",
-            ["A <em>{D}</em>B", "A *broda*B", "A *broda*B", "A broda B"],
+            ["A <em>{D}</em>B", "A *broda*B", "A *broda*B", "A brodaB"],
         ),
         ("A<emphasis> </emphasis>B", ["A B", "A B", "A B", "A B"]),
         ("A<emphasis/>B", ["AB", "AB", "AB", "AB"]),
         (
             "A<anchor xml:id=\"probe\"> </anchor>B",
-            ["A{H}B", "AB", "AB", "A B"],
+            ["A{H}B", "AB", "AB", "AB"],
         ),
         (
             "A<xref linkend=\"probe\"> </xref>B",
-            ["A{X}B", "AprobeB", "AprobeB", "A probe B"],
+            ["A{X}B", "AprobeB", "AprobeB", "AprobeB"],
         ),
         (
             "A<link linkend=\"probe\">{S}</link>B",
-            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
+            ["A{L}B", "AprobeB", "AprobeB", "AprobeB"],
         ),
         (
             "A<link linkend=\"probe\"> </link>B",
-            ["A{L}B", "AprobeB", "AprobeB", "A probe B"],
+            ["A{L}B", "AprobeB", "AprobeB", "AprobeB"],
         ),
         (
             "A<elidable>{S}</elidable>B",
@@ -7253,7 +7270,7 @@ mod tests {
                 "A<span class=\"cll-elidable\"></span>B",
                 "A[]B",
                 "A[]B",
-                "A B",
+                "AB",
             ],
         ),
         (
@@ -7262,7 +7279,7 @@ mod tests {
                 "A<span class=\"cll-elidable\"></span>B",
                 "A[]B",
                 "A[]B",
-                "A B",
+                "AB",
             ],
         ),
     ];
@@ -7314,7 +7331,7 @@ mod tests {
                 "of <q>cusku</q>.".to_owned(),
                 "of “cusku”.".to_owned(),
                 "of “cusku”.".to_owned(),
-                "of \u{201c}cusku\u{201d} .".to_owned(),
+                "of \u{201c}cusku\u{201d}.".to_owned(),
             ],
             "{xml}"
         );
@@ -7423,7 +7440,7 @@ mod tests {
                 "A<sub>broda</sub>",
                 "A<sub>broda</sub>",
                 "Abroda",
-                "A broda",
+                "Abroda",
             ),
         ] {
             let xml = spacing_probe_xml(&format!(
@@ -9835,7 +9852,7 @@ mod tests {
                 "{cell_xml} reached the word view: {inlines:?}"
             );
             let expected = if cell_xml.contains("[<valsi>") {
-                "[ . ]"
+                "[.]"
             } else if cell_xml.contains("...") {
                 "..."
             } else {
@@ -9874,7 +9891,7 @@ mod tests {
             rows[0][2].as_data(),
             data!(CllCmavoListCell::Other { .. })
         ));
-        assert_eq!(crate::inline_plain_text(rows[0][2].inlines()), "[ klama ]");
+        assert_eq!(crate::inline_plain_text(rows[0][2].inlines()), "[klama]");
     }
 
     #[test]
@@ -9938,11 +9955,15 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_paragraph_keeps_spaces_inside_a_bracketed_valsi() {
+    fn a_paragraph_keeps_a_bracketed_valsi_tight() {
+        // The source has no whitespace inside the brackets, so the plain
+        // text has none either (#1411).
         let alone = paragraph_text("<para>[<valsi>klama</valsi>]</para>");
         let after_text = paragraph_text("<para>see [<valsi>klama</valsi>]</para>");
-        assert_eq!(alone, "[ klama ]");
-        assert_eq!(after_text, "see [ klama ]");
+        let spaced = paragraph_text("<para>see [ <valsi>klama</valsi> ]</para>");
+        assert_eq!(alone, "[klama]");
+        assert_eq!(after_text, "see [klama]");
+        assert_eq!(spaced, "see [ klama ]");
     }
 
     #[requires(true)]
@@ -10438,11 +10459,20 @@ mod tests {
             );
         }
 
-        let split =
+        // A child element adds no space (#1411): with no whitespace in the
+        // source, the parts are one written word. Whitespace in the source
+        // keeps two words.
+        let joined =
             probe_inlines("<para><valsi valid=\"maybe\">jbo<phrase>bliku</phrase></valsi></para>");
         assert!(
+            is_dictionary_word_link(&joined, "jbobliku", "jbobliku"),
+            "a child with no whitespace joins the word, got {joined:?}"
+        );
+        let split =
+            probe_inlines("<para><valsi valid=\"maybe\">jbo <phrase>bliku</phrase></valsi></para>");
+        assert!(
             is_unlinked_lojban_word(&split, "jbo bliku"),
-            "a padded child stays two words, got {split:?}"
+            "whitespace before a child keeps two words, got {split:?}"
         );
 
         for (cell_xml, word) in [
@@ -11680,22 +11710,87 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn the_xml_reader_marks_only_a_quotation_with_text() {
-        let text_of = |xml: &str, quotation_marks: QuotationMarks| {
+        let text_of = |xml: &str, reading: XmlTextReading| {
             let document = Document::parse(xml).unwrap_or_else(|error| panic!("{xml}: {error}"));
-            normalized_plain_text(&visible_text_raw_with(
-                document.root_element(),
-                quotation_marks,
-            ))
+            normalized_plain_text(&visible_text_raw_with(document.root_element(), reading))
         };
         let quoted = "<para>a <quote> x <quote>y</quote> </quote> b</para>";
         assert_eq!(
-            text_of(quoted, QuotationMarks::Written),
+            text_of(quoted, XmlTextReading::Book),
             "a \u{201c}x \u{2018}y\u{2019}\u{201d} b"
         );
-        assert_eq!(text_of(quoted, QuotationMarks::Omitted), "a x y b");
+        assert_eq!(text_of(quoted, XmlTextReading::BlockId), "a x y b");
         assert_eq!(
-            text_of("<para>a <quote> </quote> b</para>", QuotationMarks::Written),
+            text_of("<para>a <quote> </quote> b</para>", XmlTextReading::Book),
             "a b"
+        );
+    }
+
+    /// Both readers of book text, the XML reader and the plain text of the
+    /// imported inlines, write a space only where the source has XML
+    /// whitespace (#1411). An element boundary adds no space, the space
+    /// that the source writes before or after an element stays, and the
+    /// edge whitespace of a quotation goes outside its marks. The rule
+    /// reads only the source whitespace, so a word, a comma and a period
+    /// after an element are all the same.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_text_spaces_only_where_the_source_has_whitespace() {
+        let xml_text = |xml: &str| {
+            let document = Document::parse(xml).unwrap_or_else(|error| panic!("{xml}: {error}"));
+            normalized_plain_text(&visible_text_raw(document.root_element()))
+        };
+        let inline_text = |xml: &str| inline_plain_text(&probe_inlines(xml));
+        for (xml, expected) in [
+            (
+                "<para>I say <quote>I'm John</quote>.</para>",
+                "I say \u{201c}I'm John\u{201d}.",
+            ),
+            (
+                "<para>a <foreignphrase>Homo sapiens</foreignphrase>.</para>",
+                "a Homo sapiens.",
+            ),
+            (
+                "<para>ratio, <mmlinlinemath><mi>φ</mi></mmlinlinemath>, phi</para>",
+                "ratio, φ, phi",
+            ),
+            ("<para>the <valsi>zei</valsi>s from</para>", "the zeis from"),
+            ("<para>a <emphasis>b</emphasis> c</para>", "a b c"),
+            ("<para>a<emphasis>b</emphasis>c</para>", "abc"),
+            ("<para>a<quote> </quote>b</para>", "a b"),
+            (
+                "<para>(<quote>roda</quote>)</para>",
+                "(\u{201c}roda\u{201d})",
+            ),
+        ] {
+            assert_eq!(xml_text(xml), expected, "XML reader: {xml}");
+            assert_eq!(
+                inline_text(xml),
+                expected,
+                "inline model: {xml}: {:?}",
+                probe_inlines(xml)
+            );
+        }
+        // The tree drops padding at the start of a wrapper's first text at
+        // input trim (#1401), and so does the HTML. Only the XML reader
+        // keeps that space; the book has no such quotation.
+        let padded = "<para>a<quote> x </quote>b</para>";
+        assert_eq!(xml_text(padded), "a \u{201c}x\u{201d} b");
+        assert_eq!(inline_text(padded), "a\u{201c}x\u{201d} b");
+        // The hash behind a synthetic block id keeps the text that the
+        // published ids were made from, with a space around each element
+        // other than a formula.
+        let document = Document::parse(
+            "<para>a<emphasis>b</emphasis>. <mmlinlinemath><mi>x</mi></mmlinlinemath>.</para>",
+        )
+        .expect("the probe is well formed");
+        assert_eq!(
+            normalized_plain_text(&visible_text_raw_with(
+                document.root_element(),
+                XmlTextReading::BlockId
+            )),
+            "a b . x."
         );
     }
 
@@ -11716,7 +11811,7 @@ mod tests {
         };
         let expected = concat!(
             "\u{201c}Small\u{201d} is an English word, and ",
-            "\u{201c}it means \u{2018}little \u{201c}tiny\u{201d}\u{2019}\u{201d} ."
+            "\u{201c}it means \u{2018}little \u{201c}tiny\u{201d}\u{2019}\u{201d}."
         );
         assert_eq!(text, expected);
         assert_eq!(crate::blocks_plain_text(site, &blocks), expected);
