@@ -5139,6 +5139,10 @@ mod tests {
         for chapter in &site.chapters {
             visitor.visit_blocks(&chapter.prelude_blocks);
         }
+        // Each formula sits in exactly one chapter prelude, section or
+        // example. A section holds an example only as a reference by id, so
+        // the walk meets each formula once, and the count below must equal
+        // the number of math roots in the source.
         for section in site.sections_by_id.values() {
             visitor.visit_blocks(&section.blocks);
         }
@@ -5157,8 +5161,9 @@ mod tests {
                 .count();
         }
         assert!(source_formulas > 0);
-        assert!(
-            visitor.formulas.len() >= source_formulas,
+        assert_eq!(
+            visitor.formulas.len(),
+            source_formulas,
             "the visit met {} formulas, and the book has {source_formulas}",
             visitor.formulas.len()
         );
