@@ -8573,8 +8573,8 @@ fn audit_cll_fixture_section_provenance(
 /// reject provenance that is malformed in itself; a fixture that still records
 /// `chapter = 22` / `section-number = "22.1"` for a chrestomathy section is
 /// perfectly well shaped - it just names a division the book no longer puts
-/// that section in, and since colojban that chapter number belongs to a real
-/// chapter. Only a site-aware check can see that, so it reports here.
+/// that section in, and in the vendored edition that chapter number belongs
+/// to a real chapter. Only a site-aware check can see that, so it reports here.
 #[requires(fixture.test_case.is_valid_fixture_metadata())]
 #[requires(provenance.is_cll())]
 #[requires(!section_id.is_empty())]
@@ -17825,8 +17825,8 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         assert!(values.contains(&"joined translation".to_owned()));
     }
 
-    /// A site holding a single appendix section, matching how colojban files
-    /// the chrestomathy.
+    /// A site holding a single appendix section, matching how the vendored
+    /// edition files the chrestomathy.
     #[requires(!section_id.is_empty())]
     #[ensures(ret.sections_by_id.contains_key(section_id))]
     fn test_appendix_site(chapter_id: &str, section_id: &str) -> CllSite {
@@ -17887,8 +17887,8 @@ const generatedWasmPath = "assets/missing.wasm";"#,
 
     /// The audit owns site-relative staleness: the old chrestomathy shape is
     /// perfectly well formed on its own - so fixture load cannot and must not
-    /// reject it - but it names chapter 22, which colojban gives to a real
-    /// chapter, for a section the book files under an appendix.
+    /// reject it - but it names chapter 22, which the vendored edition gives to
+    /// a real chapter, for a section the book files under an appendix.
     #[test]
     #[requires(true)]
     #[ensures(true)]
