@@ -8,6 +8,16 @@ use bityzba::{invariant, requires};
 use jbotci_morphology::{WordKind, strip_lojban_diacritic};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod measurement;
+mod surface;
+
+pub use surface::{
+    LujvoFragmentKind, LujvoFragmentRenderError, SourceSurface,
+    phoneme_render_options_for_orthography, render_lojban_text_for_orthography,
+    render_lojban_text_for_orthography_with_options, render_lujvo_fragment_for_orthography,
+};
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]

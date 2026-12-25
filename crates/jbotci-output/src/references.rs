@@ -25,8 +25,8 @@ use jbotci_tree::TreeVisitor;
 use serde::{Deserialize, Serialize};
 
 use crate::TreeRenderOptions;
-use crate::surface::phoneme_render_options_for_orthography;
 use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthography};
+use jbotci_orthography::phoneme_render_options_for_orthography;
 
 /// A reference name. `stem` is the start of the word that the name stands
 /// for, and `stem_kind` is the kind of that word. A view that writes the
