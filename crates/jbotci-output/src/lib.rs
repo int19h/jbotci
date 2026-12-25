@@ -49,7 +49,8 @@ use jbotci_morphology::WordLike;
 pub use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark};
 pub use jbotci_orthography::LojbanOrthography;
 pub use jbotci_orthography::{
-    LujvoFragmentKind, LujvoFragmentRenderError, SourceSurface,
+    LujvoFragmentKind, LujvoFragmentRenderError, SourceSurface, display_lojban_phoneme_options,
+    display_lojban_text, display_lojban_text_if, display_lujvo_fragment,
     phoneme_render_options_for_orthography, render_lojban_text_for_orthography,
     render_lojban_text_for_orthography_with_options, render_lujvo_fragment_for_orthography,
 };
