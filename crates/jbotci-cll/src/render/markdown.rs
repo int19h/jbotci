@@ -575,6 +575,15 @@ impl BlockStartLiteral {
     )]
     fn push_literal(&mut self, output: &mut jbotci_budget::TextBuffer, text: &str) {
         let next = match self.as_data() {
+            // The second pass places the escape by the offsets of the first
+            // pass, so its literal text must be the same. After the scope
+            // fails, a text that needs a scope buffer comes back empty, and
+            // the offsets no longer hold. Nothing more reaches the output
+            // then, and the caller discards it, so the escape ends here.
+            data!(BlockStartLiteral::Escaping { .. }) if output.scope().is_exceeded() => {
+                *self = new!(BlockStartLiteral::Closed);
+                return;
+            }
             data!(BlockStartLiteral::Measuring { literal_len }) => {
                 new!(BlockStartLiteral::Measuring {
                     literal_len: *literal_len + text.len(),
@@ -1937,6 +1946,7 @@ mod tests {
     /// A limited buffer keeps only part of the output. At every limit up to
     /// the full length, each block-start path either reports the limit
     /// through the scope or gives the full output, with no contract failure.
+    /// This includes a scope that fails while the second pass escapes.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -1954,6 +1964,24 @@ mod tests {
                 text(" "),
                 CllInline::Emphasis {
                     inlines: vec![text(" x")],
+                },
+            ],
+            // The scope fails in the second pass, after which a text with
+            // `&` comes back empty, so the literal text is shorter than in
+            // the first pass. Next comes markup, or a text in a phrase that
+            // adds no markup.
+            vec![
+                text("# a&b"),
+                CllInline::Emphasis {
+                    inlines: vec![text(&"c".repeat(40))],
+                },
+            ],
+            vec![
+                text("# a&b"),
+                CllInline::LanguageSpan {
+                    kind: CllLanguageSpanKind::Phrase { role: None },
+                    language: CllLanguage::parse("en"),
+                    inlines: vec![text("xyz")],
                 },
             ],
         ] {
