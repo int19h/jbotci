@@ -2236,7 +2236,7 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
     ]))
     .expect("UTF-8");
     assert!(
-        price.contains("price \\$5") && price.ends_with("$2$\n"),
+        price.contains("price \\$5") && price.ends_with("$`2`$\n"),
         "{price}"
     );
     let backslash = String::from_utf8(run_success_bytes(&[
@@ -2248,7 +2248,7 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
     ]))
     .expect("UTF-8");
     assert!(
-        backslash.contains("a\\\\b") && backslash.ends_with("$2$\n"),
+        backslash.contains("a\\\\b") && backslash.ends_with("$`2`$\n"),
         "{backslash}"
     );
 }
@@ -2257,7 +2257,7 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
-    let expected = b"li $(3+4) \\times 5$ du li $35$\n";
+    let expected = b"li $`(3+4) \\times 5`$ du li $`35`$\n";
     for color in ["never", "always"] {
         let color = format!("--color={color}");
         assert_eq!(
@@ -2280,7 +2280,7 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
         run_success_bytes(&[
             "jbotci", "gentufa", "--format", "mekso", "--ascii", "su'e re"
         ]),
-        b"$\\le 2$\n"
+        b"$`\\le 2`$\n"
     );
 
     let path = unique_cli_output_path("gentufa-mekso-output", "txt");
@@ -2298,7 +2298,7 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
         ]),
         b""
     );
-    assert_eq!(fs::read(&path).expect("mekso output file"), b"$12$\n");
+    assert_eq!(fs::read(&path).expect("mekso output file"), b"$`12`$\n");
     let _ = fs::remove_file(path);
 }
 
@@ -2313,18 +2313,18 @@ fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
     for (text, normal, elided) in [
         (
             "xy re boi klama .i li re su'i",
-            "$\\mathrm{x2}$ boi klama .i li $2$ su'i ‼‼\n",
-            "$\\mathrm{x2}$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+            "$`\\mathrm{x2}`$ boi klama .i li $`2`$ su'i ‼‼\n",
+            "$`\\mathrm{x2}`$ boi klama vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
         ),
         (
             "xy boi xi re boi klama .i li re su'i",
-            "$x_{2}$ klama .i li $2$ su'i ‼‼\n",
-            "$x$ boi xi $2$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+            "$`x_{2}`$ klama .i li $`2`$ su'i ‼‼\n",
+            "$`x`$ boi xi $`2`$ boi klama vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
         ),
         (
             "re boi xi ci boi xi vo prenu .i li re su'i",
-            "$2_{3_{4}}$ prenu .i li $2$ su'i ‼‼\n",
-            "$2$ boi xi $3$ boi xi $4$ boi prenu ku vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+            "$`2_{3_{4}}`$ prenu .i li $`2`$ su'i ‼‼\n",
+            "$`2`$ boi xi $`3`$ boi xi $`4`$ boi prenu ku vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
         ),
     ] {
         for (show_elided, expected) in [(None, normal), (Some("--show-elided"), elided)] {
