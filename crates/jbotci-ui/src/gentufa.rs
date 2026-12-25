@@ -2701,9 +2701,12 @@ fn mekso_formula_mounted() {
 /// and the same action closes it. A click that ends a drag selection is not
 /// a click on the formula. A click on another formula moves the popup there.
 /// A press outside the pair closes the popup. The hover card of a word in
-/// the popup counts as inside. Escape in the pair, or with nothing focused,
-/// closes the popup and puts focus back on the formula. Hover and focus
-/// open nothing.
+/// the popup counts as inside. Escape anywhere in the output, or with
+/// nothing focused, closes the open popup and puts focus back on its
+/// formula, unless another control used the key. Focus that leaves the pair
+/// closes nothing. Hover and focus open nothing. When the popup opens or the
+/// user picks another tab, the page scrolls once, just enough to show the
+/// whole popup.
 ///
 /// The popup opens on the tab used last, for any formula. The first popup
 /// of a page load opens on the first tab, Lojban. The tab lives in this
@@ -2851,6 +2854,14 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         formula.setAttribute('aria-expanded', 'false');
         if (focus) { formula.focus(); }
     };
+    // Places the popup at once and scrolls the page just enough to show it.
+    // An open and a tab change by the user each call it once. The frame loop
+    // never scrolls, because that would fight a scroll by the user.
+    const reveal = (pair) => {
+        cancelAnimationFrame(frame);
+        place();
+        pair.popup.scrollIntoView({ block: 'nearest' });
+    };
     const show = (pair) => {
         close(false);
         open = pair;
@@ -2859,8 +2870,7 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         select(pair, currentTab(pair.popup), false);
         // The first placement runs at once, so the popup never paints at its
         // old place.
-        place();
-        pair.popup.scrollIntoView({ block: 'nearest' });
+        reveal(pair);
     };
     const toggle = (pair) => (same(refresh(), pair) ? close(false) : show(pair));
     const copiedTimers = new WeakMap();
@@ -2895,6 +2905,7 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         const tab = element.closest('.mekso-tab');
         if (tab && pair.popup.contains(tab)) {
             select(pair, tab.dataset.meksoTab, true);
+            reveal(pair);
             return;
         }
         const copy = element.closest('.mekso-copy');
@@ -2909,10 +2920,14 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         // A card handles its own keys.
         if (!element || element.closest('.bracket-dictionary-tooltip-external')) { return; }
         const pair = pairOf(element);
+        // The open popup owns an Escape that no other control used, from
+        // any item of its output, so focus that left the pair can still
+        // close it. Find and other controls outside the output keep the key.
         if (event.key === 'Escape') {
             const current = refresh();
+            if (!current || event.defaultPrevented) { return; }
             const unfocused = element === document.body || element === document.documentElement;
-            if (current && (same(pair, current) || unfocused)) {
+            if (unfocused || current.scope.contains(element)) {
                 event.preventDefault();
                 close(true);
             }
@@ -2930,6 +2945,7 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
             const tabs = tabsOf(pair.popup);
             const step = event.key === 'ArrowRight' ? 1 : tabs.length - 1;
             select(pair, tabs[(tabs.indexOf(tab) + step) % tabs.length].dataset.meksoTab, true);
+            reveal(pair);
         }
     });
     jbotciShell.addEventListener('copy', (event) => {
