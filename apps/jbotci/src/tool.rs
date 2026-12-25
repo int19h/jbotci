@@ -1877,7 +1877,7 @@ mod tests {
         .expect("mekso MCP gentufa output");
 
         assert_eq!(output.status, ToolStatus::Success);
-        assert_eq!(output.stdout, b"$12$\n");
+        assert_eq!(output.stdout, b"$`12`$\n");
         assert_eq!(
             output.content_type.as_deref(),
             Some("text/markdown; charset=utf-8")

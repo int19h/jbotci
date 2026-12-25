@@ -1542,6 +1542,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference markers are renderer annotations derived from semantic reference analysis",
     ),
     (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",
+        "two independent facts about the text written before; a text can start a line under a line with text, or continue a line with no text yet, so every combination is valid",
+    ),
+    (
         "crates/jbotci-gentufa/src/render.rs:EmbeddedGentufaFonts",
         "embedded font provider is a zero-sized access point for compile-time font bytes",
     ),

@@ -181,16 +181,17 @@ fn assemble(occurrences: Vec<PlainOccurrence>, formulas: Vec<PlannedFormula>) ->
 /// Whether compact notation can hold the occurrence: words of the source on
 /// one line that a literal can show (§4). A supplied terminator, a recovery
 /// marker or a hard break keeps the source order. TeX `\text{...}` and MathML
-/// `mtext` cannot carry a backslash, a caret or a tilde. Only a word that a
-/// formula keeps as a literal can hold such text, so a check per occurrence
-/// equals a check per literal.
+/// `mtext` cannot carry a backslash, a caret or a tilde. TeX text mode reads a
+/// backtick as an opening quote mark, and a backtick would end GitHub's inline
+/// math form early. Only a word that a formula keeps as a literal can hold
+/// such text, so a check per occurrence equals a check per literal.
 #[requires(true)]
 #[ensures(ret -> occurrence.leaves.iter().all(|leaf| leaf.role == BracketSourceFragmentRole::Normal))]
 fn notation_safe(occurrence: &PlainOccurrence) -> bool {
     occurrence.leaves.iter().all(|leaf| {
         leaf.role == BracketSourceFragmentRole::Normal
             && literal_part_is_valid(&leaf.text)
-            && !leaf.text.contains(['\\', '^', '~'])
+            && !leaf.text.contains(['\\', '^', '~', '`'])
     })
 }
 
@@ -4886,35 +4887,35 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn renders_acceptance_arithmetic() {
-        assert_eq!(render_bare_mex("ci su'i re prenu"), "$3+2$ prenu");
+        assert_eq!(render_bare_mex("ci su'i re prenu"), "$`3+2`$ prenu");
         for (source, expected) in [
-            ("re prenu cu klama", "$2$ prenu cu klama"),
-            ("mi viska re lo ci prenu", "mi viska $2$ lo $3$ prenu"),
+            ("re prenu cu klama", "$`2`$ prenu cu klama"),
+            ("mi viska re lo ci prenu", "mi viska $`2`$ lo $`3`$ prenu"),
             (
                 "li ci su'i vo pi'i mu du li cimu",
-                "li $(3+4) \\times 5$ du li $35$",
+                "li $`(3+4) \\times 5`$ du li $`35`$",
             ),
             (
                 "li ci su'i vo bi'e pi'i mu du li reci",
-                "li $3+4 \\times 5$ du li $23$",
+                "li $`3+4 \\times 5`$ du li $`23`$",
             ),
             (
                 "li pa su'i re bi'e pi'i ci bi'e te'a vo",
-                "li $1+2 \\times 3^{4}$",
+                "li $`1+2 \\times 3^{4}`$",
             ),
-            ("li pa vu'u re bi'e vu'u ci", "li $1-(2-3)$"),
-            ("li vei pa su'i re ve'o pi'i ci", "li $(1+2) \\times 3$"),
-            ("li ni'u re te'a ci", "li $(-2)^{3}$"),
+            ("li pa vu'u re bi'e vu'u ci", "li $`1-(2-3)`$"),
+            ("li vei pa su'i re ve'o pi'i ci", "li $`(1+2) \\times 3`$"),
+            ("li ni'u re te'a ci", "li $`(-2)^{3}`$"),
             (
                 "li fi'u ze su'i re fe'i mu",
-                "li $\\frac{\\frac{1}{7}+2}{5}$",
+                "li $`\\frac{\\frac{1}{7}+2}{5}`$",
             ),
-            ("li so fe'a re", "li $\\sqrt[2]{9}$"),
-            ("li zy du li ma'o fy boi xy", "li $z$ du li $f(x)$"),
-            ("li jo'i pa boi re te'u", "li $[1,2]$"),
+            ("li so fe'a re", "li $`\\sqrt[2]{9}`$"),
+            ("li zy du li ma'o fy boi xy", "li $`z`$ du li $`f(x)`$"),
+            ("li jo'i pa boi re te'u", "li $`[1,2]`$"),
             (
                 "li fu'a reboi ci pi'i voboi mu pi'i su'i",
-                "li $\\text{fu'a}\\;2\\;3\\;\\times\\;4\\;5\\;\\times\\;+$",
+                "li $`\\text{fu'a}\\;2\\;3\\;\\times\\;4\\;5\\;\\times\\;+`$",
             ),
         ] {
             assert_eq!(render(source), expected, "{source}");
@@ -4926,22 +4927,25 @@ mod tests {
     #[ensures(true)]
     fn renders_numbers_letters_and_suffixes() {
         for (source, expected) in [
-            ("pa mai mi re roi klama", "$1$ mai mi $2$ roi klama"),
+            ("pa mai mi re roi klama", "$`1`$ mai mi $`2`$ roi klama"),
             (
                 "li xy boi xi ci du li xy boi xi pa su'i xy boi xi re",
-                "li $x_{3}$ du li $x_{1}+x_{2}$",
+                "li $`x_{3}`$ du li $`x_{1}+x_{2}`$",
             ),
-            ("pa ki'o re ci ki'o vo", "$1\\,023\\,004$"),
-            ("pi ci mu ra'e pa vo re bi mu ze", "$.35\\overline{142857}$"),
-            ("re fi'u ze", "$\\frac{2}{7}$"),
-            ("ni'u pa", "$-1$"),
-            ("ci mu ce'i", "$35\\%$"),
-            ("ci ka'o re", "$3\\;\\text{ka'o}\\;2$"),
-            ("ji'i vo no", "$≈40$"),
-            ("ro re", "$\\text{ro re}$"),
-            ("xy ci klama", "$\\mathrm{x3}$ klama"),
-            ("mi nu'a su'i do", "mi nu'a $+$ do"),
-            ("mi nu'a te'a do", "mi nu'a $\\text{te'a}$ do"),
+            ("pa ki'o re ci ki'o vo", "$`1\\,023\\,004`$"),
+            (
+                "pi ci mu ra'e pa vo re bi mu ze",
+                "$`.35\\overline{142857}`$",
+            ),
+            ("re fi'u ze", "$`\\frac{2}{7}`$"),
+            ("ni'u pa", "$`-1`$"),
+            ("ci mu ce'i", "$`35\\%`$"),
+            ("ci ka'o re", "$`3\\;\\text{ka'o}\\;2`$"),
+            ("ji'i vo no", "$`≈40`$"),
+            ("ro re", "$`\\text{ro re}`$"),
+            ("xy ci klama", "$`\\mathrm{x3}`$ klama"),
+            ("mi nu'a su'i do", "mi nu'a $`+`$ do"),
+            ("mi nu'a te'a do", "mi nu'a $`\\text{te'a}`$ do"),
         ] {
             assert_eq!(render(source), expected, "{source}");
         }
@@ -4952,120 +4956,120 @@ mod tests {
     #[ensures(true)]
     fn renders_remaining_exact_acceptance_cases() {
         for (source, expected) in [
-            ("li vei pa su'i re", "li $(1+2)$"),
-            ("li vei pa su'i re ve'o", "li $(1+2)$"),
-            ("li fe'a so boi re ku'e", "li $\\text{fe'a}(9,2)$"),
-            ("li xy boi xi vei ny su'i pa ve'o", "li $x_{(n+1)}$"),
-            ("li la'e pa lu'u su'i ci", "li $\\text{la'e}(1)+3$"),
+            ("li vei pa su'i re", "li $`(1+2)`$"),
+            ("li vei pa su'i re ve'o", "li $`(1+2)`$"),
+            ("li fe'a so boi re ku'e", "li $`\\text{fe'a}(9,2)`$"),
+            ("li xy boi xi vei ny su'i pa ve'o", "li $`x_{(n+1)}`$"),
+            ("li la'e pa lu'u su'i ci", "li $`\\text{la'e}(1)+3`$"),
             (
                 "li ni'e ni canlu kei te'u su'i pa",
-                "li $\\text{ni'e}(\\text{ni canlu kei})+1$",
+                "li $`\\text{ni'e}(\\text{ni canlu kei})+1`$",
             ),
             (
                 "li re na'u tanjo te'u ci",
-                "li $2\\;\\text{na'u}(\\text{tanjo})\\;3$",
+                "li $`2\\;\\text{na'u}(\\text{tanjo})\\;3`$",
             ),
             (
                 "li pa su'i mo'e re prenu te'u pi'i ci",
-                "li $(1+\\text{mo'e}(2\\;\\text{prenu})) \\times 3$",
+                "li $`(1+\\text{mo'e}(2\\;\\text{prenu})) \\times 3`$",
             ),
-            ("li pa ni'u re su'i ci", "li $(\\text{pa ni'u re})+3$"),
+            ("li pa ni'u re su'i ci", "li $`(\\text{pa ni'u re})+3`$"),
             (
                 "li fu'a pa boi re su'i ci boi vo vu'u pi'i mu fe'i",
-                "li $\\text{fu'a}\\;1\\;2\\;+\\;3\\;4\\;-\\;\\times\\;5\\;\\div$",
+                "li $`\\text{fu'a}\\;1\\;2\\;+\\;3\\;4\\;-\\;\\times\\;5\\;\\div`$",
             ),
             (
                 "li pa su'i re pi'i ci vu'u vo fe'i mu su'i xa pi'i ze",
-                "li $\\left(\\frac{(1+2) \\times 3-4}{5}+6\\right) \\times 7$",
+                "li $`\\left(\\frac{(1+2) \\times 3-4}{5}+6\\right) \\times 7`$",
             ),
             (
                 "li pa bi'e su'i re bi'e su'i ci bi'e su'i vo bi'e su'i mu",
-                "li $1+(2+(3+(4+5)))$",
+                "li $`1+(2+(3+(4+5)))`$",
             ),
             (
                 "li re bi'e su'i ci bi'e pi'i vo bi'e su'i mu bi'e pi'i bi",
-                "li $2+3 \\times (4+5 \\times 8)$",
+                "li $`2+3 \\times (4+5 \\times 8)`$",
             ),
-            ("li re fe'i ci fe'i vo", "li $\\frac{\\frac{2}{3}}{4}$"),
-            ("li re te'a ci bi'e te'a vo", "li $2^{3^{4}}$"),
-            ("li re te'a ci te'a vo", "li $(2^{3})^{4}$"),
-            ("me'o re su'i re du me'o vo", "me'o $2+2$ du me'o $4$"),
-            ("li re su'i re du li vo", "li $2+2$ du li $4$"),
-            ("li re su'i pa lo'o", "li $2+1$ lo'o"),
+            ("li re fe'i ci fe'i vo", "li $`\\frac{\\frac{2}{3}}{4}`$"),
+            ("li re te'a ci bi'e te'a vo", "li $`2^{3^{4}}`$"),
+            ("li re te'a ci te'a vo", "li $`(2^{3})^{4}`$"),
+            ("me'o re su'i re du me'o vo", "me'o $`2+2`$ du me'o $`4`$"),
+            ("li re su'i re du li vo", "li $`2+2`$ du li $`4`$"),
+            ("li re su'i pa lo'o", "li $`2+1`$ lo'o"),
             (
                 "vei re su'i ci ve'o prenu cu klama",
-                "$(2+3)$ prenu cu klama",
+                "$`(2+3)`$ prenu cu klama",
             ),
-            ("mi pa moi", "mi $1$ moi"),
-            ("ny moi", "$n$ moi"),
-            ("re roi", "$2$ roi"),
-            ("pa mai", "$1$ mai"),
-            ("pa so mo'o", "$19$ mo'o"),
-            ("ny mai", "$n$ mai"),
-            ("ko'a xi re klama", "ko'a xi $2$ klama"),
+            ("mi pa moi", "mi $`1`$ moi"),
+            ("ny moi", "$`n`$ moi"),
+            ("re roi", "$`2`$ roi"),
+            ("pa mai", "$`1`$ mai"),
+            ("pa so mo'o", "$`19`$ mo'o"),
+            ("ny mai", "$`n`$ mai"),
+            ("ko'a xi re klama", "ko'a xi $`2`$ klama"),
             (
                 "mi cusku lu li pa su'i re li'u",
-                "mi cusku lu li $1+2$ li'u",
+                "mi cusku lu li $`1+2`$ li'u",
             ),
-            ("pa re", "$12$"),
-            ("pi mu", "$.5$"),
-            ("dau fei gai", "$\\mathrm{ABC}$"),
-            ("ci no no ki'o ki'o", "$300\\,000\\,000$"),
-            ("pi ki'o re re", "$.022$"),
-            ("pi pa ki'o pa re ki'o pa", "$.001012001$"),
-            ("pi ra'e ci", "$.\\overline{3}$"),
-            ("fi'u ze", "$\\frac{1}{7}$"),
-            ("fi'u", "$φ$"),
-            ("ma'u ci'i", "$+∞$"),
-            ("pai", "$π$"),
-            ("te'o", "$\\mathrm{e}$"),
-            ("ka'o", "$\\mathrm{i}$"),
-            ("ci'i", "$∞$"),
-            ("ci'i no", "$ℵ_{0}$"),
-            ("pa xo no", "$1?0$"),
-            ("xo", "$?$"),
-            ("su'e re", "$≤2$"),
-            ("su'o", "$≥1$"),
-            ("me'i re", "$<2$"),
-            ("za'u re", "$>2$"),
-            ("ro", "$\\text{ro}$"),
-            ("so'i", "$\\text{so'i}$"),
-            ("rau", "$\\text{rau}$"),
-            ("da'a", "$\\text{da'a}$"),
-            ("pi ro", "$\\text{pi ro}$"),
-            ("tu'o", "$\\text{tu'o}$"),
+            ("pa re", "$`12`$"),
+            ("pi mu", "$`.5`$"),
+            ("dau fei gai", "$`\\mathrm{ABC}`$"),
+            ("ci no no ki'o ki'o", "$`300\\,000\\,000`$"),
+            ("pi ki'o re re", "$`.022`$"),
+            ("pi pa ki'o pa re ki'o pa", "$`.001012001`$"),
+            ("pi ra'e ci", "$`.\\overline{3}`$"),
+            ("fi'u ze", "$`\\frac{1}{7}`$"),
+            ("fi'u", "$`φ`$"),
+            ("ma'u ci'i", "$`+∞`$"),
+            ("pai", "$`π`$"),
+            ("te'o", "$`\\mathrm{e}`$"),
+            ("ka'o", "$`\\mathrm{i}`$"),
+            ("ci'i", "$`∞`$"),
+            ("ci'i no", "$`ℵ_{0}`$"),
+            ("pa xo no", "$`1?0`$"),
+            ("xo", "$`?`$"),
+            ("su'e re", "$`≤2`$"),
+            ("su'o", "$`≥1`$"),
+            ("me'i re", "$`<2`$"),
+            ("za'u re", "$`>2`$"),
+            ("ro", "$`\\text{ro}`$"),
+            ("so'i", "$`\\text{so'i}`$"),
+            ("rau", "$`\\text{rau}`$"),
+            ("da'a", "$`\\text{da'a}`$"),
+            ("pi ro", "$`\\text{pi ro}`$"),
+            ("tu'o", "$`\\text{tu'o}`$"),
             (
                 "ci pi'e re re pi'e vo no",
-                "$\\text{ci pi'e re re pi'e vo no}$",
+                "$`\\text{ci pi'e re re pi'e vo no}`$",
             ),
-            ("pa xy", "$\\text{pa xy}$"),
-            ("li .abu by cy", "li $\\mathrm{abc}$"),
-            ("pa pi re pi ci", "$\\text{pa pi re pi ci}$"),
-            ("pa ni'u re", "$\\text{pa ni'u re}$"),
-            ("xy re", "$\\mathrm{x2}$"),
-            ("xy boi xi by boi xi vo", "$x_{b_{4}}$"),
-            ("xi vei by ce'o dy ve'o", "xi $((b\\;\\text{ce'o}\\;d))$"),
-            ("li fe'a so", "li $\\sqrt{9}$"),
-            ("li pa bi'e vu'u re bi'e vu'u ci", "li $1-(2-3)$"),
-            ("li pa no pa no ju'u re", "li ${1010}_{2}$"),
-            ("li pe'o su'i pa boi re boi ci boi ku'e", "li $+(1,2,3)$"),
-            ("li bi gei ci", "li $8\\;\\text{gei}\\;3$"),
-            ("li ma'o fy boi xy", "li $f(x)$"),
+            ("pa xy", "$`\\text{pa xy}`$"),
+            ("li .abu by cy", "li $`\\mathrm{abc}`$"),
+            ("pa pi re pi ci", "$`\\text{pa pi re pi ci}`$"),
+            ("pa ni'u re", "$`\\text{pa ni'u re}`$"),
+            ("xy re", "$`\\mathrm{x2}`$"),
+            ("xy boi xi by boi xi vo", "$`x_{b_{4}}`$"),
+            ("xi vei by ce'o dy ve'o", "xi $`((b\\;\\text{ce'o}\\;d))`$"),
+            ("li fe'a so", "li $`\\sqrt{9}`$"),
+            ("li pa bi'e vu'u re bi'e vu'u ci", "li $`1-(2-3)`$"),
+            ("li pa no pa no ju'u re", "li $`{1010}_{2}`$"),
+            ("li pe'o su'i pa boi re boi ci boi ku'e", "li $`+(1,2,3)`$"),
+            ("li bi gei ci", "li $`8\\;\\text{gei}\\;3`$"),
+            ("li ma'o fy boi xy", "li $`f(x)`$"),
             (
                 "mi nu'a na'u tanjo te'u",
-                "mi nu'a $\\text{na'u}(\\text{tanjo})$",
+                "mi nu'a $`\\text{na'u}(\\text{tanjo})`$",
             ),
             (
                 "li mo'e vo danlu te'u su'i re",
-                "li $\\text{mo'e}(4\\;\\text{danlu})+2$",
+                "li $`\\text{mo'e}(4\\;\\text{danlu})+2`$",
             ),
             (
                 "li re su'i je pi'i re",
-                "li $2\\;(+\\;\\text{je}\\;\\times)\\;2$",
+                "li $`2\\;(+\\;\\text{je}\\;\\times)\\;2`$",
             ),
-            ("li ci se vu'u vo", "li $3\\;(\\text{se}\\;-)\\;4$"),
-            ("li re pa'i ci", "li $2 \\mathbin{:} 3$"),
-            ("li pa pi'i xy", "li $1 \\times x$"),
+            ("li ci se vu'u vo", "li $`3\\;(\\text{se}\\;-)\\;4`$"),
+            ("li re pa'i ci", "li $`2 \\mathbin{:} 3`$"),
+            ("li pa pi'i xy", "li $`1 \\times x`$"),
         ] {
             assert_eq!(render(source), expected, "{source}");
         }
@@ -5077,7 +5081,7 @@ mod tests {
     fn long_addition_chains_have_linear_output() {
         for count in [8usize, 64, 512] {
             let source = format!("li {}", vec!["pa"; count].join(" su'i "));
-            let expected = format!("li ${}$", vec!["1"; count].join("+"));
+            let expected = format!("li $`{}`$", vec!["1"; count].join("+"));
             assert_eq!(render(&source), expected, "count={count}");
         }
     }
@@ -5116,17 +5120,20 @@ mod tests {
     #[ensures(true)]
     fn renders_advisor_defect_cases() {
         // C2: a ratio fences its chain operands.
-        assert_eq!(render("li pa su'i re pa'i ci"), "li $(1+2) \\mathbin{:} 3$");
+        assert_eq!(
+            render("li pa su'i re pa'i ci"),
+            "li $`(1+2) \\mathbin{:} 3`$"
+        );
         // C3: `ga'e` shifts every following letter, `tau` only the next one.
         // A name of several letters is upright (spec I rule).
-        assert_eq!(render("li ga'e by cy"), "li $\\mathrm{BC}$");
-        assert_eq!(render("li ga'e by tau cy"), "li $\\mathrm{Bc}$");
-        assert_eq!(render("li by tau cy"), "li $\\mathrm{bC}$");
+        assert_eq!(render("li ga'e by cy"), "li $`\\mathrm{BC}`$");
+        assert_eq!(render("li ga'e by tau cy"), "li $`\\mathrm{Bc}`$");
+        assert_eq!(render("li by tau cy"), "li $`\\mathrm{bC}`$");
         // C4: a complex number with several digits on each side.
-        assert_eq!(render("li ci no ka'o re"), "li $30\\;\\text{ka'o}\\;2$");
+        assert_eq!(render("li ci no ka'o re"), "li $`30\\;\\text{ka'o}\\;2`$");
         // C7: prose inside a failed mekso is not mathematical.
         assert!(
-            !render_with_elision("li mo'e by te'u su'i pa").contains("$b$"),
+            !render_with_elision("li mo'e by te'u su'i pa").contains("$`b`$"),
             "a MOhE body keeps its words"
         );
         // C8: a fraction after a multiplication keeps its grouping in linear text.
@@ -5137,11 +5144,11 @@ mod tests {
         // A product before `÷` already reads left to right.
         assert_eq!(render_linear("li re pi'i ci fe'i vo"), "li 2 × 3 ÷ 4");
         // C9: a negated fraction needs no parentheses.
-        assert_eq!(render("li va'a pa fi'u re"), "li $-\\frac{1}{2}$");
+        assert_eq!(render("li va'a pa fi'u re"), "li $`-\\frac{1}{2}`$");
         // Embedded prose keeps its own numbers as nested formulas.
         assert_eq!(
             render("li mo'e vo danlu te'u su'i re"),
-            "li $\\text{mo'e}(4\\;\\text{danlu})+2$"
+            "li $`\\text{mo'e}(4\\;\\text{danlu})+2`$"
         );
     }
 
@@ -5196,7 +5203,7 @@ mod tests {
     fn alternating_chains_group_left_and_cross_worker_json() {
         assert_eq!(
             render("li pa su'i pa pi'i pa su'i pa"),
-            "li $(1+1) \\times 1+1$"
+            "li $`(1+1) \\times 1+1`$"
         );
         for count in [8usize, 64, 512] {
             let operands = vec!["pa"; count + 1];
@@ -5232,11 +5239,11 @@ mod tests {
     fn leaves_nonmath_and_opaque_text_unchanged() {
         assert_eq!(
             render("mi viska zoi gy price $5 gy li re"),
-            "mi viska zoi gy price \\$5 gy li $2$"
+            "mi viska zoi gy price \\$5 gy li $`2`$"
         );
         assert_eq!(
             render("mi viska zoi gy first\nsecond gy li re"),
-            "mi viska zoi gy first\nsecond gy li $2$"
+            "mi viska zoi gy first\nsecond gy li $`2`$"
         );
         for source in [
             "by klama",
@@ -5250,6 +5257,25 @@ mod tests {
             let output = render(source);
             assert!(!output.contains('$'), "{source}: {output}");
         }
+    }
+
+    /// A word with a backtick, such as the text of a `zoi` quote, keeps the
+    /// source order. GitHub's inline math form cannot hold a backtick, and
+    /// TeX text mode reads one as an opening quote mark. In source order, a
+    /// simple operator such as `su'i` still prints as its symbol, as in the
+    /// recovery views.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_backtick_keeps_the_source_order() {
+        assert_eq!(
+            render("li pa su'i mo'e zoi gy ab gy"),
+            "li $`1+\\text{mo'e}(\\text{zoi gy ab gy})`$"
+        );
+        assert_eq!(
+            render("li pa su'i mo'e zoi gy a`b gy"),
+            "li $`1`$ $`+`$ mo'e zoi gy a\\`b gy"
+        );
     }
 
     #[test]
@@ -5329,12 +5355,12 @@ mod tests {
         assert_eq!(
             render_with_elision("li re su'i pa lo'o"),
             // Plain shows the supplied sentence closer too (§3 Prose, §4).
-            "li $2$ boi $+$ $1$ boi lo'o vau"
+            "li $`2`$ boi $`+`$ $`1`$ boi lo'o vau"
         );
         assert!(render_with_elision("mi viska re lo ci prenu").ends_with(" vau"));
         assert_eq!(
             render("li pa su'i re boi .ui pi'i ci"),
-            "li $1$ su'i $2$ boi .ui pi'i $3$"
+            "li $`1`$ su'i $`2`$ boi .ui pi'i $`3`$"
         );
     }
 
@@ -5343,7 +5369,7 @@ mod tests {
     #[ensures(true)]
     fn renders_the_quadratic_formula_acceptance_case() {
         let source = "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu";
-        let expected = "go li $a \\times (x^{2})+b \\times x+c$ du li $0$ gi li $x$ du li $\\frac{\\left(-b\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}$";
+        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ du li $`0`$ gi li $`x`$ du li $`\\frac{\\left(-b\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
         assert_eq!(render(source), expected);
     }
 
@@ -5675,7 +5701,7 @@ mod tests {
                     assert_mathml(&document);
                     let markdown = render(&source);
                     assert!(
-                        markdown.starts_with("li $") && markdown.ends_with('$'),
+                        markdown.starts_with("li $`") && markdown.ends_with("`$"),
                         "{markdown}"
                     );
                     let linear = render_linear(&source);
@@ -5829,47 +5855,47 @@ mod tests {
         for (source, expected) in [
             // §2.1 Digits: digits before the point, a mixed A to F run, and a
             // single point that falls through to the literal rule.
-            ("li pa pi mu", "li $1.5$"),
-            ("li pa dau", "li $1\\mathrm{A}$"),
-            ("li pi", "li $\\text{pi}$"),
+            ("li pa pi mu", "li $`1.5`$"),
+            ("li pa dau", "li $`1\\mathrm{A}`$"),
+            ("li pi", "li $`\\text{pi}`$"),
             // §2.1 Repetition needs one `pi` (M3).
-            ("li ci pi ra'e ci", "li $3.\\overline{3}$"),
-            ("li pa ra'e ci", "li $\\text{pa ra'e ci}$"),
-            ("li ra'e ci", "li $\\text{ra'e ci}$"),
-            ("li pi ra'e dau", "li $\\text{pi ra'e dau}$"),
+            ("li ci pi ra'e ci", "li $`3.\\overline{3}`$"),
+            ("li pa ra'e ci", "li $`\\text{pa ra'e ci}`$"),
+            ("li ra'e ci", "li $`\\text{ra'e ci}`$"),
+            ("li pi ra'e dau", "li $`\\text{pi ra'e dau}`$"),
             // §2.1 Fractions: a numerator with no denominator stays literal.
-            ("li re fi'u", "li $\\text{re fi'u}$"),
+            ("li re fi'u", "li $`\\text{re fi'u}`$"),
             // §2.1 Signs and percentages.
-            ("li ni'u", "li $\\text{ni'u}$"),
-            ("li ma'u pai", "li $+π$"),
-            ("li ni'u ci ce'i", "li $-3\\%$"),
+            ("li ni'u", "li $`\\text{ni'u}`$"),
+            ("li ma'u pai", "li $`+π`$"),
+            ("li ni'u ci ce'i", "li $`-3\\%`$"),
             // §2.1 Questions and bounds.
-            ("li ji'i pi mu", "li $≈.5$"),
-            ("li pa ji'i", "li $\\text{pa ji'i}$"),
+            ("li ji'i pi mu", "li $`≈.5`$"),
+            ("li pa ji'i", "li $`\\text{pa ji'i}`$"),
             // §2.1 Letters: vowel + BU, `.ybu` and `.y'y.` (M1, M2).
-            ("li .ebu", "li $e$"),
-            ("li .ybu", "li $y$"),
-            ("li y'y", "li $\\text{'}$"),
+            ("li .ebu", "li $`e`$"),
+            ("li .ybu", "li $`y`$"),
+            ("li y'y", "li $`\\text{'}`$"),
             // §2.2 `ju'u`: a digit numeral with A to F or a point gets a
             // subscript base (M4). Any other left side keeps the name.
-            ("li dau fei gai ju'u pa xa", "li ${\\mathrm{ABC}}_{16}$"),
-            ("li pa pi mu ju'u re", "li ${1.5}_{2}$"),
-            ("li xy ju'u re", "li $x\\;\\text{ju'u}\\;2$"),
+            ("li dau fei gai ju'u pa xa", "li $`{\\mathrm{ABC}}_{16}`$"),
+            ("li pa pi mu ju'u re", "li $`{1.5}_{2}`$"),
+            ("li xy ju'u re", "li $`x\\;\\text{ju'u}\\;2`$"),
             // §2.2 Forethought: symbol heads only for su'i, vu'u, pi'i and
             // fe'i with at least two arguments (M5).
-            ("li pe'o vu'u pa", "li $\\text{vu'u}(1)$"),
-            ("li pe'o su'i pa", "li $\\text{su'i}(1)$"),
-            ("li pe'o pa'i pa boi re", "li $\\text{pa'i}(1,2)$"),
-            ("li pe'o pi'i re boi ci", "li $\\times(2,3)$"),
-            ("li pe'o fe'i re boi ci", "li $\\div(2,3)$"),
+            ("li pe'o vu'u pa", "li $`\\text{vu'u}(1)`$"),
+            ("li pe'o su'i pa", "li $`\\text{su'i}(1)`$"),
+            ("li pe'o pa'i pa boi re", "li $`\\text{pa'i}(1,2)`$"),
+            ("li pe'o pi'i re boi ci", "li $`\\times(2,3)`$"),
+            ("li pe'o fe'i re boi ci", "li $`\\div(2,3)`$"),
             // §2.2 One-argument forethought.
-            ("li va'a ny", "li $-n$"),
-            ("li cu'a ny", "li $\\text{cu'a}(n)$"),
+            ("li va'a ny", "li $`-n`$"),
+            ("li cu'a ny", "li $`\\text{cu'a}(n)`$"),
             // §2.2 Standalone symbols.
-            ("mi nu'a vu'u do", "mi nu'a $-$ do"),
-            ("mi nu'a pi'i do", "mi nu'a $\\times$ do"),
-            ("mi nu'a fe'i do", "mi nu'a $\\div$ do"),
-            ("mi nu'a pa'i do", "mi nu'a $\\mathbin{:}$ do"),
+            ("mi nu'a vu'u do", "mi nu'a $`-`$ do"),
+            ("mi nu'a pi'i do", "mi nu'a $`\\times`$ do"),
+            ("mi nu'a fe'i do", "mi nu'a $`\\div`$ do"),
+            ("mi nu'a pa'i do", "mi nu'a $`\\mathbin{:}`$ do"),
         ] {
             assert_eq!(render(source), expected, "{source}");
         }
@@ -6127,11 +6153,11 @@ mod tests {
         for (source, expected) in [
             (
                 "li mo'e li mo'e li pa te'u su'i pa boi .ui te'u su'i pa boi .ui",
-                "li mo'e li mo'e li $1$ te'u $+$ $1$ boi .ui te'u $+$ $1$ boi .ui",
+                "li mo'e li mo'e li $`1`$ te'u $`+`$ $`1`$ boi .ui te'u $`+`$ $`1`$ boi .ui",
             ),
             (
                 "li ni'e ni li ni'e ni li pa du kei te'u su'i pa boi .ui du kei te'u su'i pa boi .ui",
-                "li ni'e ni li ni'e ni li $1$ du kei te'u $+$ $1$ boi .ui du kei te'u $+$ $1$ boi .ui",
+                "li ni'e ni li ni'e ni li $`1`$ du kei te'u $`+`$ $`1`$ boi .ui du kei te'u $`+`$ $`1`$ boi .ui",
             ),
         ] {
             assert_eq!(render(source), expected, "{source}");
@@ -6184,28 +6210,28 @@ mod tests {
             // xy0 re1 boi2 klama3
             ViewRow {
                 source: "xy re boi klama",
-                normal: "$\\mathrm{x2}$ boi klama",
+                normal: "$`\\mathrm{x2}`$ boi klama",
                 normal_outlines: &["id x2 0..2"],
                 linear: "x2 boi klama",
-                elided: "$\\mathrm{x2}$ boi klama vau",
+                elided: "$`\\mathrm{x2}`$ boi klama vau",
                 elided_outlines: &["id x2 0..2"],
             },
             // xy0 boi1 xi2 re3 boi4 klama5
             ViewRow {
                 source: "xy boi xi re boi klama",
-                normal: "$x_{2}$ klama",
+                normal: "$`x_{2}`$ klama",
                 normal_outlines: &["index 0..5 (id x 0..1, num 2 3..5)"],
                 linear: "𝑥₂ klama",
-                elided: "$x$ boi xi $2$ boi klama vau",
+                elided: "$`x`$ boi xi $`2`$ boi klama vau",
                 elided_outlines: &["id x 0..1", "num 2 3..4"],
             },
             // xy0 re1 klama2. In show elided the supplied boi is word 2.
             ViewRow {
                 source: "xy re klama",
-                normal: "$\\mathrm{x2}$ klama",
+                normal: "$`\\mathrm{x2}`$ klama",
                 normal_outlines: &["id x2 0..2"],
                 linear: "x2 klama",
-                elided: "$\\mathrm{x2}$ boi klama vau",
+                elided: "$`\\mathrm{x2}`$ boi klama vau",
                 elided_outlines: &["id x2 0..2"],
             },
             ViewRow {
@@ -6219,19 +6245,19 @@ mod tests {
             // re0 boi1 prenu2
             ViewRow {
                 source: "re boi prenu",
-                normal: "$2$ boi prenu",
+                normal: "$`2`$ boi prenu",
                 normal_outlines: &["num 2 0..1"],
                 linear: "2 boi prenu",
-                elided: "$2$ boi prenu ku vau",
+                elided: "$`2`$ boi prenu ku vau",
                 elided_outlines: &["num 2 0..1"],
             },
             // li0 xy1 boi2 xi3 re4 boi5 lo'o6
             ViewRow {
                 source: "li xy boi xi re boi lo'o",
-                normal: "li $x_{2}$ lo'o",
+                normal: "li $`x_{2}`$ lo'o",
                 normal_outlines: &["index 1..6 (id x 1..2, num 2 4..6)"],
                 linear: "li 𝑥₂ lo'o",
-                elided: "li $x$ boi xi $2$ boi lo'o vau",
+                elided: "li $`x`$ boi xi $`2`$ boi lo'o vau",
                 elided_outlines: &["id x 1..2", "num 2 4..5"],
             },
             // li0 pa1 boi2 su'i3 re4 boi5 pi'i6 ci7 boi8: the indicator
@@ -6239,10 +6265,10 @@ mod tests {
             // and the chain of two operations keeps its operator words.
             ViewRow {
                 source: "li pa boi su'i re boi .ui pi'i ci boi",
-                normal: "li $1$ boi su'i $2$ boi .ui pi'i $3$ boi",
+                normal: "li $`1`$ boi su'i $`2`$ boi .ui pi'i $`3`$ boi",
                 normal_outlines: &["num 1 1..2", "num 2 4..5", "num 3 7..8"],
                 linear: "li 1 boi su'i 2 boi .ui pi'i 3 boi",
-                elided: "li $1$ boi su'i $2$ boi .ui pi'i $3$ boi lo'o vau",
+                elided: "li $`1`$ boi su'i $`2`$ boi .ui pi'i $`3`$ boi lo'o vau",
                 elided_outlines: &["num 1 1..2", "num 2 4..5", "num 3 7..8"],
             },
         ] {
@@ -6301,13 +6327,13 @@ mod tests {
             assert_eq!(project_like_the_cli(&broken, false), Some(true), "{broken}");
             assert_eq!(
                 render_recovered(&broken, false),
-                format!("{} .i li $2$ su'i \u{203c}\u{203c}", row.normal),
+                format!("{} .i li $`2`$ su'i \u{203c}\u{203c}", row.normal),
                 "{broken}"
             );
             assert_eq!(
                 render_recovered(&broken, true),
                 format!(
-                    "{} .i li $2$ boi lo'o su'i \u{203c}\u{203c} vau",
+                    "{} .i li $`2`$ boi lo'o su'i \u{203c}\u{203c} vau",
                     row.elided
                 ),
                 "{broken}"
@@ -6333,34 +6359,34 @@ mod tests {
             // The LI holds only `re boi`, and `su'i` connects sumti.
             BrokenRow {
                 source: "li re boi su'i",
-                normal: "li $2$ su'i \u{203c}\u{203c}",
-                elided: "li $2$ boi lo'o su'i \u{203c}\u{203c} vau",
+                normal: "li $`2`$ su'i \u{203c}\u{203c}",
+                elided: "li $`2`$ boi lo'o su'i \u{203c}\u{203c} vau",
             },
             BrokenRow {
                 source: "li re boi su'i ci boi pi'i",
-                normal: "li $2+3$ pi'i \u{203c}\u{203c}",
-                elided: "li $2$ boi $+$ $3$ boi lo'o pi'i \u{203c}\u{203c} vau",
+                normal: "li $`2+3`$ pi'i \u{203c}\u{203c}",
+                elided: "li $`2`$ boi $`+`$ $`3`$ boi lo'o pi'i \u{203c}\u{203c} vau",
             },
             // The missing operand of `vei` lies inside the mekso.
             BrokenRow {
                 source: "li re boi su'i ci boi pi'i vei",
-                normal: "li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c}",
-                elided: "li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c} ve'o lo'o vau",
+                normal: "li $`2`$ boi $`+`$ $`3`$ boi $`\\times`$ vei \u{203c}\u{203c}",
+                elided: "li $`2`$ boi $`+`$ $`3`$ boi $`\\times`$ vei \u{203c}\u{203c} ve'o lo'o vau",
             },
             BrokenRow {
                 source: "li re boi te'a su'i lo'o",
-                normal: "li $2$ boi te'a $+$ \u{203c}lo'o\u{203c} \u{203c}\u{203c}",
-                elided: "li $2$ boi te'a $+$ \u{203c}lo'o\u{203c} \u{203c}\u{203c} ku'e lo'o vau",
+                normal: "li $`2`$ boi te'a $`+`$ \u{203c}lo'o\u{203c} \u{203c}\u{203c}",
+                elided: "li $`2`$ boi te'a $`+`$ \u{203c}lo'o\u{203c} \u{203c}\u{203c} ku'e lo'o vau",
             },
             BrokenRow {
                 source: "li ma'o re boi su'i",
-                normal: "li ma'o $2$ boi $+$ \u{203c}\u{203c}",
-                elided: "li ma'o $2$ boi te'u $+$ \u{203c}\u{203c} ku'e ku'e lo'o vau",
+                normal: "li ma'o $`2`$ boi $`+`$ \u{203c}\u{203c}",
+                elided: "li ma'o $`2`$ boi te'u $`+`$ \u{203c}\u{203c} ku'e ku'e lo'o vau",
             },
             BrokenRow {
                 source: "li vo boi su'i mu boi .i li re boi su'i ci boi pi'i vei",
-                normal: "li $4+5$ .i li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c}",
-                elided: "li $4$ boi $+$ $5$ boi lo'o vau .i li $2$ boi $+$ $3$ boi $\\times$ vei \u{203c}\u{203c} ve'o lo'o vau",
+                normal: "li $`4+5`$ .i li $`2`$ boi $`+`$ $`3`$ boi $`\\times`$ vei \u{203c}\u{203c}",
+                elided: "li $`4`$ boi $`+`$ $`5`$ boi lo'o vau .i li $`2`$ boi $`+`$ $`3`$ boi $`\\times`$ vei \u{203c}\u{203c} ve'o lo'o vau",
             },
         ] {
             let source = row.source;
@@ -6381,13 +6407,13 @@ mod tests {
         for (source, normal, elided) in [
             (
                 "xy re boi klama .i li re su'i",
-                "$\\mathrm{x2}$ boi klama .i ",
-                "$\\mathrm{x2}$ boi klama vau .i ",
+                "$`\\mathrm{x2}`$ boi klama .i ",
+                "$`\\mathrm{x2}`$ boi klama vau .i ",
             ),
             (
                 "xy boi xi re boi klama .i li re su'i",
-                "$x_{2}$ klama .i ",
-                "$x$ boi xi $2$ boi klama vau .i ",
+                "$`x_{2}`$ klama .i ",
+                "$`x`$ boi xi $`2`$ boi klama vau .i ",
             ),
         ] {
             for (show_elided, first_clause) in [(false, normal), (true, elided)] {
@@ -6476,7 +6502,7 @@ mod tests {
             ("by ga'e", "\\text{by ga'e}"),
         ] {
             let source = format!("li {body}");
-            assert_eq!(render(&source), format!("li ${expected}$"), "{source}");
+            assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
         }
     }
 
@@ -6494,7 +6520,7 @@ mod tests {
             ("ma'o vei fy ve'o te'u pa", "\\text{ma'o}((f))(1)"),
         ] {
             let source = format!("li {body}");
-            assert_eq!(render(&source), format!("li ${expected}$"), "{source}");
+            assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
         }
         // li0 ma'o1 fy2 te'u3 pa4: the letter stands for the whole MAhO.
         assert_eq!(
@@ -6549,12 +6575,12 @@ mod tests {
             // ci is word 4.
             AttachmentRow {
                 source: "re boi xi ci prenu",
-                normal: "$2_{3}$ prenu",
+                normal: "$`2_{3}`$ prenu",
                 normal_outlines: &["index 0..4 (num 2 0..1, num 3 3..4)"],
                 mathml: &["<msub><mn>2</mn><mn>3</mn></msub>"],
                 linear: "2₃ prenu",
                 elided: Some((
-                    "$2$ boi xi $3$ boi prenu ku vau",
+                    "$`2`$ boi xi $`3`$ boi prenu ku vau",
                     &["num 2 0..1", "num 3 3..4"],
                 )),
             },
@@ -6562,19 +6588,19 @@ mod tests {
             // is word 1.
             AttachmentRow {
                 source: "re xi ci prenu",
-                normal: "$2_{3}$ prenu",
+                normal: "$`2_{3}`$ prenu",
                 normal_outlines: &["index 0..3 (num 2 0..1, num 3 2..3)"],
                 mathml: &["<msub><mn>2</mn><mn>3</mn></msub>"],
                 linear: "2₃ prenu",
                 elided: Some((
-                    "$2$ boi xi $3$ boi prenu ku vau",
+                    "$`2`$ boi xi $`3`$ boi prenu ku vau",
                     &["num 2 0..1", "num 3 3..4"],
                 )),
             },
             // mi0 viska1 re2 boi3 xi4 ci5 lo6 prenu7
             AttachmentRow {
                 source: "mi viska re boi xi ci lo prenu",
-                normal: "mi viska $2_{3}$ lo prenu",
+                normal: "mi viska $`2_{3}`$ lo prenu",
                 normal_outlines: &["index 2..6 (num 2 2..3, num 3 5..6)"],
                 mathml: &["<msub><mn>2</mn><mn>3</mn></msub>"],
                 linear: "mi viska 2₃ lo prenu",
@@ -6583,7 +6609,7 @@ mod tests {
             // re0 boi1 xi2 by3 boi4 prenu5
             AttachmentRow {
                 source: "re boi xi by boi prenu",
-                normal: "$2_{b}$ prenu",
+                normal: "$`2_{b}`$ prenu",
                 normal_outlines: &["index 0..5 (num 2 0..1, id b 3..5)"],
                 mathml: &["<msub><mn>2</mn><mi>b</mi></msub>"],
                 linear: "2_(𝑏) prenu",
@@ -6592,7 +6618,7 @@ mod tests {
             // re0 boi1 xi2 vei3 ci4 su'i5 vo6 ve'o7 prenu8
             AttachmentRow {
                 source: "re boi xi vei ci su'i vo ve'o prenu",
-                normal: "$2_{(3+4)}$ prenu",
+                normal: "$`2_{(3+4)}`$ prenu",
                 normal_outlines: &[
                     "index 0..8 (num 2 0..1, written-group 3..8 (chain 4..7 (num 3 4..5, num 4 6..7)))",
                 ],
@@ -6606,7 +6632,7 @@ mod tests {
             // BOI of ci, so ci owns it.
             AttachmentRow {
                 source: "re boi xi ci boi xi vo prenu",
-                normal: "$2_{3_{4}}$ prenu",
+                normal: "$`2_{3_{4}}`$ prenu",
                 normal_outlines: &["index 0..7 (num 2 0..1, index 3..7 (num 3 3..4, num 4 6..7))"],
                 mathml: &["<msub><mn>2</mn><msub><mn>3</mn><mn>4</mn></msub></msub>"],
                 linear: "2_(3₄) prenu",
@@ -6616,7 +6642,7 @@ mod tests {
             // outer XI word, which no base owns.
             AttachmentRow {
                 source: "li re boi xi xi ci boi mu",
-                normal: "li $2$ boi xi xi $3$ boi $5$",
+                normal: "li $`2`$ boi xi xi $`3`$ boi $`5`$",
                 normal_outlines: &["num 2 1..2", "num 3 5..6", "num 5 7..8"],
                 mathml: &["<mn>2</mn>", "<mn>3</mn>", "<mn>5</mn>"],
                 linear: "li 2 boi xi xi 3 boi 5",
@@ -6624,7 +6650,7 @@ mod tests {
             },
             AttachmentRow {
                 source: "li by boi xi xi ci boi mu",
-                normal: "li $b$ boi xi xi $3$ boi $5$",
+                normal: "li $`b`$ boi xi xi $`3`$ boi $`5`$",
                 normal_outlines: &["id b 1..2", "num 3 5..6", "num 5 7..8"],
                 mathml: &["<mi>b</mi>", "<mn>3</mn>", "<mn>5</mn>"],
                 linear: "li 𝑏 boi xi xi 3 boi 5",
@@ -6633,7 +6659,7 @@ mod tests {
             // li0 re1 boi2 xi3 ci4 boi5 xi6 mu7
             AttachmentRow {
                 source: "li re boi xi ci boi xi mu",
-                normal: "li $2_{3_{5}}$",
+                normal: "li $`2_{3_{5}}`$",
                 normal_outlines: &["index 1..8 (num 2 1..2, index 4..8 (num 3 4..5, num 5 7..8))"],
                 mathml: &["<msub><mn>2</mn><msub><mn>3</mn><mn>5</mn></msub></msub>"],
                 linear: "li 2_(3₅)",
@@ -6647,19 +6673,19 @@ mod tests {
             // one infix operation.
             AttachmentRow {
                 source: "li pa boi su'i xi ci re boi pi'i vo boi .ui",
-                normal: "li $1$ boi su'i xi $32$ boi $\\times$ $4$ boi .ui",
+                normal: "li $`1`$ boi su'i xi $`32`$ boi $`\\times`$ $`4`$ boi .ui",
                 normal_outlines: &["num 1 1..2", "num 32 5..7", "op × 8..9", "num 4 9..10"],
                 mathml: &["<mn>1</mn>", "<mn>32</mn>", "<mo>×</mo>", "<mn>4</mn>"],
                 linear: "li 1 boi su'i xi 32 boi × 4 boi .ui",
                 elided: Some((
-                    "li $1$ boi su'i xi $32$ boi $\\times$ $4$ boi .ui ku'e lo'o vau",
+                    "li $`1`$ boi su'i xi $`32`$ boi $`\\times`$ $`4`$ boi .ui ku'e lo'o vau",
                     &["num 1 1..2", "num 32 5..7", "op × 8..9", "num 4 9..10"],
                 )),
             },
             // re0 boi1 xi2 ci3 boi4 .ui prenu5
             AttachmentRow {
                 source: "re boi xi ci boi .ui prenu",
-                normal: "$2$ boi xi $3$ boi .ui prenu",
+                normal: "$`2`$ boi xi $`3`$ boi .ui prenu",
                 normal_outlines: &["num 2 0..1", "num 3 3..4"],
                 mathml: &["<mn>2</mn>", "<mn>3</mn>"],
                 linear: "2 boi xi 3 boi .ui prenu",
@@ -6669,7 +6695,7 @@ mod tests {
             // se'u inside the SEI, so it does not index 2.
             AttachmentRow {
                 source: "re boi sei mi cusku se'u xi ci prenu",
-                normal: "$2$ boi sei mi cusku se'u xi $3$ prenu",
+                normal: "$`2`$ boi sei mi cusku se'u xi $`3`$ prenu",
                 normal_outlines: &["num 2 0..1", "num 3 7..8"],
                 mathml: &["<mn>2</mn>", "<mn>3</mn>"],
                 linear: "2 boi sei mi cusku se'u xi 3 prenu",
@@ -6711,30 +6737,30 @@ mod tests {
             // symbols.
             (
                 "li ci boi su'i joi pa roi ke pi'i ke'e re boi .ui",
-                "li $3$ boi $+$ joi $1$ roi ke $\\times$ ke'e $2$ boi .ui",
+                "li $`3`$ boi $`+`$ joi $`1`$ roi ke $`\\times`$ ke'e $`2`$ boi .ui",
                 "li 3 boi + joi 1 roi ke × ke'e 2 boi .ui",
             ),
             (
                 "li ci boi su'i joi pa roi ke pi'i ke'e re boi",
-                "li $3$ $+$ joi $1$ roi ke $\\times$ ke'e $2$",
+                "li $`3`$ $`+`$ joi $`1`$ roi ke $`\\times`$ ke'e $`2`$",
                 "li 3 + joi 1 roi ke × ke'e 2",
             ),
             // The XI is on ve'o, and the chain of two operations keeps its
             // operator words.
             (
                 "li vei re ve'o xi pa su'i ci boi .ui pi'i vo boi",
-                "li vei $2$ ve'o xi $1$ su'i $3$ boi .ui pi'i $4$ boi",
+                "li vei $`2`$ ve'o xi $`1`$ su'i $`3`$ boi .ui pi'i $`4`$ boi",
                 "li vei 2 ve'o xi 1 su'i 3 boi .ui pi'i 4 boi",
             ),
             (
                 "li pa boi su'i vei re ve'o xi pa pi'i ci boi .ui",
-                "li $1$ boi su'i vei $2$ ve'o xi $1$ pi'i $3$ boi .ui",
+                "li $`1`$ boi su'i vei $`2`$ ve'o xi $`1`$ pi'i $`3`$ boi .ui",
                 "li 1 boi su'i vei 2 ve'o xi 1 pi'i 3 boi .ui",
             ),
             // The second XI is on the XI word of the first.
             (
                 "li re boi xi ci boi xi xi pa boi mu",
-                "li $2$ boi xi $3$ boi xi xi $1$ boi $5$",
+                "li $`2`$ boi xi $`3`$ boi xi xi $`1`$ boi $`5`$",
                 "li 2 boi xi 3 boi xi xi 1 boi 5",
             ),
         ] {
@@ -6753,11 +6779,11 @@ mod tests {
         let source = "re boi xi ci boi xi vo prenu .i li re su'i";
         assert_eq!(
             render_recovered(source, false),
-            "$2_{3_{4}}$ prenu .i li $2$ su'i ‼‼"
+            "$`2_{3_{4}}`$ prenu .i li $`2`$ su'i ‼‼"
         );
         assert_eq!(
             render_recovered(source, true),
-            "$2$ boi xi $3$ boi xi $4$ boi prenu ku vau .i li $2$ boi lo'o su'i ‼‼ vau"
+            "$`2`$ boi xi $`3`$ boi xi $`4`$ boi prenu ku vau .i li $`2`$ boi lo'o su'i ‼‼ vau"
         );
         assert_eq!(project_like_the_cli(source, false), Some(true));
     }
@@ -6772,7 +6798,7 @@ mod tests {
             ("xy boi xi by boi xi vo", "x_{b_{4}}"),
         ] {
             let source = format!("li {body}");
-            assert_eq!(render(&source), format!("li ${expected}$"), "{source}");
+            assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
         }
     }
 }
