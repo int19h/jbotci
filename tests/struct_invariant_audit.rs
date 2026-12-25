@@ -1066,6 +1066,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "section parse context is private loader state derived from an already parsed section heading",
     ),
     (
+        "crates/jbotci-cll/src/lib.rs:BookMathVisitor",
+        "A test visitor that collects formulas; any list of formulas can occur.",
+    ),
+    (
         "crates/jbotci-cll/src/lib.rs:BlockPlainTextVisitor",
         "plain text visitor is private traversal accumulator state",
     ),
@@ -1104,6 +1108,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/lib.rs:XmlCmavoCell",
         "test record of one vendored cmavo cell. The tag is the element name and the text is the visible cell text",
+    ),
+    (
+        "crates/jbotci-cll/src/math.rs:MoAttributes",
+        "Each attribute is optional and independent; any combination of the known values is valid.",
     ),
     (
         "crates/jbotci-cll/src/links.rs:LinkResolution",
