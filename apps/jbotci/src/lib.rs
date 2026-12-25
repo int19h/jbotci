@@ -627,8 +627,9 @@ impl Orthography {
 }
 
 /// Help for `--orthography`, shared by every command that takes it.
-const ORTHOGRAPHY_HELP: &str =
-    "Orthography of the rendered Lojban words. Cyrillic and Zbalermorna always mark glides.";
+const ORTHOGRAPHY_HELP: &str = "Orthography of the rendered Lojban words. Cyrillic and \
+     Zbalermorna always mark glides. With them, `--mark-stress caps` writes the normal stress mark \
+     of the orthography.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliTracePhase {
