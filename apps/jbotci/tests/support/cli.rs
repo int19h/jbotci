@@ -6705,7 +6705,7 @@ fn gentufa_orthography_writes_the_words_of_every_display_format() {
             "mekso",
             "li pa su'i re",
         ]),
-        "ли $1+2$\n"
+        "ли $`1+2`$\n"
     );
     let blocks = orthography_stdout(&[
         "jbotci",
