@@ -363,7 +363,7 @@ impl MorphologyOptions {
 /// erasure removes. It stops at `fa'o` as morphology does, and
 /// `faho_terminator` is then the span of that `fa'o` word. The text after it
 /// is not Lojban.
-#[invariant(faho_terminator.as_ref().is_none_or(|terminator| words.last().is_none_or(|word| word.source_spans().last().is_none_or(|span| span.byte_end <= terminator.byte_end))), "no word follows the fa'o terminator")]
+#[invariant(faho_terminator.as_ref().is_none_or(|terminator| words.last().and_then(WordLike::byte_range).is_none_or(|range| range.end <= terminator.byte_end)), "no word follows the fa'o terminator")]
 #[expensive_invariant(words_have_ordered_source_attribution(words))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplaySegmentation {
@@ -371,8 +371,8 @@ pub struct DisplaySegmentation {
     pub faho_terminator: Option<SourceSpan>,
 }
 
-#[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
 #[invariant(trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
+#[expensive_invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
 #[derive(Debug, Clone)]
 pub struct DisplaySegmentAttempt {
     pub result: Result<DisplaySegmentation, MorphologyError>,

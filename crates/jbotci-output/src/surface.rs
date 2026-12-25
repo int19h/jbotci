@@ -126,7 +126,7 @@ pub struct SourceSurface<'source> {
 
 impl<'source> SourceSurface<'source> {
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|surface| surface.source == source && surface.script == script) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|surface| std::ptr::eq(surface.source, source) && surface.script == script) || ret.is_err())]
     pub fn new(
         source: &'source str,
         script: LojbanScript,
@@ -178,7 +178,7 @@ impl<'source> SourceSurface<'source> {
     /// never mixes the two forms. An interrupt stays an error.
     #[requires(true)]
     #[ensures(ret.as_ref().err().is_none_or(MorphologyError::is_interrupted))]
-    #[ensures(ret.as_ref().is_ok_and(|surface| surface.source == source && (surface.script == script || surface.script == LojbanScript::Latin)) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|surface| std::ptr::eq(surface.source, source) && (surface.script == script || surface.script == LojbanScript::Latin)) || ret.is_err())]
     pub fn new_or_latin(
         source: &'source str,
         script: LojbanScript,
@@ -194,7 +194,7 @@ impl<'source> SourceSurface<'source> {
     }
 
     #[requires(true)]
-    #[ensures(ret == self.source)]
+    #[ensures(std::ptr::eq(ret, self.source))]
     pub fn source(&self) -> &'source str {
         self.source
     }
@@ -207,7 +207,8 @@ impl<'source> SourceSurface<'source> {
 
     /// The whole text in the orthography.
     #[requires(true)]
-    #[ensures(self.script == LojbanScript::Latin -> ret == self.source)]
+    #[ensures(self.script == LojbanScript::Latin -> ret.len() == self.source.len())]
+    #[expensive_ensures(self.script == LojbanScript::Latin -> ret == self.source)]
     #[ensures(!ret.is_empty() || self.source.is_empty())]
     pub fn render(&self) -> String {
         self.render_range(0, self.source.len())
@@ -233,7 +234,8 @@ impl<'source> SourceSurface<'source> {
         "no word span crosses an end of the range"
     )]
     #[ensures(ret.is_some() == self.source.get(byte_start..byte_end).is_some())]
-    #[ensures(self.script == LojbanScript::Latin -> ret.as_deref() == self.source.get(byte_start..byte_end))]
+    #[ensures(self.script == LojbanScript::Latin -> ret.as_ref().map(String::len) == self.source.get(byte_start..byte_end).map(str::len))]
+    #[expensive_ensures(self.script == LojbanScript::Latin -> ret.as_deref() == self.source.get(byte_start..byte_end))]
     pub fn render_range(&self, byte_start: usize, byte_end: usize) -> Option<String> {
         let text = self.source.get(byte_start..byte_end)?;
         if self.script == LojbanScript::Latin {
