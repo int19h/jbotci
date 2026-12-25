@@ -1134,8 +1134,35 @@ fn second_click_without_pointer_and_touch_leave_no_arrows() {
     assert!(!html.contains("ref-highlight"), "{html}");
 }
 
-/// The blocks and the tree of `mi klama fi'o tavla do bau la lojban`,
-/// parsed and drawn in `script`.
+#[invariant(::ReferenceLabelPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum ReferenceLabelRoute {
+    #[route("/")]
+    ReferenceLabelPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn ReferenceLabelApp() -> Element {
+    rsx! { Router::<ReferenceLabelRoute> {} }
+}
+
+/// The blocks and the tree of `mi klama fi'o tavla do bau la lojban` in
+/// Cyrillic and in Zbalermorna. A label with a tooltip reads the router
+/// base path, so the page runs inside a router.
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn ReferenceLabelPage() -> Element {
+    rsx! {
+        div { id: "probe-cyrillic", { reference_label_probe(GentufaScript::Cyrillic) } }
+        div { id: "probe-zbalermorna", { reference_label_probe(GentufaScript::Zbalermorna) } }
+        div { id: "probe-done" }
+    }
+}
+
+/// The blocks and the tree of the probe text, parsed and drawn in `script`.
 #[requires(true)]
 #[ensures(true)]
 fn reference_label_probe(script: GentufaScript) -> Element {
@@ -1153,13 +1180,13 @@ fn reference_label_probe(script: GentufaScript) -> Element {
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
     rsx! {
-        div { id: "probe-blocks",
+        div { class: "probe-blocks",
             { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, script, hover, activity, export_task), &PageFindPaint::default()) }
         }
-        div { id: "probe-tree",
+        div { class: "probe-tree",
             { render_page_find_node(&gentufa::gentufa_tree_view(&success, script, hover), &PageFindPaint::default()) }
         }
-        div { id: "probe-end" }
+        div { class: "probe-end" }
     }
 }
 
@@ -1170,33 +1197,41 @@ fn reference_label_probe(script: GentufaScript) -> Element {
 #[requires(true)]
 #[ensures(true)]
 fn web_reference_labels_use_the_page_orthography() {
-    for (script, stem, modal, bau) in [
-        (GentufaScript::Cyrillic, "к", "⟨фио тавла⟩", "⟨баў⟩"),
+    let mut dom = VirtualDom::new(ReferenceLabelApp);
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    for (section, next, stem, modal, bau) in [
         (
-            GentufaScript::Zbalermorna,
+            "id=\"probe-cyrillic\"",
+            "id=\"probe-zbalermorna\"",
+            "к",
+            "⟨фио тавла⟩",
+            "⟨баў⟩",
+        ),
+        (
+            "id=\"probe-zbalermorna\"",
+            "id=\"probe-done\"",
             "\u{ED82}",
             "⟨\u{ED83}\u{EDA2}\u{ED8A}\u{EDA3} \u{ED81}\u{EDA0}\u{ED93}\u{ED84}\u{EDA0}⟩",
             "⟨\u{ED90}\u{EDA9}⟩",
         ),
     ] {
-        let mut dom = VirtualDom::new_with_props(reference_label_probe, script);
-        dom.rebuild_in_place();
-        let html = dioxus::ssr::render(&dom);
+        let section_html = slice_between(&html, section, next);
         for (start, end) in [
-            ("id=\"probe-blocks\"", "id=\"probe-tree\""),
-            ("id=\"probe-tree\"", "id=\"probe-end\""),
+            ("class=\"probe-blocks\"", "class=\"probe-tree\""),
+            ("class=\"probe-tree\"", "class=\"probe-end\""),
         ] {
-            let view = slice_between(&html, start, end);
+            let view = slice_between(section_html, start, end);
             for expected in [format!("<mi>{stem}</mi>"), modal.to_owned(), bau.to_owned()] {
                 assert!(
                     view.contains(&expected),
-                    "{script:?} {start}: {expected}: {view}"
+                    "{section} {start}: {expected}: {view}"
                 );
             }
-            assert!(view.contains("⟨𝟣⟩"), "{script:?} {start}: {view}");
+            assert!(view.contains("⟨𝟣⟩"), "{section} {start}: {view}");
             assert!(
                 !view.contains('𝑘') && !view.contains('𝖿'),
-                "{script:?} {start}: {view}"
+                "{section} {start}: {view}"
             );
         }
     }

@@ -3850,6 +3850,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the note-link DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:ReferenceLabelRoute::ReferenceLabelPage",
+        "the reference-label DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:TooltipCardsRoute::TooltipCardsPage",
         "the tooltip DOM test router has one payload-free page and no route parameters to constrain",
     ),
