@@ -91,6 +91,11 @@ pub use search::{
 };
 use search::{build_search_chunks, example_plain_text};
 
+mod orthography;
+use jbotci_orthography::LojbanOrthography;
+use orthography::CllTextContext;
+pub use orthography::{CllLanguageScope, cll_link_text_is_lojban, display_cmavo_word};
+
 mod render;
 use render::render_status_note_html;
 pub use render::{
@@ -365,11 +370,14 @@ pub(crate) fn render_cukta_request_in_scope(
     site: &CllSite,
     request: &CuktaRequest,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     scope: &jbotci_budget::TextScope,
 ) -> Result<String, CllError> {
+    // The table of contents and search cards keep the book's letters: they
+    // list titles and previews, which the web reader also shows in Latin.
     match request {
         CuktaRequest::Toc => Ok(render_toc_in_scope(site, target, scope)),
-        CuktaRequest::Index => Ok(render_index_in_scope(site, target, scope)),
+        CuktaRequest::Index => Ok(render_index_in_scope(site, target, orthography, scope)),
         CuktaRequest::Section { reference } => {
             let section_id = cll_resolve_section_reference(site, reference).ok_or_else(|| {
                 CllError::NotFound(scope.format(format_args!("CLL section not found: {reference}")))
@@ -377,7 +385,13 @@ pub(crate) fn render_cukta_request_in_scope(
             let section = cll_lookup_section(site, &section_id).ok_or_else(|| {
                 CllError::NotFound(scope.format(format_args!("CLL section not found: {reference}")))
             })?;
-            Ok(render_section_in_scope(site, section, target, scope))
+            Ok(render_section_in_scope(
+                site,
+                section,
+                target,
+                orthography,
+                scope,
+            ))
         }
         CuktaRequest::Example { reference } => {
             let example_id = cll_resolve_example_reference(site, reference).ok_or_else(|| {
@@ -386,7 +400,13 @@ pub(crate) fn render_cukta_request_in_scope(
             let example = cll_lookup_example(site, &example_id).ok_or_else(|| {
                 CllError::NotFound(scope.format(format_args!("CLL example not found: {reference}")))
             })?;
-            Ok(render_example_in_scope(site, example, target, scope))
+            Ok(render_example_in_scope(
+                site,
+                example,
+                target,
+                orthography,
+                scope,
+            ))
         }
         CuktaRequest::Search {
             mode,
@@ -582,8 +602,10 @@ pub(crate) fn render_toc_in_scope(
 pub(crate) fn render_index_in_scope(
     site: &CllSite,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    let context = CllTextContext::new(orthography);
     match target {
         CllRenderTarget::Html(link_mode) => {
             let mut output = scope.buffer_with(&("<section class=\"cll-index\"><h1>Index</h1>"));
@@ -610,6 +632,7 @@ pub(crate) fn render_index_in_scope(
                     site,
                     entry.path(),
                     link_mode,
+                    context,
                     scope,
                 ));
                 output.push_str("</strong>: ");
@@ -645,7 +668,8 @@ pub(crate) fn render_index_in_scope(
                     ),
                     data!(CllIndexEntry::See { target, .. }) => {
                         output.push_str("see ");
-                        let target_html = render_index_path_html(site, target, link_mode, scope);
+                        let target_html =
+                            render_index_path_html(site, target, link_mode, context, scope);
                         match (link_mode, cll_index_see_position(site, target)) {
                             (CllLinkRenderMode::Web, Some(position)) => {
                                 output.push_str("<a href=\"#");
@@ -667,7 +691,7 @@ pub(crate) fn render_index_in_scope(
             let mut output = scope
                 .buffer_with(&(scope.format(format_args!("{} Index\n\n", top_heading(dialect)))));
             for entry in &site.index_entries {
-                let path = render_index_path_markdown(entry.path(), dialect, scope);
+                let path = render_index_path_markdown(entry.path(), dialect, context, scope);
                 let rest = match entry.as_data() {
                     data!(CllIndexEntry::Located { section_ids, .. }) => {
                         let refs = scope.join(
@@ -685,7 +709,7 @@ pub(crate) fn render_index_in_scope(
                     }
                     data!(CllIndexEntry::See { target, .. }) => scope.format(format_args!(
                         "see {}",
-                        render_index_path_markdown(target, dialect, scope)
+                        render_index_path_markdown(target, dialect, context, scope)
                     )),
                 };
                 output.push_str(&scope.format(format_args!("- **{path}**: {rest}\n")));
@@ -696,18 +720,25 @@ pub(crate) fn render_index_in_scope(
 }
 
 /// The terms of an index path in HTML, joined by `; `, each with its own
-/// language.
+/// language. A term is Lojban only by its own language, as on the web.
 #[requires(true)]
 #[ensures(true)]
 fn render_index_path_html(
     site: &CllSite,
     path: &CllIndexPath,
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     scope.join(
         path.terms.iter().map(|term| {
-            let body = render::render_inlines_html(site, &term.inlines, link_mode, scope);
+            let body = render::render_inlines_html(
+                site,
+                &term.inlines,
+                link_mode,
+                context.with_scope(CllLanguageScope::OUTSIDE.within(term.language.as_ref())),
+                scope,
+            );
             match &term.language {
                 Some(language) => scope.format(format_args!(
                     "<span{}>{body}</span>",
@@ -726,6 +757,7 @@ fn render_index_path_html(
 fn render_index_path_markdown(
     path: &CllIndexPath,
     dialect: CllMarkdownDialect,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     scope.join(
@@ -734,6 +766,7 @@ fn render_index_path_markdown(
                 &term.inlines,
                 dialect,
                 render::InlinePosition::MidLine,
+                context.with_scope(CllLanguageScope::OUTSIDE.within(term.language.as_ref())),
                 scope,
             )
         }),
@@ -747,8 +780,10 @@ pub(crate) fn render_section_in_scope(
     site: &CllSite,
     section: &CllSection,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    let context = CllTextContext::new(orthography);
     match target {
         CllRenderTarget::Html(link_mode) => {
             let mut output = scope.buffer();
@@ -765,6 +800,7 @@ pub(crate) fn render_section_in_scope(
                 site,
                 &section.title_inlines,
                 link_mode,
+                context,
                 scope,
             ));
             output.push_str("</h1>");
@@ -783,14 +819,14 @@ pub(crate) fn render_section_in_scope(
                 output.push_str("<div class=\"cll-chapter-prelude\">");
                 for block in prelude_blocks {
                     output.push_str(&render::render_block_html_in_scope(
-                        site, block, link_mode, scope,
+                        site, block, link_mode, context, scope,
                     ));
                 }
                 output.push_str("</div>");
             }
             for block in &section.blocks {
                 output.push_str(&render::render_block_html_in_scope(
-                    site, block, link_mode, scope,
+                    site, block, link_mode, context, scope,
                 ));
             }
             output.push_str("</article>\n");
@@ -810,15 +846,16 @@ pub(crate) fn render_section_in_scope(
                         &section.title_inlines,
                         dialect,
                         render::InlinePosition::MidLine,
+                        context,
                         scope
                     )
                 ))),
             );
             for block in cll_section_prelude_blocks(site, section) {
-                render::render_block_markdown_to(site, block, &mut output, 0, dialect);
+                render::render_block_markdown_to(site, block, &mut output, 0, dialect, context);
             }
             for block in &section.blocks {
-                render::render_block_markdown_to(site, block, &mut output, 0, dialect);
+                render::render_block_markdown_to(site, block, &mut output, 0, dialect, context);
             }
             output.into_piece()
         }
@@ -831,6 +868,28 @@ pub(crate) fn render_example_in_scope(
     site: &CllSite,
     example: &CllExample,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
+    scope: &jbotci_budget::TextScope,
+) -> String {
+    render_example_in_context(
+        site,
+        example,
+        target,
+        CllTextContext::new(orthography),
+        scope,
+    )
+}
+
+/// An example in `context`, the context of the place that shows it. An
+/// example inside a Lojban table cell is in that cell's language, as on the
+/// web.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn render_example_in_context(
+    site: &CllSite,
+    example: &CllExample,
+    target: CllRenderTarget,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     match target {
@@ -852,7 +911,7 @@ pub(crate) fn render_example_in_scope(
             output.push_str("</figcaption>");
             for block in &example.blocks {
                 output.push_str(&render::render_block_html_in_scope(
-                    site, block, link_mode, scope,
+                    site, block, link_mode, context, scope,
                 ));
             }
             output.push_str("</figure>\n");
@@ -860,7 +919,7 @@ pub(crate) fn render_example_in_scope(
         }
         CllRenderTarget::Markdown(dialect) => {
             let mut output = scope.buffer();
-            render::render_example_markdown_to(site, example, &mut output, dialect);
+            render::render_example_markdown_to(site, example, &mut output, dialect, context);
             output.into_piece()
         }
     }
@@ -1006,47 +1065,63 @@ pub fn cll_section_chapter_title(site: &CllSite, section_id: &str) -> Option<Str
         .map(|chapter| chapter.chapter_title.clone())
 }
 
-/// The plain text of `inlines`: search text, embedding input and table
-/// cells in Markdown. Each run of XML whitespace and U+00A0 becomes one
-/// space, because plain text writes U+00A0 as an ordinary space.
+/// The plain text of `inlines`: search text and embedding input. Each run
+/// of XML whitespace and U+00A0 becomes one space, because plain text
+/// writes U+00A0 as an ordinary space. Plain text keeps the book's letters.
 #[requires(true)]
 #[ensures(true)]
 fn inline_plain_text_in_scope(inlines: &[CllInline], scope: &jbotci_budget::TextScope) -> String {
-    inline_plain_text_at_depth(inlines, QuoteDepth::OUTSIDE, scope)
+    inline_text_in_scope(inlines, CllTextContext::latin(), scope)
 }
 
-/// The plain text of `inlines` at `quote_depth`, the number of quotations
-/// around them.
+/// The text of `inlines` in `context`: the plain text, with each text node
+/// in the letters that `context` gives it. Table cells in Markdown use it.
 #[requires(true)]
 #[ensures(true)]
-fn inline_plain_text_at_depth(
+fn inline_text_in_scope(
     inlines: &[CllInline],
+    context: CllTextContext,
+    scope: &jbotci_budget::TextScope,
+) -> String {
+    inline_text_at_depth(inlines, context, QuoteDepth::OUTSIDE, scope)
+}
+
+/// The text of `inlines` in `context` at `quote_depth`, the number of
+/// quotations around them.
+#[requires(true)]
+#[ensures(true)]
+fn inline_text_at_depth(
+    inlines: &[CllInline],
+    context: CllTextContext,
     quote_depth: QuoteDepth,
     scope: &jbotci_budget::TextScope,
 ) -> String {
-    let mut visitor = InlinePlainTextVisitor {
+    let mut visitor = InlineTextVisitor {
         output: scope.buffer(),
         quote_depth,
+        context,
     };
     visitor.visit_inline_run(inlines);
     scope.join(split_plain_space(&visitor.output), " ")
 }
 
-/// The letters of adjacent valsi parts, with no space added between parts.
+/// The letters of adjacent valsi parts in `context`, with no space added
+/// between parts.
 #[requires(!parts.is_empty())]
 #[ensures(scope.is_exceeded() || !ret.is_empty())]
-fn cmavo_parts_plain_text(
+fn cmavo_parts_text(
     parts: &[CllCmavoWordPart<'_>],
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
     for part in parts {
-        output.push_str(part.text);
+        output.push_str(&context.cmavo_word(part.text));
     }
     output.into_piece()
 }
 
-/// Plain text of one cmavo-list body cell.
+/// The text of one cmavo-list body cell in `context`, a context of the list.
 ///
 /// A word cell keeps a bracketed word as `[word]`. Adjacent valsi parts stay
 /// side by side, so `roi` and `nai` read as `roinai`. An ordinary cell uses
@@ -1054,20 +1129,21 @@ fn cmavo_parts_plain_text(
 /// `[ klama ]`.
 #[requires(true)]
 #[ensures(true)]
-fn cmavo_list_cell_plain_text_in_scope(
+fn cmavo_list_cell_text_in_scope(
     cell: &CllCmavoListCell,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     if let Some((word, _)) = cell.word_cell().and_then(CllCmavoWordCell::bracket) {
-        return scope.format(format_args!("[{word}]"));
+        return scope.format(format_args!("[{}]", context.cmavo_word(word)));
     }
     if let Some(parts) = cell.word_parts() {
         if parts.is_empty() {
             return String::new();
         }
-        return cmavo_parts_plain_text(&parts, scope);
+        return cmavo_parts_text(&parts, context, scope);
     }
-    inline_plain_text_in_scope(cell.inlines(), scope)
+    inline_text_in_scope(cell.inlines(), context.cmavo_cell(cell), scope)
 }
 
 /// Writes the plain text of an inline run. A space stands only where the
@@ -1076,24 +1152,55 @@ fn cmavo_list_cell_plain_text_in_scope(
 /// visitor adds no space at an inline boundary. A formula or an emphasis
 /// before a comma reads `φ, phi`, as the book prints it.
 #[invariant(true)]
-struct InlinePlainTextVisitor {
+struct InlineTextVisitor {
     output: jbotci_budget::TextBuffer,
     quote_depth: QuoteDepth,
+    /// The text context of the inline that the visitor reads now.
+    context: CllTextContext,
+}
+
+impl InlineTextVisitor {
+    /// Visits `inlines` in `context`, then returns to the context before.
+    #[requires(true)]
+    #[ensures(self.context == old(self.context))]
+    fn visit_inline_run_in(&mut self, inlines: &[CllInline], context: CllTextContext) {
+        let outer = std::mem::replace(&mut self.context, context);
+        self.visit_inline_run(inlines);
+        self.context = outer;
+    }
 }
 
 #[contract_trait]
-impl CllBlockVisitor for InlinePlainTextVisitor {
+impl CllBlockVisitor for InlineTextVisitor {
+    /// An ordinary phrase keeps the surrounding text together, and each
+    /// text piece has the letters of its own context.
     #[requires(true)]
     #[ensures(true)]
     fn visit_inline_run(&mut self, inlines: &[CllInline]) {
-        visitor::visit_inline_run_without_phrase_spans(inlines, |inline| self.visit_inline(inline));
+        let outer = self.context;
+        visitor::visit_shown_inline_run_through_spans(
+            inlines,
+            outer,
+            &|kind, _| kind.is_ordinary_role_span(),
+            |item| match item {
+                visitor::ShownRunItem::Text(text) => self.output.push_str(&text),
+                visitor::ShownRunItem::Inline { inline, context } => {
+                    self.context = context;
+                    self.visit_inline(inline);
+                    self.context = outer;
+                }
+            },
+        );
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn visit_inline(&mut self, inline: &CllInline) {
         match inline {
-            CllInline::Text(text) | CllInline::Code(text) | CllInline::InlineMath { text, .. } => {
+            CllInline::Text(text) => {
+                self.output.push_str(&self.context.display(text));
+            }
+            CllInline::Code(text) | CllInline::InlineMath { text, .. } => {
                 self.output.push_str(text);
             }
             CllInline::Quote { inlines } => {
@@ -1101,8 +1208,9 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
                 // it (`crate::quote`). The marks hold the quoted text tight,
                 // so the body is built apart, with its spaces already
                 // joined, and goes between the marks.
-                let body = inline_plain_text_at_depth(
+                let body = inline_text_at_depth(
                     inlines,
+                    self.context,
                     self.quote_depth.inside(),
                     &self.output.scope(),
                 );
@@ -1111,17 +1219,25 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
                 self.output.push_str(&body);
                 self.output.push(marks.close);
             }
+            CllInline::LanguageSpan {
+                kind,
+                language,
+                inlines,
+            } => {
+                self.visit_inline_run_in(inlines, self.context.in_span(kind, language.as_ref()));
+            }
+            CllInline::Link { inlines, kind, .. } => {
+                self.visit_inline_run_in(inlines, self.context.in_link(*kind));
+            }
             CllInline::Emphasis { inlines, .. }
-            | CllInline::LanguageSpan { inlines, .. }
             | CllInline::CiteTitle { inlines }
             | CllInline::Subscript { inlines }
-            | CllInline::Superscript { inlines }
-            | CllInline::Link { inlines, .. } => {
+            | CllInline::Superscript { inlines } => {
                 self.visit_inline_run(inlines);
             }
             CllInline::Elidable { shown, inlines, .. } => {
                 if inlines.is_empty() {
-                    self.output.push_str(shown);
+                    self.output.push_str(&self.context.display(shown));
                 } else {
                     self.visit_inline_run(inlines);
                 }
@@ -1144,31 +1260,92 @@ fn blocks_plain_text_in_scope(
     blocks: &[CllBlock],
     scope: &jbotci_budget::TextScope,
 ) -> String {
-    let mut visitor = BlockPlainTextVisitor {
+    blocks_text_in_scope(site, blocks, CllTextContext::latin(), scope)
+}
+
+/// The text of `blocks` in `context`, with the spaces of
+/// `inline_text_in_scope`. Table cells in Markdown use it.
+#[requires(true)]
+#[ensures(true)]
+fn blocks_text_in_scope(
+    site: &CllSite,
+    blocks: &[CllBlock],
+    context: CllTextContext,
+    scope: &jbotci_budget::TextScope,
+) -> String {
+    let mut visitor = BlockTextVisitor {
         site,
         output: scope.buffer(),
+        context,
     };
     visitor.visit_blocks(blocks);
     scope.join(split_plain_space(&visitor.output), " ")
 }
 
 #[invariant(true)]
-struct BlockPlainTextVisitor<'site> {
+struct BlockTextVisitor<'site> {
     site: &'site CllSite,
     output: jbotci_budget::TextBuffer,
+    /// The text context of the blocks that the visitor reads.
+    context: CllTextContext,
+}
+
+impl BlockTextVisitor<'_> {
+    /// The text of `inlines` in `context`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_inlines(&mut self, inlines: &[CllInline], context: CllTextContext) {
+        let scope = self.output.scope();
+        self.output
+            .push_str(&inline_text_in_scope(inlines, context, &scope));
+        self.output.push('\n');
+    }
+
+    /// A block whose plain text the book already holds, as `text`, and whose
+    /// marked-up content is `inlines`. In the Latin orthography the text is
+    /// that plain text. Any other orthography writes each text node in its
+    /// own context, so it reads the inlines.
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_marked_text(&mut self, text: &str, inlines: &[CllInline], context: CllTextContext) {
+        if context.orthography() == LojbanOrthography::Latin {
+            self.output.push_str(text);
+            self.output.push('\n');
+        } else if inlines.is_empty() {
+            self.output.push_str(&context.display(text));
+            self.output.push('\n');
+        } else {
+            self.push_inlines(inlines, context);
+        }
+    }
+
+    /// Visits `blocks` in `context`, then returns to the context before.
+    #[requires(true)]
+    #[ensures(self.context == old(self.context))]
+    fn visit_blocks_in(&mut self, blocks: &[CllBlock], context: CllTextContext) {
+        let outer = std::mem::replace(&mut self.context, context);
+        self.visit_blocks(blocks);
+        self.context = outer;
+    }
 }
 
 #[contract_trait]
-impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
+impl CllBlockVisitor for BlockTextVisitor<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_block(&mut self, block: &CllBlock) {
-        let scope = self.output.scope();
+        let context = self.context;
         match block {
-            CllBlock::Paragraph { text, .. }
-            | CllBlock::Code { text, .. }
-            | CllBlock::Heading { title: text, .. }
-            | CllBlock::DisplayMath { text, .. } => {
+            CllBlock::Paragraph {
+                language,
+                inlines,
+                text,
+                ..
+            } => self.push_marked_text(text, inlines, context.within(language.as_ref())),
+            CllBlock::Heading { title, inlines, .. } => {
+                self.push_marked_text(title, inlines, context);
+            }
+            CllBlock::Code { text, .. } | CllBlock::DisplayMath { text, .. } => {
                 self.output.push_str(text);
                 self.output.push('\n');
             }
@@ -1180,8 +1357,20 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
             }
             CllBlock::Example { example_id } => {
                 if let Some(example) = cll_lookup_example(self.site, example_id) {
-                    self.output.push_str(&example.plain_text);
-                    self.output.push('\n');
+                    if context.orthography() == LojbanOrthography::Latin {
+                        self.output.push_str(&example.plain_text);
+                        self.output.push('\n');
+                    } else if example.lines.is_empty() {
+                        self.visit_blocks(&example.blocks);
+                    } else {
+                        // The plain text of an example is its lines, as the
+                        // book prints them.
+                        for line in &example.lines {
+                            self.output
+                                .push_str(&line.display_text_in(context.orthography()));
+                            self.output.push('\n');
+                        }
+                    }
                 }
             }
             CllBlock::Table {
@@ -1191,13 +1380,11 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                 ..
             } => {
                 if let Some(caption) = caption {
-                    self.output
-                        .push_str(&inline_plain_text_in_scope(caption, &scope));
-                    self.output.push('\n');
+                    self.push_inlines(caption, context);
                 }
                 for row in header_rows.iter().chain(body_rows.iter()) {
                     for cell in row {
-                        self.visit_blocks(&cell.blocks);
+                        self.visit_blocks_in(&cell.blocks, context.within(cell.language.as_ref()));
                         self.output.push('\n');
                     }
                 }
@@ -1205,17 +1392,13 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
             CllBlock::SimpleListTable { rows, .. } => {
                 for row in rows {
                     for cell in row.iter().flatten() {
-                        self.output
-                            .push_str(&inline_plain_text_in_scope(cell, &scope));
-                        self.output.push('\n');
+                        self.push_inlines(cell, context);
                     }
                 }
             }
             CllBlock::VariableList { entries, .. } => {
                 for entry in entries {
-                    self.output
-                        .push_str(&inline_plain_text_in_scope(&entry.term, &scope));
-                    self.output.push('\n');
+                    self.push_inlines(&entry.term, context);
                     self.visit_blocks(&entry.blocks);
                     self.output.push('\n');
                 }
@@ -1234,24 +1417,23 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                 self.output.push('\n');
             }
             CllBlock::Definition { body, .. } | CllBlock::GrammarTemplate { body, .. } => {
-                self.output
-                    .push_str(&inline_plain_text_in_scope(body, &scope));
-                self.output.push('\n');
+                self.push_inlines(body, context);
             }
             CllBlock::InterlinearGloss { lines, .. } => {
                 for line in lines {
                     match line {
                         CllInterlinearLine::Row { row } => {
+                            let row_context = context
+                                .with_scope(CllLanguageScope::lojban_if(row.kind.is_lojban()));
                             for cell in &row.cells {
-                                self.output
-                                    .push_str(&inline_plain_text_in_scope(cell, &scope));
-                                self.output.push('\n');
+                                self.push_inlines(cell, row_context);
                             }
                         }
                         CllInterlinearLine::Note { note } => {
-                            self.output
-                                .push_str(&inline_plain_text_in_scope(&note.inlines, &scope));
-                            self.output.push('\n');
+                            self.push_inlines(
+                                &note.inlines,
+                                context.with_scope(CllLanguageScope::OUTSIDE),
+                            );
                         }
                     }
                 }
@@ -1263,52 +1445,54 @@ impl CllBlockVisitor for BlockPlainTextVisitor<'_> {
                 ..
             } => {
                 for line in titles {
-                    self.output
-                        .push_str(&inline_plain_text_in_scope(line, &scope));
-                    self.output.push('\n');
+                    self.push_inlines(line, context);
                 }
                 let column_count = headers
                     .len()
                     .max(rows.iter().map(Vec::len).max().unwrap_or(0));
                 for index in 0..column_count {
                     if let Some(header) = headers.get(index) {
-                        self.output
-                            .push_str(&inline_plain_text_in_scope(header, &scope));
+                        self.push_inlines(header, context);
                     } else {
                         self.output
                             .push_str(cmavo_list_plain_text_column_label(index));
+                        self.output.push('\n');
                     }
-                    self.output.push('\n');
                 }
+                let scope = self.output.scope();
                 for row in rows {
                     for cell in row {
                         self.output
-                            .push_str(&cmavo_list_cell_plain_text_in_scope(cell, &scope));
+                            .push_str(&cmavo_list_cell_text_in_scope(cell, context, &scope));
                         self.output.push('\n');
                     }
                 }
             }
             CllBlock::Lojbanization { lines, .. } => {
                 for line in lines {
-                    self.output
-                        .push_str(&inline_plain_text_in_scope(&line.body, &scope));
-                    self.output.push('\n');
+                    self.push_inlines(
+                        &line.body,
+                        context.with_scope(CllLanguageScope::lojban_if(line.kind.is_lojban())),
+                    );
                     if let Some(comment) = &line.comment {
-                        self.output
-                            .push_str(&inline_plain_text_in_scope(&comment.inlines, &scope));
-                        self.output.push('\n');
+                        self.push_inlines(
+                            &comment.inlines,
+                            context.with_scope(CllLanguageScope::of_line_comment(comment)),
+                        );
                     }
                 }
             }
             CllBlock::LujvoMaking { parts, .. } => {
                 for part in parts {
-                    self.output
-                        .push_str(&inline_plain_text_in_scope(&part.body, &scope));
-                    self.output.push('\n');
+                    self.push_inlines(
+                        &part.body,
+                        context.with_scope(CllLanguageScope::lojban_if(part.kind.is_lojban())),
+                    );
                     if let Some(comment) = &part.comment {
-                        self.output
-                            .push_str(&inline_plain_text_in_scope(&comment.inlines, &scope));
-                        self.output.push('\n');
+                        self.push_inlines(
+                            &comment.inlines,
+                            context.with_scope(CllLanguageScope::of_line_comment(comment)),
+                        );
                     }
                 }
             }
@@ -1787,7 +1971,12 @@ mod tests {
         let site = embedded_cll_site().expect("embedded CLL should load");
         let section = cll_lookup_section(site, "section-constructs-summary")
             .expect("the summary of constructs exists");
-        let web = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let web = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         for (label, section_id) in [
             ("+ jek", "section-termsets"),
             ("+ joik", "section-non-logical-continued"),
@@ -1829,7 +2018,12 @@ mod tests {
         ] {
             let section = cll_lookup_section(site, section_id).expect("the section exists");
             for mode in [CllLinkRenderMode::Web, CllLinkRenderMode::Plain] {
-                let html = render_section(site, section, CllRenderTarget::Html(mode));
+                let html = render_section(
+                    site,
+                    section,
+                    CllRenderTarget::Html(mode),
+                    LojbanOrthography::Latin,
+                );
                 let found = html.match_indices("<td lang=\"en\">").any(|(start, _)| {
                     let cell = &html[start..];
                     cell[..cell.find("</td>").expect("the cell closes")]
@@ -1860,7 +2054,12 @@ mod tests {
         };
         let heading = |anchor: &str, target: CllRenderTarget| {
             let section_id = &site.anchors_by_id[anchor].section_id;
-            let rendered = render_section(site, &site.sections_by_id[section_id], target);
+            let rendered = render_section(
+                site,
+                &site.sections_by_id[section_id],
+                target,
+                LojbanOrthography::Latin,
+            );
             match target {
                 CllRenderTarget::Html(_) => {
                     let start = rendered.find("<h1>").expect("a heading") + "<h1>".len();
@@ -1964,8 +2163,14 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
 
         assert!(markdown.contains(&format!("> **{CLL_STATUS_NOTE_LABEL}.** ")));
         assert!(html.contains("<aside"));
@@ -2064,12 +2269,18 @@ mod tests {
         for section in site.sections_by_id.values() {
             for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
                 let target = CllRenderTarget::Markdown(dialect);
-                let full = render_section(site, section, target);
+                let full = render_section(site, section, target, LojbanOrthography::Latin);
                 for limit in [1, full.len() / 2, full.len() - 1] {
                     let limit = jbotci_budget::ByteLimit::new(limit).unwrap();
                     assert!(
                         matches!(
-                            render_section_with_limit(site, section, target, limit),
+                            render_section_with_limit(
+                                site,
+                                section,
+                                target,
+                                LojbanOrthography::Latin,
+                                limit
+                            ),
                             Err(CllError::OutputLimit { .. })
                         ),
                         "{} at {limit:?}",
@@ -2293,7 +2504,11 @@ mod tests {
             .expect("the book indexes groups");
         let id = cll_index_entry_id(groups);
 
-        let web = render_index(site, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let web = render_index(
+            site,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(
             web.contains(&format!(
                 "<p><strong>masses</strong>: see <a href=\"#{id}\">groups</a></p>"
@@ -2306,13 +2521,21 @@ mod tests {
         );
         assert_eq!(web.matches(" id=\"cll-index-entry-").count(), 1);
 
-        let plain = render_index(site, CllRenderTarget::Html(CllLinkRenderMode::Plain));
+        let plain = render_index(
+            site,
+            CllRenderTarget::Html(CllLinkRenderMode::Plain),
+            LojbanOrthography::Latin,
+        );
         assert!(
             plain.contains("<strong>masses</strong>: see groups</p>"),
             "{plain}"
         );
         for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
-            let markdown = render_index(site, CllRenderTarget::Markdown(dialect));
+            let markdown = render_index(
+                site,
+                CllRenderTarget::Markdown(dialect),
+                LojbanOrthography::Latin,
+            );
             assert!(
                 markdown.contains("- **masses**: see groups\n"),
                 "{dialect:?}: {markdown}"
@@ -2384,6 +2607,7 @@ mod tests {
                 site,
                 example,
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Latin,
             )
         );
     }
@@ -2409,6 +2633,7 @@ mod tests {
                 site,
                 section,
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Latin,
             );
 
             assert!(
@@ -2442,6 +2667,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Html(CllLinkRenderMode::Plain),
+            LojbanOrthography::Latin,
         );
 
         assert!(!html.contains("<a "), "{html}");
@@ -2450,7 +2676,11 @@ mod tests {
         assert!(html.contains(">mi<"), "{html}");
 
         let toc = render_toc(site, CllRenderTarget::Html(CllLinkRenderMode::Plain));
-        let index = render_index(site, CllRenderTarget::Html(CllLinkRenderMode::Plain));
+        let index = render_index(
+            site,
+            CllRenderTarget::Html(CllLinkRenderMode::Plain),
+            LojbanOrthography::Latin,
+        );
         assert!(!toc.contains("<a "), "{toc}");
         assert!(!index.contains("<a "), "{index}");
     }
@@ -2620,6 +2850,7 @@ mod tests {
                 site,
                 section,
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Latin,
             );
             assert_eq!(sha256_hex(&rendered), expected_sha256, "{reference}");
         }
@@ -2638,6 +2869,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         for item in [
             "\n6. \\& represents and/or.",
@@ -2682,8 +2914,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("section {reference} should resolve"));
             let section =
                 cll_lookup_section(site, &section_id).expect("resolved section should exist");
-            let rendered =
-                render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+            let rendered = render_section(
+                site,
+                section,
+                CllRenderTarget::Html(CllLinkRenderMode::Web),
+                LojbanOrthography::Latin,
+            );
 
             assert_eq!(sha256_hex(&rendered), expected_sha256, "{reference}");
         }
@@ -2802,7 +3038,12 @@ mod tests {
     fn ebnf_subsection_links_resolve_to_the_pages_that_define_the_rules() {
         let site = embedded_cll_site().expect("embedded CLL");
         let text = &site.sections_by_id["ebnf-text"];
-        let html = render_section(site, text, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            text,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(
             html.contains("section/ebnf-statements#ebnf-rule-statement"),
             "{html}"
@@ -2810,7 +3051,12 @@ mod tests {
         assert!(html.contains("#ebnf-rule-text-1"), "{html}");
         let all_html = ebnf_sections(site)
             .map(|section| {
-                render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web))
+                render_section(
+                    site,
+                    section,
+                    CllRenderTarget::Html(CllLinkRenderMode::Web),
+                    LojbanOrthography::Latin,
+                )
             })
             .collect::<String>();
         for section in ebnf_sections(site) {
@@ -2838,6 +3084,7 @@ mod tests {
                                     site,
                                     target,
                                     CllRenderTarget::Html(CllLinkRenderMode::Web),
+                                    LojbanOrthography::Latin,
                                 );
                                 assert!(
                                     rendered.contains(&format!("id=\"{anchor}\"")),
@@ -3080,6 +3327,7 @@ mod tests {
                     reference: reference.to_owned(),
                 },
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Latin,
             )
             .unwrap_or_else(|error| panic!("{reference} should render through cukta: {error}"));
             assert!(
@@ -3250,6 +3498,7 @@ mod tests {
             site,
             first_section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(
             rendered.starts_with("# The North Wind and the Sun\n\nThis chrestomathy reprints"),
@@ -3319,6 +3568,7 @@ mod tests {
             site,
             rafsi_for_fuivla,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(
             rendered.contains("PEG word-form grammar in 21.2. PEG word-form grammar"),
@@ -3538,10 +3788,16 @@ mod tests {
             site,
             cross_reference,
             CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
         );
         let rendered_ebnf = ebnf_sections(site)
             .map(|section| {
-                render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web))
+                render_section(
+                    site,
+                    section,
+                    CllRenderTarget::Html(CllLinkRenderMode::Web),
+                    LojbanOrthography::Latin,
+                )
             })
             .collect::<String>();
         for anchor_id in referenced_anchor_ids {
@@ -3608,6 +3864,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(rendered.contains("Example 2.1"));
         assert!(rendered.contains("John is the father of Sam."));
@@ -3625,6 +3882,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
 
         assert!(rendered.contains("Chapter 21"));
@@ -3676,7 +3934,12 @@ mod tests {
             ]
         );
 
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(!html.contains("<th>cmavo</th>"));
         assert!(html.contains(
             "<tr><td><a href=\"../vlacku/coi\" class=\"spa-cll-link spa-cll-link-dictionary\">coi</a></td><td>greetings</td></tr>"
@@ -3689,6 +3952,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(!markdown.contains("| cmavo |"));
         assert!(!markdown.contains("| --- |"));
@@ -3728,13 +3992,19 @@ mod tests {
             ]
         );
 
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(html.contains("<th>cmavo</th><th>gismu</th><th>comments</th>"));
 
         let markdown = render_section(
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(markdown.contains("| cmavo | gismu | comments |"));
         assert!(markdown.contains("| --- | --- | --- |"));
@@ -3781,7 +4051,12 @@ mod tests {
                 } if id == "NAI" && title.contains("selma'o NAI")
             )
         }));
-        let rendered = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let rendered = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(rendered.contains("id=\"NAI\""));
         assert!(rendered.contains("selma'o NAI"));
         assert!(section.blocks.iter().any(|block| {
@@ -3809,8 +4084,13 @@ mod tests {
                 .all(|href| href.starts_with("../gentufa?text=") && !href.contains("dialect="))
         );
         assert!(
-            render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web),)
-                .contains("class=\"cll-parse-example spa-cll-link spa-cll-link-parse\"")
+            render_section(
+                site,
+                section,
+                CllRenderTarget::Html(CllLinkRenderMode::Web),
+                LojbanOrthography::Latin,
+            )
+            .contains("class=\"cll-parse-example spa-cll-link spa-cll-link-parse\"")
         );
     }
 
@@ -3828,8 +4108,13 @@ mod tests {
         assert!(parse_href.contains("ba%27e%20mi%20viska%20la%20.djordj."));
         assert!(!parse_href.contains("dialect="));
         assert!(
-            render_example(site, example, CllRenderTarget::Html(CllLinkRenderMode::Web),)
-                .contains("class=\"cll-parse-example spa-cll-link spa-cll-link-parse\"")
+            render_example(
+                site,
+                example,
+                CllRenderTarget::Html(CllLinkRenderMode::Web),
+                LojbanOrthography::Latin,
+            )
+            .contains("class=\"cll-parse-example spa-cll-link spa-cll-link-parse\"")
         );
     }
 
@@ -3847,6 +4132,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(markdown.contains("### Example 16.45"));
         let table = concat!(
@@ -3858,7 +4144,12 @@ mod tests {
         assert!(markdown.contains(table), "{markdown}");
         assert!(!markdown.contains("]("));
 
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         let example_start = html
             .find("Example 16.45")
             .expect("Example 16.45 should render in HTML");
@@ -3906,6 +4197,7 @@ mod tests {
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(markdown.contains(&format!("```\n{expected}\n```")));
         assert!(
@@ -3913,7 +4205,12 @@ mod tests {
                 .contains("Affirmations (positive) Negations (negative) |-----------|-----------|")
         );
 
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(html.contains(&format!(
             "<pre class=\"cll-code\"><code>{expected}</code></pre>"
         )));
@@ -3970,14 +4267,20 @@ mod tests {
         assert!(!section.plain_text.contains(".alf."));
         assert!(!blocks_plain_text(site, &section.blocks).contains(".alf."));
         assert!(
-            !render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web),)
-                .contains(".alf.")
+            !render_section(
+                site,
+                section,
+                CllRenderTarget::Html(CllLinkRenderMode::Web),
+                LojbanOrthography::Latin,
+            )
+            .contains(".alf.")
         );
         assert!(
             !render_section(
                 site,
                 section,
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Latin,
             )
             .contains(".alf.")
         );
@@ -4073,7 +4376,12 @@ mod tests {
         assert!(body_rows[7][0].parse_href.is_some());
         assert!(body_rows[8][0].parse_href.is_none());
 
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         assert!(html.contains("cll-parse-section"));
         assert!(html.contains("cll-parse-group-start"));
         assert!(html.contains("cll-parse-group-continuation"));
@@ -4737,6 +5045,7 @@ mod tests {
             site,
             vocative,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(vocative_plain.contains("[jundi]"));
         assert!(!vocative_plain.contains("\\[jundi\\]"));
@@ -4748,6 +5057,7 @@ mod tests {
             site,
             content_words,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(content_words_plain.contains("| You | are-a-mother-of | me |"));
         assert!(content_words_plain.contains("| That | is-a-(boat)-schooner. |"));
@@ -4760,6 +5070,7 @@ mod tests {
             site,
             place_conversion,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         // Two gloss lines under one Lojban line form one table, the line that
         // starts with "…" joins the line before it, and a place joins the
@@ -4784,6 +5095,7 @@ mod tests {
             site,
             mekso,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         assert!(mekso_plain.contains(
             "| then | the-number | x | equals | the-number | [ | the-negation-of( | b | ) |"
@@ -4841,11 +5153,17 @@ mod tests {
             }
         }
 
-        let html = render_section(site, section, CllRenderTarget::Html(CllLinkRenderMode::Web));
+        let html = render_section(
+            site,
+            section,
+            CllRenderTarget::Html(CllLinkRenderMode::Web),
+            LojbanOrthography::Latin,
+        );
         let markdown = render_section(
             site,
             section,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Latin,
         );
         for word in [
             "ba'i", "basti", "bai", "bapli", "do'e", "ra'a", "srana", "ra'i", "krasi",
@@ -5847,12 +6165,16 @@ pub fn render_toc_with_limit(
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-pub fn render_index(site: &CllSite, target: CllRenderTarget) -> String {
+pub fn render_index(
+    site: &CllSite,
+    target: CllRenderTarget,
+    orthography: LojbanOrthography,
+) -> String {
     let scope = jbotci_budget::TextScope::new(
         jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     );
     scope
-        .finish(render_index_in_scope(site, target, &scope))
+        .finish(render_index_in_scope(site, target, orthography, &scope))
         .expect("unrestricted CLL rendering")
 }
 
@@ -5861,22 +6183,34 @@ pub fn render_index(site: &CllSite, target: CllRenderTarget) -> String {
 pub fn render_index_with_limit(
     site: &CllSite,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     limit: jbotci_budget::ByteLimit,
 ) -> Result<String, CllError> {
     let scope = jbotci_budget::TextScope::new(limit);
     scope
-        .finish(render_index_in_scope(site, target, &scope))
+        .finish(render_index_in_scope(site, target, orthography, &scope))
         .map_err(|_| CllError::OutputLimit { limit })
 }
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-pub fn render_section(site: &CllSite, section: &CllSection, target: CllRenderTarget) -> String {
+pub fn render_section(
+    site: &CllSite,
+    section: &CllSection,
+    target: CllRenderTarget,
+    orthography: LojbanOrthography,
+) -> String {
     let scope = jbotci_budget::TextScope::new(
         jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     );
     scope
-        .finish(render_section_in_scope(site, section, target, &scope))
+        .finish(render_section_in_scope(
+            site,
+            section,
+            target,
+            orthography,
+            &scope,
+        ))
         .expect("unrestricted CLL rendering")
 }
 
@@ -5886,22 +6220,40 @@ pub fn render_section_with_limit(
     site: &CllSite,
     section: &CllSection,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     limit: jbotci_budget::ByteLimit,
 ) -> Result<String, CllError> {
     let scope = jbotci_budget::TextScope::new(limit);
     scope
-        .finish(render_section_in_scope(site, section, target, &scope))
+        .finish(render_section_in_scope(
+            site,
+            section,
+            target,
+            orthography,
+            &scope,
+        ))
         .map_err(|_| CllError::OutputLimit { limit })
 }
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-pub fn render_example(site: &CllSite, example: &CllExample, target: CllRenderTarget) -> String {
+pub fn render_example(
+    site: &CllSite,
+    example: &CllExample,
+    target: CllRenderTarget,
+    orthography: LojbanOrthography,
+) -> String {
     let scope = jbotci_budget::TextScope::new(
         jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     );
     scope
-        .finish(render_example_in_scope(site, example, target, &scope))
+        .finish(render_example_in_scope(
+            site,
+            example,
+            target,
+            orthography,
+            &scope,
+        ))
         .expect("unrestricted CLL rendering")
 }
 
@@ -5911,11 +6263,18 @@ pub fn render_example_with_limit(
     site: &CllSite,
     example: &CllExample,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     limit: jbotci_budget::ByteLimit,
 ) -> Result<String, CllError> {
     let scope = jbotci_budget::TextScope::new(limit);
     scope
-        .finish(render_example_in_scope(site, example, target, &scope))
+        .finish(render_example_in_scope(
+            site,
+            example,
+            target,
+            orthography,
+            &scope,
+        ))
         .map_err(|_| CllError::OutputLimit { limit })
 }
 
@@ -5949,11 +6308,13 @@ pub fn render_cukta_request(
     site: &CllSite,
     request: &CuktaRequest,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
 ) -> Result<String, CllError> {
     render_cukta_request_with_limit(
         site,
         request,
         target,
+        orthography,
         jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     )
 }
@@ -5963,10 +6324,11 @@ pub fn render_cukta_request_with_limit(
     site: &CllSite,
     request: &CuktaRequest,
     target: CllRenderTarget,
+    orthography: LojbanOrthography,
     limit: jbotci_budget::ByteLimit,
 ) -> Result<String, CllError> {
     let scope = jbotci_budget::TextScope::new(limit);
-    let output = render_cukta_request_in_scope(site, request, target, &scope)?;
+    let output = render_cukta_request_in_scope(site, request, target, orthography, &scope)?;
     scope
         .finish(output)
         .map_err(|_| CllError::OutputLimit { limit })
@@ -5994,14 +6356,14 @@ fn cmavo_cell_plain_text(inlines: &[CllInline]) -> String {
         if parts.is_empty() {
             String::new()
         } else {
-            cmavo_parts_plain_text(&parts, &scope)
+            cmavo_parts_text(&parts, CllTextContext::latin(), &scope)
         }
     } else {
         let cell = new!(CllCmavoListCell::Word {
             inlines: inlines.to_vec(),
             valsi_words: Vec::new(),
         });
-        cmavo_list_cell_plain_text_in_scope(&cell, &scope)
+        cmavo_list_cell_text_in_scope(&cell, CllTextContext::latin(), &scope)
     };
     scope.finish(text).expect("unrestricted plain text")
 }

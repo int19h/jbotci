@@ -708,6 +708,14 @@ pub struct ToolCuktaRequest {
     /// Output format. Defaults to the readable `markdown`.
     #[serde(default)]
     pub format: ToolCuktaFormat,
+    /// Orthography of the Lojban text of the book: `latin` (the default),
+    /// `cyrillic` or `zbalermorna`. It applies to sections and examples in
+    /// `markdown` and `html`, and is ignored for `raw`, which stays Latin
+    /// source. The table of contents and search results stay Latin.
+    /// Zbalermorna letters are Private Use Area characters: text output writes
+    /// each one as `\u{ED8A}`, with uppercase hex digits.
+    #[serde(default)]
+    pub orthography: Orthography,
 }
 
 impl ToolCuktaRequest {
@@ -766,6 +774,13 @@ impl From<ToolCuktaRequest> for Command {
                 .search_result_kinds
                 .contains(&ToolCuktaSearchResultKind::Example),
             format: request.format.command_format(),
+            // The raw format is Latin source, so the orthography is masked
+            // there rather than rejected, as for `gentufa`.
+            orthography: if request.format == ToolCuktaFormat::Raw {
+                Orthography::Latin
+            } else {
+                request.orthography
+            },
             query: Vec::new(),
         };
         match request.mode {
@@ -1866,6 +1881,7 @@ mod tests {
         for schema in [
             tool_request_schema::<ToolGentufaRequest>(),
             tool_request_schema::<ToolVlaseiRequest>(),
+            tool_request_schema::<ToolCuktaRequest>(),
         ] {
             let orthography = &schema["properties"]["orthography"];
             assert_eq!(orthography["type"], "string");

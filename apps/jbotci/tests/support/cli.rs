@@ -638,6 +638,7 @@ fn tool_cukta_semantic_uses_supplied_embedding_context_error() {
             count: Some(1),
             search_result_kinds: Vec::new(),
             format: ToolCuktaFormat::Markdown,
+            orthography: jbotci_cli::Orthography::Latin,
         },
         &mut context,
     )
@@ -658,6 +659,7 @@ fn tool_cukta_section_output_uses_plain_links() {
         count: None,
         search_result_kinds: Vec::new(),
         format: ToolCuktaFormat::Markdown,
+        orthography: jbotci_cli::Orthography::Latin,
     })
     .expect("tool output");
 
@@ -667,6 +669,69 @@ fn tool_cukta_section_output_uses_plain_links() {
     assert!(!stdout.contains("]("), "{stdout}");
     assert!(!stdout.contains("Parse"), "{stdout}");
     assert!(stdout.contains("| mi | viska | do | sepi'o |"), "{stdout}");
+}
+
+/// `cukta --orthography` writes the Lojban text of a section in the chosen
+/// orthography. The table of contents and search results stay Latin, and the
+/// raw source format rejects the option.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cukta_orthography_converts_book_lojban_only() {
+    let latin = run_cli_capture(&["jbotci", "cukta", "--section", "9.6"], false);
+    assert_eq!(latin.status, CliStatus::Success);
+    assert!(
+        latin.stdout.contains("| mi | viska | do |"),
+        "{}",
+        latin.stdout
+    );
+    let cyrillic = run_cli_capture(
+        &[
+            "jbotci",
+            "cukta",
+            "--orthography",
+            "cyrillic",
+            "--section",
+            "9.6",
+        ],
+        false,
+    );
+    assert_eq!(cyrillic.status, CliStatus::Success);
+    assert!(
+        cyrillic.stdout.contains("| ми | виска | до |"),
+        "{}",
+        cyrillic.stdout
+    );
+    assert!(!cyrillic.stdout.contains("viska"), "{}", cyrillic.stdout);
+    for args in [
+        &["--toc"][..],
+        &["--valsi", "klama"][..],
+        &["--format", "html", "--toc"][..],
+    ] {
+        let latin = run_cli_capture(&[&["jbotci", "cukta"][..], args].concat(), false);
+        let zbalermorna = run_cli_capture(
+            &[
+                &["jbotci", "cukta", "--orthography", "zbalermorna"][..],
+                args,
+            ]
+            .concat(),
+            false,
+        );
+        assert_eq!(zbalermorna.stdout, latin.stdout, "{args:?}");
+    }
+    assert_gentufa_error_contains(
+        &[
+            "jbotci",
+            "cukta",
+            "--format",
+            "raw",
+            "--orthography",
+            "cyrillic",
+            "--section",
+            "9.6",
+        ],
+        "`--orthography cyrillic` is only supported with `--format markdown` or `--format html`",
+    );
 }
 
 #[test]

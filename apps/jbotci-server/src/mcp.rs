@@ -1816,6 +1816,55 @@ mod budget_integration_tests {
         }
     }
 
+    /// A section with no Zbalermorna of its own, read in the Zbalermorna
+    /// orthography, reaches the client escaped. The raw format stays Latin.
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cukta_zbalermorna_orthography_reaches_mcp_escaped() {
+        let tools = services(crate::ServerPolicy::default());
+        let run = |arguments: &Value| {
+            jbotci_cli::run_tool_cukta(serde_json::from_value(arguments.clone()).unwrap()).unwrap()
+        };
+        for format in ["markdown", "html"] {
+            let latin = json!({ "mode": "section", "query": "2.1", "format": format });
+            assert!(
+                !has_private_use(run(&latin).stdout_text().unwrap()),
+                "{format}"
+            );
+            let arguments = json!({
+                "mode": "section",
+                "query": "2.1",
+                "format": format,
+                "orthography": "zbalermorna",
+            });
+            // The tool layer itself keeps the raw letters, as the CLI does.
+            assert!(
+                has_private_use(run(&arguments).stdout_text().unwrap()),
+                "{format}"
+            );
+            let result = call_tool(params("cukta", arguments), tools.clone()).await;
+            let texts = content_texts(&result);
+            assert!(!texts.is_empty(), "{format}");
+            assert!(
+                texts.iter().all(|text| !has_private_use(text)),
+                "{format} sent raw PUA"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("\\u{ED")),
+                "{format} lost the Zbalermorna letters"
+            );
+        }
+        let raw = json!({ "mode": "section", "query": "2.1", "format": "raw" });
+        let raw_zbalermorna = json!({
+            "mode": "section",
+            "query": "2.1",
+            "format": "raw",
+            "orthography": "zbalermorna",
+        });
+        assert_eq!(run(&raw_zbalermorna), run(&raw));
+    }
+
     /// A Zbalermorna letter and a plane-15 character inside a `zoi` quote.
     const PRIVATE_USE_QUOTE: &str = "zoi gy \u{ED8A}\u{F0000} gy";
 

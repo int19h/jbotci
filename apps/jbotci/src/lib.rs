@@ -626,7 +626,12 @@ impl Orthography {
     }
 }
 
-/// Help for `--orthography`, shared by every command that takes it.
+/// Help for `cukta --orthography`. The book has no stress or glide options,
+/// so the help of the word commands does not apply.
+const CUKTA_ORTHOGRAPHY_HELP: &str = "Orthography of the Lojban text of the book. The table of \
+     contents and search results stay in Latin letters.";
+
+/// Help for `--orthography`, shared by the word commands that take it.
 const ORTHOGRAPHY_HELP: &str = "Orthography of the rendered Lojban words. Cyrillic and \
      Zbalermorna always mark glides. With them, `--mark-stress caps` writes the normal stress mark \
      of the orthography.";
@@ -1044,6 +1049,13 @@ pub struct CuktaInput {
         value_enum
     )]
     pub format: CuktaCliFormat,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = CUKTA_ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg()]
     pub query: Vec<String>,
 }
