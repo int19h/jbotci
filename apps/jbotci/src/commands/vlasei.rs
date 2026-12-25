@@ -43,7 +43,12 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
     let attempt = attempt.into_data();
     let trace_stderr = render_cli_trace(attempt.trace.as_ref(), color_policy.stderr);
     let morphology = attempt.result;
-    let phoneme_options = phoneme_render_options(input.mark_stress, input.mark_glides, glyphs);
+    let phoneme_options = phoneme_render_options(
+        input.mark_stress,
+        input.mark_glides,
+        glyphs,
+        input.orthography,
+    );
     if !morphology.errors.is_empty() {
         if let Some(rendered) = render_recovered_vlasei_output(
             &morphology,
@@ -126,7 +131,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                 BracketRenderOptions {
                     color: color_policy.stdout,
                     phonemes: phoneme_options,
-                    script: LojbanScript::Latin,
+                    script: input.orthography.into(),
                     glyphs,
                     decompose_lujvo: input.decompose_lujvo,
                     insert_hair_space: false,
@@ -151,6 +156,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                     show_refs: false,
                     decompose_lujvo: input.decompose_lujvo,
                     show_elided: false,
+                    script: input.orthography.into(),
                 },
                 render_limits.text,
                 cancellation,
@@ -199,7 +205,7 @@ fn render_recovered_vlasei_output(
             BracketRenderOptions {
                 color,
                 phonemes,
-                script: LojbanScript::Latin,
+                script: input.orthography.into(),
                 glyphs,
                 decompose_lujvo: input.decompose_lujvo,
                 insert_hair_space: false,
@@ -220,6 +226,7 @@ fn render_recovered_vlasei_output(
                 show_refs: false,
                 decompose_lujvo: input.decompose_lujvo,
                 show_elided: false,
+                script: input.orthography.into(),
             },
             render_limits.text,
             cancellation,

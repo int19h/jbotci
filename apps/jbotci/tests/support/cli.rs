@@ -2192,6 +2192,7 @@ fn mcp_gentufa_bytes(text: &str, format: jbotci_cli::ToolGentufaFormat) -> Vec<u
         show_compounds: true,
         decompose_lujvo: false,
         indent: None,
+        orthography: Default::default(),
     })
     .expect("MCP gentufa output");
     assert_eq!(output.status, jbotci_cli::ToolStatus::Success, "{text}");
@@ -6499,4 +6500,319 @@ fn cli_checks_dialect_limits_at_configuration_and_expansion() {
         assert!(run.stdout.contains("source word `mi`"), "{}", run.stdout);
         assert!(run.stdout.contains(&chain), "{}", run.stdout);
     }
+}
+
+/// Run one CLI command that must succeed and return its standard output.
+#[requires(!args.is_empty())]
+#[ensures(true)]
+fn orthography_stdout(args: &[&str]) -> String {
+    let run = run_cli_capture(args, false);
+    assert_eq!(run.status, CliStatus::Success, "{args:?}: {}", run.stderr);
+    run.stdout
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_orthography_writes_the_words_of_every_display_format() {
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "brackets",
+            "mi klama lo zarci",
+        ]),
+        "(ми [кла́ма {ло за́рши}])\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "brackets",
+            "mi klama lo zarci",
+        ]),
+        "(\u{ED87}\u{EDA2} [\u{ED82}\u{ED84}\u{EDA0}\u{ED98}\u{ED87}\u{EDA0} \
+         {\u{ED84}\u{EDA3} \u{ED95}\u{EDA0}\u{ED98}\u{ED94}\u{ED86}\u{EDA2}}])\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "plain",
+            "mi klama",
+        ]),
+        "ми кла́ма\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "mekso",
+            "li pa su'i re",
+        ]),
+        "ли $1+2$\n"
+    );
+    let blocks = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--orthography",
+        "cyrillic",
+        "--format",
+        "blocks",
+        "mi klama",
+    ]);
+    assert!(blocks.contains(">кла́ма<"), "{blocks}");
+    assert!(!blocks.contains(">kláma<"), "{blocks}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_tree_orthography_covers_word_leaves_elided_words_and_rafsi() {
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "tree",
+            "--show-elided",
+            "--decompose-lujvo",
+            "mi brivla",
+        ]),
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"\u{ED87}\u{EDA2}\",\n  ],\n  \
+         bridi_tail: SelbriSimpleBridiTail {\n    \
+         selbri: Lujvo \"\u{ED90}\u{ED94}\u{EDA2}\u{ED98}·\u{ED93}\u{ED84}\u{EDA0}\",\n    \
+         vau: Cmavo \"\u{ED93}\u{EDA0}\u{EDA4}\",\n  },\n}\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "tree",
+            "--show-elided",
+            "mi klama",
+        ]),
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"ми\",\n  ],\n  \
+         bridi_tail: SelbriSimpleBridiTail {\n    selbri: Gismu \"кла́ма\",\n    \
+         vau: Cmavo \"вау\",\n  },\n}\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_recovered_tree_writes_its_words_in_the_orthography() {
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "tree",
+            "mi klama ku'o",
+        ],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::Failure);
+    assert!(
+        run.stderr.contains("syntax.unexpected-cmavo"),
+        "{}",
+        run.stderr
+    );
+    // Word leaves follow the orthography. The error leaf quotes the source
+    // text as typed, because it is not a parsed word.
+    assert_eq!(
+        run.stdout,
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"ми\",\n  ],\n  \
+         bridi_tail: SelbriSimpleBridiTail {\n    selbri: Gismu \"кла́ма\",\n    \
+         terms: Error \"ku'o\",\n  },\n}\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlasei_orthography_writes_brackets_and_tree() {
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "vlasei",
+            "--orthography",
+            "cyrillic",
+            "mi brivla .alis.",
+        ]),
+        "(ми бри́вла .алис.)\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "vlasei",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "tree",
+            "mi brivla",
+        ]),
+        "[\n  Cmavo \"ми\",\n  Lujvo \"бри́вла\",\n]\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "vlasei",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "brackets",
+            "--decompose-lujvo",
+            "brivla",
+        ]),
+        "\u{ED90}\u{ED94}\u{EDA2}\u{ED98}·\u{ED93}\u{ED84}\u{EDA0}\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_orthography_writes_phonemes_rafsi_and_parts_but_echoes_the_input() {
+    assert_eq!(
+        orthography_stdout(&["jbotci", "vlatai", "--orthography", "cyrillic", "klama"]),
+        "valsi: klama\nstatus: valid\ncategory: gismu\nphonemes: кла́ма\n\
+         possible rafsi: каа кам кла лаа лам\n"
+    );
+    assert_eq!(
+        orthography_stdout(&["jbotci", "vlatai", "--orthography", "zbalermorna", "brivla",]),
+        "valsi: brivla\nstatus: valid\ncategory: lujvo\n\
+         phonemes: \u{ED90}\u{ED94}\u{EDA2}\u{ED98}\u{ED93}\u{ED84}\u{EDA0}\n\
+         split: \u{ED90}\u{ED94}\u{EDA2}-\u{ED93}\u{ED84}\u{EDA0}\nparts:\n  \
+         - rafsi: \u{ED90}\u{ED94}\u{EDA2} (ccv-rafsi)\n  \
+         - rafsi: \u{ED93}\u{ED84}\u{EDA0} (ccv-rafsi)\n"
+    );
+    assert_eq!(
+        orthography_stdout(&["jbotci", "vlatai", "--orthography", "cyrillic", "ybu"]),
+        "valsi: ybu\nstatus: valid\ncategory: lerfu-word\nphonemes: ъ бу\nselma'o: BY\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn orthography_is_rejected_where_the_output_stays_latin() {
+    for (args, message) in [
+        (
+            &[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                "zbalermorna",
+                "--format",
+                "json",
+                "mi",
+            ][..],
+            "`--orthography zbalermorna` is only supported with `--format tree`",
+        ),
+        (
+            &[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "raw",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format tree`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "ipa",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format tree` or `--format brackets`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "json",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format tree` or `--format brackets`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlatai",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "json",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format text`",
+        ),
+        (
+            &[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                "cyrillic",
+                "--ascii",
+                "mi",
+            ][..],
+            "`--ascii` is not compatible with `--orthography cyrillic`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                "zbalermorna",
+                "--mark-glides",
+                "none",
+                "coi",
+            ][..],
+            "`--mark-glides none` is not compatible with `--orthography zbalermorna`",
+        ),
+    ] {
+        let cli = Cli::try_parse_from(args).expect("orthography arguments parse");
+        let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false)
+            .expect_err("orthography conflict rejected");
+        assert!(error.to_string().contains(message), "{args:?}: {error}");
+    }
+    let latin_json = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--orthography",
+        "latin",
+        "--format",
+        "json",
+        "mi",
+    ]);
+    assert!(latin_json.starts_with('{'), "{latin_json}");
 }

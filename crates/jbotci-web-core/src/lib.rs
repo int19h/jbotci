@@ -1249,6 +1249,8 @@ fn gentufa_blocks_reference_options(options: &GentufaBlockOptions) -> TreeRender
         show_refs: true,
         decompose_lujvo: false,
         show_elided: options.show_elided,
+        // The reference model keeps Latin word texts in every orthography.
+        script: GentufaScript::Latin,
     }
 }
 
@@ -1851,6 +1853,7 @@ fn tree_render_options(phonemes: PhonemeRenderOptions, show_elided: bool) -> Tre
         show_refs: true,
         decompose_lujvo: false,
         show_elided,
+        script: GentufaScript::Latin,
     }
 }
 

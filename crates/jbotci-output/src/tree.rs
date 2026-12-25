@@ -28,7 +28,8 @@ use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 
 use crate::references::ReferenceDisplayModel;
-use crate::{GlyphStyle, Indentation, OutputError, TreeRenderOptions};
+use crate::{GlyphStyle, Indentation, LojbanScript, OutputError, TreeRenderOptions};
+use jbotci_orthography::render_latin_word_surface_for_script;
 
 #[cfg(any(test, feature = "fixture-test-support"))]
 pub mod fixture_test_support;
@@ -2545,7 +2546,7 @@ where
         self.recovery_projection.separate();
         self.observe_field_child(FieldContents::TerminalWords);
         let slot = self.current_provenance_slot(true);
-        let rendered_phonemes = elided_cmavo_text(cmavo, self.options.phonemes);
+        let rendered_phonemes = elided_cmavo_text(cmavo, self.options);
         let leaf_id = if let (Some(table), Some(slot)) = (self.provenance.as_deref_mut(), slot) {
             Some(table.push_leaf(
                 slot,
@@ -2758,19 +2759,38 @@ fn elided_cmavo_tree_value_with_leaf(
 ) -> TreeValue {
     TreeValue::Word {
         constructor: "Cmavo",
-        phonemes: elided_cmavo_text(cmavo, options.phonemes),
+        phonemes: elided_cmavo_text(cmavo, options),
         span,
         elided: true,
         provenance_leaf,
     }
 }
 
+/// The leaf text of an elided cmavo, in the tree's orthography.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOptions) -> String {
+fn elided_cmavo_text(cmavo: Cmavo, options: TreeRenderOptions) -> String {
     let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
         .expect("cmavo canonical text is valid phoneme text");
-    crate::surface::render_phonemes(&phonemes, options)
+    word_leaf_in_script(
+        WordKind::Cmavo,
+        crate::surface::render_phonemes(&phonemes, options.phonemes),
+        options.script,
+    )
+}
+
+/// A word leaf in `script`. The renderer builds every leaf in Latin first,
+/// so a Latin tree keeps that text without a copy. The writer trace and the
+/// provenance table record the returned text, which is what the writer emits.
+#[requires(true)]
+#[ensures(true)]
+#[expensive_ensures(script == LojbanScript::Latin -> ret == old(latin.clone()))]
+fn word_leaf_in_script(kind: WordKind, latin: String, script: LojbanScript) -> String {
+    if script == LojbanScript::Latin {
+        latin
+    } else {
+        render_latin_word_surface_for_script(script, kind, &latin)
+    }
 }
 
 #[requires(true)]
@@ -4212,6 +4232,9 @@ fn word_node_value(
     let Some(phonemes) = phonemes else {
         return Ok(None);
     };
+    // A decomposed lujvo joins its Latin rafsi with the separator glyph, and
+    // the whole leaf is written in the orthography, as the brackets do.
+    let phonemes = word_leaf_in_script(kind, phonemes, options.script);
     leaf_budget
         .charge(phonemes.len())
         .map_err(|error| OutputError::Limit { limit: error.limit })?;

@@ -245,7 +245,12 @@ fn render_gentufa(
         }
         GentufaSyntaxStage::Parsed { words, parse } => (words, parse),
     };
-    let phoneme_options = phoneme_render_options(input.mark_stress, input.mark_glides, glyphs);
+    let phoneme_options = phoneme_render_options(
+        input.mark_stress,
+        input.mark_glides,
+        glyphs,
+        input.orthography,
+    );
     // A valid (non-recovered) parse can still carry warnings (e.g. experimental
     // syntax). They are advisory, not errors, so the command stays successful,
     // but the warnings must still reach stderr just like on the recovered path.
@@ -352,6 +357,7 @@ fn render_gentufa(
             let stdout = render_gentufa_blocks_output(
                 &layout,
                 input.show_glosses,
+                input.orthography,
                 output_type,
                 GENERATED_BLOCKS_TITLE,
                 limits,
@@ -420,6 +426,7 @@ fn render_gentufa(
                 show_refs: input.show_refs,
                 decompose_lujvo: input.decompose_lujvo,
                 show_elided: input.show_elided,
+                script: input.orthography.into(),
             };
             let rendered = pretty_generated_model_tree_with_limit(
                 &generated_model,
@@ -482,6 +489,7 @@ fn render_recovered_gentufa_output(
             return render_gentufa_blocks_output(
                 &layout,
                 input.show_glosses,
+                input.orthography,
                 output_type,
                 RECOVERED_BLOCKS_TITLE,
                 limits,
@@ -547,6 +555,7 @@ fn render_recovered_gentufa_output(
                     show_refs: input.show_refs,
                     decompose_lujvo: input.decompose_lujvo,
                     show_elided: input.show_elided,
+                    script: input.orthography.into(),
                 },
                 render_limits.text,
             )?;
@@ -581,7 +590,7 @@ fn gentufa_bracket_render_options(
     BracketRenderOptions {
         color,
         phonemes,
-        script: LojbanScript::Latin,
+        script: input.orthography.into(),
         glyphs,
         decompose_lujvo: input.decompose_lujvo,
         insert_hair_space: false,
@@ -589,9 +598,8 @@ fn gentufa_bracket_render_options(
     }
 }
 
-/// The CLI's blocks share the web's dictionary-backed projection; only the
-/// script is fixed (the CLI has no orthography selector) and the phonemes follow
-/// the CLI's stress and glide flags.
+/// The CLI's blocks share the web's dictionary-backed projection. The
+/// orthography and the phonemes follow the CLI's flags.
 #[requires(true)]
 #[ensures(ret.blocks.show_elided == input.show_elided)]
 #[ensures(ret.show_compounds == input.show_compounds)]
@@ -601,7 +609,7 @@ fn gentufa_blocks_projection_options(
 ) -> GentufaBlocksProjectionOptions {
     GentufaBlocksProjectionOptions {
         blocks: GentufaBlockOptions {
-            script: GentufaScript::Latin,
+            script: input.orthography.into(),
             show_elided: input.show_elided,
             phonemes,
         },
@@ -614,6 +622,7 @@ fn gentufa_blocks_projection_options(
 fn render_gentufa_blocks_output<Tooltip, ReferenceTooltip>(
     layout: &jbotci_gentufa::GentufaBlocksLayout<Tooltip, ReferenceTooltip>,
     show_glosses: bool,
+    orthography: Orthography,
     output_type: GentufaImageOutputType,
     title: &str,
     limits: Option<&ToolExecutionLimits>,
@@ -621,7 +630,7 @@ fn render_gentufa_blocks_output<Tooltip, ReferenceTooltip>(
 ) -> Result<Vec<u8>> {
     let svg_options = GentufaSvgOptions {
         show_glosses,
-        script: GentufaScript::Latin,
+        script: orthography.into(),
         title: title.to_owned(),
     };
     let fonts = EmbeddedGentufaFonts::get();
@@ -694,8 +703,12 @@ mod tests {
         let GentufaSyntaxStage::Parsed { words, parse } = syntax else {
             panic!("morphology succeeds for {args:?}");
         };
-        let phonemes =
-            phoneme_render_options(input.mark_stress, input.mark_glides, GlyphStyle::Unicode);
+        let phonemes = phoneme_render_options(
+            input.mark_stress,
+            input.mark_glides,
+            GlyphStyle::Unicode,
+            input.orthography,
+        );
         let options = gentufa_blocks_projection_options(&input, phonemes);
         match parse.into_data() {
             data!(SyntaxRecoveryParse::Valid { parse }) => {

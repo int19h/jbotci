@@ -353,6 +353,10 @@ pub struct TreeRenderOptions {
     pub show_refs: bool,
     pub decompose_lujvo: bool,
     pub show_elided: bool,
+    /// The orthography of word leaves, including elided words and the rafsi
+    /// of a decomposed lujvo. Other tree text stays as it is.
+    #[serde(default)]
+    pub script: LojbanScript,
 }
 
 impl Default for TreeRenderOptions {
@@ -365,6 +369,7 @@ impl Default for TreeRenderOptions {
     #[ensures(!ret.show_refs)]
     #[ensures(!ret.decompose_lujvo)]
     #[ensures(!ret.show_elided)]
+    #[ensures(ret.script == LojbanScript::Latin)]
     fn default() -> Self {
         Self {
             color: false,
@@ -375,6 +380,7 @@ impl Default for TreeRenderOptions {
             show_refs: false,
             decompose_lujvo: false,
             show_elided: false,
+            script: LojbanScript::Latin,
         }
     }
 }
