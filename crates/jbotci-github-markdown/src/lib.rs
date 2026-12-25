@@ -238,7 +238,10 @@ pub fn github_block_start_escape(line: &str, under_text: bool) -> Option<GithubB
     if (1..=9).contains(&digits)
         && matches!(tail_bytes.get(digits), Some(b'.' | b')'))
         && ends_line_marker(tail_bytes, digits + 1)
-        && (!under_text || (&tail[..digits] == "1" && has_content_after(digits + 1)))
+        // CommonMark compares the start number by value, so `01.` starts at
+        // 1 and can interrupt a paragraph.
+        && (!under_text
+            || (tail[..digits].trim_start_matches('0') == "1" && has_content_after(digits + 1)))
     {
         return backslash(digits);
     }
@@ -776,6 +779,8 @@ mod tests {
             ("> word", "\\> word"),
             ("- word", "\\- word"),
             ("1. word", "1\\. word"),
+            ("01. word", "01\\. word"),
+            ("001) word", "001\\) word"),
             ("===", "\\==="),
             (":-", "\\:-"),
             ("---", "\\---"),
@@ -787,6 +792,8 @@ mod tests {
             // indented line and a definition cannot interrupt a paragraph.
             ("*", "*"),
             ("1.", "1."),
+            ("0. word", "0. word"),
+            ("02. word", "02. word"),
             ("2. word", "2. word"),
             ("    code", "    code"),
             ("[label]: /url", "[label]: /url"),
