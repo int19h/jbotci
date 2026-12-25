@@ -1133,7 +1133,7 @@ mod memory_admission_tests {
     #[requires(true)]
     #[ensures(true)]
     async fn poll_once<F: std::future::Future + Unpin>(future: &mut F) {
-        use std::{future::Future, pin::Pin, task::Poll};
+        use std::{pin::Pin, task::Poll};
         std::future::poll_fn(|cx| {
             assert!(Pin::new(&mut *future).poll(cx).is_pending());
             Poll::Ready(())
