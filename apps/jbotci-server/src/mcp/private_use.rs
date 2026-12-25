@@ -72,8 +72,9 @@ pub(super) fn is_private_use(ch: char) -> bool {
 /// string and its JSON escape decodes to the same character. Images stay
 /// unchanged.
 #[requires(true)]
-#[ensures(kind == McpContentKind::Image -> ret == text)]
-#[ensures(!text.chars().any(is_private_use) -> ret == text)]
+#[ensures(kind == McpContentKind::Image -> matches!(ret, Cow::Borrowed(borrowed) if std::ptr::eq(borrowed, text)))]
+#[ensures(ret.len() >= text.len())]
+#[expensive_ensures(!text.chars().any(is_private_use) -> ret == text)]
 #[expensive_ensures(kind == McpContentKind::Image || !ret.chars().any(is_private_use))]
 #[expensive_ensures(
     kind != McpContentKind::Json
