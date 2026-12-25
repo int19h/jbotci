@@ -6,7 +6,7 @@ use std::io::Write;
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::{
-    Cmavo, Phonemes, TreeNode as MorphologyTreeNode, Word, WordKind, WordLike,
+    Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, Word, WordKind, WordLike,
 };
 use jbotci_semantics::references::{
     GeneratedReferenceAnalysis, GeneratedSyntaxIndex, RawSyntaxNodeId,
@@ -797,6 +797,8 @@ fn render_tree_value_with_budget_and_trace(
     let mut renderer = TreeRenderer {
         color: options.color,
         glyphs: options.glyphs,
+        script: options.script,
+        phonemes: options.phonemes,
         indent_step: options.indent,
         show_spans: options.show_spans,
         references,
@@ -3042,6 +3044,8 @@ pub(crate) fn collapse_value_with_provenance(
 struct TreeRenderer<'references> {
     color: bool,
     glyphs: GlyphStyle,
+    script: LojbanScript,
+    phonemes: PhonemeRenderOptions,
     indent_step: Indentation,
     show_spans: bool,
     references: Option<&'references ReferenceDisplayModel>,
@@ -3523,7 +3527,13 @@ impl TreeRenderer<'_> {
         }
         if let Some(slot) = &name.slot {
             output.push_str(&self.punctuation_token(self.glyphs.slot_open()));
-            output.push_str(&self.color_token(&slot.text(), ColorRole::ReferenceSlot));
+            let text = match slot {
+                crate::references::ReferenceSlotName::Fai => {
+                    crate::references::fai_slot_display_text(self.script, self.phonemes)
+                }
+                _ => slot.text(),
+            };
+            output.push_str(&self.color_token(&text, ColorRole::ReferenceSlot));
             output.push_str(&self.punctuation_token(self.glyphs.slot_close()));
         }
         output

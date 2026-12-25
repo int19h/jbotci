@@ -50,7 +50,7 @@ pub use jbotci_output::{
 use jbotci_output::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceDisplayModel,
     ReferenceName as OutputReferenceName, ReferenceSlotName as OutputReferenceSlotName,
-    RichReferenceAnnotation,
+    RichReferenceAnnotation, fai_slot_display_text,
 };
 use jbotci_semantics::references::{GeneratedSyntaxIndex, RawSyntaxNodeId};
 use jbotci_source::SourceSpan;
@@ -204,10 +204,10 @@ pub fn reference_stem_display_text(label: &ReferenceLabel, orthography: GentufaS
 
 /// The slot text of a label as a view in `orthography` shows it.
 ///
-/// The words of a modal tag are Lojban words, so a view writes them in its
-/// orthography, like the stem. Place numbers, the source text of a tag
-/// without word tokens, and the fixed slot names keep the Latin form, in
-/// math sans-serif letters.
+/// The words of a modal tag and the cmavo `fai` are Lojban words, so a view
+/// writes them in its orthography, like the stem. Place numbers, the source
+/// text of a tag without word tokens, and the English slot names keep the
+/// Latin form, in math sans-serif letters.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 #[ensures(orthography == GentufaScript::Latin -> ret == math_sans_alphanumeric_text(&slot.text()))]
@@ -233,6 +233,9 @@ pub fn reference_slot_display_text(
                 })
                 .collect::<Vec<_>>()
                 .join(" ")
+        }
+        ReferenceSlotLabel::Fai if orthography != GentufaScript::Latin => {
+            fai_slot_display_text(orthography, PhonemeRenderOptions::default())
         }
         _ => math_sans_alphanumeric_text(&slot.text()),
     }
@@ -3996,12 +3999,18 @@ mod tests {
                 reference_slot_display_text(&ReferenceSlotLabel::Numbered(1), orthography),
                 "𝟣"
             );
-            assert_eq!(
-                reference_slot_display_text(&ReferenceSlotLabel::Fai, orthography),
-                "𝖿𝖺𝗂"
-            );
             assert_eq!(reference_slot_display_text(&source, orthography), "𝖻𝖺 𝗄𝗎");
         }
+        // `fai` is a cmavo, so it follows the orthography like a modal word.
+        assert_eq!(
+            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaScript::Cyrillic),
+            "фай"
+        );
+        assert_eq!(
+            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaScript::Zbalermorna),
+            "\u{ed83}\u{eda6}"
+        );
+        assert_eq!(ReferenceSlotLabel::Fai.text(), "fai");
         // The keys stay Latin in every orthography.
         assert_eq!(modal.text(), "fi'o tavla");
         assert_eq!(label.base_key(), "ká");

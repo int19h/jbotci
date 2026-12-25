@@ -6681,6 +6681,63 @@ fn gentufa_blocks_reference_labels_use_the_orthography() {
     }
 }
 
+/// The slot of a `fai` place names the cmavo `fai`, so both the text tree
+/// and the blocks image write it in the orthography, like the stem.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_fai_reference_labels_use_the_orthography() {
+    let text = "mi fai do klama";
+    for (orthography, label, leaf) in [
+        ("latin", "k⟨fai⟩", "\"do\""),
+        ("cyrillic", "к⟨фай⟩", "\"до\""),
+        (
+            "zbalermorna",
+            "\u{ED82}⟨\u{ED83}\u{EDA6}⟩",
+            "\"\u{ED91}\u{EDA3}\"",
+        ),
+    ] {
+        let tree = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "tree",
+            "--show-refs",
+            text,
+        ]);
+        let expected = format!("sumti: {label}→ Cmavo {leaf},");
+        assert!(
+            tree.lines().any(|line| line.trim() == expected),
+            "{orthography}: {expected:?} not in\n{tree}"
+        );
+    }
+    for (orthography, label) in [
+        ("cyrillic", "к⟨фай⟩"),
+        ("zbalermorna", "\u{ED82}⟨\u{ED83}\u{EDA6}⟩"),
+    ] {
+        let svg = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            text,
+        ]);
+        let texts = svg_text_contents(&svg);
+        assert!(
+            texts.iter().any(|text| text == label),
+            "{orthography}: {label:?} not in {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains('𝖿')),
+            "{orthography}: {texts:?}"
+        );
+    }
+}
+
 /// The text content of each `<text>` element of an SVG image.
 #[requires(true)]
 #[ensures(true)]
