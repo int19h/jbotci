@@ -35,3 +35,8 @@ reason = "#953, paste 1.0.15. Maintenance only. Native-desktop image/ravif/rav1e
 id = "RUSTSEC-2024-0370"
 effectiveUntil = 2027-03-01
 reason = "#953, proc-macro-error 1.0.4. Maintenance only. Linux desktop GTK/glib build macros use it. No fixed release exists. Review upstream replacement progress."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0717"
+effectiveUntil = 2027-03-01
+reason = "Owner-approved 2026-12-24. tao 0.34.8 dereferences a null pointer when no X11 display opens. Only the native desktop and mobile hosts use it, through dioxus-desktop 0.7.10, which requires tao ^0.34. The CLI, server and web builds do not contain it. Fixed in tao 0.37.2. Reassess when a stable Dioxus accepts it."
