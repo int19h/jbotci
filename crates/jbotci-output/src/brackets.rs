@@ -187,7 +187,7 @@ fn valsi_unit_brackets(
             let text = format!(
                 "[{} {}]",
                 unit.category().name(),
-                surface::render_phonemes(phonemes, context.options.phonemes)
+                surface::render_phonemes(phonemes, context.options.view_phonemes())
             );
             context.admit_leaf(&text)?;
             sexpr::leaf_with_range(text, None)
@@ -912,11 +912,11 @@ fn word_leaf_in_context(
     {
         parts
             .iter()
-            .map(|part| surface::render_phonemes(part.phonemes(), source.options.phonemes))
+            .map(|part| surface::render_phonemes(part.phonemes(), source.options.view_phonemes()))
             .collect::<Vec<_>>()
             .join(source.options.glyphs.lujvo_separator())
     } else {
-        surface::format_word_with_options_in_context(word, source.options.phonemes, context)
+        surface::format_word_with_options_in_context(word, source.options.view_phonemes(), context)
     };
     let text = render_latin_word_surface_for_script(source.options.script, word.kind(), &latin);
     source.admit_leaf(&text)?;
@@ -980,7 +980,7 @@ pub(crate) fn elided_terminator_leaf_at_byte_end(
     let text = render_latin_word_surface_for_script(
         source.options.script,
         jbotci_morphology::WordKind::Cmavo,
-        &elided_cmavo_text(cmavo, source.options.phonemes),
+        &elided_cmavo_text(cmavo, source.options.view_phonemes()),
     );
     source.admit_leaf(&text)?;
     Ok(sexpr::elided_leaf_with_range(

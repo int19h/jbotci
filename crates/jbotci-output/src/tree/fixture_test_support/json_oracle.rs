@@ -2154,7 +2154,8 @@ fn collect_tree_value_elided_leaves(value: &TreeValue, out: &mut Vec<ElidedLeafR
         | TreeValue::Verbatim { .. }
         | TreeValue::Error { .. }
         | TreeValue::Span { .. }
-        | TreeValue::Text(_) => {}
+        | TreeValue::Text(_)
+        | TreeValue::Phonemes(_) => {}
     }
 }
 

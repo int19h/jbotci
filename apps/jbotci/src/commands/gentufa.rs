@@ -356,12 +356,19 @@ fn render_gentufa(
     match input.format {
         GentufaFormat::Blocks => {
             let output_type = resolve_gentufa_blocks_output_type(&input)?;
+            let options = gentufa_blocks_projection_options(&input, phoneme_options);
+            let surface = jbotci_output::SourceSurface::new_or_latin(
+                text,
+                options.blocks.script,
+                &morphology_options,
+                options.blocks.phonemes,
+            )
+            .map_err(|_| interruptible_output_error(jbotci_output::OutputError::Interrupted))?;
             let layout = generated_model_gentufa_blocks_projection(
                 &generated_model,
-                text,
+                &surface,
                 words.as_slice(),
-                &morphology_options,
-                &gentufa_blocks_projection_options(&input, phoneme_options),
+                &options,
                 cancellation,
             )
             .map_err(interruptible_output_error)?
@@ -729,11 +736,17 @@ mod tests {
         let options = gentufa_blocks_projection_options(&input, phonemes);
         match parse.into_data() {
             data!(SyntaxRecoveryParse::Valid { parse }) => {
+                let surface = jbotci_output::SourceSurface::new_or_latin(
+                    text,
+                    options.blocks.script,
+                    &morphology_options,
+                    options.blocks.phonemes,
+                )
+                .expect("an uncancelled surface");
                 generated_model_gentufa_blocks_projection(
                     &parse.parse_tree,
-                    text,
+                    &surface,
                     &words,
-                    &morphology_options,
                     &options,
                     &jbotci_interrupt::CancellationToken::never(),
                 )

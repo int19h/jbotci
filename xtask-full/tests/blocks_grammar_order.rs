@@ -346,11 +346,17 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                     blocks: block_opts,
                     show_compounds: true,
                 };
+                let surface = jbotci_output::SourceSurface::new_or_latin(
+                    source,
+                    proj_opts.blocks.script,
+                    &morphology_opts,
+                    proj_opts.blocks.phonemes,
+                )
+                .map_err(|err| format!("source surface: {err}"))?;
                 let projection = generated_model_gentufa_blocks_projection(
                     strict_tree,
-                    source,
+                    &surface,
                     &words,
-                    &morphology_opts,
                     &proj_opts,
                     &CancellationToken::never(),
                 )

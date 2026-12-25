@@ -2794,6 +2794,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax provenance wrapper delegates rendered value validity to its payload",
     ),
     (
+        "crates/jbotci-output/src/tree.rs:TreeValue::Phonemes",
+        "phoneme payload is a validated Phonemes value with no extra enum-level rule",
+    ),
+    (
         "crates/jbotci-output/src/tree.rs:TreeValue::Text",
         "text render payload is a source-derived scalar with no extra enum-level rule",
     ),

@@ -51,7 +51,7 @@ labels! {
     SingleWord => ("single-word quote", &[Morphology, RecoveredMorphology, DisplayMorphology]),
     Zo => ("ZO quote", &[Morphology, RecoveredMorphology, DisplayMorphology]),
     Mahoi => ("MAhOI quote", &[Morphology, RecoveredMorphology, DisplayMorphology]),
-    Faho => ("FAhO", &[Morphology, RecoveredMorphology]),
+    Faho => ("FAhO", &[Morphology, RecoveredMorphology, DisplayMorphology]),
     Bu => ("BU attachment", &[Morphology, RecoveredMorphology]),
     Si => ("SI erasure", &[Morphology, RecoveredMorphology]),
     Sa => ("SA erasure", &[Morphology, RecoveredMorphology]),

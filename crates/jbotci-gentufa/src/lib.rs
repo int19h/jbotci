@@ -50,7 +50,7 @@ pub use jbotci_output::{
 use jbotci_output::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceDisplayModel,
     ReferenceName as OutputReferenceName, ReferenceSlotName as OutputReferenceSlotName,
-    RichReferenceAnnotation, fai_slot_display_text,
+    RichReferenceAnnotation, fai_slot_display_text, phoneme_render_options_for_script,
 };
 use jbotci_semantics::references::{GeneratedSyntaxIndex, RawSyntaxNodeId};
 use jbotci_source::SourceSpan;
@@ -189,7 +189,7 @@ impl ReferenceSlotLabel {
 /// because Cyrillic and Zbalermorna write a glide as its own letter.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-#[ensures(orthography == GentufaScript::Latin -> ret == math_alphanumeric_stem(&label.stem))]
+#[expensive_ensures(orthography == GentufaScript::Latin -> ret == math_alphanumeric_stem(&label.stem))]
 pub fn reference_stem_display_text(label: &ReferenceLabel, orthography: GentufaScript) -> String {
     if orthography == GentufaScript::Latin {
         math_alphanumeric_stem(&label.stem)
@@ -210,7 +210,7 @@ pub fn reference_stem_display_text(label: &ReferenceLabel, orthography: GentufaS
 /// Latin form, in math sans-serif letters.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-#[ensures(orthography == GentufaScript::Latin -> ret == math_sans_alphanumeric_text(&slot.text()))]
+#[expensive_ensures(orthography == GentufaScript::Latin -> ret == math_sans_alphanumeric_text(&slot.text()))]
 pub fn reference_slot_display_text(
     slot: &ReferenceSlotLabel,
     orthography: GentufaScript,
@@ -519,6 +519,16 @@ pub struct GentufaBlockOptions {
     pub script: GentufaScript,
     pub show_elided: bool,
     pub phonemes: PhonemeRenderOptions,
+}
+
+impl GentufaBlockOptions {
+    /// The phoneme options that the blocks write their words with, in their
+    /// orthography. See [`phoneme_render_options_for_script`].
+    #[requires(true)]
+    #[ensures(ret == phoneme_render_options_for_script(self.script, self.phonemes))]
+    pub fn view_phonemes(&self) -> PhonemeRenderOptions {
+        phoneme_render_options_for_script(self.script, self.phonemes)
+    }
 }
 
 impl Default for GentufaBlockOptions {
@@ -1048,7 +1058,8 @@ pub fn math_alphanumeric_stem(stem: &str) -> String {
 }
 
 #[requires(true)]
-#[ensures(ret.chars().count() >= text.chars().count())]
+#[ensures(ret.len() >= text.len())]
+#[expensive_ensures(ret.chars().count() == text.chars().count())]
 pub fn math_sans_alphanumeric_text(text: &str) -> String {
     text.chars()
         .map(|ch| math_sans_alphanumeric_ascii_char(ch).unwrap_or(ch))
@@ -1057,7 +1068,8 @@ pub fn math_sans_alphanumeric_text(text: &str) -> String {
 
 /// `text` without stress marks. Glide marks stay.
 #[requires(true)]
-#[ensures(!ret.contains('\u{0301}'))]
+#[ensures(ret.len() <= text.len())]
+#[expensive_ensures(!ret.contains('\u{0301}'))]
 fn reference_label_unstressed_text(text: &str) -> String {
     text.chars()
         .filter(|ch| *ch != '\u{0301}')
@@ -3765,7 +3777,7 @@ fn render_word_in_context(
     options: &GentufaBlockOptions,
     context: LeadingPauseContext,
 ) -> String {
-    let latin = visible_latin_word_surface(word, options.phonemes, context);
+    let latin = visible_latin_word_surface(word, options.view_phonemes(), context);
     render_latin_word_surface_for_script(options.script, word.kind(), &latin)
 }
 
@@ -3777,7 +3789,7 @@ fn render_elided_cmavo(cmavo: Cmavo, options: &GentufaBlockOptions) -> String {
     render_latin_word_surface_for_script(
         options.script,
         WordKind::Cmavo,
-        &phonemes.render(options.phonemes),
+        &phonemes.render(options.view_phonemes()),
     )
 }
 

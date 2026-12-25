@@ -1159,7 +1159,9 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> ReferenceLabe
         if options.decompose_lujvo {
             parts
                 .iter()
-                .map(|part| crate::surface::render_phonemes(part.phonemes(), options.phonemes))
+                .map(|part| {
+                    crate::surface::render_phonemes(part.phonemes(), options.view_phonemes())
+                })
                 .collect::<Vec<_>>()
                 .join(options.glyphs.lujvo_separator())
         } else {
@@ -1167,7 +1169,7 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> ReferenceLabe
             for part in parts {
                 text.push_str(&crate::surface::render_phonemes(
                     part.phonemes(),
-                    options.phonemes,
+                    options.view_phonemes(),
                 ));
             }
             text
@@ -1176,7 +1178,7 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> ReferenceLabe
         crate::surface::render_phonemes(
             word.phonemes_ref()
                 .expect("non-lujvo words expose borrowed phonemes"),
-            options.phonemes,
+            options.view_phonemes(),
         )
     };
     new!(ReferenceLabelWord {
@@ -1216,6 +1218,7 @@ fn collect_visible_word_texts(tree: &TreeValue, words: &mut HashSet<String>) {
         TreeValue::Verbatim { .. }
         | TreeValue::Error { .. }
         | TreeValue::Text(_)
+        | TreeValue::Phonemes(_)
         | TreeValue::Span { .. } => {}
     }
 }
@@ -1237,6 +1240,7 @@ fn word_for_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> Option<Reference
         | TreeValue::Verbatim { .. }
         | TreeValue::Error { .. }
         | TreeValue::Text(_)
+        | TreeValue::Phonemes(_)
         | TreeValue::Span { .. } => None,
     }
 }
@@ -1257,6 +1261,7 @@ fn contains_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> bool {
         | TreeValue::Verbatim { .. }
         | TreeValue::Error { .. }
         | TreeValue::Text(_)
+        | TreeValue::Phonemes(_)
         | TreeValue::Span { .. } => false,
     }
 }
@@ -1275,6 +1280,7 @@ fn first_word_label(tree: &TreeValue) -> Option<ReferenceLabelWord> {
         TreeValue::Verbatim { .. }
         | TreeValue::Error { .. }
         | TreeValue::Text(_)
+        | TreeValue::Phonemes(_)
         | TreeValue::Span { .. } => None,
     }
 }

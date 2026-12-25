@@ -6738,6 +6738,266 @@ fn gentufa_fai_reference_labels_use_the_orthography() {
     }
 }
 
+/// Run a command with `--mark-stress caps` and with `--mark-stress acute`.
+#[requires(!args.is_empty())]
+#[ensures(true)]
+fn caps_and_acute_stdout(args: &[&str]) -> (String, String) {
+    let with_stress = |stress: &str| {
+        let mut full = vec![args[0], args[1], "--mark-stress", stress];
+        full.extend_from_slice(&args[2..]);
+        orthography_stdout(&full)
+    };
+    (with_stress("caps"), with_stress("acute"))
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn caps_writes_the_same_words_as_acute_in_other_orthographies() {
+    for orthography in ["cyrillic", "zbalermorna"] {
+        for decompose_args in [&[][..], &["--decompose-lujvo"][..]] {
+            let mut vlasei = vec![
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                orthography,
+                "--format",
+                "tree",
+            ];
+            vlasei.extend_from_slice(decompose_args);
+            vlasei.extend_from_slice(&["mi", "brivla", "klama"]);
+            let (caps, acute) = caps_and_acute_stdout(&vlasei);
+            assert_eq!(caps, acute, "{vlasei:?}");
+            let mut gentufa = vec![
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                orthography,
+                "--format",
+                "tree",
+            ];
+            gentufa.extend_from_slice(decompose_args);
+            gentufa.push("mi brivla");
+            let (caps, acute) = caps_and_acute_stdout(&gentufa);
+            assert_eq!(caps, acute, "{gentufa:?}");
+            if orthography == "cyrillic" {
+                let lujvo = if decompose_args.is_empty() {
+                    "Lujvo \"бри\u{301}вла\""
+                } else {
+                    "Lujvo \"бри\u{301}·вла\""
+                };
+                assert!(
+                    caps.contains(lujvo),
+                    "{gentufa:?}: {lujvo:?} not in\n{caps}"
+                );
+            }
+        }
+        let (caps, acute) = caps_and_acute_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "tree",
+            "--show-refs",
+            "mi klama",
+        ]);
+        assert_eq!(caps, acute, "{orthography} tree");
+        assert!(
+            !caps.contains("phonemes"),
+            "{orthography}: raw phonemes in\n{caps}"
+        );
+        assert!(
+            caps.contains('→'),
+            "{orthography}: no outgoing reference in\n{caps}"
+        );
+        assert!(
+            caps.contains('⟨'),
+            "{orthography}: no incoming place in\n{caps}"
+        );
+        if orthography == "cyrillic" {
+            assert!(caps.contains("кла\u{301}ма"), "{caps}");
+        }
+        let (caps, acute) = caps_and_acute_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            "mi klama",
+        ]);
+        assert_eq!(caps, acute, "{orthography} blocks");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn caps_writes_the_good_words_of_a_recovered_tree_in_the_orthography() {
+    let run = |stress: &str| {
+        run_cli_capture(
+            &[
+                "jbotci",
+                "gentufa",
+                "--mark-stress",
+                stress,
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "tree",
+                "mi klama ku'o",
+            ],
+            false,
+        )
+    };
+    let caps = run("caps");
+    let acute = run("acute");
+    assert_eq!(caps.stdout, acute.stdout);
+    assert!(caps.stdout.contains("кла\u{301}ма"), "{}", caps.stdout);
+    assert!(caps.stdout.contains("ku'o"), "{}", caps.stdout);
+    assert!(!caps.stdout.contains("klAma"), "{}", caps.stdout);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn stress_none_and_latin_caps_keep_their_forms() {
+    let cyrillic = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--mark-stress",
+        "none",
+        "--orthography",
+        "cyrillic",
+        "--format",
+        "brackets",
+        "mi klama",
+    ]);
+    assert_eq!(cyrillic, "(ми клама)\n");
+    let latin = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--mark-stress",
+        "caps",
+        "--format",
+        "brackets",
+        "mi klama",
+    ]);
+    assert_eq!(latin, "(mi klAma)\n");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn blocks_render_a_text_with_a_non_lojban_tail_after_faho() {
+    for orthography in ["latin", "cyrillic", "zbalermorna"] {
+        let svg = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            "mi klama fa'o hello world!",
+        ]);
+        assert!(svg.starts_with("<svg"), "{orthography}: {svg}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn blocks_render_a_quote_opener_after_zei() {
+    for orthography in ["cyrillic", "zbalermorna"] {
+        for text in ["lo broda zei zoi cu klama", "lo broda zei y zoi cu klama"] {
+            let svg = orthography_stdout(&[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                orthography,
+                "--format",
+                "blocks",
+                text,
+            ]);
+            assert!(svg.starts_with("<svg"), "{orthography} {text:?}: {svg}");
+        }
+    }
+}
+
+/// The font family and the text content of each `<text>` element.
+#[requires(true)]
+#[ensures(true)]
+fn svg_text_fonts(svg: &str) -> Vec<(String, String)> {
+    let mut texts = Vec::new();
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text") {
+        rest = &rest[start..];
+        let open_end = rest.find('>').expect("text element closes its start tag");
+        let close = rest.find("</text>").expect("text element has an end tag");
+        let open = &rest[..open_end];
+        let family = open
+            .split("font-family=\"")
+            .nth(1)
+            .and_then(|tail| tail.split('"').next())
+            .unwrap_or_default();
+        texts.push((family.to_owned(), rest[open_end + 1..close].to_owned()));
+        rest = &rest[close..];
+    }
+    texts
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn zbalermorna_reference_labels_name_crisa_in_their_font_list() {
+    for text in ["mi fai do klama", "mi klama bau do"] {
+        for (orthography, family) in [
+            ("latin", "STIX Two Text, STIX Two Math, serif"),
+            ("zbalermorna", "STIX Two Text, STIX Two Math, Crisa, serif"),
+        ] {
+            let svg = orthography_stdout(&[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                orthography,
+                "--format",
+                "blocks",
+                text,
+            ]);
+            let references: Vec<_> = svg_text_fonts(&svg)
+                .into_iter()
+                .filter(|(_, content)| content.contains('⟨') || content.contains('→'))
+                .collect();
+            // Outgoing arrows and the incoming place and modal slots.
+            assert!(
+                references.iter().any(|(_, content)| content.contains('→')),
+                "{orthography} {text:?}: {references:?}"
+            );
+            assert!(
+                references.iter().any(|(_, content)| content.contains('⟨')),
+                "{orthography} {text:?}: {references:?}"
+            );
+            for (font, content) in &references {
+                assert_eq!(font, family, "{orthography} {text:?}: {content:?}");
+            }
+        }
+        // The PNG renderer has its own font fallback. It must still render.
+        let png = run_success_bytes(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "blocks",
+            "--output-type",
+            "png",
+            text,
+        ]);
+        assert!(png.starts_with(b"\x89PNG"), "{text:?}");
+    }
+}
+
 /// The text content of each `<text>` element of an SVG image.
 #[requires(true)]
 #[ensures(true)]

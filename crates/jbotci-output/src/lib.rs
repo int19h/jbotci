@@ -360,6 +360,26 @@ pub struct TreeRenderOptions {
     pub script: LojbanScript,
 }
 
+impl TreeRenderOptions {
+    /// The phoneme options that the tree writes its words with, in its
+    /// orthography. See [`phoneme_render_options_for_script`].
+    #[requires(true)]
+    #[ensures(ret == phoneme_render_options_for_script(self.script, self.phonemes))]
+    pub fn view_phonemes(&self) -> PhonemeRenderOptions {
+        phoneme_render_options_for_script(self.script, self.phonemes)
+    }
+}
+
+impl BracketRenderOptions {
+    /// The phoneme options that the brackets write their words with, in
+    /// their orthography. See [`phoneme_render_options_for_script`].
+    #[requires(true)]
+    #[ensures(ret == phoneme_render_options_for_script(self.script, self.phonemes))]
+    pub fn view_phonemes(&self) -> PhonemeRenderOptions {
+        phoneme_render_options_for_script(self.script, self.phonemes)
+    }
+}
+
 impl Default for TreeRenderOptions {
     #[requires(true)]
     #[ensures(!ret.color)]
