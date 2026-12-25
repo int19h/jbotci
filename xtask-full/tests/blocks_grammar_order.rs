@@ -350,6 +350,7 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                     strict_tree,
                     source,
                     &words,
+                    &morphology_opts,
                     &proj_opts,
                     &CancellationToken::never(),
                 )
