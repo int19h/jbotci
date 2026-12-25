@@ -717,7 +717,17 @@ struct MathmlOutlineBuilder {
     open: Vec<OpenMathml>,
 }
 
-#[invariant(self.open.iter().all(|open| open.index < self.steps.len()))]
+// Each open element starts after the one that holds it, so the cheap check
+// of the innermost element covers the others. The expensive check scans them.
+#[invariant(
+    self.open.last().is_none_or(|open| open.index < self.steps.len()),
+    "the innermost open element started at an existing step"
+)]
+#[expensive_invariant(
+    self.open.windows(2).all(|pair| pair[0].index < pair[1].index)
+        && self.open.iter().all(|open| open.index < self.steps.len()),
+    "the open elements started in order, each at an existing step"
+)]
 impl MathmlOutlineBuilder {
     /// Add a token or an empty element to the innermost open element.
     #[requires(!self.open.is_empty(), "the math element holds every leaf")]
