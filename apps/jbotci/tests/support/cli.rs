@@ -4308,7 +4308,7 @@ fn cukta_exact_word_search_accepts_non_latin_query() {
         assert_eq!(run.status, CliStatus::Success, "{query}");
         assert!(run.stderr.is_empty(), "{}", run.stderr);
         assert!(
-            run.stdout.contains("the cmavo coi means hello"),
+            run.stdout.contains("the cmavo coi means “hello”"),
             "{query}: {}",
             run.stdout
         );
