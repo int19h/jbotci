@@ -157,6 +157,38 @@ pub(crate) fn is_empty(expr: &SExpr) -> bool {
     }
 }
 
+#[requires(true)]
+#[ensures(ret.id == id)]
+pub(crate) fn plain_occurrence(id: usize, expr: &SExpr) -> crate::mekso::PlainOccurrence {
+    let mut leaves = Vec::new();
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
+        match expr {
+            SExpr::Leaf { text, range, role } => {
+                if text.is_empty() && *role != LeafRole::Error {
+                    continue;
+                }
+                let text = if *role == LeafRole::Error {
+                    format!("‼{text}‼")
+                } else {
+                    text.as_str().to_owned()
+                };
+                leaves.push(new!(struct crate::mekso::PlainLeaf {
+                    text,
+                    range: *range,
+                    role: match role {
+                        LeafRole::Normal => BracketSourceFragmentRole::Normal,
+                        LeafRole::Elided => BracketSourceFragmentRole::Elided,
+                        LeafRole::Error => BracketSourceFragmentRole::Error,
+                    },
+                }));
+            }
+            SExpr::Node { children, .. } => pending.extend(children.iter().rev()),
+        }
+    }
+    new!(struct crate::mekso::PlainOccurrence { id, leaves })
+}
+
 #[invariant(true)]
 struct FlattenFrame {
     remaining: Vec<SExpr>,

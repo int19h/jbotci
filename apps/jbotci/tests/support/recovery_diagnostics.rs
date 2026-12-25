@@ -224,7 +224,7 @@ fn morphology_errors_suppress_syntax_in_every_syntax_command() {
     let blocks = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "blocks",
         "--output-type",
         "svg",
@@ -243,7 +243,7 @@ fn gentufa_blocks_svg_renders_recovered_regions_without_changing_diagnostics() {
     let run = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "blocks",
         "--output-type",
         "svg",
@@ -348,6 +348,8 @@ fn run_tool_gentufa_returns_partial_stdout_and_full_stderr_for_structural_format
     for format in [
         ToolGentufaFormat::Tree,
         ToolGentufaFormat::Brackets,
+        ToolGentufaFormat::Plain,
+        ToolGentufaFormat::Mekso,
         ToolGentufaFormat::Raw,
         ToolGentufaFormat::Json,
     ] {
@@ -442,7 +444,7 @@ fn assert_recovered_tool_stdout(format: ToolGentufaFormat, stdout: &str) {
         ToolGentufaFormat::Brackets => {
             assert_eq!(stdout, "(mi [‼ku‼ {(.i do) ‼ku‼ (.i [mi kláma])}])\n")
         }
-        ToolGentufaFormat::Plain => {
+        ToolGentufaFormat::Plain | ToolGentufaFormat::Mekso => {
             assert_eq!(stdout, "mi ‼ku‼ .i do ‼ku‼ .i mi kláma\n")
         }
         ToolGentufaFormat::Tree => {
@@ -566,7 +568,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
 
     // Control pair 1 (`mi klama` vs `mi klama toi`) and control pair 2 (`lo mlatu ku` vs `lo mlatu ku'o ku`).
     let clean_1 = capture_cli(&[
-        "jbotci", "gentufa", "--turtai", "json", "--indent", "0", "mi klama",
+        "jbotci", "gentufa", "--format", "json", "--indent", "0", "mi klama",
     ]);
     assert_eq!(clean_1.status, CliStatus::Success);
     assert!(clean_1.stderr.is_empty());
@@ -574,7 +576,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     let damaged_1_compact = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "json",
         "--indent",
         "0",
@@ -584,9 +586,9 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     assert!(!damaged_1_compact.stderr.is_empty());
     assert_eq!(damaged_1_compact.stdout.trim_end(), expected_mi_klama_toi);
 
-    // Default CLI indentation (`jbotci gentufa --turtai json "mi klama toi"`) parses to the exact same JSON value
+    // Default CLI indentation (`jbotci gentufa --format json "mi klama toi"`) parses to the exact same JSON value
     // and matches MCP `run_tool_gentufa` byte-for-byte.
-    let damaged_1_default = capture_cli(&["jbotci", "gentufa", "--turtai", "json", "mi klama toi"]);
+    let damaged_1_default = capture_cli(&["jbotci", "gentufa", "--format", "json", "mi klama toi"]);
     assert_eq!(damaged_1_default.status, CliStatus::Failure);
     let v1_default: serde_json::Value =
         serde_json::from_str(&damaged_1_default.stdout).expect("default CLI JSON");
@@ -625,7 +627,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     let clean_2 = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "json",
         "--indent",
         "0",
@@ -637,7 +639,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     let damaged_2_compact = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "json",
         "--indent",
         "0",
@@ -667,7 +669,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     // Other design examples through the public CLI:
     // 1. Clean newtype (`zi zi`, transparent) vs trailing-damaged newtype (`zi ku'o zi`, `{zi, trailing}`).
     let zi_clean = capture_cli(&[
-        "jbotci", "gentufa", "--turtai", "json", "--indent", "0", "zi zi",
+        "jbotci", "gentufa", "--format", "json", "--indent", "0", "zi zi",
     ]);
     assert_eq!(zi_clean.status, CliStatus::Success);
     assert!(
@@ -680,7 +682,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     let zi_damaged = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "json",
         "--indent",
         "0",
@@ -698,7 +700,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
 
     // 2. Root node trailing on otherwise empty text (`toi` -> `{"trailing":[{"Error":...}]}`).
     let toi_only = capture_cli(&[
-        "jbotci", "gentufa", "--turtai", "json", "--indent", "0", "toi",
+        "jbotci", "gentufa", "--format", "json", "--indent", "0", "toi",
     ]);
     assert_eq!(toi_only.status, CliStatus::Failure);
     assert_eq!(
@@ -728,7 +730,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
         ),
     ] {
         let run = capture_cli(&[
-            "jbotci", "gentufa", "--turtai", "json", "--indent", "0", input,
+            "jbotci", "gentufa", "--format", "json", "--indent", "0", input,
         ]);
         assert_eq!(run.status, CliStatus::Failure, "{input}");
         let _: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid CLI JSON");
@@ -742,7 +744,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     let reverse_default = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "json",
         "--indent",
         "0",
@@ -760,7 +762,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
     let reverse_elided = capture_cli(&[
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "json",
         "--indent",
         "0",

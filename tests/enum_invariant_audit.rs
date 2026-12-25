@@ -78,6 +78,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Every morphology error kind can reject a spelling.",
     ),
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Found",
+        "A test record: any joint and any number of extra pieces can be expected.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Missing",
+        "A test record without fields.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/kept_joints.rs:Outcome::Unchecked",
+        "A test record without fields.",
+    ),
+    (
         "crates/jbotci-jvozba/src/kept_joints.rs:ContextOutcome::Found",
         "A context can find a word or none.",
     ),
@@ -92,6 +104,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-jvozba/src/kept_joints.rs:RootOutcome::Searched",
         "A search can find a word or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PiecePosition::Inner",
+        "Any inner piece can have a prescribed bonding hyphen after it or none.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PiecePosition::Last",
+        "The last position has no fields.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:PieceRefusal::Interrupted",
+        "The interruption has no fields.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:CandidateListError::Refused",
@@ -414,6 +438,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "continuations borrow a proper ZEI left part and its bounded suffix words",
     ),
     (
+        "crates/jbotci-output/src/mekso/model.rs:NotationOrigin::Written",
+        "the words are a WordSpan, which is valid by construction",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Operand",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Numerator",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Denominator",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Index",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Radicand",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Argument",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Slot::Element",
+        "a slot carries an operator kind, a fraction kind, an index kind or a flag; every value is a valid slot",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Step::Open",
+        "a traversal step pairs a node of the formula with the slot that the traversal gave it",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/presentation.rs:Step::Close",
+        "a traversal step pairs a node of the formula with the slot that the traversal gave it",
+    ),
+    (
         "crates/jbotci-output/src/recovered.rs:RecoveredMorphologyItem::Word",
         "the item borrows a valid word from the recovered segmentation",
     ),
@@ -536,6 +600,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/json_writer.rs:WriteStep::Value",
         "value writer frames borrow valid JSON containers and checked indentation state",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/model.rs:MeksoExpr::Space",
+        "the spacing variant carries no data",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaMeksoRun::Plain",
+        "plain web runs carry annotated fragments without extra state rules",
     ),
     (
         "crates/jbotci-phonetic/src/lib.rs:PhoneticError::OutputLimit",
@@ -1330,6 +1402,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::Mekso",
+        "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
+    ),
+    (
         "apps/jbotci/src/tool.rs:ToolGentufaFormat::Plain",
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
@@ -1482,7 +1558,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "trybuild failure fixture intentionally uses placeholder syntax",
     ),
     (
-        "crates/bityzba/tests/ui/fail/enum_tuple_variant_requires_pattern.rs:Choice::Pair",
+        "crates/bityzba/tests/ui/fail/enum_tuple_variant_requires_pattern.rs:Value::Pair",
         "trybuild failure fixture intentionally uses placeholder syntax",
     ),
     (
@@ -1492,6 +1568,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/bityzba/tests/ui/fail/enum_unknown_variant_invariant.rs:Choice::Named",
         "trybuild failure fixture intentionally uses placeholder syntax",
+    ),
+    (
+        "crates/bityzba/tests/ui/pass/enum_tuple_variant_suggested_pattern.rs:Value::Pair",
+        "trybuild pass fixture compiles the placeholder arm that the missing-invariant error suggests",
     ),
     (
         "crates/jbotci-cll/build.rs:EmbeddedDivision::Chapter",
@@ -3334,12 +3414,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "empty expectation sets and absent found tokens are valid parser error states",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/tokens.rs:ExperimentalCmavoContext::Label",
-        "experimental cmavo context labels are private static grammar category names",
-    ),
-    (
         "crates/jbotci-syntax/src/grammar/tokens.rs:ExperimentalCmavoContext::Selmaho",
         "experimental cmavo context carries validated Selmaho values",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/tokens.rs:ExperimentalCmavoContext::WordCategory",
+        "every word category is a valid kind of terminal",
     ),
     (
         "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryEvent::Missing",
@@ -3747,6 +3827,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::Math",
+        "every draw closure is valid; the holding leaf owns the search spelling",
+    ),
+    (
+        "crates/jbotci-ui/src/page_find.rs:PageFindLeafForm::SearchableMath",
         "every draw closure is valid; the holding leaf owns the search spelling",
     ),
     (

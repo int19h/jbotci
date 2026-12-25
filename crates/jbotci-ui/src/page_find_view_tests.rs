@@ -745,6 +745,7 @@ fn gentufa_marks_follow_the_index_in_document_order() {
         for output in [
             GentufaTextOutput::Groups,
             GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Ipa,
         ] {
             for show_glosses in [false, true] {
@@ -761,6 +762,50 @@ fn gentufa_marks_follow_the_index_in_document_order() {
                 }
             }
         }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_formula_is_searchable_as_one_object() {
+    let values = gentufa_test_values(
+        GentufaWebViewMode::Blocks,
+        GentufaTextOutput::Mekso,
+        false,
+        true,
+    );
+    let result = GentufaWebResult::Success(gentufa_outputs_success());
+    let (html, count) = gentufa_view_case("2", result, values);
+    assert_eq!(count, 1, "{html}");
+    assert!(html.contains("mekso-formula"), "{html}");
+    assert!(html.contains("<math"), "{html}");
+}
+
+/// The words and formulas of the mekso output form one search run. In
+/// `li 2 + 2 du li 4`, `2` gives two hits in the first formula, and a query
+/// that crosses either edge of a formula gives one hit.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_hits_cross_formula_edges() {
+    let source = "li re su'i re du li vo";
+    let result = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &IndexedSource::borrowed(source),
+        &GentufaWebOptions::default(),
+    );
+    let values = gentufa_test_values(
+        GentufaWebViewMode::Blocks,
+        GentufaTextOutput::Mekso,
+        false,
+        true,
+    );
+    for (query, expected) in [("2", 2), ("2 du", 1), ("li 2", 1), ("du li 4", 1)] {
+        let result = result.clone();
+        let (html, count) =
+            render_page_find_view_case(query, move || gentufa_test_view(&result, source, values));
+        assert_eq!(count, expected, "{query}: {html}");
+        assert_marks_follow_index(&html, count);
     }
 }
 

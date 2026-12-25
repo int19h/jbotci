@@ -3567,7 +3567,10 @@ fn css_font_stacks_cover_ui_controls_and_lojban_fallbacks() {
         "--lojban-font: \"Crisa\", \"Noto Sans\", \"STIX Two Math\", Verdana, sans-serif;"
     ));
     assert!(root_rule.contains(
-        "--math-font: \"STIX Two Text\", \"STIX Two Math\", \"Noto Sans\", \"Crisa\", math, serif;"
+        "--math-font: \"STIX Two Math\", \"STIX Two Text\", \"Noto Sans\", \"Crisa\", math, serif;"
+    ));
+    assert!(root_rule.contains(
+        "--diagnostic-code-font: \"STIX Two Text\", \"STIX Two Math\", \"Noto Sans\", \"Crisa\", math, serif;"
     ));
     assert!(root_rule.contains(
         "--math-symbol-font: \"STIX Two Math\", \"Noto Sans\", \"Crisa\", Verdana, sans-serif;"
@@ -3580,6 +3583,9 @@ fn css_font_stacks_cover_ui_controls_and_lojban_fallbacks() {
     assert!(form_controls_rule.contains("input,"));
     assert!(form_controls_rule.contains("textarea"));
     assert!(form_controls_rule.contains("font: inherit;"));
+
+    let diagnostic_code_rule = css_rule(css, ".parse-page .gentufa-diagnostic-code {");
+    assert!(diagnostic_code_rule.contains("font-family: var(--diagnostic-code-font);"));
 
     let blocks_rule = css_rule(css, ".spa-shell.app-page");
     assert!(blocks_rule.contains("--blocks-font: var(--ui-font);"));
@@ -5449,7 +5455,6 @@ fn test_gentufa_block(
         display_text: "test".to_owned(),
         glosses: Vec::new(),
         definition: None,
-        computed_gloss: None,
         tooltip: None,
     })
 }
@@ -6304,13 +6309,18 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
         ),
         (
             GentufaTextOutput::Plain,
-            GentufaTextOutput::Ipa,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Groups,
+        ),
+        (
+            GentufaTextOutput::Mekso,
+            GentufaTextOutput::Ipa,
+            GentufaTextOutput::Plain,
         ),
         (
             GentufaTextOutput::Ipa,
             GentufaTextOutput::Groups,
-            GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
         ),
     ] {
         assert_eq!(
@@ -6334,6 +6344,7 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
         for mode in [
             GentufaTextOutput::Groups,
             GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Ipa,
         ] {
             let id = mode.tab_id();

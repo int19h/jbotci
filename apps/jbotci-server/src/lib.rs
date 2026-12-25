@@ -4159,7 +4159,9 @@ mod tests {
         assert_string_enum_property(
             gentufa_schema,
             "format",
-            &["tree", "brackets", "plain", "raw", "json", "svg", "png"],
+            &[
+                "tree", "brackets", "plain", "mekso", "raw", "json", "svg", "png",
+            ],
         );
         assert_boolean_default_property(gentufa_schema, "show-refs", true);
         assert_boolean_default_property(gentufa_schema, "show-elided", false);

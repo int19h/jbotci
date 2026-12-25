@@ -1218,9 +1218,8 @@ fn combine_with_free_modifiers_json(
 #[requires(!constructor.is_empty())]
 #[ensures(true)]
 fn compact_variant_wrapper(constructor: &str, payload: OrderedJsonValue) -> OrderedJsonValue {
-    if payload.is_omitted_compact() {
-        return OrderedJsonValue::object_val(Vec::new());
-    }
+    // The wrapper keeps its key even when the payload compacts to null or
+    // `[]`, because the key is the only record of the variant (#1301).
     if let Some(expected_field) = json::constructor_single_payload_field(constructor)
         && let data!(OrderedJsonValue::Object { entries }) = payload.as_data()
         && entries.len() == 1
@@ -2336,4 +2335,203 @@ pub fn verify_recovered_json_and_tree_elided_leaves(
     collect_tree_value_elided_leaves(&tree_val, &mut tree_leaves);
 
     compare_json_and_tree_elided_leaf_lists(&json_leaves, &tree_leaves, options.show_elided)
+}
+
+/// Check that strict plain JSON has the shape of strict show-elided JSON
+/// without its elided terminators (#1301). Returns the number of elided
+/// terminators that show-elided JSON adds.
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_strict_plain_and_show_elided_json_shapes(
+    strict: &StrictTextSyntax,
+    options: JsonRenderOptions,
+) -> Result<usize, String> {
+    let render = |show_elided| {
+        compact_generated_model_json_string_with_options(
+            strict,
+            JsonRenderOptions {
+                show_elided,
+                ..options
+            },
+        )
+        .map_err(|err| format!("strict JSON render (elided={show_elided}) failed: {err}"))
+    };
+    compare_plain_and_show_elided_json_shapes(&render(false)?, &render(true)?)
+}
+
+/// Check that recovered plain JSON has the shape of recovered show-elided
+/// JSON without its elided terminators (#1301). Returns the number of elided
+/// terminators that show-elided JSON adds.
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_recovered_plain_and_show_elided_json_shapes(
+    recovered: &RecoveredSyntaxParse,
+    options: JsonRenderOptions,
+) -> Result<usize, String> {
+    let render = |show_elided| {
+        compact_recovered_syntax_json_string_with_options(
+            recovered,
+            JsonRenderOptions {
+                show_elided,
+                ..options
+            },
+        )
+        .map_err(|err| format!("recovered JSON render (elided={show_elided}) failed: {err}"))
+    };
+    compare_plain_and_show_elided_json_shapes(&render(false)?, &render(true)?)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn compare_plain_and_show_elided_json_shapes(
+    plain_json: &str,
+    elided_json: &str,
+) -> Result<usize, String> {
+    let plain = parse_ordered_json(plain_json)?;
+    let elided = parse_ordered_json(elided_json)?;
+    let mut removed = 0;
+    let stripped = without_elided_terminators(elided, &mut removed);
+    if stripped != plain {
+        return Err(format!(
+            "plain JSON differs from show-elided JSON beyond its {removed} elided terminators"
+        ));
+    }
+    Ok(removed)
+}
+
+/// Remove each elided terminator from show-elided JSON. Plain JSON keeps a
+/// null in two places, and there an elided terminator becomes null: the
+/// payload of a generated variant wrapper, and the `value` of a recovered
+/// field with a skipped-token prefix.
+#[requires(true)]
+#[ensures(*removed >= old(*removed))]
+fn without_elided_terminators(value: OrderedJsonValue, removed: &mut usize) -> OrderedJsonValue {
+    let is_prefixed_field = value.is_prefixed_field();
+    match value.into_data() {
+        data!(OrderedJsonValue::Scalar { scalar }) => new!(OrderedJsonValue::Scalar { scalar }),
+        data!(OrderedJsonValue::Array { items }) => {
+            let mut kept = Vec::with_capacity(items.len());
+            for item in items {
+                if is_elided_terminator(&item) {
+                    *removed += 1;
+                } else {
+                    kept.push(without_elided_terminators(item, removed));
+                }
+            }
+            OrderedJsonValue::array_val(kept)
+        }
+        data!(OrderedJsonValue::Object { entries }) => {
+            let wraps_variant = matches!(
+                entries.as_slice(),
+                [(key, _)] if json::find_generated_variant_schema(key).is_some()
+            );
+            let mut kept = Vec::with_capacity(entries.len());
+            for (key, child) in entries {
+                if is_elided_terminator(&child) {
+                    *removed += 1;
+                    if wraps_variant || (is_prefixed_field && key == "value") {
+                        kept.push((key, OrderedJsonValue::null()));
+                    }
+                } else {
+                    kept.push((key, without_elided_terminators(child, removed)));
+                }
+            }
+            OrderedJsonValue::object_val(kept)
+        }
+    }
+}
+
+/// An elided terminator renders as `{"Plain":{"PlainWord":{"Cmavo":{..}}}}`
+/// whose innermost object carries `"elided":true`.
+#[requires(true)]
+#[ensures(true)]
+fn is_elided_terminator(value: &OrderedJsonValue) -> bool {
+    let mut current = value;
+    for key in ["Plain", "PlainWord", "Cmavo"] {
+        let data!(OrderedJsonValue::Object { entries }) = current.as_data() else {
+            return false;
+        };
+        let [(entry_key, child)] = entries.as_slice() else {
+            return false;
+        };
+        if entry_key != key {
+            return false;
+        }
+        current = child;
+    }
+    let data!(OrderedJsonValue::Object { entries }) = current.as_data() else {
+        return false;
+    };
+    entries.iter().any(|(key, child)| {
+        key == "elided"
+            && matches!(
+                child.as_data(),
+                data!(OrderedJsonValue::Scalar {
+                    scalar: Value::Bool(true)
+                })
+            )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::compare_plain_and_show_elided_json_shapes;
+
+    const ELIDED_KU: &str =
+        r#"{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ku","span":[11,11],"elided":true}}}}"#;
+    const ELIDED_VAU: &str =
+        r#"{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"vau","span":[11,11],"elided":true}}}}"#;
+
+    /// The shape oracle accepts plain JSON that keeps the variant wrapper
+    /// with a null payload, and rejects the `{}` that compaction printed
+    /// before #1301.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shape_oracle_requires_the_variant_wrapper_in_plain_json() {
+        let elided =
+            format!(r#"{{"sumti":{{"TaggedElidedSumti":{ELIDED_KU}}},"vau":{ELIDED_VAU}}}"#);
+        assert_eq!(
+            compare_plain_and_show_elided_json_shapes(
+                r#"{"sumti":{"TaggedElidedSumti":null}}"#,
+                &elided
+            ),
+            Ok(2)
+        );
+        assert!(compare_plain_and_show_elided_json_shapes(r#"{"sumti":{}}"#, &elided).is_err());
+        assert!(
+            compare_plain_and_show_elided_json_shapes(
+                r#"{"sumti":{"TaggedElidedSumti":null},"vau":null}"#,
+                &elided
+            )
+            .is_err()
+        );
+    }
+
+    /// A recovered field with a skipped-token prefix keeps its `value` key
+    /// in plain JSON, so an elided terminator there stands for that null.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shape_oracle_keeps_the_value_of_a_prefixed_field() {
+        let prefix = r#"[{"Error":{"kind":"skipped-tokens","error_index":0,"tokens":[]}}]"#;
+        let elided = format!(r#"{{"boi":{{"prefix":{prefix},"value":{ELIDED_KU}}}}}"#);
+        assert_eq!(
+            compare_plain_and_show_elided_json_shapes(
+                &format!(r#"{{"boi":{{"prefix":{prefix},"value":null}}}}"#),
+                &elided
+            ),
+            Ok(1)
+        );
+        assert!(
+            compare_plain_and_show_elided_json_shapes(
+                &format!(r#"{{"boi":{{"prefix":{prefix}}}}}"#),
+                &elided
+            )
+            .is_err()
+        );
+    }
 }

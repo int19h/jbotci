@@ -14,6 +14,8 @@
 //!   recovery-emission trace (`AcceptedParserRecoveryEmission` recorded in `generated_runtime.rs`
 //!   and `degraded_recovered_text`), resolved purely against `SYNTAX_GRAMMAR_RULES`
 //!   (`next_stored_field` vs `NodeTrailing`) and matched 1-to-1 against the final AST owners.
+//! - **Plain and show-elided JSON** have the same shape apart from the elided terminators
+//!   that show-elided JSON adds (#1301).
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -35,7 +37,8 @@ use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id;
 use jbotci_output::fixture_test_support::{
     verify_direct_recovered_json_order, verify_recovered_json_and_tree_elided_leaves,
-    verify_strict_and_recovered_json_parity, verify_strict_json_and_tree_elided_leaves,
+    verify_recovered_plain_and_show_elided_json_shapes, verify_strict_and_recovered_json_parity,
+    verify_strict_json_and_tree_elided_leaves, verify_strict_plain_and_show_elided_json_shapes,
     verify_strict_tree_grammar_order, verify_tree_grammar_order,
 };
 use jbotci_output::{Indentation, JsonRenderOptions, TreeRenderOptions};
@@ -329,6 +332,10 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                         .map_err(|err| {
                             format!("strict JSON/tree elided leaves (elided={show_elided}): {err}")
                         })?;
+                if show_elided {
+                    verify_strict_plain_and_show_elided_json_shapes(strict_tree, json_opts)
+                        .map_err(|err| format!("strict plain/show-elided JSON shapes: {err}"))?;
+                }
                 tested_modes += 1;
 
                 let block_opts = GentufaBlockOptions {
@@ -439,6 +446,10 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                                 "recovered JSON/tree elided leaves (elided={show_elided}): {err}"
                             )
                         })?;
+                if show_elided {
+                    verify_recovered_plain_and_show_elided_json_shapes(&recovered, json_opts)
+                        .map_err(|err| format!("recovered plain/show-elided JSON shapes: {err}"))?;
+                }
                 tested_modes += 1;
 
                 let block_opts = GentufaBlockOptions {

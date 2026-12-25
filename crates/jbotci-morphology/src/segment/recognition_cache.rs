@@ -500,8 +500,8 @@ impl MorphologyRecognitionCache {
     /// polls the current request and no other request.
     #[requires(true)]
     #[ensures(std::ptr::eq(ret.chars(), self.chars()))]
-    #[ensures(ret.polls(&cancellation))]
-    pub(crate) fn with_cancellation_of(&self, cancellation: CancellationToken) -> Self {
+    #[ensures(ret.polls(cancellation))]
+    pub(crate) fn with_cancellation_of(&self, cancellation: &CancellationToken) -> Self {
         Self {
             state: Rc::clone(&self.state),
             cancellation: cancellation.clone(),
@@ -513,7 +513,7 @@ impl MorphologyRecognitionCache {
     #[requires(true)]
     #[ensures(std::ptr::eq(ret.chars(), self.chars()))]
     pub(super) fn for_emission(&self) -> Self {
-        self.with_cancellation_of(CancellationToken::never())
+        self.with_cancellation_of(&CancellationToken::never())
     }
 
     /// The spelling this cache was built for. Plans look their tables up by
@@ -948,6 +948,8 @@ impl MorphologyRecognitionCache {
         }
         // The endpoint payload counts only a stored value. It sits after
         // the return above, so a cancelled call leaves it unchanged.
+        // Without this statement, `endpoints` is unused when the test-only
+        // read below is absent.
         let _ = endpoints;
         #[cfg(test)]
         if let Some(endpoints) = endpoints {

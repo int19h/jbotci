@@ -95,7 +95,7 @@ impl<'token> RafsiSpellingSession<'token> {
             .is_some_and(|stored| stored.polls(self.cancellation))
     )]
     pub fn adopt_cache(&self, cache: &MorphologyRecognitionCache) {
-        let cache = cache.with_cancellation_of(self.cancellation.clone());
+        let cache = cache.with_cancellation_of(self.cancellation);
         self.inputs
             .borrow_mut()
             .entry(cache.chars().to_vec())
@@ -157,7 +157,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
     ) -> Self {
         // The cache may come from a spelling session of an earlier step.
         // Rebind it so its lookups poll this session's token.
-        let cache = cache.with_cancellation_of(cancellation.clone());
+        let cache = cache.with_cancellation_of(cancellation);
         new!(RafsiRecognitionSession {
             phonemes,
             cancellation,

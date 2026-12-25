@@ -426,7 +426,9 @@ impl Family<'_> {
         MatrixCapacity {
             positions,
             source_positions: n,
-            // Issue #1268: the name joints of a name request.
+            // The name rows ask the generic callback for every plan of the
+            // name. The total length of those plans can grow as the square
+            // of the input length (see `MatrixCapacity`).
             name_pairs: match self.entry {
                 EntryPoint::NamePlans => n * n,
                 EntryPoint::Segment | EntryPoint::LujvoParts | EntryPoint::FirstRealization => 0,
@@ -632,8 +634,10 @@ fn observe(family: Family<'_>, k: usize) -> WorkSnapshot {
 /// measured k. Placement effects have a period of 1, 2 or 4 in k, and
 /// `4 | k0`, so every measured k has the same phase. A term a k² with a > 0
 /// adds 6 a k² to d(2k) - d(k), and a term k log k makes d grow with k. So
-/// neither can pass. The name decomposition work of a name request is not
-/// in f, because #1268 tracks it.
+/// neither can pass. The name decomposition work of a name row is not in f,
+/// because the row asks the generic callback for every plan of the name. The
+/// dictionary-backed name search of a request is linear, and the growth test
+/// of `jbotci-jvozba` counts it (`compounds_keep_linear_request_work`).
 #[requires(k0 % 4 == 0 && k0 >= family.smallest_growth_size())]
 #[ensures(true)]
 fn assert_linear_growth(family: Family<'_>, k0: usize) {
@@ -787,7 +791,7 @@ fn tiny_requests_stay_within_bounds_and_reach_each_plain_map() {
     let _ = super::super::with_recognition_work(
         "bacyklam",
         8,
-        super::super::NameSearch::QuadraticWithStateControl,
+        super::super::NameSearch::PresentWithStateControl,
         || {
             let reader = crate::RafsiSpellingSession::new(&cancellation);
             if reader
@@ -801,28 +805,7 @@ fn tiny_requests_stay_within_bounds_and_reach_each_plain_map() {
             }
         },
     );
-    for kind in [
-        RecognizerKind::LujvoFrom,
-        RecognizerKind::BrivlaWord,
-        RecognizerKind::LujvoSlice,
-        RecognizerKind::FuhivlaShapeY,
-        RecognizerKind::FuhivlaShape,
-        RecognizerKind::FuhivlaHeadPolicy,
-        RecognizerKind::ExperimentalCgv,
-        RecognizerKind::SlinkuhiMap,
-        RecognizerKind::RafsiStringFrom,
-        RecognizerKind::RafsiStringEnding,
-        RecognizerKind::InitialRafsiEnds,
-        RecognizerKind::ExtendedRafsiEnds,
-        RecognizerKind::AnyExtendedRafsiStarts,
-        RecognizerKind::FuhivlaRafsiBaseEnds,
-        RecognizerKind::StressedExtendedRafsi,
-        RecognizerKind::StressedExtendedRafsiEnds,
-        RecognizerKind::StressTailReachesBoundary,
-        RecognizerKind::NucleusIsStressed,
-        RecognizerKind::YLessRafsiUnstressed,
-        RecognizerKind::CvvRafsiUnstressed,
-    ] {
+    for &kind in RecognizerKind::PLAIN_MAP_KINDS {
         let key = super::super::WorkKey {
             recognizer: kind,
             operation: Operation::Evaluate,

@@ -735,6 +735,36 @@ impl<'a> Dictionary<'a> {
             .ok()
             .map(|index| &self.rafsi_index[index])
     }
+
+    /// Whether the word index or the rafsi index has a row whose canonical
+    /// key is exactly `key`.
+    ///
+    /// The probe borrows `key` and builds no lookup key, so its cost does not
+    /// grow with the length of `key`: one comparison reads at most the bytes
+    /// of the stored key that it compares with. A caller that holds a long
+    /// slice of a spelling can therefore test it without a copy. The caller
+    /// must pass a key that the index rule leaves as it is (see the
+    /// precondition). Then a miss here means that `lookup_words`,
+    /// `lookup_word_index` and `lookup_rafsi` find nothing for
+    /// `LookupKey::from_stored(key)`.
+    #[requires(!key.is_empty())]
+    #[bityzba::expensive_requires(normalize_lookup_query(key) == key, "the key is its own lookup key")]
+    #[ensures(true)]
+    #[bityzba::expensive_ensures(
+        ret == (self.word_index_entry(&LookupKey::from_stored(key)).is_some()
+            || self.rafsi_index_entry(&LookupKey::from_stored(key)).is_some()),
+        "the probe agrees with the rows of the lookup key"
+    )]
+    pub fn has_canonical_index_key(&self, key: &str) -> bool {
+        let key = StoredKeyRef::canonical(key);
+        self.word_index
+            .binary_search_by(|entry| entry.key.cmp(&key))
+            .is_ok()
+            || self
+                .rafsi_index
+                .binary_search_by(|entry| entry.key.cmp(&key))
+                .is_ok()
+    }
 }
 
 /// Single dictionary entry in the imported Lensisku data.
@@ -1569,9 +1599,7 @@ fn plain_lojban_key_cancellable(
         if byte == b',' {
             continue;
         }
-        let is_plain_letter = matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'\'')
-            && !matches!(byte, b'h' | b'q' | b'w');
-        if !is_plain_letter {
+        if !is_plain_key_letter(byte) {
             return Ok(None);
         }
         if !in_word {
@@ -1583,6 +1611,25 @@ fn plain_lojban_key_cancellable(
         key.push(char::from(byte));
     }
     Ok(Some(key))
+}
+
+/// Whether the key converter reads `byte` as itself: a lowercase ASCII
+/// letter other than `h`, `q` and `w`, a digit, or an apostrophe. See
+/// `plain_lojban_key_cancellable`.
+#[requires(true)]
+#[ensures(ret -> byte.is_ascii())]
+fn is_plain_key_letter(byte: u8) -> bool {
+    matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'\'') && !matches!(byte, b'h' | b'q' | b'w')
+}
+
+/// Whether `text` is nonempty and has only letters that the key converter
+/// reads as themselves, with no comma, period or space. Such text is its own
+/// lookup key, and so is every nonempty slice of it.
+#[requires(true)]
+#[ensures(ret -> !text.is_empty() && text.is_ascii())]
+#[bityzba::expensive_ensures(ret -> normalize_lookup_query(text) == text)]
+pub fn is_plain_lookup_key(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(is_plain_key_letter)
 }
 
 /// A key of the word index or the rafsi index.

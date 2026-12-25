@@ -41,7 +41,6 @@ jbotci-source.workspace = true
 jbotci-syntax.workspace = true
 jbotci-tree.workspace = true
 jbotci-web-core.workspace = true
-libc.workspace = true
 md-5.workspace = true
 rand.workspace = true
 rayon.workspace = true
@@ -55,6 +54,9 @@ toml_edit.workspace = true
 ureq.workspace = true
 walkdir.workspace = true
 xtask-common = { workspace = true, features = ["fixtures"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }

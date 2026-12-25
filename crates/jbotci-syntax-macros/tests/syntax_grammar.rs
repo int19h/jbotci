@@ -317,13 +317,13 @@ mod recovery_classification {
         /// Syntax model for token helpers parsed by the `token_helpers` grammar rule.
         rule "token helpers" token_helpers -> struct {
             /// The source-ordered `pa` component retained by the `token_helpers` syntax node.
-            field pa <- pa_word();
+            field pa <- selmaho(Pa);
             /// The source-ordered `cmevla` component retained by the `token_helpers` syntax node.
-            field cmevla <- cmevla_word();
+            field cmevla <- word_category(Cmevla);
             /// The source-ordered `leading_cmevla` component retained by the `token_helpers` syntax node.
             field leading_cmevla <- text_leading_cmevla_word();
             /// The source-ordered `relation` component retained by the `token_helpers` syntax node.
-            field relation <- relation_word();
+            field relation <- tanru_unit_relation_word();
             /// The source-ordered `external` component retained by the `token_helpers` syntax node.
             field external <- external_helper();
         }
