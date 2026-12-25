@@ -724,7 +724,8 @@ test("393 x 650 px: a popup that opens on a tall tab shows once, and a scroll aw
   // user put it.
   const anchor = await formula.boundingBox();
   await page.mouse.move(anchor.x + anchor.width / 2, anchor.y + anchor.height / 2);
-  await page.mouse.wheel(0, -state.scroll);
+  // Firefox scrolls by fractions of a pixel, so the wheel moves past the top.
+  await page.mouse.wheel(0, -(state.scroll + 100));
   await page.waitForFunction(() => document.querySelector("main.spa-main").scrollTop === 0);
   await page.waitForTimeout(500);
   state = await meksoPairState(page, 3);
