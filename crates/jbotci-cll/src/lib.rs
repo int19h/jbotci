@@ -59,7 +59,9 @@ mod model;
 pub use model::*;
 
 mod math;
-use math::{CllMathDisplay, render_math_node};
+use math::{
+    CllMathDisplay, MoAttributes, is_text_mode_character, render_math_node, render_math_text,
+};
 
 mod cmavo_table;
 pub use cmavo_table::{CllCmavoWordCell, CllCmavoWordPart};
@@ -5094,6 +5096,127 @@ mod tests {
             }
             super::visitor::walk_inline(self, inline);
         }
+    }
+
+    /// The text and TeX of each formula that a visit meets.
+    #[invariant(true)]
+    struct BookMathVisitor {
+        formulas: Vec<(String, String)>,
+    }
+
+    #[contract_trait]
+    impl CllBlockVisitor for BookMathVisitor {
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_block(&mut self, block: &CllBlock) {
+            if let CllBlock::DisplayMath { text, latex, .. } = block {
+                self.formulas.push((text.clone(), latex.clone()));
+            }
+            super::visitor::walk_block(self, block);
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_inline(&mut self, inline: &CllInline) {
+            if let CllInline::InlineMath { text, latex, .. } = inline {
+                self.formulas.push((text.clone(), latex.clone()));
+            }
+            super::visitor::walk_inline(self, inline);
+        }
+    }
+
+    /// No TeX form in the book holds U+00A0 or an invisible operator, U+2061
+    /// to U+2064, which strict KaTeX rejects as raw characters, and no
+    /// linear text holds an invisible operator.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_math_holds_no_raw_no_break_space_or_invisible_operator() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut visitor = BookMathVisitor {
+            formulas: Vec::new(),
+        };
+        for chapter in &site.chapters {
+            visitor.visit_blocks(&chapter.prelude_blocks);
+        }
+        // Each formula sits in exactly one chapter prelude, section or
+        // example. A section holds an example only as a reference by id, so
+        // the walk meets each formula once, and the count below must equal
+        // the number of math roots in the source.
+        for section in site.sections_by_id.values() {
+            visitor.visit_blocks(&section.blocks);
+        }
+        for example in site.examples_by_id.values() {
+            visitor.visit_blocks(&example.blocks);
+        }
+        let mut source_formulas = 0;
+        for (source_path, _, compressed) in EMBEDDED_CLL_CHAPTERS {
+            let xml = decode_chapter_xml(compressed).expect("embedded chapter should decode");
+            let xml = sanitize_xml_entities(&xml);
+            let document = Document::parse(&xml)
+                .unwrap_or_else(|error| panic!("{source_path} should parse: {error}"));
+            source_formulas += document
+                .descendants()
+                .filter(|node| node.has_tag_name("mmlmath") || node.has_tag_name("mmlinlinemath"))
+                .count();
+        }
+        assert!(source_formulas > 0);
+        assert_eq!(
+            visitor.formulas.len(),
+            source_formulas,
+            "the visit met {} formulas, and the book has {source_formulas}",
+            visitor.formulas.len()
+        );
+        let invisible = ['\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}'];
+        for (text, latex) in &visitor.formulas {
+            assert!(
+                !latex.contains(invisible) && !latex.contains('\u{a0}'),
+                "TeX {latex:?} holds a raw U+00A0 or an invisible operator"
+            );
+            assert!(
+                !text.contains(invisible),
+                "text {text:?} holds an invisible operator"
+            );
+        }
+    }
+
+    /// Only the MathML of a formula keeps the invisible operators, U+2061 to
+    /// U+2064. Every text that the import builds, such as the lines and the
+    /// translation of an example, the text of a section and the text of a
+    /// formula, reads a formula as its linear text, which leaves them out.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn only_math_markup_keeps_invisible_operators() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn check(value: &serde_json::Value, key: &str, place: &str, markup_strings: &mut usize) {
+            match value {
+                serde_json::Value::String(_) if key == "markup" => {
+                    *markup_strings += 1;
+                }
+                serde_json::Value::String(text) => assert!(
+                    !text.contains(['\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}']),
+                    "{place} field {key} holds an invisible operator: {text:?}"
+                ),
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        check(item, key, place, markup_strings);
+                    }
+                }
+                serde_json::Value::Object(fields) => {
+                    for (name, field) in fields {
+                        check(field, name, place, markup_strings);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut markup_strings = 0;
+        let value = serde_json::to_value(site).expect("the site should serialize");
+        check(&value, "", "the site", &mut markup_strings);
+        assert!(markup_strings > 0, "the walk met no formula markup");
     }
 
     #[invariant(true)]

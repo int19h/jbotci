@@ -486,6 +486,26 @@ fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'inp
                     ));
                 }
             }
+            // The TeX form reads these attributes. An unknown one would be
+            // dropped without notice.
+            "mo" => {
+                MoAttributes::parse(node).map_err(|error| (node, error))?;
+            }
+            // The TeX form writes an `mtext` in text mode, which strict KaTeX
+            // accepts only for some characters. See `is_text_mode_character`.
+            "mtext" => {
+                if let Some(character) = raw_text(node).chars().find(|character| {
+                    !is_xml_space(*character) && !is_text_mode_character(*character)
+                }) {
+                    return Err((
+                        node,
+                        format!(
+                            "<mtext> holds {character:?} (U+{:04X}), which TeX text mode does not carry in every engine",
+                            u32::from(character)
+                        ),
+                    ));
+                }
+            }
             "interlinear-gloss" | "interlinear-gloss-itemized" => {
                 let allowed: &[&str] = if name == "interlinear-gloss" {
                     &["jbo", "jbophrase", "gloss", "mmlmath", "natlang", "para"]
@@ -5015,9 +5035,20 @@ pub(crate) fn visible_text(node: Node<'_, '_>) -> String {
 #[requires(node.is_element())]
 #[ensures(true)]
 pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
+    if is_math_root(node) {
+        return render_math_text(node);
+    }
     let mut output = String::new();
     append_visible_children(node, |_| true, &mut output);
     output
+}
+
+/// Whether `node` is the root of a formula. The import reads MathML only
+/// under these two elements.
+#[requires(true)]
+#[ensures(ret -> node.is_element())]
+fn is_math_root(node: Node<'_, '_>) -> bool {
+    node.has_tag_name("mmlmath") || node.has_tag_name("mmlinlinemath")
 }
 
 /// The visible text of a line element, such as `jbo` or `natlang`, without
@@ -5079,9 +5110,16 @@ fn append_visible_children(
         if child.is_text() {
             output.push_str(child.text().unwrap_or_default());
         } else if child.is_element() && !is_skipped_text_child(child) && include(child) {
-            output.push(' ');
-            output.push_str(&visible_text_raw(child));
-            output.push(' ');
+            if is_math_root(child) {
+                // A formula reads as its linear text, in the place where the
+                // book writes it. The text around it holds its own spaces,
+                // so a formula before a period reads `2+2=4.`.
+                output.push_str(&render_math_text(child));
+            } else {
+                output.push(' ');
+                output.push_str(&visible_text_raw(child));
+                output.push(' ');
+            }
         }
     }
 }
@@ -7818,6 +7856,54 @@ mod tests {
             message,
             format!("probe.xml:1:{column}: unknown role \"unknown\" on <phrase>")
         );
+    }
+
+    /// The chapter check stops on an `mo` attribute or value that the TeX
+    /// form does not know, and on an `mtext` character that TeX text mode
+    /// does not carry, with the place of the element.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_rejects_unknown_math_operator_attributes_and_text() {
+        for (element, message) in [
+            (
+                "<mo fence=\"false\">(</mo>",
+                "<mo> has the attribute fence, which the import does not know",
+            ),
+            (
+                "<mo form=\"postfix\">!</mo>",
+                "<mo> has form=\"postfix\", which the import does not know",
+            ),
+            (
+                "<mo lspace=\"0.5em\" rspace=\"0\">+</mo>",
+                "<mo> has lspace=\"0.5em\", which the import does not know",
+            ),
+            (
+                "<mtext>a×b</mtext>",
+                "<mtext> holds '×' (U+00D7), which TeX text mode does not carry in every engine",
+            ),
+            (
+                "<mtext>&#x2212;1</mtext>",
+                "<mtext> holds '−' (U+2212), which TeX text mode does not carry in every engine",
+            ),
+        ] {
+            let xml = format!(
+                "<appendix><para><mmlinlinemath><mrow><mn>1</mn>{element}</mrow></mmlinlinemath></para></appendix>"
+            );
+            let sanitized = sanitize_xml_entities(&xml);
+            let error =
+                parse_chapter_document(&xml, &sanitized, "probe.xml", CllDivision::Appendix)
+                    .expect_err("an unknown math attribute or character must fail the import");
+            let CllError::Parse(message_found) = error else {
+                panic!("expected an import error, got {error:?}");
+            };
+            let column = xml[..xml.find(&element[..3]).unwrap()].chars().count() + 1;
+            assert_eq!(message_found, format!("probe.xml:1:{column}: {message}"));
+        }
+        let known = "<appendix><para><mmlinlinemath><mrow><mo form=\"prefix\" lspace=\"0\" rspace=\"0\">−</mo><mn>1</mn><mtext>&#xA0;rats and_mice</mtext><mo form=\"infix\" lspace=\"0.2222em\" rspace=\"0.2222em\">?</mo><mo stretchy=\"false\">(</mo></mrow></mmlinlinemath></para></appendix>";
+        let sanitized = sanitize_xml_entities(known);
+        parse_chapter_document(known, &sanitized, "probe.xml", CllDivision::Appendix)
+            .expect("known math attributes and text pass the chapter check");
     }
 
     #[test]
@@ -11391,6 +11477,38 @@ mod tests {
         );
         // The example's Lojban text drops the marks too.
         assert_eq!(example.lojban, "ga la .paris.\ngi la .rom.");
+    }
+
+    /// A formula in an example line reads as its linear text, in the place
+    /// where the line writes it. The text around the formula keeps its own
+    /// spaces, so the period after it stays next to it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn example_lines_read_a_formula_as_its_linear_text() {
+        let (_, examples) = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>li re su'i re du li vo</jbo>",
+            "<gloss>the-number two plus two equals the-number four</gloss>",
+            "<natlang>So <mmlinlinemath><mrow><mn>2</mn><mtext>&#xA0;rats</mtext>",
+            "<mo>+</mo><msub><mi>x</mi><mn>1</mn></msub><mo>&#x2062;</mo><mi>y</mi>",
+            "</mrow></mmlinlinemath>.</natlang></interlinear-gloss>",
+            "</example>",
+        ))
+        .expect("the probe passes the markup checks");
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        assert_eq!(
+            example.translation_en.as_deref(),
+            Some("So 2\u{a0}rats+x₁y.")
+        );
+        // The plain text writes U+00A0 as an ordinary space.
+        assert!(
+            example.plain_text.ends_with("So 2 rats+x₁y."),
+            "{:?}",
+            example.plain_text
+        );
     }
 
     /// Only the continuation mark goes: a `…` at the start of a `jbo` or

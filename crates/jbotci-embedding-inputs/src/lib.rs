@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(corpus.model_key, DEFAULT_MODEL_KEY);
         assert_eq!(
             corpus.input_hash,
-            "a0ef0d26b5151df0546332f55d0c1826103b64ea7b6b5608732ddd7a02306f45"
+            "cae0f44684af3c46da8a69c90c49fe986354b42817f2e3cb61fd7fae71b61017"
         );
         assert_eq!(
             corpus.dictionary_hash,
@@ -818,7 +818,7 @@ mod tests {
         );
         assert_eq!(
             corpus.cll_hash,
-            "a4217e413afe62d6bc7c0872ba5f7feb37217c5527fb34a4578643dd3abb8fed"
+            "f2cf1ca710aef2ca3f51c0a39664366d594e05f9b95bbab6e9591239a9a9b708"
         );
         assert_eq!(corpus.input_hash.len(), 64);
         assert!(
