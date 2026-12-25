@@ -1126,6 +1126,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Each attribute is optional and independent; any combination of the known values is valid.",
     ),
     (
+        "crates/jbotci-cll/src/quote.rs:QuoteDepth",
+        "Any number of enclosing quotations is a valid depth.",
+    ),
+    (
         "crates/jbotci-cll/src/links.rs:LinkResolution",
         "link resolutions are private loader intermediates derived from the completed anchor index",
     ),
