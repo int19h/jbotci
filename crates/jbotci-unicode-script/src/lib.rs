@@ -1,9 +1,12 @@
 //! Unicode superscript and subscript forms of digits and a few signs.
 //!
 //! Plain-text math writes a short script, such as the `2` of `x²` or the
-//! `1` of `x₁`, with these characters. Unicode has a script form only for the
-//! decimal digits and for `+ - = ( )`, so a caller that finds no form for a
-//! character must write the script in another way.
+//! `1` of `x₁`, with these characters. This helper supports the decimal
+//! digits and the signs `+ - − = ( )`, and nothing else. Unicode also has
+//! script forms for some letters, such as ⁿ (U+207F), ₙ (U+2099) and ₓ
+//! (U+2093), but only for part of the alphabet. So the helper leaves out
+//! every letter: a script that holds a letter always takes the caller's other
+//! form, and the output does not mix the two forms.
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
@@ -16,7 +19,9 @@ pub enum ScriptPosition {
     Superscript,
 }
 
-/// The script form of `character` in `position`, if Unicode has one.
+/// The script form of `character` in `position`, if this helper supports
+/// the character. `None` means that it does not: the caller must write the
+/// script in another way.
 ///
 /// The ASCII hyphen-minus and U+2212 MINUS SIGN both map to the script
 /// minus sign.
