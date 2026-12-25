@@ -25,6 +25,9 @@ const PARAGRAPH_SEARCH_MIN_CHARS: usize = 200;
 #[cfg(test)]
 mod vendor_metadata;
 
+mod quote;
+use quote::QuoteDepth;
+
 mod xml_space;
 use xml_space::{is_all_xml_space, split_plain_space};
 
@@ -59,7 +62,9 @@ mod model;
 pub use model::*;
 
 mod math;
-use math::{CllMathDisplay, render_math_node};
+use math::{
+    CllMathDisplay, MoAttributes, is_text_mode_character, render_math_node, render_math_text,
+};
 
 mod cmavo_table;
 pub use cmavo_table::{CllCmavoWordCell, CllCmavoWordPart};
@@ -963,8 +968,21 @@ pub fn cll_section_chapter_title(site: &CllSite, section_id: &str) -> Option<Str
 #[requires(true)]
 #[ensures(true)]
 fn inline_plain_text_in_scope(inlines: &[CllInline], scope: &jbotci_budget::TextScope) -> String {
+    inline_plain_text_at_depth(inlines, QuoteDepth::OUTSIDE, scope)
+}
+
+/// The plain text of `inlines` at `quote_depth`, the number of quotations
+/// around them.
+#[requires(true)]
+#[ensures(true)]
+fn inline_plain_text_at_depth(
+    inlines: &[CllInline],
+    quote_depth: QuoteDepth,
+    scope: &jbotci_budget::TextScope,
+) -> String {
     let mut visitor = InlinePlainTextVisitor {
         output: scope.buffer(),
+        quote_depth,
     };
     visitor.visit_inline_run(inlines);
     scope.join(split_plain_space(&visitor.output), " ")
@@ -1010,6 +1028,7 @@ fn cmavo_list_cell_plain_text_in_scope(
 #[invariant(true)]
 struct InlinePlainTextVisitor {
     output: jbotci_budget::TextBuffer,
+    quote_depth: QuoteDepth,
 }
 
 #[contract_trait]
@@ -1028,8 +1047,23 @@ impl CllBlockVisitor for InlinePlainTextVisitor {
                 self.output.push_str(text);
                 self.output.push(' ');
             }
+            CllInline::Quote { inlines } => {
+                // A quotation reads with its marks, the way the book shows
+                // it (`crate::quote`). The marks hold the quoted text tight,
+                // so the body is built apart, with its spaces already
+                // joined, and goes between the marks.
+                let body = inline_plain_text_at_depth(
+                    inlines,
+                    self.quote_depth.inside(),
+                    &self.output.scope(),
+                );
+                let marks = self.quote_depth.marks();
+                self.output.push(marks.open);
+                self.output.push_str(&body);
+                self.output.push(marks.close);
+                self.output.push(' ');
+            }
             CllInline::Emphasis { inlines, .. }
-            | CllInline::Quote { inlines, .. }
             | CllInline::LanguageSpan { inlines, .. }
             | CllInline::CiteTitle { inlines }
             | CllInline::Subscript { inlines }
@@ -2379,11 +2413,11 @@ mod tests {
             ),
             (
                 "2.1",
-                "03b1cdee25d542053527c3a0da99ad762b7aa8c491225c6fa941e6e7d5a507f2",
+                "9853b51212e08a77482e6aa63bbb49d7c377feef06ca7c1cf3739bd1fc39819e",
             ),
             (
                 "9.6",
-                "c4fe6f4eac5d56122a1eaa7d4a7f2478f49262adcee91a196a4bf30aa72cdc06",
+                "798662e58e208e6920c712d0839e28542252bd1143d47554fda46a374a4dc773",
             ),
             (
                 "section-EBNF",
@@ -2391,7 +2425,7 @@ mod tests {
             ),
             (
                 "ebnf-text",
-                "05eb5662d0ab5d57dd5d527fe515f251e6f2254cd8ead2d188c456dce0975264",
+                "b654ebaea620130ebc437de7bd899fcc5d0f03fb977a7d4f8a2ad4b6da7cc36a",
             ),
         ];
 
@@ -5094,6 +5128,289 @@ mod tests {
             }
             super::visitor::walk_inline(self, inline);
         }
+    }
+
+    /// The text and TeX of each formula that a visit meets.
+    #[invariant(true)]
+    struct BookMathVisitor {
+        formulas: Vec<(String, String)>,
+    }
+
+    #[contract_trait]
+    impl CllBlockVisitor for BookMathVisitor {
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_block(&mut self, block: &CllBlock) {
+            if let CllBlock::DisplayMath { text, latex, .. } = block {
+                self.formulas.push((text.clone(), latex.clone()));
+            }
+            super::visitor::walk_block(self, block);
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_inline(&mut self, inline: &CllInline) {
+            if let CllInline::InlineMath { text, latex, .. } = inline {
+                self.formulas.push((text.clone(), latex.clone()));
+            }
+            super::visitor::walk_inline(self, inline);
+        }
+    }
+
+    /// No TeX form in the book holds U+00A0 or an invisible operator, U+2061
+    /// to U+2064, which strict KaTeX rejects as raw characters, and no
+    /// linear text holds an invisible operator.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_math_holds_no_raw_no_break_space_or_invisible_operator() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut visitor = BookMathVisitor {
+            formulas: Vec::new(),
+        };
+        for chapter in &site.chapters {
+            visitor.visit_blocks(&chapter.prelude_blocks);
+        }
+        // Each formula sits in exactly one chapter prelude, section or
+        // example. A section holds an example only as a reference by id, so
+        // the walk meets each formula once, and the count below must equal
+        // the number of math roots in the source.
+        for section in site.sections_by_id.values() {
+            visitor.visit_blocks(&section.blocks);
+        }
+        for example in site.examples_by_id.values() {
+            visitor.visit_blocks(&example.blocks);
+        }
+        let mut source_formulas = 0;
+        for (source_path, _, compressed) in EMBEDDED_CLL_CHAPTERS {
+            let xml = decode_chapter_xml(compressed).expect("embedded chapter should decode");
+            let xml = sanitize_xml_entities(&xml);
+            let document = Document::parse(&xml)
+                .unwrap_or_else(|error| panic!("{source_path} should parse: {error}"));
+            source_formulas += document
+                .descendants()
+                .filter(|node| node.has_tag_name("mmlmath") || node.has_tag_name("mmlinlinemath"))
+                .count();
+        }
+        assert!(source_formulas > 0);
+        assert_eq!(
+            visitor.formulas.len(),
+            source_formulas,
+            "the visit met {} formulas, and the book has {source_formulas}",
+            visitor.formulas.len()
+        );
+        let invisible = ['\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}'];
+        for (text, latex) in &visitor.formulas {
+            assert!(
+                !latex.contains(invisible) && !latex.contains('\u{a0}'),
+                "TeX {latex:?} holds a raw U+00A0 or an invisible operator"
+            );
+            assert!(
+                !text.contains(invisible),
+                "text {text:?} holds an invisible operator"
+            );
+        }
+    }
+
+    /// Only the MathML of a formula keeps the invisible operators, U+2061 to
+    /// U+2064. Every text that the import builds, such as the lines and the
+    /// translation of an example, the text of a section and the text of a
+    /// formula, reads a formula as its linear text, which leaves them out.
+    /// The book example with the given label, such as `Example 18.8`.
+    #[requires(!label.is_empty())]
+    #[ensures(ret.label == label)]
+    fn book_example<'site>(site: &'site CllSite, label: &str) -> &'site CllExample {
+        site.examples_by_id
+            .values()
+            .find(|example| example.label == label)
+            .unwrap_or_else(|| panic!("{label} should exist"))
+    }
+
+    /// The search chunks of one example: its own chunk and the chunk of its
+    /// section. Both must hold the whole text of the example.
+    #[requires(true)]
+    #[ensures(ret.len() == 2)]
+    fn example_and_section_chunks<'site>(
+        site: &'site CllSite,
+        example: &CllExample,
+    ) -> Vec<&'site CllSearchChunk> {
+        let chunks = cll_search_all_chunks(site);
+        let own = chunks
+            .iter()
+            .find(|chunk| {
+                chunk.kind == CllSearchChunkKind::Example && chunk.anchor_id == example.anchor_id
+            })
+            .unwrap_or_else(|| panic!("{} should have its own chunk", example.label));
+        let section = chunks
+            .iter()
+            .find(|chunk| {
+                chunk.kind == CllSearchChunkKind::Section
+                    && chunk.section_id == example.reference.section_id
+            })
+            .unwrap_or_else(|| panic!("{} should have a section chunk", example.label));
+        vec![own, section]
+    }
+
+    /// Every formula that the book prints on a row of its own reaches the
+    /// text of its example, the text of its section and both search chunks,
+    /// in its place. The book's formula count tests cannot see a lost line,
+    /// because the rendered block still holds the formula, so this checks
+    /// the readings themselves.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_formula_rows_reach_every_text_of_their_example() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let cases = [
+            ("Example 18.7", "2/7"),
+            ("Example 18.8", "1/7"),
+            (
+                "Example 18.120",
+                "Iff ax\u{b2}+bx+c=0, then x=(\u{2212}b\u{b1}\u{221a}(b\u{b2}\u{2212}4ac))/(2a)",
+            ),
+            (
+                "Example 4.71",
+                "(1000\u{2217}6)\u{2212}(500\u{2217}0)+(100\u{2217}0)\u{2212}(10\u{2217}15)\u{2212}3=5847",
+            ),
+            (
+                "Example 4.72",
+                "(1000\u{2217}7)\u{2212}(500\u{2217}0)+(100\u{2217}1)\u{2212}(10\u{2217}13)\u{2212}3=6967",
+            ),
+            (
+                "Example 4.73",
+                "(1000\u{2217}11)\u{2212}(500\u{2217}1)+(100\u{2217}1)\u{2212}(10\u{2217}21)\u{2212}5=10385",
+            ),
+            (
+                "Example 4.74",
+                "(1000\u{2217}13)\u{2212}(500\u{2217}0)+(100\u{2217}1)\u{2212}(10\u{2217}12)\u{2212}4=12976",
+            ),
+        ];
+        for (label, reading) in cases {
+            let example = book_example(site, label);
+            assert_eq!(
+                example
+                    .lines
+                    .last()
+                    .map(|line| (line.kind, line.text.as_str())),
+                Some((CllExampleLineKind::Text, reading)),
+                "{label}"
+            );
+            assert_eq!(
+                example.plain_text.rsplit('\n').next(),
+                Some(reading),
+                "{label}: {:?}",
+                example.plain_text
+            );
+            assert_eq!(example.plain_text.matches(reading).count(), 1, "{label}");
+            assert!(
+                example
+                    .lines
+                    .iter()
+                    .filter(|line| line.kind == CllExampleLineKind::Text)
+                    .all(|line| !example.lojban.contains(&line.text)
+                        && example.translation_en.as_deref() != Some(line.text.as_str())),
+                "{label}: a formula row is neither Lojban nor a translation"
+            );
+            let section = cll_lookup_section(site, &example.reference.section_id)
+                .expect("the example's section should exist");
+            assert!(
+                section.plain_text.contains(reading),
+                "{label}: section text"
+            );
+            for chunk in example_and_section_chunks(site, example) {
+                assert!(
+                    chunk.text.contains(reading),
+                    "{label}: {:?} chunk",
+                    chunk.kind
+                );
+            }
+        }
+        // A formula that is the whole example reads once, as before.
+        let alone = book_example(site, "Example 18.1");
+        assert_eq!(alone.plain_text, "3x+2y");
+        for chunk in example_and_section_chunks(site, alone) {
+            assert_eq!(
+                chunk.text.matches("3x+2y").count(),
+                1,
+                "{:?} chunk",
+                chunk.kind
+            );
+        }
+    }
+
+    /// The book's quotations read with their marks in every plain text: a
+    /// nested quotation from the book takes single marks inside double
+    /// ones, both in an example line and in a paragraph, and an index term
+    /// keeps its marks too.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_quotations_keep_their_marks_in_plain_text() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let gloss = book_example(site, "Example 5.103")
+            .gloss_en
+            .as_deref()
+            .expect("the example has a gloss");
+        assert!(
+            gloss.contains("are-the-referent-of \u{201c}that-named \u{2018}John\u{2019} .\u{201d}"),
+            "{gloss}"
+        );
+        let translation = book_example(site, "Example 18.130")
+            .translation_en
+            .as_deref()
+            .expect("the example has a translation");
+        assert_eq!(translation, "\u{201c}2+2\u{201d} = \u{201c}4\u{201d}");
+        let section = cll_search_all_chunks(site)
+            .iter()
+            .find(|chunk| chunk.text.contains("You-know-what"))
+            .expect("chapter 16 quotes You-know-what");
+        assert!(
+            section
+                .text
+                .contains("\u{201c}\u{2018}You-know-what\u{2019} sees me.\u{201d}"),
+            "{}",
+            section.text
+        );
+        assert!(
+            cll_index_entries(site).iter().any(|entry| entry.key()
+                == "name equivalent for \u{201c}typical\u{201d}; rationale for lack of"),
+            "the index term keeps its marks"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn only_math_markup_keeps_invisible_operators() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn check(value: &serde_json::Value, key: &str, place: &str, markup_strings: &mut usize) {
+            match value {
+                serde_json::Value::String(_) if key == "markup" => {
+                    *markup_strings += 1;
+                }
+                serde_json::Value::String(text) => assert!(
+                    !text.contains(['\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}']),
+                    "{place} field {key} holds an invisible operator: {text:?}"
+                ),
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        check(item, key, place, markup_strings);
+                    }
+                }
+                serde_json::Value::Object(fields) => {
+                    for (name, field) in fields {
+                        check(field, name, place, markup_strings);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut markup_strings = 0;
+        let value = serde_json::to_value(site).expect("the site should serialize");
+        check(&value, "", "the site", &mut markup_strings);
+        assert!(markup_strings > 0, "the walk met no formula markup");
     }
 
     #[invariant(true)]

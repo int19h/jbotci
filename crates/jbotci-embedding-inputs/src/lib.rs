@@ -707,6 +707,42 @@ mod tests {
         assert_eq!(cll_embedding_title(&paragraph), "2.1");
     }
 
+    /// The exported documents read the book's text in full: a formula on a
+    /// row of its own, such as the `1/7` of Example 18.8, and the marks of a
+    /// quotation, such as «“Small” is an English word».
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cll_documents_keep_formula_rows_and_quotation_marks() {
+        let site = jbotci_cll::embedded_cll_site().expect("embedded CLL should load");
+        let corpus = embedding_input_corpus().expect("the embedding corpus should build");
+        let chunks = cll_search_all_chunks(site);
+        let example = site
+            .examples_by_id
+            .values()
+            .find(|example| example.label == "Example 18.8")
+            .expect("Example 18.8 should exist");
+        let index = chunks
+            .iter()
+            .position(|chunk| {
+                chunk.kind == CllSearchChunkKind::Example && chunk.anchor_id == example.anchor_id
+            })
+            .expect("Example 18.8 should have a chunk");
+        assert!(
+            corpus.cll[index]
+                .input
+                .ends_with("fi'u ze\nfraction seven\n1/7"),
+            "{}",
+            corpus.cll[index].input
+        );
+        assert!(
+            corpus.cll.iter().any(|document| document
+                .input
+                .contains("\u{201c}Small\u{201d} is an English word.")),
+            "a document quotes \u{201c}Small\u{201d}"
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -810,7 +846,7 @@ mod tests {
         assert_eq!(corpus.model_key, DEFAULT_MODEL_KEY);
         assert_eq!(
             corpus.input_hash,
-            "7912375e15ef0927a7eb341f2848311178c7156d73b7a68970fd901b238c29b1"
+            "34a0a06848459c83c5b49985c35085a7ce2145aeb5737438a1bf08c809628f4f"
         );
         assert_eq!(
             corpus.dictionary_hash,
@@ -818,7 +854,7 @@ mod tests {
         );
         assert_eq!(
             corpus.cll_hash,
-            "a4217e413afe62d6bc7c0872ba5f7feb37217c5527fb34a4578643dd3abb8fed"
+            "34ceafb52af9e7dc3b4a6b296f749cb9903e9e12ce5c7d8c87a3868683b796f9"
         );
         assert_eq!(corpus.input_hash.len(), 64);
         assert!(

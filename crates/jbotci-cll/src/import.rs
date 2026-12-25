@@ -14,6 +14,7 @@ use crate::cmavo_table::{
     bracketed_dictionary_word, cmavo_or_gismu_cell_inlines, cmavo_valsi_part_inline,
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
+use crate::quote::{QuotationMarks, QuoteDepth};
 use crate::visitor::{CllBlockVisitor, walk_inline_mut, walk_through_phrase_spans};
 use crate::xml_space::{
     NO_BREAK_SPACE, collapse_xml_space, is_all_xml_space, is_xml_space, plain_text_projection,
@@ -482,6 +483,26 @@ fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'inp
                         node,
                         format!(
                             "a media object has one text object without a role and at most one text diagram, found {alternatives} and {diagrams}"
+                        ),
+                    ));
+                }
+            }
+            // The TeX form reads these attributes. An unknown one would be
+            // dropped without notice.
+            "mo" => {
+                MoAttributes::parse(node).map_err(|error| (node, error))?;
+            }
+            // The TeX form writes an `mtext` in text mode, which strict KaTeX
+            // accepts only for some characters. See `is_text_mode_character`.
+            "mtext" => {
+                if let Some(character) = raw_text(node).chars().find(|character| {
+                    !is_xml_space(*character) && !is_text_mode_character(*character)
+                }) {
+                    return Err((
+                        node,
+                        format!(
+                            "<mtext> holds {character:?} (U+{:04X}), which TeX text mode does not carry in every engine",
+                            u32::from(character)
                         ),
                     ));
                 }
@@ -2120,10 +2141,24 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             if !descendant.is_element() {
                 return None;
             }
+            if is_example_math_row(descendant) {
+                // A formula on a row of its own is a printed line of the
+                // example, such as the `2/7` under `re fi'u ze`, or the
+                // score of a lujvo. It is neither Lojban nor a gloss nor a
+                // translation, so it is a neutral text line, and the text of
+                // the example reads it in its place.
+                let text = visible_text(descendant);
+                return (!text.is_empty()).then_some(new!(CllExampleLine {
+                    kind: CllExampleLineKind::Text,
+                    text,
+                    comment: None,
+                }));
+            }
             let kind = CllExampleLineKind::parse_tag(descendant.tag_name().name())?;
-            (kind != CllExampleLineKind::Text).then_some((descendant, kind))
-        })
-        .filter_map(|(line, kind)| {
+            if kind == CllExampleLineKind::Text {
+                return None;
+            }
+            let line = descendant;
             let text = line_text_without_continuation_mark(line, &line_text_without_comment(line))
                 .to_owned();
             let comment = line
@@ -2143,6 +2178,21 @@ fn parse_example_lines(node: Node<'_, '_>) -> Vec<CllExampleLine> {
             }))
         })
         .collect()
+}
+
+/// Whether `node` is a row of an example that holds only a formula: an
+/// `mmlmath` directly in an `<interlinear-gloss>`, or the `<score>` of a
+/// `<lujvo-making>`, which the book writes as a formula. The line elements
+/// (`jbo`, `gloss`, `natlang` and the others) do not cover these rows.
+#[requires(node.is_element())]
+#[ensures(ret -> node.has_tag_name("mmlmath") || node.has_tag_name("score"))]
+fn is_example_math_row(node: Node<'_, '_>) -> bool {
+    let parent_is = |tag: &str| {
+        node.parent_element()
+            .is_some_and(|parent| parent.has_tag_name(tag))
+    };
+    (node.has_tag_name("mmlmath") && parent_is("interlinear-gloss"))
+        || (node.has_tag_name("score") && parent_is("lujvo-making"))
 }
 
 /// The Lojban text of an example: its Lojban lines without comments, one
@@ -3372,7 +3422,13 @@ fn synthetic_anchor_id(prefix: &str, context: &SectionParseContext, node: Node<'
     hasher.update(b"|");
     hasher.update(context.section_id.as_bytes());
     hasher.update(b"|");
-    hasher.update(normalized_plain_text(&visible_text_raw(node)).as_bytes());
+    // The id names the block, so it must not change when the text readers
+    // change how they write the block. The marks of quotations came to the
+    // plain text after these ids were published, and links to the ids must
+    // keep working, so the hash reads the text without them.
+    hasher.update(
+        normalized_plain_text(&visible_text_raw_with(node, QuotationMarks::Omitted)).as_bytes(),
+    );
     let digest = hasher.finalize();
     let hex = base16ct::lower::encode_string(&digest[..10]);
     format!("cll-{prefix}-{hex}")
@@ -5015,9 +5071,45 @@ pub(crate) fn visible_text(node: Node<'_, '_>) -> String {
 #[requires(node.is_element())]
 #[ensures(true)]
 pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
+    visible_text_raw_with(node, QuotationMarks::Written)
+}
+
+/// The visible text of `node`, with or without the marks of its
+/// quotations.
+#[requires(node.is_element())]
+#[ensures(true)]
+fn visible_text_raw_with(node: Node<'_, '_>, quotation_marks: QuotationMarks) -> String {
+    if is_math_root(node) {
+        return render_math_text(node);
+    }
     let mut output = String::new();
-    append_visible_children(node, |_| true, &mut output);
+    if quotation_marks == QuotationMarks::Written && node.has_tag_name("quote") {
+        // A quotation reads with its marks, the way the book shows it
+        // (`crate::quote`). The marks hold the quoted text tight, so the
+        // body loses the XML whitespace at its two ends. A quotation with
+        // no visible text gives no inline (see `push_element_inlines`), so
+        // it gives no marks either.
+        let mut body = String::new();
+        append_visible_children(node, quotation_marks, |_| true, &mut body);
+        let body = trim_xml_space(&body);
+        if !body.is_empty() {
+            let marks = QuoteDepth::of_node(node).marks();
+            output.push(marks.open);
+            output.push_str(body);
+            output.push(marks.close);
+        }
+    } else {
+        append_visible_children(node, quotation_marks, |_| true, &mut output);
+    }
     output
+}
+
+/// Whether `node` is the root of a formula. The import reads MathML only
+/// under these two elements.
+#[requires(true)]
+#[ensures(ret -> node.is_element())]
+fn is_math_root(node: Node<'_, '_>) -> bool {
+    node.has_tag_name("mmlmath") || node.has_tag_name("mmlinlinemath")
 }
 
 /// The visible text of a line element, such as `jbo` or `natlang`, without
@@ -5029,7 +5121,12 @@ pub(crate) fn visible_text_raw(node: Node<'_, '_>) -> String {
 #[ensures(trim_xml_space(&ret) == ret.as_str())]
 pub(crate) fn line_text_without_comment(line: Node<'_, '_>) -> String {
     let mut text = String::new();
-    append_visible_children(line, |child| !child.has_tag_name("comment"), &mut text);
+    append_visible_children(
+        line,
+        QuotationMarks::Written,
+        |child| !child.has_tag_name("comment"),
+        &mut text,
+    );
     normalized_plain_text(&text)
 }
 
@@ -5047,6 +5144,7 @@ pub(crate) fn lojban_line_text(line: Node<'_, '_>) -> String {
     let mut text = String::new();
     append_visible_children(
         line,
+        QuotationMarks::Written,
         |child| {
             if child.has_tag_name("comment") {
                 return false;
@@ -5066,12 +5164,13 @@ pub(crate) fn lojban_line_text(line: Node<'_, '_>) -> String {
 }
 
 /// Append the visible text of `node`'s children to `output`, the same as
-/// [`visible_text_raw`], but leave out each child element that `include`
-/// rejects.
+/// [`visible_text_raw_with`], but leave out each child element that
+/// `include` rejects.
 #[requires(node.is_element())]
 #[ensures(output.len() >= old(output.len()))]
 fn append_visible_children(
     node: Node<'_, '_>,
+    quotation_marks: QuotationMarks,
     include: impl Fn(Node<'_, '_>) -> bool,
     output: &mut String,
 ) {
@@ -5079,9 +5178,16 @@ fn append_visible_children(
         if child.is_text() {
             output.push_str(child.text().unwrap_or_default());
         } else if child.is_element() && !is_skipped_text_child(child) && include(child) {
-            output.push(' ');
-            output.push_str(&visible_text_raw(child));
-            output.push(' ');
+            if is_math_root(child) {
+                // A formula reads as its linear text, in the place where the
+                // book writes it. The text around it holds its own spaces,
+                // so a formula before a period reads `2+2=4.`.
+                output.push_str(&render_math_text(child));
+            } else {
+                output.push(' ');
+                output.push_str(&visible_text_raw_with(child, quotation_marks));
+                output.push(' ');
+            }
         }
     }
 }
@@ -6835,13 +6941,14 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn every_pair_of_delimiters_writes_its_separators_outside() {
-        for (open, close, web, github, discord) in [
+        for (open, close, web, github, discord, plain) in [
             (
                 "<emphasis>",
                 "</emphasis>",
                 "A <em>broda</em> B",
                 "A *broda* B",
                 "A *broda* B",
+                "A broda B",
             ),
             (
                 "<quote>",
@@ -6849,6 +6956,7 @@ mod tests {
                 "A <q>broda</q> B",
                 "A \"broda\" B",
                 "A \"broda\" B",
+                "A \u{201c}broda\u{201d} B",
             ),
             (
                 "<elidable>",
@@ -6856,6 +6964,7 @@ mod tests {
                 "A <span class=\"cll-elidable\">broda</span> B",
                 "A [broda] B",
                 "A [broda] B",
+                "A broda B",
             ),
             (
                 "<elidable elidable=\"false\">",
@@ -6863,12 +6972,14 @@ mod tests {
                 "A <span class=\"cll-elidable cll-elidable-forced\">broda</span> B",
                 "A [broda] B",
                 "A [broda] B",
+                "A broda B",
             ),
             (
                 "<subscript>",
                 "</subscript>",
                 "A <sub>broda</sub> B",
                 "A ~broda~ B",
+                "A broda B",
                 "A broda B",
             ),
             (
@@ -6877,6 +6988,7 @@ mod tests {
                 "A <sup>broda</sup> B",
                 "A ^broda^ B",
                 "A broda B",
+                "A broda B",
             ),
             (
                 "<jbophrase>",
@@ -6884,6 +6996,7 @@ mod tests {
                 "A <span class=\"spa-cll-jbophrase\">broda</span> B",
                 "A broda B",
                 "A *broda* B",
+                "A broda B",
             ),
             (
                 "<foreignphrase>",
@@ -6891,6 +7004,7 @@ mod tests {
                 "A <span class=\"spa-cll-foreignphrase\">broda</span> B",
                 "A broda B",
                 "A *broda* B",
+                "A broda B",
             ),
             (
                 "<foreignphrase role=\"IPA\" xml:lang=\"jbo\">",
@@ -6898,6 +7012,7 @@ mod tests {
                 "A <span class=\"spa-cll-foreignphrase IPA\" lang=\"jbo\">broda</span> B",
                 "A broda B",
                 "A *broda* B",
+                "A broda B",
             ),
             (
                 "<citetitle>",
@@ -6905,9 +7020,10 @@ mod tests {
                 "A <cite>broda</cite> B",
                 "A broda B",
                 "A *broda* B",
+                "A broda B",
             ),
         ] {
-            let expected = [web, github, discord, "A broda B"];
+            let expected = [web, github, discord, plain];
             for inner in ["{S}broda{S}{I}", "{S}broda ", "{S}broda{S}"] {
                 // The requests alone, and with existing outer spaces on
                 // either or both sides of them.
@@ -6940,7 +7056,7 @@ mod tests {
                 "Say <q>broda</q> now.",
                 "Say \"broda\" now.",
                 "Say \"broda\" now.",
-                "Say broda now.",
+                "Say \u{201c}broda\u{201d} now.",
             ],
         ),
         (
@@ -6976,7 +7092,7 @@ mod tests {
                 "A <q>{D}</q> B",
                 "A \"broda\" B",
                 "A \"broda\" B",
-                "A broda B",
+                "A \u{201c}broda\u{201d} B",
             ],
         ),
         (
@@ -6994,7 +7110,7 @@ mod tests {
                 "A <q><em>broda</em> now</q>.",
                 "A \"*broda* now\".",
                 "A \"*broda* now\".",
-                "A broda now .",
+                "A \u{201c}broda now\u{201d} .",
             ],
         ),
         (
@@ -7003,7 +7119,7 @@ mod tests {
                 "A <q><em>broda</em></q> now.",
                 "A \"*broda*\" now.",
                 "A \"*broda*\" now.",
-                "A broda now.",
+                "A \u{201c}broda\u{201d} now.",
             ],
         ),
         (
@@ -7046,7 +7162,7 @@ mod tests {
                 "A <q><span class=\"cll-phrase IPA\">broda</span></q> B",
                 "A \"broda\" B",
                 "A \"broda\" B",
-                "A broda B",
+                "A \u{201c}broda\u{201d} B",
             ],
         ),
         (
@@ -7081,7 +7197,7 @@ mod tests {
                 "of <q>{D}</q>.",
                 "of \"broda\".",
                 "of \"broda\".",
-                "of broda .",
+                "of \u{201c}broda\u{201d} .",
             ],
         ),
         // Padding at the start of the first text and a space after a link
@@ -7179,7 +7295,7 @@ mod tests {
                 "of <q>cusku</q>.".to_owned(),
                 "of \"cusku\".".to_owned(),
                 "of \"cusku\".".to_owned(),
-                "of cusku .".to_owned(),
+                "of \u{201c}cusku\u{201d} .".to_owned(),
             ],
             "{xml}"
         );
@@ -7818,6 +7934,54 @@ mod tests {
             message,
             format!("probe.xml:1:{column}: unknown role \"unknown\" on <phrase>")
         );
+    }
+
+    /// The chapter check stops on an `mo` attribute or value that the TeX
+    /// form does not know, and on an `mtext` character that TeX text mode
+    /// does not carry, with the place of the element.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_rejects_unknown_math_operator_attributes_and_text() {
+        for (element, message) in [
+            (
+                "<mo fence=\"false\">(</mo>",
+                "<mo> has the attribute fence, which the import does not know",
+            ),
+            (
+                "<mo form=\"postfix\">!</mo>",
+                "<mo> has form=\"postfix\", which the import does not know",
+            ),
+            (
+                "<mo lspace=\"0.5em\" rspace=\"0\">+</mo>",
+                "<mo> has lspace=\"0.5em\", which the import does not know",
+            ),
+            (
+                "<mtext>a×b</mtext>",
+                "<mtext> holds '×' (U+00D7), which TeX text mode does not carry in every engine",
+            ),
+            (
+                "<mtext>&#x2212;1</mtext>",
+                "<mtext> holds '−' (U+2212), which TeX text mode does not carry in every engine",
+            ),
+        ] {
+            let xml = format!(
+                "<appendix><para><mmlinlinemath><mrow><mn>1</mn>{element}</mrow></mmlinlinemath></para></appendix>"
+            );
+            let sanitized = sanitize_xml_entities(&xml);
+            let error =
+                parse_chapter_document(&xml, &sanitized, "probe.xml", CllDivision::Appendix)
+                    .expect_err("an unknown math attribute or character must fail the import");
+            let CllError::Parse(message_found) = error else {
+                panic!("expected an import error, got {error:?}");
+            };
+            let column = xml[..xml.find(&element[..3]).unwrap()].chars().count() + 1;
+            assert_eq!(message_found, format!("probe.xml:1:{column}: {message}"));
+        }
+        let known = "<appendix><para><mmlinlinemath><mrow><mo form=\"prefix\" lspace=\"0\" rspace=\"0\">−</mo><mn>1</mn><mtext>&#xA0;rats and_mice</mtext><mo form=\"infix\" lspace=\"0.2222em\" rspace=\"0.2222em\">?</mo><mo stretchy=\"false\">(</mo></mrow></mmlinlinemath></para></appendix>";
+        let sanitized = sanitize_xml_entities(known);
+        parse_chapter_document(known, &sanitized, "probe.xml", CllDivision::Appendix)
+            .expect("known math attributes and text pass the chapter check");
     }
 
     #[test]
@@ -11391,6 +11555,163 @@ mod tests {
         );
         // The example's Lojban text drops the marks too.
         assert_eq!(example.lojban, "ga la .paris.\ngi la .rom.");
+    }
+
+    /// A formula in an example line reads as its linear text, in the place
+    /// where the line writes it. The text around the formula keeps its own
+    /// spaces, so the period after it stays next to it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn example_lines_read_a_formula_as_its_linear_text() {
+        let (_, examples) = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>li re su'i re du li vo</jbo>",
+            "<gloss>the-number two plus two equals the-number four</gloss>",
+            "<natlang>So <mmlinlinemath><mrow><mn>2</mn><mtext>&#xA0;rats</mtext>",
+            "<mo>+</mo><msub><mi>x</mi><mn>1</mn></msub><mo>&#x2062;</mo><mi>y</mi>",
+            "</mrow></mmlinlinemath>.</natlang></interlinear-gloss>",
+            "</example>",
+        ))
+        .expect("the probe passes the markup checks");
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        assert_eq!(
+            example.translation_en.as_deref(),
+            Some("So 2\u{a0}rats+x₁y.")
+        );
+        // The plain text writes U+00A0 as an ordinary space.
+        assert!(
+            example.plain_text.ends_with("So 2 rats+x₁y."),
+            "{:?}",
+            example.plain_text
+        );
+    }
+
+    /// A quotation reads with the marks that the book shows: “…” outside
+    /// any quotation, ‘…’ inside one, and so on alternately. The example
+    /// lines read the XML, so this checks that reader: the translation, the
+    /// gloss and the plain text of the example.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn example_lines_keep_the_marks_of_a_quotation() {
+        let (_, examples) = checked_probe_blocks(concat!(
+            "<example xml:id=\"probe-example\"><title/>",
+            "<interlinear-gloss><jbo>zo cmalu glicyvla</jbo>",
+            "<gloss>the-word <quote>small <quote>tiny <quote>wee</quote></quote></quote> ",
+            "is-English-word</gloss>",
+            "<natlang><quote> Small </quote> is an English word.</natlang>",
+            "</interlinear-gloss></example>",
+        ))
+        .expect("the probe passes the markup checks");
+        let [example] = examples.as_slice() else {
+            panic!("one example: {examples:?}");
+        };
+        let gloss = "the-word \u{201c}small \u{2018}tiny \u{201c}wee\u{201d}\u{2019}\u{201d} is-English-word";
+        let translation = "\u{201c}Small\u{201d} is an English word.";
+        assert_eq!(example.gloss_en.as_deref(), Some(gloss));
+        assert_eq!(example.translation_en.as_deref(), Some(translation));
+        assert_eq!(
+            example.plain_text,
+            format!("zo cmalu glicyvla\n{gloss}\n{translation}")
+        );
+    }
+
+    /// The XML reader writes the marks of a quotation only around visible
+    /// text, as the import writes a quotation inline only when it has
+    /// some. The hash behind a synthetic block id reads the text without
+    /// the marks.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_xml_reader_marks_only_a_quotation_with_text() {
+        let text_of = |xml: &str, quotation_marks: QuotationMarks| {
+            let document = Document::parse(xml).unwrap_or_else(|error| panic!("{xml}: {error}"));
+            normalized_plain_text(&visible_text_raw_with(
+                document.root_element(),
+                quotation_marks,
+            ))
+        };
+        let quoted = "<para>a <quote> x <quote>y</quote> </quote> b</para>";
+        assert_eq!(
+            text_of(quoted, QuotationMarks::Written),
+            "a \u{201c}x \u{2018}y\u{2019}\u{201d} b"
+        );
+        assert_eq!(text_of(quoted, QuotationMarks::Omitted), "a x y b");
+        assert_eq!(
+            text_of("<para>a <quote> </quote> b</para>", QuotationMarks::Written),
+            "a b"
+        );
+    }
+
+    /// A paragraph's plain text keeps the marks of its quotations too. It
+    /// reads the imported inlines, not the XML, so this checks the second
+    /// reader. The HTML still writes `<q>`, which shows the same marks.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn paragraph_text_keeps_the_marks_of_a_quotation() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let (blocks, _) = probe_blocks(concat!(
+            "<para><quote>Small</quote> is an English word, and ",
+            "<quote>it means <quote>little <quote>tiny</quote></quote></quote>.</para>",
+        ));
+        let [block @ CllBlock::Paragraph { text, .. }] = blocks.as_slice() else {
+            panic!("one paragraph: {blocks:?}");
+        };
+        let expected = concat!(
+            "\u{201c}Small\u{201d} is an English word, and ",
+            "\u{201c}it means \u{2018}little \u{201c}tiny\u{201d}\u{2019}\u{201d} ."
+        );
+        assert_eq!(text, expected);
+        assert_eq!(crate::blocks_plain_text(site, &blocks), expected);
+        let html = render::render_block_html(site, block, CllLinkRenderMode::Web);
+        assert_eq!(html.matches("<q>").count(), 4, "{html}");
+        assert!(!html.contains('\u{201c}'), "{html}");
+    }
+
+    /// A formula on a row of its own is a line of the example: an `mmlmath`
+    /// directly in an interlinear gloss, and the score of a lujvo. Each reads
+    /// as a neutral text line in its place, and the Lojban, gloss and
+    /// translation stay as they were.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_formula_row_is_a_text_line_of_the_example() {
+        let probe = |xml: &str| {
+            let (_, mut examples) =
+                checked_probe_blocks(xml).expect("the probe passes the markup checks");
+            assert_eq!(examples.len(), 1, "one example: {examples:?}");
+            examples.remove(0)
+        };
+        let fraction = probe(concat!(
+            "<example xml:id=\"probe-fraction\"><title/>",
+            "<interlinear-gloss><jbo>re fi'u ze</jbo><gloss>two fraction seven</gloss>",
+            "<mmlmath><mfrac><mn>2</mn><mn>7</mn></mfrac></mmlmath></interlinear-gloss>",
+            "</example>",
+        ));
+        let score = probe(concat!(
+            "<example xml:id=\"probe-score\"><title/><lujvo-making><jbo>zbasai</jbo>",
+            "<rafsi>zba + sai</rafsi><score><mmlinlinemath><mrow><mn>3</mn><mo>=</mo>",
+            "<mn>3</mn></mrow></mmlinlinemath></score></lujvo-making></example>",
+        ));
+        assert_eq!(fraction.plain_text, "re fi'u ze\ntwo fraction seven\n2/7");
+        assert_eq!(
+            fraction.lines.last(),
+            Some(&new!(CllExampleLine {
+                kind: CllExampleLineKind::Text,
+                text: "2/7".to_owned(),
+                comment: None,
+            }))
+        );
+        assert_eq!(fraction.lojban, "re fi'u ze");
+        assert_eq!(fraction.gloss_en.as_deref(), Some("two fraction seven"));
+        assert_eq!(fraction.translation_en, None);
+        assert_eq!(score.plain_text, "zbasai\n3=3");
+        assert_eq!(score.lojban, "zbasai");
+        assert_eq!(score.translation_en, None);
     }
 
     /// Only the continuation mark goes: a `…` at the start of a `jbo` or

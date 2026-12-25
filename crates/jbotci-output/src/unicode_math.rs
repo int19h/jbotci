@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
+use jbotci_unicode_script::{ScriptPosition, script_character};
 use math_core::{LatexToMathML, MathCoreConfig, MathDisplay};
 use roxmltree::{Document, Node};
 
@@ -145,13 +146,6 @@ fn render_operator(node: Node<'_, '_>, output: &mut String) -> bool {
     };
     output.push_str(rendered);
     true
-}
-
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScriptPosition {
-    Subscript,
-    Superscript,
 }
 
 #[requires(node.is_element())]
@@ -308,49 +302,6 @@ pub(crate) fn mathematical_italic_character(character: char) -> char {
         _ => return character,
     };
     char::from_u32(codepoint).expect("mathematical italic Latin ranges contain valid scalars")
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn script_character(character: char, position: ScriptPosition) -> Option<char> {
-    match position {
-        ScriptPosition::Superscript => match character {
-            '0' => Some('\u{2070}'),
-            '1' => Some('\u{00b9}'),
-            '2' => Some('\u{00b2}'),
-            '3' => Some('\u{00b3}'),
-            '4' => Some('\u{2074}'),
-            '5' => Some('\u{2075}'),
-            '6' => Some('\u{2076}'),
-            '7' => Some('\u{2077}'),
-            '8' => Some('\u{2078}'),
-            '9' => Some('\u{2079}'),
-            '+' => Some('\u{207a}'),
-            '-' | '\u{2212}' => Some('\u{207b}'),
-            '=' => Some('\u{207c}'),
-            '(' => Some('\u{207d}'),
-            ')' => Some('\u{207e}'),
-            _ => None,
-        },
-        ScriptPosition::Subscript => match character {
-            '0' => Some('\u{2080}'),
-            '1' => Some('\u{2081}'),
-            '2' => Some('\u{2082}'),
-            '3' => Some('\u{2083}'),
-            '4' => Some('\u{2084}'),
-            '5' => Some('\u{2085}'),
-            '6' => Some('\u{2086}'),
-            '7' => Some('\u{2087}'),
-            '8' => Some('\u{2088}'),
-            '9' => Some('\u{2089}'),
-            '+' => Some('\u{208a}'),
-            '-' | '\u{2212}' => Some('\u{208b}'),
-            '=' => Some('\u{208c}'),
-            '(' => Some('\u{208d}'),
-            ')' => Some('\u{208e}'),
-            _ => None,
-        },
-    }
 }
 
 #[cfg(test)]
