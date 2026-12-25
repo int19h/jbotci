@@ -1257,6 +1257,9 @@ pub(super) fn render_copy_icon() -> Element {
 export function jbotciCopyTextToClipboard(text) {
   const value = String(text ?? "");
   const fallback = () => {
+    // Selecting the text area takes the focus. It goes back afterwards, so
+    // a copy leaves the keyboard where it was, for example inside a popup.
+    const focused = document.activeElement;
     const textarea = document.createElement("textarea");
     textarea.value = value;
     textarea.setAttribute("readonly", "");
@@ -1269,6 +1272,9 @@ export function jbotciCopyTextToClipboard(text) {
       document.execCommand("copy");
     } finally {
       textarea.remove();
+      if (focused instanceof HTMLElement || focused instanceof SVGElement) {
+        focused.focus({ preventScroll: true });
+      }
     }
   };
 

@@ -677,6 +677,7 @@ fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebRes
         state: None,
         source: Some(IndexedSource::owned(text.into())),
         result,
+        result_serial: GentufaResultSerial::fresh(),
         meta: None,
         loading: false,
         error: None,

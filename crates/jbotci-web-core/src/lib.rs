@@ -324,7 +324,8 @@ pub struct GentufaMeksoPresentation {
 }
 
 #[invariant(::Plain { .. } => true)]
-#[invariant(::Formula { linear, .. } => !linear.is_empty())]
+#[invariant(::Formula { linear, markdown, .. } =>
+    !linear.is_empty() && markdown.len() > 2 && markdown.starts_with('$') && markdown.ends_with('$'))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum GentufaMeksoRun {
@@ -337,6 +338,9 @@ pub enum GentufaMeksoRun {
         original: Vec<GentufaBracketFragment>,
         expression: jbotci_output::mekso::MeksoExpr,
         linear: String,
+        /// The inline Markdown math that the CLI mekso output prints for
+        /// this formula, byte for byte.
+        markdown: String,
     },
 }
 
@@ -7487,20 +7491,32 @@ fn gentufa_mekso_presentation_from_document(
                     &mut jbotci_output::mekso::PlainSpacing::default(),
                     &index,
                 );
+                let render_error = |error: std::io::Error| match error.kind() {
+                    std::io::ErrorKind::Interrupted => OutputError::Interrupted,
+                    std::io::ErrorKind::FileTooLarge => OutputError::Limit { limit },
+                    _ => OutputError::Render(error.to_string()),
+                };
                 let mut linear = jbotci_output::budget::OutputBudget::new(limit).writer();
-                jbotci_output::mekso::write_mekso_linear(&expression, &mut linear).map_err(
-                    |error| match error.kind() {
-                        std::io::ErrorKind::Interrupted => OutputError::Interrupted,
-                        std::io::ErrorKind::FileTooLarge => OutputError::Limit { limit },
-                        _ => OutputError::Render(error.to_string()),
-                    },
-                )?;
+                jbotci_output::mekso::write_mekso_linear(&expression, &mut linear)
+                    .map_err(render_error)?;
                 let linear = linear.into_string().expect("linear formula is UTF-8");
+                // The CLI writes a formula with this call and no ASCII
+                // spelling, so the text matches its output (`--ascii` is a
+                // CLI option that the web view does not have).
+                let mut markdown = jbotci_output::budget::OutputBudget::new(limit).writer();
+                jbotci_output::mekso::write_markdown_math(
+                    &expression,
+                    jbotci_output::mekso::MathPlacement::Inline,
+                    &mut markdown,
+                )
+                .map_err(render_error)?;
+                let markdown = markdown.into_string().expect("Markdown formula is UTF-8");
                 Ok(new!(GentufaMeksoRun::Formula {
                     space_before,
                     original,
                     expression,
                     linear,
+                    markdown,
                 }))
             }
         })
