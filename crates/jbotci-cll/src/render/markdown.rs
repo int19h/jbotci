@@ -566,9 +566,13 @@ enum BlockStartLiteral {
 
 impl BlockStartLiteral {
     /// Writes `text`, which is literal text in its written form, and counts
-    /// or escapes it.
+    /// or escapes it. A buffer that reaches its limit keeps only part of the
+    /// output, or none of it, and the scope records that.
     #[requires(true)]
-    #[ensures(output.len() >= old(output.len()) + text.len())]
+    #[ensures(
+        output.scope().is_exceeded() || output.len() >= old(output.len()) + text.len(),
+        "the whole text is written unless the buffer reached its limit"
+    )]
     fn push_literal(&mut self, output: &mut jbotci_budget::TextBuffer, text: &str) {
         let next = match self.as_data() {
             data!(BlockStartLiteral::Measuring { literal_len }) => {
@@ -1928,6 +1932,81 @@ mod tests {
         render_example_markdown_to(site, &example, &mut output, CllMarkdownDialect::GitHub);
         let output = output.into_piece();
         assert!(output.ends_with("\n\n2\\. word\n2. word\n\n"), "{output}");
+    }
+
+    /// A limited buffer keeps only part of the output. At every limit up to
+    /// the full length, each block-start path either reports the limit
+    /// through the scope or gives the full output, with no contract failure.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn block_start_paths_report_every_output_limit() {
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        let limited = |limit: usize| {
+            jbotci_budget::TextScope::new(
+                jbotci_budget::ByteLimit::new(limit).expect("positive limit"),
+            )
+        };
+        for inlines in [
+            vec![text("# word")],
+            vec![text("1"), text(". word")],
+            vec![
+                text(" "),
+                CllInline::Emphasis {
+                    inlines: vec![text(" x")],
+                },
+            ],
+        ] {
+            let unlimited = limited(usize::MAX);
+            let full = render_inlines_markdown(
+                &inlines,
+                CllMarkdownDialect::GitHub,
+                InlinePosition::BlockStart,
+                &unlimited,
+            );
+            assert!(!unlimited.is_exceeded());
+            for limit in 1..=full.len() {
+                let scope = limited(limit);
+                let output = render_inlines_markdown(
+                    &inlines,
+                    CllMarkdownDialect::GitHub,
+                    InlinePosition::BlockStart,
+                    &scope,
+                );
+                // The renderer writes into a buffer of the scope, so a limit
+                // below the full length always fails.
+                assert!(
+                    limit == full.len() || scope.is_exceeded(),
+                    "{inlines:?} at {limit}"
+                );
+                assert!(
+                    scope.is_exceeded() || output == full,
+                    "{inlines:?} at {limit}"
+                );
+            }
+        }
+        for (line, under_text) in [("# word", false), ("2. word", true), ("    code", false)] {
+            let unlimited = limited(usize::MAX);
+            let full = dialect_block_text_in_scope(
+                line,
+                CllMarkdownDialect::GitHub,
+                under_text,
+                &unlimited,
+            )
+            .into_owned();
+            for limit in 1..=full.len() {
+                let scope = limited(limit);
+                let output = dialect_block_text_in_scope(
+                    line,
+                    CllMarkdownDialect::GitHub,
+                    under_text,
+                    &scope,
+                );
+                // Text that needs no escape comes back borrowed, so only the
+                // caller's buffer charges it to the scope.
+                assert!(scope.is_exceeded() || output == full, "{line:?} at {limit}");
+            }
+        }
     }
 
     /// The measurement of the literal text at a block start stops at the

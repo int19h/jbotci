@@ -2049,6 +2049,36 @@ mod tests {
         )));
     }
 
+    /// Every section of the book in both Markdown dialects reports a limit
+    /// that cuts the output at its start, in its middle or before its last
+    /// byte. The cut can fall inside the literal text at a block start. The
+    /// budget also counts nested buffers and their capacity, so a limit of
+    /// exactly the output length does not always fit, and this test does not
+    /// ask for it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn every_book_section_reports_a_markdown_output_limit() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for section in site.sections_by_id.values() {
+            for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+                let target = CllRenderTarget::Markdown(dialect);
+                let full = render_section(site, section, target);
+                for limit in [1, full.len() / 2, full.len() - 1] {
+                    let limit = jbotci_budget::ByteLimit::new(limit).unwrap();
+                    assert!(
+                        matches!(
+                            render_section_with_limit(site, section, target, limit),
+                            Err(CllError::OutputLimit { .. })
+                        ),
+                        "{} at {limit:?}",
+                        section.section_id
+                    );
+                }
+            }
+        }
+    }
+
     /// An ordinary paragraph hit must not pick up the rule-status treatment.
     #[test]
     #[requires(true)]
