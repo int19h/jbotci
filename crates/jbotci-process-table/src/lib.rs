@@ -7,10 +7,16 @@
 //! live, and it stays charged to that request.
 //!
 //! [`ProcessTable`] is the lazy static for this workspace. Its value comes
-//! from a `fn` pointer that is fixed where the static is declared, so the
-//! value cannot depend on request input, and the table is built once. While
-//! the table builds, [`building`] is true on that thread. A host that charges
-//! allocations reads [`building`] and charges no request while it is true.
+//! from a `fn` pointer that is fixed where the static is declared, and the
+//! table is built once. While the table builds, [`building`] is true on that
+//! thread. A host that charges allocations reads [`building`] and charges no
+//! request while it is true.
+//!
+//! A builder must use only data that is the same for every request, such as
+//! constants and other process tables. A `fn` pointer takes no arguments and
+//! captures nothing, but it can still read a thread-local value or other
+//! global state that a request set. The type does not prevent that, so each
+//! builder must keep to this rule itself.
 //!
 //! [`build_outside_request`] marks other process state in the same way, for
 //! example the initialiser of a `thread_local!` value.
@@ -49,8 +55,9 @@ pub fn building() -> bool {
 ///
 /// Use this for process state that is not a [`ProcessTable`], for example
 /// the initialiser of a `thread_local!` value that allocates. `build` is a
-/// `fn` pointer, so it takes no request input. A non-capturing closure
-/// coerces to it.
+/// `fn` pointer, and a non-capturing closure coerces to it. It must use only
+/// data that is the same for every request. A `fn` pointer captures nothing,
+/// but it can still read a thread-local value that a request set.
 #[requires(true)]
 #[ensures(building() == old(building()), "the build depth is restored")]
 pub fn build_outside_request<T>(build: fn() -> T) -> T {
@@ -92,7 +99,8 @@ impl Drop for BuildDepth {
 /// request account.
 ///
 /// Declare it as a `static`. The value comes from `build`, a `fn` pointer
-/// that is fixed in the static initialiser:
+/// that is fixed in the static initialiser. `build` must use only data that
+/// is the same for every request, as the crate documentation explains:
 ///
 /// ```
 /// use jbotci_process_table::ProcessTable;

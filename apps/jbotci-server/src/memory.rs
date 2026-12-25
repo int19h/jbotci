@@ -399,8 +399,9 @@ fn charged_layout(layout: Layout) -> Option<(Layout, usize)> {
 /// The account that a new allocation on this thread is charged to.
 ///
 /// While this thread builds process state, such as a `ProcessTable`, no
-/// account is charged. That state outlives every request, and its content
-/// takes no request input, so it belongs to no request (#1335). A block that
+/// account is charged. That state outlives every request, and its builder
+/// must use only data that is the same for every request, so it belongs to
+/// no request (#1335). A block that
 /// an account owns keeps that owner when it grows during such a build: see
 /// `realloc`.
 #[requires(true)]
