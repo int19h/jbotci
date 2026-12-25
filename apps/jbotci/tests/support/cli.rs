@@ -6965,6 +6965,44 @@ fn stress_none_and_latin_caps_keep_their_forms() {
     assert_eq!(latin, "(mi klAma)\n");
 }
 
+/// A Latin caps tree writes the typed word. The old tree read the formatted
+/// text back as canonical phonemes and failed on the capital vowel: it wrote
+/// a raw `Gismu { phonemes, span }` object without references, and a
+/// decomposed lujvo lost its stressed rafsi (`Lujvo "vla"`).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn latin_caps_trees_write_the_typed_words() {
+    let refs = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "tree",
+        "--mark-stress",
+        "caps",
+        "--show-refs",
+        "mi klama",
+    ]);
+    assert_eq!(
+        refs,
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    k\u{27e8}1\u{27e9}\u{2192} Cmavo \"mi\",\n  ],\n  bridi_tail: Gismu \"klAma\" \u{2192}k,\n}\n"
+    );
+    let decomposed = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "tree",
+        "--mark-stress",
+        "caps",
+        "--decompose-lujvo",
+        "mi brivla",
+    ]);
+    assert_eq!(
+        decomposed,
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"mi\",\n  ],\n  bridi_tail: Lujvo \"brI\u{b7}vla\",\n}\n"
+    );
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
