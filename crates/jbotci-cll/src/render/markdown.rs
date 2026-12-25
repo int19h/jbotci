@@ -14,8 +14,9 @@
 use std::borrow::Cow;
 
 use jbotci_github_markdown::{
-    GithubLinePosition, write_github_display_math, write_github_inline_math,
-    write_github_markup_text, write_github_text,
+    GithubBlockStartEscape, GithubLinePosition, github_block_start_escape,
+    write_github_display_math, write_github_inline_math, write_github_markup_text,
+    write_github_text,
 };
 use jbotci_unicode_script::{ScriptPosition, script_character};
 
@@ -82,15 +83,29 @@ pub(crate) fn render_block_markdown_to(
             text,
             ..
         } => {
-            let body = if inlines.is_empty() {
-                dialect_text_in_scope(text, dialect, &scope)
-            } else {
-                Cow::Owned(render_inlines_markdown(inlines, dialect, &scope))
-            };
+            // A status note writes its body after its label, in the middle
+            // of a line. Any other paragraph starts a block.
             if role.as_ref().is_some_and(CllParagraphRole::is_status_note) {
+                let body = if inlines.is_empty() {
+                    dialect_text_in_scope(text, dialect, &scope)
+                } else {
+                    Cow::Owned(render_inlines_markdown(
+                        inlines,
+                        dialect,
+                        InlinePosition::MidLine,
+                        &scope,
+                    ))
+                };
                 push_status_note_markdown(output, &body);
+            } else if inlines.is_empty() {
+                output.push_str(&dialect_block_text_in_scope(text, dialect, false, &scope));
             } else {
-                output.push_str(&body);
+                output.push_str(&render_inlines_markdown(
+                    inlines,
+                    dialect,
+                    InlinePosition::BlockStart,
+                    &scope,
+                ));
             }
             output.push_str("\n\n");
         }
@@ -130,7 +145,12 @@ pub(crate) fn render_block_markdown_to(
             CllMarkdownDialect::Discord => {
                 if let Some(caption) = caption {
                     output.push_str("**");
-                    output.push_str(&render_inlines_markdown(caption, dialect, &scope));
+                    output.push_str(&render_inlines_markdown(
+                        caption,
+                        dialect,
+                        InlinePosition::MidLine,
+                        &scope,
+                    ));
                     output.push_str("**\n\n");
                 }
                 push_discord_rows(
@@ -173,7 +193,12 @@ pub(crate) fn render_block_markdown_to(
         CllBlock::VariableList { entries, .. } => {
             for entry in entries {
                 output.push_str("**");
-                output.push_str(&render_inlines_markdown(&entry.term, dialect, &scope));
+                output.push_str(&render_inlines_markdown(
+                    &entry.term,
+                    dialect,
+                    InlinePosition::MidLine,
+                    &scope,
+                ));
                 output.push_str("**\n\n");
                 for block in &entry.blocks {
                     render_block_markdown_to(site, block, output, depth, dialect);
@@ -189,10 +214,15 @@ pub(crate) fn render_block_markdown_to(
             // Neither dialect writes an image link. The description is the
             // content a reader can use, and the text diagram is the only
             // picture the reader gets.
-            push_text(output, alt, dialect);
+            output.push_str(&dialect_block_text_in_scope(alt, dialect, false, &scope));
             output.push_str("\n\n");
             if let Some(title) = title {
-                output.push_str(&render_inlines_markdown(title, dialect, &scope));
+                output.push_str(&render_inlines_markdown(
+                    title,
+                    dialect,
+                    InlinePosition::BlockStart,
+                    &scope,
+                ));
                 output.push_str("\n\n");
             }
             if let Some(diagram) = text_diagram {
@@ -231,7 +261,12 @@ pub(crate) fn render_block_markdown_to(
             };
             output.push_str(&scope.repeat("#", level));
             output.push(' ');
-            output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+            output.push_str(&render_inlines_markdown(
+                inlines,
+                dialect,
+                InlinePosition::MidLine,
+                &scope,
+            ));
             output.push_str("\n\n");
         }
         CllBlock::BlockQuote { blocks, .. } => {
@@ -250,7 +285,12 @@ pub(crate) fn render_block_markdown_to(
             }
         }
         CllBlock::Definition { body, .. } | CllBlock::GrammarTemplate { body, .. } => {
-            output.push_str(&render_inlines_markdown(body, dialect, &scope));
+            output.push_str(&render_inlines_markdown(
+                body,
+                dialect,
+                InlinePosition::BlockStart,
+                &scope,
+            ));
             output.push_str("\n\n");
         }
         CllBlock::InterlinearGloss { aligned, lines, .. } => match dialect {
@@ -279,12 +319,18 @@ pub(crate) fn render_block_markdown_to(
                     output.push_str("- **");
                     output.push_str(line.kind.as_str());
                     output.push_str("**: ");
-                    output.push_str(&render_inlines_markdown(&line.body, dialect, &scope));
+                    output.push_str(&render_inlines_markdown(
+                        &line.body,
+                        dialect,
+                        InlinePosition::MidLine,
+                        &scope,
+                    ));
                     if let Some(comment) = &line.comment {
                         output.push_str(" — ");
                         output.push_str(&render_inlines_markdown(
                             &comment.inlines,
                             dialect,
+                            InlinePosition::MidLine,
                             &scope,
                         ));
                     }
@@ -298,10 +344,20 @@ pub(crate) fn render_block_markdown_to(
                 output.push_str("- **");
                 output.push_str(part.kind.as_str());
                 output.push_str("**: ");
-                output.push_str(&render_inlines_markdown(&part.body, dialect, &scope));
+                output.push_str(&render_inlines_markdown(
+                    &part.body,
+                    dialect,
+                    InlinePosition::MidLine,
+                    &scope,
+                ));
                 if let Some(comment) = &part.comment {
                     output.push_str(" — ");
-                    output.push_str(&render_inlines_markdown(&comment.inlines, dialect, &scope));
+                    output.push_str(&render_inlines_markdown(
+                        &comment.inlines,
+                        dialect,
+                        InlinePosition::MidLine,
+                        &scope,
+                    ));
                 }
                 output.push('\n');
             }
@@ -317,7 +373,7 @@ pub(crate) fn render_block_markdown_to(
 /// An example: its label, then its content blocks, or its legacy line list
 /// when the book carries no blocks for it.
 #[requires(true)]
-#[ensures(dialect == CllMarkdownDialect::Discord || output.scope().is_exceeded() || output.contains(dialect_text_in_scope(&example.label, dialect, &output.scope()).as_ref()))]
+#[expensive_ensures(dialect == CllMarkdownDialect::Discord || output.scope().is_exceeded() || output.contains(dialect_text_in_scope(&example.label, dialect, &output.scope()).as_ref()))]
 #[expensive_ensures(
     output.scope().is_exceeded() || !output[old(output.len())..].contains(NO_BREAK_SPACE),
     "Markdown writes U+00A0 as an ordinary space"
@@ -353,14 +409,21 @@ pub(crate) fn render_example_markdown_to(
         render_block_markdown_to(site, block, output, 0, dialect);
     }
     if example.blocks.is_empty() {
-        for line in &example.lines {
+        for (index, line) in example.lines.iter().enumerate() {
             match dialect {
                 CllMarkdownDialect::GitHub => {
                     let display = line.display_text();
-                    let text = dialect_text_in_scope(&display, dialect, &scope);
                     if line.kind == CllExampleLineKind::Text {
-                        output.push_str(&text);
+                        // The lines form one paragraph, so a later line
+                        // continues the text of the line before it.
+                        output.push_str(&dialect_block_text_in_scope(
+                            &display,
+                            dialect,
+                            index > 0,
+                            &scope,
+                        ));
                     } else {
+                        let text = dialect_text_in_scope(&display, dialect, &scope);
                         output.push_str(&scope.format(format_args!(
                             "{}: {}",
                             line.kind.as_str(),
@@ -384,6 +447,29 @@ pub(crate) fn render_example_markdown_to(
     }
 }
 
+/// Where a run of the book's inlines goes in the Markdown output. Every
+/// caller of `render_inlines_markdown` states it, so no caller can write
+/// book inlines at the start of a block without the block-start rule.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InlinePosition {
+    /// The inlines start block content: a paragraph, or the content after a
+    /// list marker or a quote prefix.
+    BlockStart,
+    /// Something else comes first on the line, such as generated markup or
+    /// a label, or the inlines fill a table cell.
+    MidLine,
+}
+
+/// Markdown for `inlines` at `position`.
+///
+/// On GitHub, the book's literal text at a block start must not open a
+/// block, such as the heading that `# is shorthand for …` would open. The
+/// first pass renders the inlines and measures the literal text that they
+/// write before any markup. When the shared rule finds a block opener inside
+/// that literal text, the second pass writes its escape there. A marker that
+/// the renderer writes itself, such as the `*` of an emphasis, stays markup.
+/// Discord has no such rule.
 #[requires(true)]
 #[expensive_ensures(
     scope.is_exceeded() || !ret.contains(NO_BREAK_SPACE),
@@ -392,9 +478,138 @@ pub(crate) fn render_example_markdown_to(
 pub(crate) fn render_inlines_markdown(
     inlines: &[CllInline],
     dialect: CllMarkdownDialect,
+    position: InlinePosition,
     scope: &jbotci_budget::TextScope,
 ) -> String {
-    render_inlines_markdown_in(inlines, dialect, false, QuoteDepth::OUTSIDE, scope)
+    let render = |block_start: &mut BlockStartLiteral| {
+        render_inlines_markdown_in(
+            inlines,
+            dialect,
+            false,
+            QuoteDepth::OUTSIDE,
+            block_start,
+            scope,
+        )
+    };
+    if dialect == CllMarkdownDialect::Discord || position == InlinePosition::MidLine {
+        return render(&mut new!(BlockStartLiteral::Closed));
+    }
+    let mut measure = new!(BlockStartLiteral::Measuring { literal_len: 0 });
+    let body = render(&mut measure);
+    let literal_len = match measure.as_data() {
+        data!(BlockStartLiteral::Measuring { literal_len })
+        | data!(BlockStartLiteral::Measured { literal_len }) => *literal_len,
+        _ => unreachable!("the first pass only measures"),
+    };
+    match github_block_start_escape(&body, false) {
+        Some(escape) if escape.at() < literal_len => {
+            render(&mut new!(BlockStartLiteral::Escaping {
+                written: 0,
+                escape
+            }))
+        }
+        _ => body,
+    }
+}
+
+/// `text`, the book's literal text, as content that starts a block in the
+/// dialect. On GitHub, the shared rule keeps the start from opening a block
+/// (see `render_inlines_markdown`). `under_text` says that the
+/// text instead starts a line that continues a paragraph.
+#[requires(true)]
+#[expensive_ensures(!ret.contains(NO_BREAK_SPACE))]
+pub(crate) fn dialect_block_text_in_scope<'text>(
+    text: &'text str,
+    dialect: CllMarkdownDialect,
+    under_text: bool,
+    scope: &jbotci_budget::TextScope,
+) -> Cow<'text, str> {
+    let written = dialect_text_in_scope(text, dialect, scope);
+    match dialect {
+        CllMarkdownDialect::GitHub => match github_block_start_escape(&written, under_text) {
+            Some(escape) => {
+                let mut escaped = scope.buffer();
+                // An exceeded scope is recorded in the scope, so the caller sees it.
+                let _ = escape.write(&mut escaped, &written, 0);
+                Cow::Owned(escaped.into_piece())
+            }
+            None => written,
+        },
+        CllMarkdownDialect::Discord => written,
+    }
+}
+
+/// The literal text at the start of a block, for
+/// `render_inlines_markdown` at a block start.
+///
+/// Literal text is what `push_text` writes for a text inline, and the
+/// target that a link with no content shows. Any other output is markup,
+/// even when it looks like text, such as the subscript of a place.
+#[invariant(::Measuring { .. } => true)]
+#[invariant(::Measured { .. } => true)]
+#[invariant(::Escaping { written, escape } => *written <= escape.at())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockStartLiteral {
+    /// No block starts here, or markup came before any escape.
+    Closed,
+    /// The first pass: `literal_len` bytes of literal text came first.
+    Measuring { literal_len: usize },
+    /// Markup ended the literal text after `literal_len` bytes.
+    Measured { literal_len: usize },
+    /// The second pass: `written` bytes of literal text came first, and the
+    /// escape comes at `escape.at()`.
+    Escaping {
+        written: usize,
+        escape: GithubBlockStartEscape,
+    },
+}
+
+impl BlockStartLiteral {
+    /// Writes `text`, which is literal text in its written form, and counts
+    /// or escapes it.
+    #[requires(true)]
+    #[ensures(output.len() >= old(output.len()) + text.len())]
+    fn push_literal(&mut self, output: &mut jbotci_budget::TextBuffer, text: &str) {
+        let next = match self.as_data() {
+            data!(BlockStartLiteral::Measuring { literal_len }) => {
+                new!(BlockStartLiteral::Measuring {
+                    literal_len: *literal_len + text.len(),
+                })
+            }
+            data!(BlockStartLiteral::Escaping { written, escape })
+                if escape.at() < *written + text.len() =>
+            {
+                // An exceeded scope is recorded in the scope, so the caller sees it.
+                let _ = escape.write(output, text, *written);
+                *self = new!(BlockStartLiteral::Closed);
+                return;
+            }
+            data!(BlockStartLiteral::Escaping { written, escape }) => {
+                new!(BlockStartLiteral::Escaping {
+                    written: *written + text.len(),
+                    escape: *escape,
+                })
+            }
+            _ => {
+                output.push_str(text);
+                return;
+            }
+        };
+        *self = next;
+        output.push_str(text);
+    }
+
+    /// Records that markup comes next, so the literal text at the start of
+    /// the block has ended.
+    #[requires(!matches!(self.as_data(), data!(BlockStartLiteral::Escaping { .. })), "the escape lies inside the literal text")]
+    #[ensures(!matches!(self.as_data(), data!(BlockStartLiteral::Measuring { .. })))]
+    fn end_literal(&mut self) {
+        if let data!(BlockStartLiteral::Measuring { literal_len }) = self.as_data() {
+            *self = new!(BlockStartLiteral::Measured {
+                literal_len: *literal_len,
+            });
+        }
+    }
 }
 
 /// Markdown for `inlines` whose parent is Lojban text when `lojban` is true.
@@ -402,7 +617,9 @@ pub(crate) fn render_inlines_markdown(
 /// An ordinary role span, such as a `<phrase>`, adds no mark of its own, so
 /// the run looks through it. In Discord, a Lojban phrase in text that is not
 /// Lojban is set in italics, the same as a `jbophrase`; inside Lojban text
-/// it needs no mark, and a mark there would nest the italics.
+/// it needs no mark, and a mark there would nest the italics. `block_start`
+/// follows the literal text at the start of a block through the nested runs,
+/// which write in the same order as the output.
 #[requires(true)]
 #[expensive_ensures(
     scope.is_exceeded() || !ret.contains(NO_BREAK_SPACE),
@@ -413,6 +630,7 @@ fn render_inlines_markdown_in(
     dialect: CllMarkdownDialect,
     lojban: bool,
     quote_depth: QuoteDepth,
+    block_start: &mut BlockStartLiteral,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
@@ -424,14 +642,18 @@ fn render_inlines_markdown_in(
     };
     visit_inline_run_through_spans(inlines, &see_through, |inline| {
         match inline {
-            CllInline::Text(text) => push_text(&mut output, text, dialect),
+            CllInline::Text(text) => {
+                block_start.push_literal(&mut output, &dialect_text_in_scope(text, dialect, scope))
+            }
             CllInline::Emphasis { inlines, .. } => {
+                block_start.end_literal();
                 output.push('*');
                 output.push_str(&render_inlines_markdown_in(
                     inlines,
                     dialect,
                     lojban,
                     quote_depth,
+                    block_start,
                     scope,
                 ));
                 output.push('*');
@@ -440,6 +662,7 @@ fn render_inlines_markdown_in(
             // shows for `<q>`: double marks outside, single marks inside,
             // and so on alternately. The plain text uses the same rule.
             CllInline::Quote { inlines, .. } => {
+                block_start.end_literal();
                 let marks = quote_depth.marks();
                 output.push(marks.open);
                 output.push_str(&render_inlines_markdown_in(
@@ -447,6 +670,7 @@ fn render_inlines_markdown_in(
                     dialect,
                     lojban,
                     quote_depth.inside(),
+                    block_start,
                     scope,
                 ));
                 output.push(marks.close);
@@ -455,71 +679,107 @@ fn render_inlines_markdown_in(
                 kind,
                 language,
                 inlines,
-            } => {
-                let body = render_inlines_markdown_in(
+            } => match dialect {
+                CllMarkdownDialect::GitHub => output.push_str(&render_inlines_markdown_in(
                     inlines,
                     dialect,
                     cll_lojban_context(lojban, kind, language.as_ref()),
                     quote_depth,
+                    block_start,
                     scope,
+                )),
+                // The web reader sets Lojban and foreign phrases in
+                // italics; Discord can do the same.
+                CllMarkdownDialect::Discord => {
+                    block_start.end_literal();
+                    output.push('*');
+                    output.push_str(&render_inlines_markdown_in(
+                        inlines,
+                        dialect,
+                        cll_lojban_context(lojban, kind, language.as_ref()),
+                        quote_depth,
+                        block_start,
+                        scope,
+                    ));
+                    output.push('*');
+                }
+            },
+            CllInline::CiteTitle { inlines } => match dialect {
+                CllMarkdownDialect::GitHub => output.push_str(&render_inlines_markdown_in(
+                    inlines,
+                    dialect,
+                    lojban,
+                    quote_depth,
+                    block_start,
+                    scope,
+                )),
+                // The web reader sets cited titles in italics; Discord can
+                // do the same.
+                CllMarkdownDialect::Discord => {
+                    block_start.end_literal();
+                    output.push('*');
+                    output.push_str(&render_inlines_markdown_in(
+                        inlines,
+                        dialect,
+                        lojban,
+                        quote_depth,
+                        block_start,
+                        scope,
+                    ));
+                    output.push('*');
+                }
+            },
+            CllInline::Subscript { inlines } => {
+                block_start.end_literal();
+                push_script(
+                    &mut output,
+                    inlines,
+                    ScriptPosition::Subscript,
+                    dialect,
+                    lojban,
+                    quote_depth,
+                    block_start,
                 );
-                match dialect {
-                    CllMarkdownDialect::GitHub => output.push_str(&body),
-                    // The web reader sets Lojban and foreign phrases in
-                    // italics; Discord can do the same.
-                    CllMarkdownDialect::Discord => {
-                        output.push('*');
-                        output.push_str(&body);
-                        output.push('*');
-                    }
-                }
             }
-            CllInline::CiteTitle { inlines } => {
-                let body = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, scope);
-                match dialect {
-                    CllMarkdownDialect::GitHub => output.push_str(&body),
-                    // The web reader sets cited titles in italics; Discord can
-                    // do the same.
-                    CllMarkdownDialect::Discord => {
-                        output.push('*');
-                        output.push_str(&body);
-                        output.push('*');
-                    }
-                }
+            CllInline::Superscript { inlines } => {
+                block_start.end_literal();
+                push_script(
+                    &mut output,
+                    inlines,
+                    ScriptPosition::Superscript,
+                    dialect,
+                    lojban,
+                    quote_depth,
+                    block_start,
+                );
             }
-            CllInline::Subscript { inlines } => push_script(
-                &mut output,
-                inlines,
-                ScriptPosition::Subscript,
-                dialect,
-                lojban,
-                quote_depth,
-            ),
-            CllInline::Superscript { inlines } => push_script(
-                &mut output,
-                inlines,
-                ScriptPosition::Superscript,
-                dialect,
-                lojban,
-                quote_depth,
-            ),
             CllInline::Link {
                 target,
                 inlines,
                 kind,
-            } => {
-                let text = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, scope);
-                let text = if text.is_empty() {
-                    dialect_text_in_scope(target, dialect, &scope)
-                } else {
-                    Cow::Owned(text)
-                };
-                match kind.plain_disposition() {
-                    CllPlainLinkDisposition::KeepContent => output.push_str(&text),
-                    CllPlainLinkDisposition::Drop => {}
+            } => match kind.plain_disposition() {
+                CllPlainLinkDisposition::KeepContent => {
+                    let text = render_inlines_markdown_in(
+                        inlines,
+                        dialect,
+                        lojban,
+                        quote_depth,
+                        block_start,
+                        scope,
+                    );
+                    if text.is_empty() {
+                        block_start.push_literal(
+                            &mut output,
+                            &dialect_text_in_scope(target, dialect, scope),
+                        );
+                    } else {
+                        output.push_str(&text);
+                    }
                 }
-            }
+                CllPlainLinkDisposition::Drop => {}
+            },
             CllInline::Code(text) => {
+                block_start.end_literal();
                 let text = plain_prose_text(text);
                 match dialect {
                     CllMarkdownDialect::GitHub => {
@@ -531,7 +791,15 @@ fn render_inlines_markdown_in(
                 }
             }
             CllInline::Elidable { shown, inlines, .. } => {
-                let text = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, scope);
+                block_start.end_literal();
+                let text = render_inlines_markdown_in(
+                    inlines,
+                    dialect,
+                    lojban,
+                    quote_depth,
+                    block_start,
+                    scope,
+                );
                 output.push('[');
                 if text.is_empty() {
                     push_text(&mut output, shown, dialect);
@@ -540,24 +808,30 @@ fn render_inlines_markdown_in(
                 }
                 output.push(']');
             }
-            CllInline::InlineMath { text, latex, .. } => match dialect {
-                // The import rejects a formula whose TeX holds a backtick.
-                // The scope records an exceeded limit, so the result adds
-                // nothing.
-                CllMarkdownDialect::GitHub => {
-                    let _ = write_github_inline_math(&mut output, &plain_prose_text(latex));
+            CllInline::InlineMath { text, latex, .. } => {
+                block_start.end_literal();
+                match dialect {
+                    // The import rejects a formula whose TeX holds a backtick.
+                    // The scope records an exceeded limit, so the result adds
+                    // nothing.
+                    CllMarkdownDialect::GitHub => {
+                        let _ = write_github_inline_math(&mut output, &plain_prose_text(latex));
+                    }
+                    CllMarkdownDialect::Discord => {
+                        output.push_str(&discord_inline_code_in_scope(
+                            &plain_prose_text(math_text(text, latex)),
+                            &scope,
+                        ));
+                    }
                 }
-                CllMarkdownDialect::Discord => {
-                    output.push_str(&discord_inline_code_in_scope(
-                        &plain_prose_text(math_text(text, latex)),
-                        &scope,
-                    ));
-                }
-            },
+            }
             CllInline::Anchor { .. } => {}
             // Neither dialect has subscript markup that works in every
             // context, so the index is a Unicode subscript.
-            CllInline::Place { place } => output.push_str(&place.subscript_text()),
+            CllInline::Place { place } => {
+                block_start.end_literal();
+                output.push_str(&place.subscript_text());
+            }
         }
     });
     output.into_piece()
@@ -578,13 +852,15 @@ fn push_script(
     dialect: CllMarkdownDialect,
     lojban: bool,
     quote_depth: QuoteDepth,
+    block_start: &mut BlockStartLiteral,
 ) {
     let scope = output.scope();
     if let Some(text) = unicode_script_text(inlines, position) {
         output.push_str(&text);
         return;
     }
-    let body = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, &scope);
+    let body =
+        render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, block_start, &scope);
     match dialect {
         CllMarkdownDialect::GitHub => {
             let tag = match position {
@@ -600,7 +876,8 @@ fn push_script(
 /// The Unicode script form of `inlines`, when they are text and each of its
 /// characters has a script form in `position`.
 #[requires(true)]
-#[ensures(ret.is_some() == (
+#[ensures(ret.as_ref().is_none_or(|script| !script.is_empty()))]
+#[expensive_ensures(ret.is_some() == (
     inlines.iter().any(|inline| matches!(inline, CllInline::Text(text) if !text.is_empty()))
         && inlines.iter().all(|inline| matches!(inline, CllInline::Text(text)
             if text.chars().all(|character| script_character(character, position).is_some())))
@@ -693,6 +970,7 @@ fn render_table_markdown(
         output.push_str(&render_inlines_markdown(
             caption,
             CllMarkdownDialect::GitHub,
+            InlinePosition::MidLine,
             &scope,
         ));
         output.push_str("**\n\n");
@@ -732,6 +1010,7 @@ fn render_simple_list_table_markdown(
                                 &render_inlines_markdown(
                                     inlines,
                                     CllMarkdownDialect::GitHub,
+                                    InlinePosition::MidLine,
                                     &scope,
                                 ),
                                 &scope,
@@ -828,8 +1107,14 @@ fn table_cell_markdown_text(
     cell: &CllTableCell,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    // The cell's text is the book's text, so it gets the same backslash
+    // before each `<` and `&` as the prose.
     markdown_table_cell_text(
-        &blocks_plain_text_in_scope(site, &cell.blocks, &scope),
+        &dialect_text_in_scope(
+            &blocks_plain_text_in_scope(site, &cell.blocks, &scope),
+            CllMarkdownDialect::GitHub,
+            scope,
+        ),
         &scope,
     )
 }
@@ -851,7 +1136,10 @@ fn render_interlinear_markdown(
     let scope = output.scope();
     let dialect = CllMarkdownDialect::GitHub;
     let cell_text = |cell: &[CllInline]| {
-        markdown_table_cell_text(&render_inlines_markdown(cell, dialect, &scope), &scope)
+        markdown_table_cell_text(
+            &render_inlines_markdown(cell, dialect, InlinePosition::MidLine, &scope),
+            &scope,
+        )
     };
     if !aligned {
         for line in lines {
@@ -860,7 +1148,14 @@ fn render_interlinear_markdown(
                     let body = scope.join(
                         row.cells
                             .iter()
-                            .map(|cell| render_inlines_markdown(cell, dialect, &scope))
+                            .map(|cell| {
+                                render_inlines_markdown(
+                                    cell,
+                                    dialect,
+                                    InlinePosition::MidLine,
+                                    &scope,
+                                )
+                            })
                             .filter(|cell| !cell.is_empty()),
                         " ",
                     );
@@ -874,7 +1169,12 @@ fn render_interlinear_markdown(
                 CllInterlinearLine::Note { note } => {
                     output.push_str(note.kind.as_str());
                     output.push_str(": ");
-                    output.push_str(&render_inlines_markdown(&note.inlines, dialect, &scope));
+                    output.push_str(&render_inlines_markdown(
+                        &note.inlines,
+                        dialect,
+                        InlinePosition::MidLine,
+                        &scope,
+                    ));
                     output.push('\n');
                 }
             }
@@ -910,7 +1210,14 @@ fn render_interlinear_markdown(
                         let body = scope.join(
                             row.cells
                                 .iter()
-                                .map(|cell| render_inlines_markdown(cell, dialect, &scope))
+                                .map(|cell| {
+                                    render_inlines_markdown(
+                                        cell,
+                                        dialect,
+                                        InlinePosition::MidLine,
+                                        &scope,
+                                    )
+                                })
                                 .filter(|cell| !cell.is_empty()),
                             " ",
                         );
@@ -922,7 +1229,17 @@ fn render_interlinear_markdown(
                         }
                     }
                     CllInterlinearLine::Note { note } => {
-                        let body = render_inlines_markdown(&note.inlines, dialect, &scope);
+                        // A natlang note starts the content of a quote and a
+                        // paragraph note starts a paragraph. The marks of a
+                        // comment come before its text.
+                        let position = match note.kind {
+                            CllInterlinearNoteKind::Natlang | CllInterlinearNoteKind::Para => {
+                                InlinePosition::BlockStart
+                            }
+                            CllInterlinearNoteKind::Comment => InlinePosition::MidLine,
+                        };
+                        let body =
+                            render_inlines_markdown(&note.inlines, dialect, position, &scope);
                         match note.kind {
                             CllInterlinearNoteKind::Natlang => {
                                 output.push_str("> ");
@@ -963,14 +1280,16 @@ fn render_interlinear_discord(
                 scope.join(
                     row.cells
                         .iter()
-                        .map(|cell| render_inlines_markdown(cell, dialect, &scope))
+                        .map(|cell| {
+                            render_inlines_markdown(cell, dialect, InlinePosition::MidLine, &scope)
+                        })
                         .filter(|cell| !cell.is_empty()),
                     " ",
                 ),
             ),
             CllInterlinearLine::Note { note } => (
                 note.kind.as_str(),
-                render_inlines_markdown(&note.inlines, dialect, &scope),
+                render_inlines_markdown(&note.inlines, dialect, InlinePosition::MidLine, &scope),
             ),
         };
         if !body.is_empty() {
@@ -996,7 +1315,12 @@ fn render_cmavo_list_markdown(
     let dialect = CllMarkdownDialect::GitHub;
     for title in titles {
         output.push_str("**");
-        output.push_str(&render_inlines_markdown(title, dialect, &scope));
+        output.push_str(&render_inlines_markdown(
+            title,
+            dialect,
+            InlinePosition::MidLine,
+            &scope,
+        ));
         output.push_str("**\n\n");
     }
     if headers.is_empty() {
@@ -1007,8 +1331,20 @@ fn render_cmavo_list_markdown(
                 let rendered = if let Some(parts) = cell.word_parts() {
                     render_github_cmavo_word_parts(&parts, &scope, at_line_start)
                 } else {
-                    trim_xml_space(&render_inlines_markdown(cell.inlines(), dialect, &scope))
-                        .to_owned()
+                    // Each row is a paragraph, so the first written cell
+                    // starts a block, the same as a word-part cell.
+                    let position = if at_line_start {
+                        InlinePosition::BlockStart
+                    } else {
+                        InlinePosition::MidLine
+                    };
+                    trim_xml_space(&render_inlines_markdown(
+                        cell.inlines(),
+                        dialect,
+                        position,
+                        &scope,
+                    ))
+                    .to_owned()
                 };
                 if rendered.is_empty() {
                     continue;
@@ -1027,7 +1363,10 @@ fn render_cmavo_list_markdown(
     let header = headers
         .iter()
         .map(|cell| {
-            markdown_table_cell_text(&render_inlines_markdown(cell, dialect, &scope), &scope)
+            markdown_table_cell_text(
+                &render_inlines_markdown(cell, dialect, InlinePosition::MidLine, &scope),
+                &scope,
+            )
         })
         .collect::<Vec<_>>();
     let rendered_rows = rows.iter().map(|row| {
@@ -1040,7 +1379,12 @@ fn render_cmavo_list_markdown(
                     render_github_cmavo_word_parts(&parts, &scope, false)
                 } else {
                     markdown_table_cell_text(
-                        &render_inlines_markdown(cell.inlines(), dialect, &scope),
+                        &render_inlines_markdown(
+                            cell.inlines(),
+                            dialect,
+                            InlinePosition::MidLine,
+                            &scope,
+                        ),
                         &scope,
                     )
                 }
@@ -1119,7 +1463,12 @@ fn render_cmavo_list_discord(
     let dialect = CllMarkdownDialect::Discord;
     for title in titles {
         output.push_str("**");
-        output.push_str(&render_inlines_markdown(title, dialect, &scope));
+        output.push_str(&render_inlines_markdown(
+            title,
+            dialect,
+            InlinePosition::MidLine,
+            &scope,
+        ));
         output.push_str("**\n\n");
     }
     if headers.is_empty() {
@@ -1130,8 +1479,20 @@ fn render_cmavo_list_discord(
                 let rendered = if let Some(parts) = cell.word_parts() {
                     render_discord_cmavo_word_parts(&parts, &scope, at_line_start)
                 } else {
-                    trim_xml_space(&render_inlines_markdown(cell.inlines(), dialect, &scope))
-                        .to_owned()
+                    // Each row is a paragraph, so the first written cell
+                    // starts a block, the same as a word-part cell.
+                    let position = if at_line_start {
+                        InlinePosition::BlockStart
+                    } else {
+                        InlinePosition::MidLine
+                    };
+                    trim_xml_space(&render_inlines_markdown(
+                        cell.inlines(),
+                        dialect,
+                        position,
+                        &scope,
+                    ))
+                    .to_owned()
                 };
                 if rendered.is_empty() {
                     continue;
@@ -1198,14 +1559,19 @@ fn render_lojbanization_markdown(
         vec![
             line.kind.as_str().to_owned(),
             markdown_table_cell_text(
-                &render_inlines_markdown(&line.body, dialect, &scope),
+                &render_inlines_markdown(&line.body, dialect, InlinePosition::MidLine, &scope),
                 &scope,
             ),
             line.comment
                 .as_ref()
                 .map(|comment| {
                     markdown_table_cell_text(
-                        &render_inlines_markdown(&comment.inlines, dialect, &scope),
+                        &render_inlines_markdown(
+                            &comment.inlines,
+                            dialect,
+                            InlinePosition::MidLine,
+                            &scope,
+                        ),
                         &scope,
                     )
                 })
@@ -1232,15 +1598,21 @@ fn render_ebnf_markdown(entries: &[CllEbnfEntry], output: &mut jbotci_budget::Te
             &scope,
         ));
         output.push_str("** ⩴\n");
+        // Each line of choices continues the paragraph that the rule name
+        // opens, so the shared rule escapes only a marker that would
+        // interrupt it.
         for line in wrap_ebnf_choice_lines(&entry.rhs) {
-            output.push_str("  ");
+            let mut text = scope.buffer();
             for token in &line {
-                output.push_str(&dialect_text_in_scope(
-                    ebnf_token_body(token),
-                    CllMarkdownDialect::GitHub,
-                    &scope,
-                ));
+                text.push_str(ebnf_token_body(token));
             }
+            output.push_str("  ");
+            output.push_str(&dialect_block_text_in_scope(
+                &text,
+                CllMarkdownDialect::GitHub,
+                true,
+                &scope,
+            ));
             output.push('\n');
         }
         output.push_str("\n\n");
@@ -1336,12 +1708,276 @@ mod tests {
             CllInline::Text(".".to_owned()),
         ];
         assert_eq!(
-            render_inlines_markdown(&inlines, CllMarkdownDialect::Discord, &scope),
+            render_inlines_markdown(
+                &inlines,
+                CllMarkdownDialect::Discord,
+                InlinePosition::MidLine,
+                &scope
+            ),
             render_inlines_markdown(
                 &[CllInline::Text("an apostrophe, [h].".to_owned())],
                 CllMarkdownDialect::Discord,
+                InlinePosition::MidLine,
                 &scope,
             ),
+        );
+    }
+
+    /// A paragraph of `inlines`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn paragraph(inlines: Vec<CllInline>) -> CllBlock {
+        CllBlock::Paragraph {
+            anchor_id: None,
+            role: None,
+            language: None,
+            text: crate::inline_plain_text(&inlines),
+            inlines,
+        }
+    }
+
+    /// The Markdown of `block` in `dialect`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn block_markdown(block: &CllBlock, dialect: CllMarkdownDialect) -> String {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut markdown = String::new();
+        render_block_markdown(site, block, &mut markdown, 0, dialect);
+        markdown
+    }
+
+    /// The book's literal text at the start of a block opens no block on
+    /// GitHub: alone, after a list marker and after a quote prefix. The rule
+    /// sees text through a wrapper that writes no markup, so `##` in one run
+    /// and ` word` in the next still read as a heading marker. A marker in
+    /// the middle of a line, a hash with no space after it, and the markup
+    /// that the renderer writes stay as they are. Discord is unchanged.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn literal_text_at_a_block_start_opens_no_block() {
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        let github = |block: &CllBlock| block_markdown(block, CllMarkdownDialect::GitHub);
+        let hash_word = || paragraph(vec![text("# word")]);
+        assert_eq!(github(&hash_word()), "\\# word\n\n");
+        assert_eq!(
+            github(&CllBlock::List {
+                ordered: false,
+                items: vec![vec![hash_word()]],
+            }),
+            "- \\# word\n\n"
+        );
+        assert_eq!(
+            github(&CllBlock::BlockQuote {
+                id: None,
+                blocks: vec![hash_word()],
+            }),
+            "> \\# word\n\n"
+        );
+        assert_eq!(
+            github(&paragraph(vec![
+                CllInline::CiteTitle {
+                    inlines: vec![text("##")],
+                },
+                text(" word"),
+            ])),
+            "\\## word\n\n"
+        );
+        assert_eq!(
+            github(&CllBlock::List {
+                ordered: false,
+                items: vec![vec![paragraph(vec![text("1. word")])]],
+            }),
+            "- 1\\. word\n\n"
+        );
+        // A paragraph with no inlines writes its text, with the same rule.
+        assert_eq!(
+            github(&CllBlock::Paragraph {
+                anchor_id: None,
+                role: None,
+                language: None,
+                inlines: Vec::new(),
+                text: "> word".to_owned(),
+            }),
+            "\\> word\n\n"
+        );
+        for (inlines, expected) in [
+            (vec![text("a # b")], "a # b\n\n"),
+            (vec![text("#word")], "#word\n\n"),
+            (
+                vec![CllInline::Emphasis {
+                    inlines: vec![text("word")],
+                }],
+                "*word*\n\n",
+            ),
+        ] {
+            assert_eq!(github(&paragraph(inlines)), expected);
+        }
+        assert_eq!(
+            github(&CllBlock::Heading {
+                id: None,
+                level: 2,
+                title: "Title".to_owned(),
+                inlines: vec![text("Title")],
+            }),
+            "## Title\n\n"
+        );
+        let scope = jbotci_budget::TextScope::new(
+            jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        assert_eq!(
+            block_markdown(&hash_word(), CllMarkdownDialect::Discord),
+            format!(
+                "{}\n\n",
+                render_inlines_markdown(
+                    &[text("# word")],
+                    CllMarkdownDialect::Discord,
+                    InlinePosition::MidLine,
+                    &scope
+                )
+            )
+        );
+    }
+
+    /// Every other place that writes the book's text at the start of block
+    /// content uses the same rule on GitHub: the notes of an aligned gloss,
+    /// the first cell of a cmavo row without headers, a media description
+    /// and title, a definition, and the lines of an example that has no
+    /// blocks. A later example line continues the paragraph, so only a
+    /// marker that interrupts a paragraph gets the escape there.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn every_github_block_start_escapes_literal_markers() {
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        let github = |block: &CllBlock| block_markdown(block, CllMarkdownDialect::GitHub);
+        let gloss_note = |kind: CllInterlinearNoteKind, value: &str| CllBlock::InterlinearGloss {
+            id: None,
+            aligned: true,
+            itemized: false,
+            parse_href: None,
+            lines: vec![CllInterlinearLine::Note {
+                note: new!(CllInterlinearNote {
+                    kind,
+                    inlines: vec![text(value)],
+                }),
+            }],
+        };
+        assert_eq!(
+            github(&gloss_note(CllInterlinearNoteKind::Natlang, "# word")),
+            "> \\# word\n\n"
+        );
+        assert_eq!(
+            github(&gloss_note(CllInterlinearNoteKind::Para, "- word")),
+            "\\- word\n\n"
+        );
+        let other = |value: &str| {
+            new!(CllCmavoListCell::Other {
+                inlines: vec![text(value)],
+                language: None,
+            })
+        };
+        assert_eq!(
+            github(&CllBlock::CmavoList {
+                id: None,
+                titles: Vec::new(),
+                headers: Vec::new(),
+                rows: vec![vec![other("1. word"), other("X")]],
+            }),
+            "1\\. word | X\n\n"
+        );
+        assert_eq!(
+            github(&CllBlock::Media {
+                id: None,
+                title: Some(vec![text("- b")]),
+                src: "probe.svg".to_owned(),
+                alt: "# a".to_owned(),
+                text_diagram: None,
+            }),
+            "\\# a\n\n\\- b\n\n"
+        );
+        assert_eq!(
+            github(&CllBlock::Definition {
+                id: None,
+                body: vec![text("> c")],
+            }),
+            "\\> c\n\n"
+        );
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let line = |value: &str| {
+            new!(CllExampleLine {
+                kind: CllExampleLineKind::Text,
+                text: value.to_owned(),
+                comment: None,
+            })
+        };
+        let example = site
+            .examples_by_id
+            .values()
+            .next()
+            .expect("the book has examples")
+            .clone()
+            .with_data(data! {
+                blocks: Vec::new(),
+                lines: vec![line("2. word"), line("2. word")],
+            });
+        let scope = jbotci_budget::TextScope::new(
+            jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        let mut output = scope.buffer();
+        render_example_markdown_to(site, &example, &mut output, CllMarkdownDialect::GitHub);
+        let output = output.into_piece();
+        assert!(output.ends_with("\n\n2\\. word\n2. word\n\n"), "{output}");
+    }
+
+    /// The measurement of the literal text at a block start stops at the
+    /// renderer's markup. Here a space comes first, and an emphasis with a
+    /// space inside follows, so the output starts ` * x`. The rule sees a
+    /// bullet after the space, but the `*` is the emphasis, so it stays
+    /// markup and gets no escape.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn markup_inside_the_block_start_run_gets_no_escape() {
+        let text = |value: &str| CllInline::Text(value.to_owned());
+        let block = paragraph(vec![
+            text(" "),
+            CllInline::Emphasis {
+                inlines: vec![text(" x")],
+            },
+        ]);
+        assert_eq!(
+            block_markdown(&block, CllMarkdownDialect::GitHub),
+            " * x*\n\n"
+        );
+    }
+
+    /// A GitHub table cell writes the book's text with a backslash before
+    /// each `<` and `&`, the same as the prose.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_table_cells_escape_angle_brackets_and_ampersands() {
+        let cell = |value: &str| {
+            new!(CllTableCell {
+                language: None,
+                blocks: vec![paragraph(vec![CllInline::Text(value.to_owned())])],
+                col_span: None,
+                row_span: None,
+                parse_href: None,
+                parse_group: None,
+            })
+        };
+        let table = CllBlock::Table {
+            id: None,
+            caption: None,
+            header_rows: vec![vec![cell("h")]],
+            body_rows: vec![vec![cell("a <b> & c")]],
+            classes: Vec::new(),
+        };
+        assert_eq!(
+            block_markdown(&table, CllMarkdownDialect::GitHub),
+            "| h |\n| --- |\n| a \\<b> \\& c |\n\n"
         );
     }
 
