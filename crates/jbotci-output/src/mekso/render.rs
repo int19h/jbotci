@@ -1117,6 +1117,52 @@ pub fn append_mekso_markdown_prose(text: &str, output: &mut impl Write) -> io::R
     write_markdown_prose(text, output, &mut position)
 }
 
+/// Writes `document` as an HTML fragment: the words as text and each formula
+/// as one `<math>` element, laid out with `indent` as `write_inline_mathml`
+/// lays it out. The spaces between words and formulas are those of the
+/// Markdown output.
+#[requires(true)]
+#[ensures(true)]
+pub fn append_mekso_mathml(
+    document: &MeksoDocument,
+    indent: Indentation,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let mut spacing = PlainSpacing::default();
+    for run in &document.runs {
+        match run.as_data() {
+            data!(MeksoRun::Plain { occurrences }) => {
+                for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
+                    if spacing.before_leaf(&leaf.text) {
+                        output.write_all(b" ")?;
+                    }
+                    append_mekso_html_prose(&leaf.text, output)?;
+                }
+            }
+            data!(MeksoRun::Formula {
+                original,
+                expression
+            }) => {
+                if spacing.before_formula(original) {
+                    output.write_all(b" ")?;
+                }
+                write_inline_mathml(expression, indent, output)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes `text` as HTML text. A C0 control other than a line ending or a
+/// tab is written as `\u{…}` first, as in the other text outputs. Then `&`,
+/// `<` and `>` become character references, so the text can stand next to
+/// MathML markup in one HTML fragment.
+#[requires(true)]
+#[ensures(true)]
+pub fn append_mekso_html_prose(text: &str, output: &mut impl Write) -> io::Result<()> {
+    write_xml_text(&crate::styled::escape_terminal_controls(text), output)
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub fn append_mekso_linear(document: &MeksoDocument, output: &mut impl Write) -> io::Result<()> {
