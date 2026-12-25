@@ -5,8 +5,8 @@ use crate::page_find_fixtures::*;
 use std::cell::RefCell;
 
 thread_local! {
-    static VIEW_CASE: RefCell<Option<Rc<dyn Fn() -> PageFindView>>> = RefCell::new(None);
-    static VIEW_CASE_QUERY: RefCell<String> = RefCell::new(String::new());
+    static VIEW_CASE: RefCell<Option<Rc<dyn Fn() -> PageFindView>>> = const { RefCell::new(None) };
+    static VIEW_CASE_QUERY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 #[invariant(::ViewCasePage => true)]

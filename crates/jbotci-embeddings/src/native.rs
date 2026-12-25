@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::{Once, OnceLock};
+use std::sync::Once;
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, invariant, requires};
@@ -28,7 +28,10 @@ const N_UBATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
 const N_CTX: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
 const N_PARALLEL: usize = 32;
 
-static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
+static BACKEND: jbotci_process_table::ProcessTable<Result<LlamaBackend, String>> =
+    jbotci_process_table::ProcessTable::new(|| {
+        LlamaBackend::init().map_err(|error| error.to_string())
+    });
 static SUPPRESS_LLAMA_LOGS: Once = Once::new();
 
 #[derive(Debug)]
@@ -632,7 +635,7 @@ impl NativeEmbeddingSearchService {
 #[requires(true)]
 #[ensures(true)]
 fn global_backend() -> Result<&'static LlamaBackend, EmbeddingError> {
-    match BACKEND.get_or_init(|| LlamaBackend::init().map_err(|error| error.to_string())) {
+    match &*BACKEND {
         Ok(backend) => Ok(backend),
         Err(message) => Err(EmbeddingError::Backend {
             message: format!("llama.cpp backend initialization failed: {message}"),

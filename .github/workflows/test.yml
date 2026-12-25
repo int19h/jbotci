@@ -58,7 +58,7 @@ jobs:
       - name: Run release tooling tests
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-cache
-        run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_vendored_locks tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
+        run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_vendored_locks tools.tests.test_process_tables tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
 
       - name: Test Cargo advisory tooling
         run: python3 -m unittest tools.tests.test_cargo_advisories -v
@@ -181,6 +181,40 @@ jobs:
 
       - name: Run workspace tests with import feature
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook
+
+      # The memory probe tests check that a finished request owns no live
+      # bytes (#1335). They need the memory_probe feature of jbotci-server,
+      # which the workspace run above leaves off, because that run tests the
+      # production build. This build selects the same packages and features
+      # as that run, plus memory_probe. Cargo then unifies dependency features
+      # in the same way, and only jbotci-server builds again; `-p
+      # jbotci-server` would select a different feature set and rebuild many
+      # crates. Cargo has no flag that runs the lib tests of one package in a
+      # workspace build, so the step runs the two jbotci-server test binaries
+      # that the build reports, from the package directory as cargo does.
+      - name: Run server memory probe tests
+        run: |
+          python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook,jbotci-server/memory_probe --lib --bins --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/memory-probe-build.jsonl"
+          python3 -c '
+          import json, sys
+          for line in open(sys.argv[1], encoding="utf-8"):
+              message = json.loads(line)
+              if (
+                  message["reason"] == "compiler-artifact"
+                  and message["profile"]["test"]
+                  and message["manifest_path"].endswith("/apps/jbotci-server/Cargo.toml")
+              ):
+                  print(message["executable"])
+          ' "${RUNNER_TEMP}/memory-probe-build.jsonl" > "${RUNNER_TEMP}/memory-probe-tests.txt"
+          if [ "$(wc -l < "${RUNNER_TEMP}/memory-probe-tests.txt")" -ne 2 ]; then
+            echo "::error::Expected the lib and bin test binaries of jbotci-server." >&2
+            cat "${RUNNER_TEMP}/memory-probe-tests.txt" >&2
+            exit 1
+          fi
+          cd apps/jbotci-server
+          while read -r test_binary; do
+            "${test_binary}"
+          done < "${RUNNER_TEMP}/memory-probe-tests.txt"
 
       - name: Check strict and recovered fixture output parity
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p xtask-full --test tree_parity -- --ignored --nocapture

@@ -15,7 +15,6 @@ pub use morphology_reports::{
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::OnceLock;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
@@ -3033,8 +3032,40 @@ pub enum VlackuWordTypeSection {
     Other,
 }
 
-static VLACKU_WORD_TYPE_OPTION_TEMPLATES: OnceLock<Vec<VlackuWordTypeOptionTemplate>> =
-    OnceLock::new();
+static VLACKU_WORD_TYPE_OPTION_TEMPLATES: jbotci_process_table::ProcessTable<
+    Vec<VlackuWordTypeOptionTemplate>,
+> = jbotci_process_table::ProcessTable::new(|| {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in jbotci_dictionary_data::english().entries() {
+        let key = dictionary_option_key(entry);
+        *counts.entry(key).or_default() += 1;
+    }
+    let brivla_count = vlacku_brivla_child_filter_values()
+        .iter()
+        .filter_map(|value| counts.get(*value))
+        .copied()
+        .sum::<usize>();
+    if brivla_count > 0 {
+        counts.insert("brivla".to_owned(), brivla_count);
+    }
+    let mut templates = counts
+        .into_iter()
+        .filter(|(value, _)| is_visible_word_type_filter(value))
+        .map(|(value, count)| {
+            new!(VlackuWordTypeOptionTemplate {
+                label: word_type_label(&value),
+                section: word_type_section(&value),
+                value,
+                count,
+            })
+        })
+        .collect::<Vec<_>>();
+    templates.sort_by(|left, right| {
+        word_type_order_key(left.section, &left.value)
+            .cmp(&word_type_order_key(right.section, &right.value))
+    });
+    templates
+});
 
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7776,38 +7807,7 @@ fn dictionary_word_type_options(selected_values: &[String]) -> Vec<VlackuWordTyp
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_word_type_option_templates() -> &'static [VlackuWordTypeOptionTemplate] {
-    VLACKU_WORD_TYPE_OPTION_TEMPLATES.get_or_init(|| {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for entry in jbotci_dictionary_data::english().entries() {
-            let key = dictionary_option_key(entry);
-            *counts.entry(key).or_default() += 1;
-        }
-        let brivla_count = vlacku_brivla_child_filter_values()
-            .iter()
-            .filter_map(|value| counts.get(*value))
-            .copied()
-            .sum::<usize>();
-        if brivla_count > 0 {
-            counts.insert("brivla".to_owned(), brivla_count);
-        }
-        let mut templates = counts
-            .into_iter()
-            .filter(|(value, _)| is_visible_word_type_filter(value))
-            .map(|(value, count)| {
-                new!(VlackuWordTypeOptionTemplate {
-                    label: word_type_label(&value),
-                    section: word_type_section(&value),
-                    value,
-                    count,
-                })
-            })
-            .collect::<Vec<_>>();
-        templates.sort_by(|left, right| {
-            word_type_order_key(left.section, &left.value)
-                .cmp(&word_type_order_key(right.section, &right.value))
-        });
-        templates
-    })
+    &*VLACKU_WORD_TYPE_OPTION_TEMPLATES
 }
 
 #[requires(true)]

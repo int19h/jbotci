@@ -212,6 +212,36 @@ class CiWorkflowSplitTests(unittest.TestCase):
                                               env=changed_home, text=True).splitlines()
             self.assertEqual(set(trusted), {str(checkout), str(checkout / "vendor/cll")})
 
+    def workflow_step_run(self, name: str) -> str:
+        """Return the `run` text of the one step of the test workflow that has this name."""
+        jobs = yaml.safe_load(self.test_workflow)["jobs"]
+        steps = [step for job in jobs.values() for step in job.get("steps", []) if step.get("name") == name]
+        self.assertEqual(len(steps), 1, name)
+        return steps[0]["run"].strip()
+
+    def test_memory_probe_step_builds_with_workspace_features_and_runs_the_server_binaries(self) -> None:
+        lines = self.workflow_step_run("Run server memory probe tests").splitlines()
+        self.assertEqual(
+            lines[0],
+            "python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace "
+            "--features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook,"
+            "jbotci-server/memory_probe --lib --bins --no-run --message-format=json-render-diagnostics "
+            '> "${RUNNER_TEMP}/memory-probe-build.jsonl"',
+        )
+        self.assertIn('        and message["manifest_path"].endswith("/apps/jbotci-server/Cargo.toml")', lines)
+        self.assertIn('if [ "$(wc -l < "${RUNNER_TEMP}/memory-probe-tests.txt")" -ne 2 ]; then', lines)
+        # The build above only compiles. These last lines run each selected
+        # test binary from the package directory.
+        self.assertEqual(
+            lines[-4:],
+            [
+                "cd apps/jbotci-server",
+                "while read -r test_binary; do",
+                '  "${test_binary}"',
+                'done < "${RUNNER_TEMP}/memory-probe-tests.txt"',
+            ],
+        )
+
     def test_pr_workflow_keeps_regular_tests_without_deployment_gates(self) -> None:
         self.assertIn("CARGO_BUILD_JOBS: 1", self.test_workflow)
         self.assertIn("NODE_VERSION: 24.14.0", self.test_workflow)
@@ -225,7 +255,11 @@ class CiWorkflowSplitTests(unittest.TestCase):
             "hashFiles('Cargo.lock', 'crates/vendor/annotate-snippets/Cargo.lock')",
             self.test_workflow,
         )
-        self.assertIn("cargo test -r --locked --workspace", self.test_workflow)
+        self.assertEqual(
+            self.workflow_step_run("Run workspace tests with import feature"),
+            "python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace "
+            "--features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook",
+        )
         self.assertIn(
             "cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
             self.test_workflow,
@@ -662,7 +696,7 @@ class TracedTargetTests(unittest.TestCase):
                                 command=command,
                             ):
                                 self.assertIn("--locked", command)
-        self.assertEqual(checked, 15)
+        self.assertEqual(checked, 16)
 
 
 if __name__ == "__main__":
