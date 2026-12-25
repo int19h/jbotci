@@ -255,6 +255,7 @@ fn schedule_reference_tooltip_position() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jbotci_gentufa::WordKind;
 
     #[test]
     #[requires(true)]
@@ -278,10 +279,10 @@ mod tests {
         }));
         let marker = HoveredReference {
             role: ReferenceMarkerRole::Reference,
-            label: ReferenceLabel::new("k", None, None),
+            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
         };
         let other = HoveredReference {
-            label: ReferenceLabel::new("b", None, None),
+            label: ReferenceLabel::new("b", WordKind::Gismu, None, None),
             ..marker.clone()
         };
         dom.in_scope(ScopeId::ROOT, || {
@@ -367,7 +368,7 @@ mod tests {
     fn reference_card_stays_outside_the_panel_and_follows_open_state() {
         let marker = HoveredReference {
             role: ReferenceMarkerRole::Reference,
-            label: ReferenceLabel::new("k", None, None),
+            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
         };
         let presentation = ActiveReferenceTooltip {
             marker: marker.clone(),

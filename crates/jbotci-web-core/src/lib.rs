@@ -47,6 +47,7 @@ pub use jbotci_gentufa::{
     DEFAULT_GENTUFA_PNG_SCALE, GentufaBlockAnnotation, GentufaBlockOptions, GentufaBlockRole,
     GentufaScript, ReferenceLabel, ReferenceMarkerRole, ReferenceMarkerSource,
     ReferenceMarkerSourceData, ReferenceSlotLabel, WebSourceRange, reference_slot_display_text,
+    reference_stem_display_text,
 };
 pub use jbotci_gimfihi::{
     CollisionScope, GIMFIHI_DEFAULT_COUNT, GIMFIHI_MAX_COUNT, GIMFIHI_MAX_WEIGHT,
@@ -6945,7 +6946,7 @@ fn sorted_unique_places(mut places: Vec<usize>) -> Vec<usize> {
 #[requires(true)]
 #[ensures(ret.slot.is_some())]
 fn reference_label_with_slot(label: &ReferenceLabel, slot: ReferenceSlotLabel) -> ReferenceLabel {
-    ReferenceLabel::new(&label.stem, label.occurrence, Some(slot))
+    ReferenceLabel::new(&label.stem, label.stem_kind, label.occurrence, Some(slot))
 }
 
 #[invariant(*prefix_min_len > 0 && *byte_end > 0)]

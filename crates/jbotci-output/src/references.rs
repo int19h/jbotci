@@ -16,16 +16,21 @@ use jbotci_syntax::generated_model::{
     self as generated, AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
     SelbriSyntax as GeneratedSelbriSyntax, TreeNode as GeneratedSyntaxTreeNode,
 };
-use jbotci_syntax::tree::Token;
 use jbotci_tree::TreeVisitor;
+use serde::{Deserialize, Serialize};
 
 use crate::TreeRenderOptions;
-use crate::tree::{TreeValue, word_leaf_in_script};
+use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_script};
 
+/// A reference name. `stem` is the start of the word that the name stands
+/// for, and `stem_kind` is the kind of that word. A view that writes the
+/// stem in another orthography needs the kind, because Zbalermorna writes
+/// vowels differently in some kinds of words.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[invariant(true)]
 pub struct ReferenceName {
     pub stem: String,
+    pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
     pub slot: Option<ReferenceSlotName>,
 }
@@ -37,7 +42,7 @@ pub struct ReferenceName {
 #[invariant(::Fai => true)]
 pub enum ReferenceSlotName {
     Numbered(u8),
-    Modal(Vec<String>),
+    Modal(Vec<ReferenceSlotWord>),
     PlaceQuestion,
     Fai,
 }
@@ -49,9 +54,47 @@ impl ReferenceSlotName {
         match self {
             Self::Numbered(place) => place.to_string(),
             Self::Modal(words) if words.is_empty() => "modal".to_owned(),
-            Self::Modal(words) => words.join(" "),
+            Self::Modal(words) => words
+                .iter()
+                .map(ReferenceSlotWord::text)
+                .collect::<Vec<_>>()
+                .join(" "),
             Self::PlaceQuestion => "place-question".to_owned(),
             Self::Fai => "fai".to_owned(),
+        }
+    }
+}
+
+/// A Lojban word that a reference label quotes, with its kind. A view that
+/// writes the word in another orthography needs the kind.
+#[invariant(!text.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ReferenceLabelWord {
+    pub kind: WordKind,
+    pub text: String,
+}
+
+/// One entry in the words of a modal place label.
+#[invariant(::Word(_) => true)]
+#[invariant(::SourceText(text) => !text.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReferenceSlotWord {
+    /// A word of the tag.
+    Word(ReferenceLabelWord),
+    /// The source text of a tag that has no word tokens. The label keeps
+    /// this text as the user typed it, in every orthography.
+    SourceText(String),
+}
+
+impl ReferenceSlotWord {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn text(&self) -> &str {
+        match self.as_data() {
+            data!(ReferenceSlotWord::Word(word)) => &word.text,
+            data!(ReferenceSlotWord::SourceText(text)) => text,
         }
     }
 }
@@ -125,16 +168,9 @@ pub struct ReferenceDisplayModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
-struct TreeWordLabel {
-    constructor: &'static str,
-    text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 struct ReferenceSource {
     node: RawSyntaxNodeId,
-    word: TreeWordLabel,
+    word: ReferenceLabelWord,
     pro_cmavo: bool,
     preorder: usize,
 }
@@ -403,7 +439,7 @@ trait ReferenceIndexView<'tree> {
         tag: RawSyntaxNodeId,
         source: &str,
         options: TreeRenderOptions,
-    ) -> Vec<String>;
+    ) -> Vec<ReferenceSlotWord>;
 
     #[requires(true)]
     #[ensures(true)]
@@ -466,7 +502,7 @@ impl<'tree> ReferenceIndexView<'tree> for GeneratedSyntaxIndex<'tree> {
         tag: RawSyntaxNodeId,
         source: &str,
         options: TreeRenderOptions,
-    ) -> Vec<String> {
+    ) -> Vec<ReferenceSlotWord> {
         generated_modal_slot_words(self, tag, source, options)
     }
 }
@@ -533,7 +569,7 @@ where
         }
         let is_pro_cmavo = edge.kind != ReferenceKind::BrodaSeries
             && word_for_syntax_id(tree, edge.source)
-                .is_some_and(|word| word.constructor == "Cmavo");
+                .is_some_and(|word| word.kind == WordKind::Cmavo);
         nodes
             .entry(edge.source)
             .and_modify(|pro_cmavo| *pro_cmavo |= is_pro_cmavo)
@@ -595,6 +631,7 @@ fn source_names(
                 new!(ReferenceSourceName {
                     name: ReferenceName {
                         stem: stem.clone(),
+                        stem_kind: source.word.kind,
                         occurrence: needs_occurrence
                             .then(|| NonZeroUsize::new(index + 1).expect("index is one-based")),
                         slot: None,
@@ -832,7 +869,7 @@ fn generated_modal_slot_words(
     tag: RawSyntaxNodeId,
     source: &str,
     options: TreeRenderOptions,
-) -> Vec<String> {
+) -> Vec<ReferenceSlotWord> {
     match index.node(tag) {
         Some(GeneratedSyntaxNodeRef::FihoTenseSyntax(tense)) => {
             generated_words_for_relation(&tense.selbri, source, options)
@@ -858,11 +895,12 @@ fn generated_source_span_words(
     index: &GeneratedSyntaxIndex<'_>,
     node: RawSyntaxNodeId,
     source: &str,
-) -> Vec<String> {
+) -> Vec<ReferenceSlotWord> {
     index
         .metadata(node)
         .into_iter()
         .filter_map(|metadata| generated_metadata_source_text(metadata, source))
+        .map(|text| new!(ReferenceSlotWord::SourceText(text)))
         .collect()
 }
 
@@ -884,7 +922,7 @@ fn generated_words_for_tense_modal(
     tense: &generated::TenseModalSyntax,
     source: &str,
     options: TreeRenderOptions,
-) -> Vec<String> {
+) -> Vec<ReferenceSlotWord> {
     match tense.0.as_ref() {
         generated::TenseModalBodySyntax::TenseModalAtom(atom) => {
             generated_words_for_tense_modal_atom(atom, source, options)
@@ -909,7 +947,7 @@ fn generated_words_for_tense_modal_atom(
     atom: &generated::TenseModalAtomSyntax,
     source: &str,
     options: TreeRenderOptions,
-) -> Vec<String> {
+) -> Vec<ReferenceSlotWord> {
     match atom {
         generated::TenseModalAtomSyntax::FihoTense(tense) => {
             generated_words_for_relation(&tense.selbri, source, options)
@@ -948,7 +986,7 @@ fn generated_words_for_relation(
     selbri: &GeneratedSelbriSyntax,
     source: &str,
     options: TreeRenderOptions,
-) -> Vec<String> {
+) -> Vec<ReferenceSlotWord> {
     let _ = source;
     let mut collector = GeneratedSyntaxWordCollector::new(options);
     selbri.visit_in_order(&mut collector);
@@ -961,7 +999,7 @@ fn generated_words_for_node(
     node: GeneratedSyntaxNodeRef<'_>,
     source: &str,
     options: TreeRenderOptions,
-) -> Vec<String> {
+) -> Vec<ReferenceSlotWord> {
     let _ = source;
     let mut collector = GeneratedSyntaxWordCollector::new(options);
     match node {
@@ -1027,7 +1065,7 @@ fn generated_words_for_node(
 #[invariant(true)]
 struct GeneratedSyntaxWordCollector {
     options: TreeRenderOptions,
-    words: Vec<String>,
+    words: Vec<ReferenceSlotWord>,
 }
 
 impl GeneratedSyntaxWordCollector {
@@ -1049,25 +1087,19 @@ impl<'tree> TreeVisitor<'tree> for GeneratedSyntaxWordCollector {
     #[ensures(true)]
     fn visit_atom(&mut self, atom: Self::Atom) {
         let GeneratedSyntaxAtomRef::Token(token) = atom;
-        self.words.push(token_word_text(token, self.options));
+        self.words.push(new!(ReferenceSlotWord::Word(
+            first_word_label_for_word_like(token.core_word(), self.options)
+        )));
     }
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-fn token_word_text(token: &Token, options: TreeRenderOptions) -> String {
-    first_word_label_for_word_like(token.core_word(), options)
-        .map(|word| word.text)
-        .unwrap_or_else(|| token.core_word().to_string())
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|word| !word.text.is_empty()))]
+#[ensures(!ret.text.is_empty())]
 fn first_word_label_for_word_like(
     word_like: &WordLike,
     options: TreeRenderOptions,
-) -> Option<TreeWordLabel> {
-    Some(match word_like.as_data() {
+) -> ReferenceLabelWord {
+    match word_like.as_data() {
         data!(WordLike::PlainWord(word)) => word_label_for_word(word, options),
         data!(WordLike::QuotedWord { zo, .. }) => word_label_for_word(zo, options),
         data!(WordLike::SelmahoQuotedWord { mahoi, .. }) => word_label_for_word(mahoi, options),
@@ -1078,18 +1110,14 @@ fn first_word_label_for_word_like(
             options,
         ),
         data!(WordLike::DelimitedWordQuote { marker, .. }) => word_label_for_word(marker, options),
-        data!(WordLike::LerfuWord { base, .. }) => {
-            return first_word_label_for_word_like(base, options);
-        }
-        data!(WordLike::ZeiCompound { left, .. }) => {
-            return first_word_label_for_word_like(left, options);
-        }
-    })
+        data!(WordLike::LerfuWord { base, .. }) => first_word_label_for_word_like(base, options),
+        data!(WordLike::ZeiCompound { left, .. }) => first_word_label_for_word_like(left, options),
+    }
 }
 
 #[requires(true)]
 #[ensures(!ret.text.is_empty())]
-fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> TreeWordLabel {
+fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> ReferenceLabelWord {
     let kind = word.kind();
     let text = if let Some(parts) = word.lujvo_parts() {
         if options.decompose_lujvo {
@@ -1115,24 +1143,12 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> TreeWordLabel
             options.phonemes,
         )
     };
-    TreeWordLabel {
-        constructor: word_constructor_name(kind),
+    new!(ReferenceLabelWord {
+        kind,
         // A modal place label quotes the words of its tag, and the tree
         // writes those words in its orthography.
         text: word_leaf_in_script(kind, text, options.script),
-    }
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn word_constructor_name(kind: WordKind) -> &'static str {
-    match kind {
-        WordKind::Cmavo => "Cmavo",
-        WordKind::Gismu => "Gismu",
-        WordKind::Lujvo => "Lujvo",
-        WordKind::Fuhivla => "Fuhivla",
-        WordKind::Cmevla => "Cmevla",
-    }
+    })
 }
 
 #[requires(true)]
@@ -1170,7 +1186,7 @@ fn collect_visible_word_texts(tree: &TreeValue, words: &mut HashSet<String>) {
 
 #[requires(true)]
 #[ensures(true)]
-fn word_for_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> Option<TreeWordLabel> {
+fn word_for_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> Option<ReferenceLabelWord> {
     match tree {
         TreeValue::Syntax { syntax_ids, value } if syntax_ids.contains(&id) => {
             first_word_label(value).or_else(|| word_for_syntax_id(value, id))
@@ -1211,7 +1227,7 @@ fn contains_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn first_word_label(tree: &TreeValue) -> Option<TreeWordLabel> {
+fn first_word_label(tree: &TreeValue) -> Option<ReferenceLabelWord> {
     match tree {
         TreeValue::Node(node) => node
             .entries
@@ -1229,16 +1245,20 @@ fn first_word_label(tree: &TreeValue) -> Option<TreeWordLabel> {
 
 #[requires(true)]
 #[ensures(true)]
-fn tree_word_label(tree: &TreeValue) -> Option<TreeWordLabel> {
+fn tree_word_label(tree: &TreeValue) -> Option<ReferenceLabelWord> {
     match tree {
+        // Every word leaf carries a word-kind constructor and a non-empty text.
         TreeValue::Word {
             constructor,
             phonemes,
             ..
-        } => Some(TreeWordLabel {
-            constructor,
-            text: phonemes.clone(),
-        }),
+        } => {
+            let kind = word_kind_from_constructor(constructor)?;
+            Some(new!(ReferenceLabelWord {
+                kind,
+                text: phonemes.clone(),
+            }))
+        }
         TreeValue::Syntax { value, .. } => tree_word_label(value),
         _ => None,
     }
@@ -1298,10 +1318,14 @@ mod tests {
     fn source(node: usize, word: &str, pro_cmavo: bool, preorder: usize) -> ReferenceSource {
         ReferenceSource {
             node: RawSyntaxNodeId(node),
-            word: TreeWordLabel {
-                constructor: if pro_cmavo { "Cmavo" } else { "Gismu" },
+            word: new!(ReferenceLabelWord {
+                kind: if pro_cmavo {
+                    WordKind::Cmavo
+                } else {
+                    WordKind::Gismu
+                },
                 text: word.to_owned(),
-            },
+            }),
             pro_cmavo,
             preorder,
         }

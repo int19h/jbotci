@@ -872,6 +872,7 @@ pub(super) fn render_ref_marker(
     marker: &ReferenceMarker,
     reference_hover: Signal<ReferenceInteractionState>,
     hover_state: &ReferenceInteractionState,
+    script: GentufaScript,
 ) -> Element {
     let view = reference_marker_view_model(marker, hover_state).into_data();
     let class = view.class;
@@ -937,7 +938,7 @@ pub(super) fn render_ref_marker(
                         "data-ref-kind": "{kind}",
                         "data-ref-label": "{label}",
                         "data-ref-base": "{base}",
-                        { render_reference_label(&marker.label) }
+                        { render_reference_label(&marker.label, script) }
                     }
                 }
             }
@@ -968,7 +969,7 @@ pub(super) fn render_ref_marker(
                 onpointermove: move |event| {
                     reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
                 },
-                { render_reference_label(&marker.label) }
+                { render_reference_label(&marker.label, script) }
             }
         }
     }
@@ -1236,13 +1237,14 @@ pub(super) fn render_tree_edge_cell(
     markers: Vec<&ReferenceMarker>,
     reference_hover: Signal<ReferenceInteractionState>,
     hover_state: &ReferenceInteractionState,
+    script: GentufaScript,
 ) -> Element {
     let has_markers = !markers.is_empty();
     rsx! {
         td { class: "col-edge col-edge-in",
             div { class: "cell-pad edge-cell",
                 for marker in markers {
-                    { render_ref_marker(marker, reference_hover, hover_state) }
+                    { render_ref_marker(marker, reference_hover, hover_state, script) }
                 }
                 if has_markers {
                     span { class: "ref-arrow edge-arrow", "→" }
@@ -1258,6 +1260,7 @@ pub(super) fn render_tree_outgoing_edges(
     markers: Vec<&ReferenceMarker>,
     reference_hover: Signal<ReferenceInteractionState>,
     hover_state: &ReferenceInteractionState,
+    script: GentufaScript,
 ) -> Element {
     let has_markers = !markers.is_empty();
     rsx! {
@@ -1265,7 +1268,7 @@ pub(super) fn render_tree_outgoing_edges(
             span { class: "tree-outgoing-edge edge-cell",
                 span { class: "ref-arrow edge-arrow", "→" }
                 for marker in markers {
-                    { render_ref_marker(marker, reference_hover, hover_state) }
+                    { render_ref_marker(marker, reference_hover, hover_state, script) }
                 }
             }
         }
@@ -1274,9 +1277,13 @@ pub(super) fn render_tree_outgoing_edges(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_label(label: &ReferenceLabel) -> Element {
-    let slot_text = label.slot.as_ref().map(reference_slot_display_text);
-    let stem = math_alphanumeric_stem(&label.stem);
+pub(super) fn render_reference_label(label: &ReferenceLabel, script: GentufaScript) -> Element {
+    // A label quotes Lojban words, so it uses the page orthography.
+    let slot_text = label
+        .slot
+        .as_ref()
+        .map(|slot| reference_slot_display_text(slot, script));
+    let stem = reference_stem_display_text(label, script);
     rsx! {
         span { class: "spa-cll-math",
             math { class: "math-var", display: "inline",
@@ -1295,79 +1302,6 @@ pub(super) fn render_reference_label(label: &ReferenceLabel) -> Element {
                 }
             }
         }
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.chars().count() >= stem.chars().count())]
-pub(super) fn math_alphanumeric_stem(stem: &str) -> String {
-    let mut output = String::new();
-    for ch in stem.chars() {
-        push_math_alphanumeric_char(&mut output, ch);
-    }
-    output
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn push_math_alphanumeric_char(output: &mut String, ch: char) {
-    if is_reference_stem_combining_mark(ch) {
-        return;
-    }
-    if let Some(base) = normalized_reference_stem_char(ch) {
-        output.push(math_alphanumeric_ascii_char(base).unwrap_or(base));
-    } else {
-        output.push(math_alphanumeric_ascii_char(ch).unwrap_or(ch));
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn normalized_reference_stem_char(ch: char) -> Option<char> {
-    match ch {
-        'á' => Some('a'),
-        'é' => Some('e'),
-        'í' => Some('i'),
-        'ó' => Some('o'),
-        'ú' => Some('u'),
-        'ý' => Some('y'),
-        'Á' => Some('A'),
-        'É' => Some('E'),
-        'Í' => Some('I'),
-        'Ó' => Some('O'),
-        'Ú' => Some('U'),
-        'Ý' => Some('Y'),
-        'ĭ' => Some('i'),
-        'ŭ' => Some('u'),
-        'Ĭ' => Some('I'),
-        'Ŭ' => Some('U'),
-        _ => None,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn is_reference_stem_combining_mark(ch: char) -> bool {
-    matches!(ch, '\u{0301}' | '\u{0306}')
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn math_alphanumeric_ascii_char(ch: char) -> Option<char> {
-    const LOWER: [char; 26] = [
-        '𝑎', '𝑏', '𝑐', '𝑑', '𝑒', '𝑓', '𝑔', 'ℎ', '𝑖', '𝑗', '𝑘', '𝑙', '𝑚', '𝑛', '𝑜', '𝑝', '𝑞', '𝑟',
-        '𝑠', '𝑡', '𝑢', '𝑣', '𝑤', '𝑥', '𝑦', '𝑧',
-    ];
-    const UPPER: [char; 26] = [
-        '𝐴', '𝐵', '𝐶', '𝐷', '𝐸', '𝐹', '𝐺', '𝐻', '𝐼', '𝐽', '𝐾', '𝐿', '𝑀', '𝑁', '𝑂', '𝑃', '𝑄', '𝑅',
-        '𝑆', '𝑇', '𝑈', '𝑉', '𝑊', '𝑋', '𝑌', '𝑍',
-    ];
-    if ch.is_ascii_lowercase() {
-        Some(LOWER[(ch as u8 - b'a') as usize])
-    } else if ch.is_ascii_uppercase() {
-        Some(UPPER[(ch as u8 - b'A') as usize])
-    } else {
-        None
     }
 }
 
@@ -2205,7 +2139,7 @@ fn gentufa_success_view(
             signals.activity,
             signals.export_task,
         ),
-        GentufaWebViewMode::Tree => gentufa_tree_view(success, reference_hover),
+        GentufaWebViewMode::Tree => gentufa_tree_view(success, values.script, reference_hover),
     };
     page_find_wrap(
         page_find_seq(vec![
@@ -3066,7 +3000,7 @@ pub(super) fn gentufa_block_view(
                 span { class: "{incoming_class}",
                     for marker in incoming.iter() {
                         span { class: "ref-math ref-line",
-                            { render_ref_marker(marker, reference_hover, &hover_state) }
+                            { render_ref_marker(marker, reference_hover, &hover_state, script) }
                         }
                     }
                 }
@@ -3083,7 +3017,7 @@ pub(super) fn gentufa_block_view(
                     span { class: "ref-math",
                         for marker in outgoing.iter() {
                             span { class: "ref-arrow", "→" }
-                            { render_ref_marker(marker, reference_hover, &hover_state) }
+                            { render_ref_marker(marker, reference_hover, &hover_state, script) }
                         }
                     }
                 }
@@ -3151,6 +3085,7 @@ pub(super) fn gentufa_gloss_block_view(block: &GentufaBlock, gloss_row: usize) -
 #[ensures(true)]
 pub(super) fn gentufa_tree_view(
     success: &GentufaSuccess,
+    script: GentufaScript,
     reference_hover: Signal<ReferenceInteractionState>,
 ) -> PageFindNode {
     page_find_wrap(
@@ -3158,7 +3093,7 @@ pub(super) fn gentufa_tree_view(
             success
                 .tree_rows
                 .iter()
-                .map(|row| gentufa_tree_row_view(row, reference_hover))
+                .map(|row| gentufa_tree_row_view(row, script, reference_hover))
                 .collect(),
         ),
         |children| {
@@ -3180,6 +3115,7 @@ pub(super) fn gentufa_tree_view(
 #[ensures(true)]
 pub(super) fn gentufa_tree_row_view(
     row: &GentufaTreeRow,
+    script: GentufaScript,
     reference_hover: Signal<ReferenceInteractionState>,
 ) -> PageFindNode {
     let row_class = class_names(
@@ -3267,13 +3203,23 @@ pub(super) fn gentufa_tree_row_view(
         .collect::<Vec<_>>();
     text_cell.push(page_find_excluded(PageFindExclusion::Chrome, move || {
         let hover_state = reference_hover.read().clone();
-        render_tree_outgoing_edges(outgoing.iter().collect(), reference_hover, &hover_state)
+        render_tree_outgoing_edges(
+            outgoing.iter().collect(),
+            reference_hover,
+            &hover_state,
+            script,
+        )
     }));
     let content = page_find_seq(vec![
         node_cell,
         page_find_excluded(PageFindExclusion::Chrome, move || {
             let hover_state = reference_hover.read().clone();
-            render_tree_edge_cell(incoming.iter().collect(), reference_hover, &hover_state)
+            render_tree_edge_cell(
+                incoming.iter().collect(),
+                reference_hover,
+                &hover_state,
+                script,
+            )
         }),
         page_find_wrap(page_find_seq(text_cell), |children| {
             rsx! {

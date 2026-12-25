@@ -1038,7 +1038,7 @@ pub(super) fn render_reference_tooltip(
                 }
             }
             for row in tooltip.rows.iter() {
-                { render_reference_tooltip_row(row) }
+                { render_reference_tooltip_row(row, script) }
             }
         }
     }
@@ -1148,12 +1148,15 @@ pub(super) fn render_reference_tooltip_inline_spans(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_tooltip_row(row: &ReferenceTooltipRow) -> Element {
-    let view = reference_tooltip_row_view_model(row);
+pub(super) fn render_reference_tooltip_row(
+    row: &ReferenceTooltipRow,
+    script: GentufaScript,
+) -> Element {
+    let view = reference_tooltip_row_view_model(row, script);
     rsx! {
         span { class: "reference-resolution-tooltip",
             span { class: "reference-row-symbol reference-row-base",
-                { render_reference_base_label(&row.label) }
+                { render_reference_base_label(&row.label, script) }
             }
             if let Some(slot) = view.slot_text.as_deref() {
                 span { class: "reference-row-symbol", "⟨" }
@@ -1177,17 +1180,25 @@ pub(super) struct ReferenceTooltipRowViewModel {
 #[ensures(ret.target_text == row.target_text)]
 pub(super) fn reference_tooltip_row_view_model(
     row: &ReferenceTooltipRow,
+    script: GentufaScript,
 ) -> ReferenceTooltipRowViewModel {
     new!(ReferenceTooltipRowViewModel {
-        slot_text: row.label.slot.as_ref().map(reference_slot_display_text),
+        slot_text: row
+            .label
+            .slot
+            .as_ref()
+            .map(|slot| reference_slot_display_text(slot, script)),
         target_text: row.target_text.clone(),
     })
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_base_label(label: &ReferenceLabel) -> Element {
-    let stem = math_alphanumeric_stem(&label.stem);
+pub(super) fn render_reference_base_label(
+    label: &ReferenceLabel,
+    script: GentufaScript,
+) -> Element {
+    let stem = reference_stem_display_text(label, script);
     rsx! {
         span { class: "spa-cll-math reference-row-base-math",
             math { class: "math-var", display: "inline",

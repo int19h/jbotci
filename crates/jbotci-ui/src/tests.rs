@@ -1,6 +1,7 @@
 use super::*;
 pub(crate) use crate::page_find_fixtures::{gentufa_outputs_success, test_diagnostic};
 use jbotci_cll::CllCmavoListCellData;
+use jbotci_gentufa::WordKind;
 use std::num::NonZeroUsize;
 
 const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
@@ -2321,7 +2322,7 @@ fn reference_hover_measurement_id_is_monotonic_and_saturating() {
 fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
     let hovered = HoveredReference {
         role: ReferenceMarkerRole::Reference,
-        label: ReferenceLabel::new("b", occurrence(1), None),
+        label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(1), None),
     };
     let overlay = new!(ArrowOverlay {
         width: 100.0,
@@ -4148,18 +4149,23 @@ fn reference_tooltip_host_class_opens_only_for_clicked_marker() {
 #[ensures(true)]
 fn reference_tooltip_row_view_model_separates_slot_and_target_text() {
     let row = new!(ReferenceTooltipRow {
-        label: ReferenceLabel::new("k", None, Some(ReferenceSlotLabel::Numbered(1))),
+        label: ReferenceLabel::new(
+            "k",
+            WordKind::Gismu,
+            None,
+            Some(ReferenceSlotLabel::Numbered(1))
+        ),
         target_text: "lo mlatu be mi".to_owned(),
     });
-    let view = reference_tooltip_row_view_model(&row);
+    let view = reference_tooltip_row_view_model(&row, GentufaScript::Latin);
     assert_eq!(view.slot_text.as_deref(), Some("𝟣"));
     assert_eq!(view.target_text, "lo mlatu be mi");
 
     let discourse_row = new!(ReferenceTooltipRow {
-        label: ReferenceLabel::new("ko'a", occurrence(1), None),
+        label: ReferenceLabel::new("ko'a", WordKind::Cmavo, occurrence(1), None),
         target_text: "mi".to_owned(),
     });
-    let discourse_view = reference_tooltip_row_view_model(&discourse_row);
+    let discourse_view = reference_tooltip_row_view_model(&discourse_row, GentufaScript::Latin);
     assert_eq!(discourse_view.slot_text, None);
     assert_eq!(discourse_view.target_text, "mi");
 }
@@ -5105,7 +5111,7 @@ fn test_reference_marker(role: ReferenceMarkerRole, index: usize) -> ReferenceMa
     ReferenceMarker {
         role,
         kind: ReferenceMarkerKind::Reference,
-        label: ReferenceLabel::new("b", occurrence(index + 1), None),
+        label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(index + 1), None),
         source: None,
         tooltip: None,
     }

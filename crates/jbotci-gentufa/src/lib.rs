@@ -31,18 +31,22 @@ use std::num::NonZeroUsize;
 use bityzba::{
     contract_trait, data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires,
 };
+pub use jbotci_morphology::WordKind;
 #[cfg(test)]
 use jbotci_morphology::segment_words_with_modifiers;
 use jbotci_morphology::{
     Cmavo, LeadingPauseContext, LeadingPauseVowelMode, NodeRef as MorphologyNodeRef,
     PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, Verbatim, Word, WordKey,
-    WordKind, WordLike, word_needs_leading_pause_in_context,
+    WordLike, word_needs_leading_pause_in_context,
 };
 pub use jbotci_orthography::{
     LojbanScript as GentufaScript, render_latin_word_surface_for_script,
     render_loose_latin_text_for_script,
 };
-pub use jbotci_output::{GlideMark, StressMark};
+pub use jbotci_output::{
+    GlideMark, ReferenceLabelWord, ReferenceLabelWordData, ReferenceSlotWord,
+    ReferenceSlotWordData, StressMark,
+};
 use jbotci_output::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceDisplayModel,
     ReferenceName as OutputReferenceName, ReferenceSlotName as OutputReferenceSlotName,
@@ -82,25 +86,32 @@ pub struct WebSourceRange {
     pub char_end: usize,
 }
 
+/// A reference label. `stem` is the start of a Latin word, and `stem_kind`
+/// is the kind of that word. The stem stays Latin, because the keys that
+/// match labels to each other use it. A view writes the stem in its own
+/// orthography with [`reference_stem_display_text`].
 #[invariant(!stem.is_empty(), "reference labels must have a non-empty stem")]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ReferenceLabel {
     pub stem: String,
+    pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
     pub slot: Option<ReferenceSlotLabel>,
 }
 
 impl ReferenceLabel {
     #[requires(true)]
-    #[ensures(ret.stem == stem)]
+    #[ensures(ret.stem == stem && ret.stem_kind == stem_kind)]
     pub fn new(
         stem: &str,
+        stem_kind: WordKind,
         occurrence: Option<NonZeroUsize>,
         slot: Option<ReferenceSlotLabel>,
     ) -> Self {
         new!(ReferenceLabel {
             stem: stem.to_owned(),
+            stem_kind,
             occurrence,
             slot,
         })
@@ -145,12 +156,14 @@ impl ReferenceLabel {
 #[invariant(::Fai => true)]
 pub enum ReferenceSlotLabel {
     Numbered(u8),
-    Modal(Vec<String>),
+    Modal(Vec<ReferenceSlotWord>),
     PlaceQuestion,
     Fai,
 }
 
 impl ReferenceSlotLabel {
+    /// The Latin slot text. The label keys use it, so it does not depend on
+    /// the orthography of a view.
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub fn text(&self) -> String {
@@ -159,7 +172,7 @@ impl ReferenceSlotLabel {
             Self::Modal(words) if words.is_empty() => "modal".to_owned(),
             Self::Modal(words) => words
                 .iter()
-                .map(|word| reference_label_plain_text(word))
+                .map(|word| reference_label_plain_text(word.text()))
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::PlaceQuestion => "place-question".to_owned(),
@@ -168,10 +181,61 @@ impl ReferenceSlotLabel {
     }
 }
 
+/// The stem of `label` as a view in `orthography` shows it.
+///
+/// A Latin stem uses math italic letters and has no stress or glide marks.
+/// Another orthography has no math letters, so the stem is the plain word
+/// start in that orthography. It also has no stress mark. Glides stay,
+/// because Cyrillic and Zbalermorna write a glide as its own letter.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-pub fn reference_slot_display_text(slot: &ReferenceSlotLabel) -> String {
-    math_sans_alphanumeric_text(&slot.text())
+#[ensures(orthography == GentufaScript::Latin -> ret == math_alphanumeric_stem(&label.stem))]
+pub fn reference_stem_display_text(label: &ReferenceLabel, orthography: GentufaScript) -> String {
+    if orthography == GentufaScript::Latin {
+        math_alphanumeric_stem(&label.stem)
+    } else {
+        render_latin_word_surface_for_script(
+            orthography,
+            label.stem_kind,
+            &reference_label_unstressed_text(&label.stem),
+        )
+    }
+}
+
+/// The slot text of a label as a view in `orthography` shows it.
+///
+/// The words of a modal tag are Lojban words, so a view writes them in its
+/// orthography, like the stem. Place numbers, the source text of a tag
+/// without word tokens, and the fixed slot names keep the Latin form, in
+/// math sans-serif letters.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+#[ensures(orthography == GentufaScript::Latin -> ret == math_sans_alphanumeric_text(&slot.text()))]
+pub fn reference_slot_display_text(
+    slot: &ReferenceSlotLabel,
+    orthography: GentufaScript,
+) -> String {
+    match slot {
+        ReferenceSlotLabel::Modal(words)
+            if orthography != GentufaScript::Latin && !words.is_empty() =>
+        {
+            words
+                .iter()
+                .map(|word| match word.as_data() {
+                    data!(ReferenceSlotWord::Word(word)) => render_latin_word_surface_for_script(
+                        orthography,
+                        word.kind,
+                        &reference_label_unstressed_text(&word.text),
+                    ),
+                    data!(ReferenceSlotWord::SourceText(text)) => {
+                        math_sans_alphanumeric_text(&reference_label_plain_text(text))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        _ => math_sans_alphanumeric_text(&slot.text()),
+    }
 }
 
 #[expensive_invariant(
@@ -985,6 +1049,16 @@ pub fn math_alphanumeric_stem(stem: &str) -> String {
 pub fn math_sans_alphanumeric_text(text: &str) -> String {
     text.chars()
         .map(|ch| math_sans_alphanumeric_ascii_char(ch).unwrap_or(ch))
+        .collect()
+}
+
+/// `text` without stress marks. Glide marks stay.
+#[requires(true)]
+#[ensures(!ret.contains('\u{0301}'))]
+fn reference_label_unstressed_text(text: &str) -> String {
+    text.chars()
+        .filter(|ch| *ch != '\u{0301}')
+        .map(|ch| unstressed_reference_stem_char(ch).unwrap_or(ch))
         .collect()
 }
 
@@ -3615,9 +3689,21 @@ fn reference_kind_for_label(label: &ReferenceLabel) -> ReferenceMarkerKind {
 pub fn reference_label_from_output(label: &OutputReferenceName) -> ReferenceLabel {
     new!(ReferenceLabel {
         stem: label.stem.clone(),
+        stem_kind: label.stem_kind,
         occurrence: label.occurrence,
         slot: label.slot.as_ref().map(reference_slot_label_from_output),
     })
+}
+
+/// A modal slot word for tests. The kind matters only for Zbalermorna.
+#[cfg(test)]
+#[requires(!text.is_empty())]
+#[ensures(true)]
+pub(crate) fn modal_word(text: &str) -> ReferenceSlotWord {
+    new!(ReferenceSlotWord::Word(new!(ReferenceLabelWord {
+        kind: WordKind::Gismu,
+        text: text.to_owned(),
+    })))
 }
 
 #[requires(true)]
@@ -3727,6 +3813,19 @@ fn push_math_alphanumeric_char(output: &mut String, ch: char) {
 #[ensures(true)]
 fn normalized_reference_stem_char(ch: char) -> Option<char> {
     match ch {
+        'ĭ' => Some('i'),
+        'ŭ' => Some('u'),
+        'Ĭ' => Some('I'),
+        'Ŭ' => Some('U'),
+        _ => unstressed_reference_stem_char(ch),
+    }
+}
+
+/// The base letter of a stressed vowel.
+#[requires(true)]
+#[ensures(true)]
+fn unstressed_reference_stem_char(ch: char) -> Option<char> {
+    match ch {
         'á' => Some('a'),
         'é' => Some('e'),
         'í' => Some('i'),
@@ -3739,10 +3838,6 @@ fn normalized_reference_stem_char(ch: char) -> Option<char> {
         'Ó' => Some('O'),
         'Ú' => Some('U'),
         'Ý' => Some('Y'),
-        'ĭ' => Some('i'),
-        'ŭ' => Some('u'),
-        'Ĭ' => Some('I'),
-        'Ŭ' => Some('U'),
         _ => None,
     }
 }
@@ -3817,9 +3912,9 @@ mod tests {
     #[ensures(true)]
     fn reference_slot_text_removes_lojban_diacritics() {
         let slot = ReferenceSlotLabel::Modal(vec![
-            "mléca".to_owned(),
-            "be\u{301}rvi".to_owned(),
-            "ta'i".to_owned(),
+            modal_word("mléca"),
+            modal_word("be\u{301}rvi"),
+            modal_word("ta'i"),
         ]);
 
         assert_eq!(slot.text(), "mleca bervi ta'i");
@@ -3830,17 +3925,86 @@ mod tests {
     #[ensures(true)]
     fn reference_slot_display_text_styles_all_slot_text() {
         assert_eq!(
-            reference_slot_display_text(&ReferenceSlotLabel::Numbered(12)),
+            reference_slot_display_text(&ReferenceSlotLabel::Numbered(12), GentufaScript::Latin),
             "𝟣𝟤"
         );
-        assert_eq!(reference_slot_display_text(&ReferenceSlotLabel::Fai), "𝖿𝖺𝗂");
         assert_eq!(
-            reference_slot_display_text(&ReferenceSlotLabel::Modal(vec![
-                "mléca".to_owned(),
-                "be\u{301}rvi".to_owned(),
-            ])),
+            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaScript::Latin),
+            "𝖿𝖺𝗂"
+        );
+        assert_eq!(
+            reference_slot_display_text(
+                &ReferenceSlotLabel::Modal(vec![modal_word("mléca"), modal_word("be\u{301}rvi"),]),
+                GentufaScript::Latin
+            ),
             "𝗆𝗅𝖾𝖼𝖺 𝖻𝖾𝗋𝗏𝗂"
         );
+    }
+
+    /// A label quotes Lojban words, so a view in another orthography writes
+    /// the stem and the modal words in that orthography (#1436). Place
+    /// numbers, the fixed slot names and the source text of a tag without
+    /// word tokens keep the Latin math letters.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_label_display_text_follows_the_orthography() {
+        let fio = new!(ReferenceSlotWord::Word(new!(ReferenceLabelWord {
+            kind: WordKind::Cmavo,
+            text: "fi'o".to_owned(),
+        })));
+        let modal = ReferenceSlotLabel::Modal(vec![fio.clone(), modal_word("távla")]);
+        let bau = ReferenceSlotLabel::Modal(vec![new!(ReferenceSlotWord::Word(new!(
+            ReferenceLabelWord {
+                kind: WordKind::Cmavo,
+                text: "baŭ".to_owned(),
+            }
+        )))]);
+        let source = ReferenceSlotLabel::Modal(vec![new!(ReferenceSlotWord::SourceText(
+            "ba ku".to_owned()
+        ))]);
+        let label = ReferenceLabel::new("ká", WordKind::Gismu, None, None);
+
+        assert_eq!(
+            reference_stem_display_text(&label, GentufaScript::Latin),
+            "𝑘𝑎"
+        );
+        assert_eq!(
+            reference_stem_display_text(&label, GentufaScript::Cyrillic),
+            "ка"
+        );
+        assert_eq!(
+            reference_stem_display_text(&label, GentufaScript::Zbalermorna),
+            "\u{ed82}\u{eda0}"
+        );
+        assert_eq!(
+            reference_slot_display_text(&modal, GentufaScript::Cyrillic),
+            "фио тавла"
+        );
+        assert_eq!(
+            reference_slot_display_text(&bau, GentufaScript::Cyrillic),
+            "баў"
+        );
+        assert_eq!(
+            reference_slot_display_text(&bau, GentufaScript::Zbalermorna),
+            "\u{ed90}\u{eda9}"
+        );
+        for orthography in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+            let modal = reference_slot_display_text(&modal, orthography);
+            assert!(!modal.chars().any(|ch| ch.is_ascii_alphabetic()), "{modal}");
+            assert_eq!(
+                reference_slot_display_text(&ReferenceSlotLabel::Numbered(1), orthography),
+                "𝟣"
+            );
+            assert_eq!(
+                reference_slot_display_text(&ReferenceSlotLabel::Fai, orthography),
+                "𝖿𝖺𝗂"
+            );
+            assert_eq!(reference_slot_display_text(&source, orthography), "𝖻𝖺 𝗄𝗎");
+        }
+        // The keys stay Latin in every orthography.
+        assert_eq!(modal.text(), "fi'o tavla");
+        assert_eq!(label.base_key(), "ká");
     }
 
     #[test]

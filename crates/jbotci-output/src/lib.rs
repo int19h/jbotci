@@ -83,7 +83,8 @@ pub use recovered::{
 };
 pub use references::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
-    ReferenceDisplayModel, ReferenceName, ReferenceSlotName, RichReferenceAnnotation,
+    ReferenceDisplayModel, ReferenceLabelWord, ReferenceLabelWordData, ReferenceName,
+    ReferenceSlotName, ReferenceSlotWord, ReferenceSlotWordData, RichReferenceAnnotation,
     RichReferenceAnnotations, generated_reference_slot_name_for_place_slot,
 };
 use serde::{Deserialize, Serialize};

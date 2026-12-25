@@ -2718,6 +2718,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference display slot is projected from validated semantic PlaceSlot values",
     ),
     (
+        "crates/jbotci-output/src/references.rs:ReferenceSlotWord::Word",
+        "the wrapped ReferenceLabelWord carries its own non-empty text invariant",
+    ),
+    (
         "crates/jbotci-output/src/sexpr.rs:LeafRole::Elided",
         "unit leaf role is a closed renderer style selector with no payload",
     ),

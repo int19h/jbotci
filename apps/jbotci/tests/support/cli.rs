@@ -6635,6 +6635,68 @@ fn gentufa_tree_orthography_covers_word_leaves_elided_words_and_rafsi() {
     }
 }
 
+/// A blocks image writes the Lojban words of its reference labels in the
+/// orthography of its leaves, as the text tree does: the abbreviation of
+/// the selbri and the words of a modal tag. Place numbers keep the math
+/// digits. The labels have no stress marks, as in Latin.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_blocks_reference_labels_use_the_orthography() {
+    for (orthography, expected) in [
+        ("cyrillic", ["→ к", "к⟨𝟣⟩", "к⟨фио тавла⟩", "к⟨баў⟩"]),
+        (
+            "zbalermorna",
+            [
+                "→ \u{ED82}",
+                "\u{ED82}⟨𝟣⟩",
+                "\u{ED82}⟨\u{ED83}\u{EDA2}\u{ED8A}\u{EDA3} \u{ED81}\u{EDA0}\u{ED93}\u{ED84}\u{EDA0}⟩",
+                "\u{ED82}⟨\u{ED90}\u{EDA9}⟩",
+            ],
+        ),
+    ] {
+        let svg = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            "mi klama fi'o tavla do bau la lojban",
+        ]);
+        let texts = svg_text_contents(&svg);
+        for expected in expected {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{orthography}: {expected:?} not in {texts:?}"
+            );
+        }
+        // No label keeps a Latin math letter.
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains('𝑘') || text.contains('𝖿')),
+            "{orthography}: {texts:?}"
+        );
+    }
+}
+
+/// The text content of each `<text>` element of an SVG image.
+#[requires(true)]
+#[ensures(true)]
+fn svg_text_contents(svg: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text") {
+        rest = &rest[start..];
+        let open_end = rest.find('>').expect("text element closes its start tag");
+        let close = rest.find("</text>").expect("text element has an end tag");
+        texts.push(rest[open_end + 1..close].to_owned());
+        rest = &rest[close..];
+    }
+    texts
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

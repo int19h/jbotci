@@ -4349,7 +4349,7 @@ fn span_from_labelled_entries(entries: &[TreeEntry]) -> Option<(usize, usize)> {
 
 #[requires(true)]
 #[ensures(true)]
-fn word_kind_from_constructor(constructor: &str) -> Option<WordKind> {
+pub(crate) fn word_kind_from_constructor(constructor: &str) -> Option<WordKind> {
     Some(match constructor {
         "Cmavo" => WordKind::Cmavo,
         "Gismu" => WordKind::Gismu,
