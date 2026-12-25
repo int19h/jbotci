@@ -3570,6 +3570,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the fields are private to the inline module, and its constructors build the paint index from the stored view",
     ),
     (
+        "crates/jbotci-ui/src/page_find.rs:DrawnPageFind",
+        "the view memo can change after the render that drew the presentation, so no relation between the fields holds for the life of a value",
+    ),
+    (
         "crates/jbotci-ui/src/page_find.rs:PageFindState",
         "page-find state is a transient UI aggregate whose per-route fields are validated by PageFindRouteState",
     ),
