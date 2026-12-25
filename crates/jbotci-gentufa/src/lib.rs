@@ -40,8 +40,8 @@ use jbotci_morphology::{
     WordLike, word_needs_leading_pause_in_context,
 };
 pub use jbotci_orthography::{
-    LojbanScript as GentufaScript, render_latin_word_surface_for_script,
-    render_loose_latin_text_for_script,
+    LojbanOrthography as GentufaOrthography, render_latin_word_surface_for_orthography,
+    render_loose_latin_text_for_orthography,
 };
 pub use jbotci_output::{
     GlideMark, ReferenceLabelWord, ReferenceLabelWordData, ReferenceSlotWord,
@@ -50,7 +50,7 @@ pub use jbotci_output::{
 use jbotci_output::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceDisplayModel,
     ReferenceName as OutputReferenceName, ReferenceSlotName as OutputReferenceSlotName,
-    RichReferenceAnnotation, fai_slot_display_text, phoneme_render_options_for_script,
+    RichReferenceAnnotation, fai_slot_display_text, phoneme_render_options_for_orthography,
 };
 use jbotci_semantics::references::{GeneratedSyntaxIndex, RawSyntaxNodeId};
 use jbotci_source::SourceSpan;
@@ -189,12 +189,15 @@ impl ReferenceSlotLabel {
 /// because Cyrillic and Zbalermorna write a glide as its own letter.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-#[expensive_ensures(orthography == GentufaScript::Latin -> ret == math_alphanumeric_stem(&label.stem))]
-pub fn reference_stem_display_text(label: &ReferenceLabel, orthography: GentufaScript) -> String {
-    if orthography == GentufaScript::Latin {
+#[expensive_ensures(orthography == GentufaOrthography::Latin -> ret == math_alphanumeric_stem(&label.stem))]
+pub fn reference_stem_display_text(
+    label: &ReferenceLabel,
+    orthography: GentufaOrthography,
+) -> String {
+    if orthography == GentufaOrthography::Latin {
         math_alphanumeric_stem(&label.stem)
     } else {
-        render_latin_word_surface_for_script(
+        render_latin_word_surface_for_orthography(
             orthography,
             label.stem_kind,
             &reference_label_unstressed_text(&label.stem),
@@ -210,23 +213,25 @@ pub fn reference_stem_display_text(label: &ReferenceLabel, orthography: GentufaS
 /// Latin form, in math sans-serif letters.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-#[expensive_ensures(orthography == GentufaScript::Latin -> ret == math_sans_alphanumeric_text(&slot.text()))]
+#[expensive_ensures(orthography == GentufaOrthography::Latin -> ret == math_sans_alphanumeric_text(&slot.text()))]
 pub fn reference_slot_display_text(
     slot: &ReferenceSlotLabel,
-    orthography: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> String {
     match slot {
         ReferenceSlotLabel::Modal(words)
-            if orthography != GentufaScript::Latin && !words.is_empty() =>
+            if orthography != GentufaOrthography::Latin && !words.is_empty() =>
         {
             words
                 .iter()
                 .map(|word| match word.as_data() {
-                    data!(ReferenceSlotWord::Word(word)) => render_latin_word_surface_for_script(
-                        orthography,
-                        word.kind,
-                        &reference_label_unstressed_text(&word.text),
-                    ),
+                    data!(ReferenceSlotWord::Word(word)) => {
+                        render_latin_word_surface_for_orthography(
+                            orthography,
+                            word.kind,
+                            &reference_label_unstressed_text(&word.text),
+                        )
+                    }
                     data!(ReferenceSlotWord::SourceText(text)) => {
                         math_sans_alphanumeric_text(&reference_label_plain_text(text))
                     }
@@ -234,7 +239,7 @@ pub fn reference_slot_display_text(
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        ReferenceSlotLabel::Fai if orthography != GentufaScript::Latin => {
+        ReferenceSlotLabel::Fai if orthography != GentufaOrthography::Latin => {
             fai_slot_display_text(orthography, PhonemeRenderOptions::default())
         }
         _ => math_sans_alphanumeric_text(&slot.text()),
@@ -516,27 +521,29 @@ impl<Tooltip> GentufaBlockAnnotation<Tooltip> {
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
 pub struct GentufaBlockOptions {
-    pub script: GentufaScript,
+    // The serialized name stays `script`, so the wire format does not change.
+    #[serde(rename = "script")]
+    pub orthography: GentufaOrthography,
     pub show_elided: bool,
     pub phonemes: PhonemeRenderOptions,
 }
 
 impl GentufaBlockOptions {
     /// The phoneme options that the blocks write their words with, in their
-    /// orthography. See [`phoneme_render_options_for_script`].
+    /// orthography. See [`phoneme_render_options_for_orthography`].
     #[requires(true)]
-    #[ensures(ret == phoneme_render_options_for_script(self.script, self.phonemes))]
+    #[ensures(ret == phoneme_render_options_for_orthography(self.orthography, self.phonemes))]
     pub fn view_phonemes(&self) -> PhonemeRenderOptions {
-        phoneme_render_options_for_script(self.script, self.phonemes)
+        phoneme_render_options_for_orthography(self.orthography, self.phonemes)
     }
 }
 
 impl Default for GentufaBlockOptions {
     #[requires(true)]
-    #[ensures(ret.script == GentufaScript::Latin)]
+    #[ensures(ret.orthography == GentufaOrthography::Latin)]
     fn default() -> Self {
         Self {
-            script: GentufaScript::Latin,
+            orthography: GentufaOrthography::Latin,
             show_elided: false,
             phonemes: PhonemeRenderOptions::default(),
         }
@@ -3778,7 +3785,7 @@ fn render_word_in_context(
     context: LeadingPauseContext,
 ) -> String {
     let latin = visible_latin_word_surface(word, options.view_phonemes(), context);
-    render_latin_word_surface_for_script(options.script, word.kind(), &latin)
+    render_latin_word_surface_for_orthography(options.orthography, word.kind(), &latin)
 }
 
 #[requires(true)]
@@ -3786,8 +3793,8 @@ fn render_word_in_context(
 fn render_elided_cmavo(cmavo: Cmavo, options: &GentufaBlockOptions) -> String {
     let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
         .expect("cmavo canonical text is valid phoneme text");
-    render_latin_word_surface_for_script(
-        options.script,
+    render_latin_word_surface_for_orthography(
+        options.orthography,
         WordKind::Cmavo,
         &phonemes.render(options.view_phonemes()),
     )
@@ -3940,17 +3947,20 @@ mod tests {
     #[ensures(true)]
     fn reference_slot_display_text_styles_all_slot_text() {
         assert_eq!(
-            reference_slot_display_text(&ReferenceSlotLabel::Numbered(12), GentufaScript::Latin),
+            reference_slot_display_text(
+                &ReferenceSlotLabel::Numbered(12),
+                GentufaOrthography::Latin
+            ),
             "𝟣𝟤"
         );
         assert_eq!(
-            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaScript::Latin),
+            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaOrthography::Latin),
             "𝖿𝖺𝗂"
         );
         assert_eq!(
             reference_slot_display_text(
                 &ReferenceSlotLabel::Modal(vec![modal_word("mléca"), modal_word("be\u{301}rvi"),]),
-                GentufaScript::Latin
+                GentufaOrthography::Latin
             ),
             "𝗆𝗅𝖾𝖼𝖺 𝖻𝖾𝗋𝗏𝗂"
         );
@@ -3981,30 +3991,33 @@ mod tests {
         let label = ReferenceLabel::new("ká", WordKind::Gismu, None, None);
 
         assert_eq!(
-            reference_stem_display_text(&label, GentufaScript::Latin),
+            reference_stem_display_text(&label, GentufaOrthography::Latin),
             "𝑘𝑎"
         );
         assert_eq!(
-            reference_stem_display_text(&label, GentufaScript::Cyrillic),
+            reference_stem_display_text(&label, GentufaOrthography::Cyrillic),
             "ка"
         );
         assert_eq!(
-            reference_stem_display_text(&label, GentufaScript::Zbalermorna),
+            reference_stem_display_text(&label, GentufaOrthography::Zbalermorna),
             "\u{ed82}\u{eda0}"
         );
         assert_eq!(
-            reference_slot_display_text(&modal, GentufaScript::Cyrillic),
+            reference_slot_display_text(&modal, GentufaOrthography::Cyrillic),
             "фио тавла"
         );
         assert_eq!(
-            reference_slot_display_text(&bau, GentufaScript::Cyrillic),
+            reference_slot_display_text(&bau, GentufaOrthography::Cyrillic),
             "баў"
         );
         assert_eq!(
-            reference_slot_display_text(&bau, GentufaScript::Zbalermorna),
+            reference_slot_display_text(&bau, GentufaOrthography::Zbalermorna),
             "\u{ed90}\u{eda9}"
         );
-        for orthography in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+        for orthography in [
+            GentufaOrthography::Cyrillic,
+            GentufaOrthography::Zbalermorna,
+        ] {
             let modal = reference_slot_display_text(&modal, orthography);
             assert!(!modal.chars().any(|ch| ch.is_ascii_alphabetic()), "{modal}");
             assert_eq!(
@@ -4015,11 +4028,11 @@ mod tests {
         }
         // `fai` is a cmavo, so it follows the orthography like a modal word.
         assert_eq!(
-            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaScript::Cyrillic),
+            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaOrthography::Cyrillic),
             "фай"
         );
         assert_eq!(
-            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaScript::Zbalermorna),
+            reference_slot_display_text(&ReferenceSlotLabel::Fai, GentufaOrthography::Zbalermorna),
             "\u{ed83}\u{eda6}"
         );
         assert_eq!(ReferenceSlotLabel::Fai.text(), "fai");

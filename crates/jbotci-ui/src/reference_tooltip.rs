@@ -191,7 +191,7 @@ fn mark_reference_tooltip_anchor(_event: &MouseEvent) {}
 pub(super) fn ReferenceTooltipLayer(
     state: Signal<ReferenceInteractionState>,
     route: AppRoute,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let active = use_context::<Signal<Option<ActiveReferenceTooltip>>>();
     use_effect(move || {
@@ -207,7 +207,7 @@ pub(super) fn ReferenceTooltipLayer(
     match active.as_ref() {
         Some(active) if state.cards_open.is_label_click_for(&active.marker) => rsx! {
             div { class: "reference-tooltip-interaction", "data-reference-tooltip-mode": "label-click",
-                { render_reference_tooltip(&active.tooltip, &active.base_path, script) }
+                { render_reference_tooltip(&active.tooltip, &active.base_path, orthography) }
             }
         },
         _ => rsx! {},
@@ -357,7 +357,7 @@ mod tests {
         rsx! {
             div { id: "shell",
                 div { id: "panel", "reference label" }
-                ReferenceTooltipLayer { state, route: AppRoute::Gentufa, script: GentufaScript::Latin }
+                ReferenceTooltipLayer { state, route: AppRoute::Gentufa, orthography: GentufaOrthography::Latin }
             }
         }
     }

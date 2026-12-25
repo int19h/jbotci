@@ -321,7 +321,7 @@ pub(super) fn GentufaPage(
                             snapshot.input_diagnostic_tooltip.clone(),
                             pending_cukta_scroll,
                             &base_path,
-                            settings.script,
+                            settings.orthography,
                         ) }
                         div { class: "form-actions",
                             { render_dialect_control(dialect, dialect_settings.clone(), dialect_picker_open) }
@@ -366,7 +366,7 @@ pub(super) fn render_gentufa_input(
     diagnostic_tooltip_value: Option<DiagnosticInputTooltip>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let text = input_text.read().clone();
     let content_sizer_text = gentufa_textarea_content_sizer_text(&text);
@@ -404,7 +404,7 @@ pub(super) fn render_gentufa_input(
                     active_diagnostic_signal,
                     pending_cukta_scroll,
                     base_path,
-                    script,
+                    orthography,
                 ) }
             }
         }
@@ -804,7 +804,7 @@ pub(super) fn render_block_reference_height_sizer(block: &GentufaBlock) -> Eleme
 fn render_blocks_export_links(
     export_layout: &GentufaBlocksLayout,
     export_show_glosses: bool,
-    export_script: GentufaScript,
+    export_orthography: GentufaOrthography,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
 ) -> Element {
@@ -823,7 +823,7 @@ fn render_blocks_export_links(
                     let layout = svg_layout.clone();
                     cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
                     spawn_latest_tracked(svg_export_task, svg_activity, AsyncTaskKind::Export, async move {
-                        download_gentufa_blocks_svg(layout, export_show_glosses, export_script).await;
+                        download_gentufa_blocks_svg(layout, export_show_glosses, export_orthography).await;
                     });
                 },
                 "SVG"
@@ -835,7 +835,7 @@ fn render_blocks_export_links(
                     let layout = png_layout.clone();
                     cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
                     spawn_latest_tracked(png_export_task, png_activity, AsyncTaskKind::Export, async move {
-                        download_gentufa_blocks_png(layout, export_show_glosses, export_script).await;
+                        download_gentufa_blocks_png(layout, export_show_glosses, export_orthography).await;
                     });
                 },
                 "PNG"
@@ -846,11 +846,11 @@ fn render_blocks_export_links(
 
 #[requires(true)]
 #[ensures(block.role.is_error() && block.error_index.is_some_and(|index| index < diagnostics.len()) -> !ret.is_empty())]
-#[ensures(!block.role.is_error() && matches!(script, GentufaScript::Zbalermorna) -> ret.is_empty())]
+#[ensures(!block.role.is_error() && matches!(orthography, GentufaOrthography::Zbalermorna) -> ret.is_empty())]
 pub(super) fn block_native_title<'a>(
     block: &'a GentufaBlock,
     diagnostics: &'a [Diagnostic],
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> &'a str {
     if block.role.is_error()
         && let Some(diagnostic) = block
@@ -859,7 +859,7 @@ pub(super) fn block_native_title<'a>(
     {
         return &diagnostic.message;
     }
-    if matches!(script, GentufaScript::Zbalermorna) {
+    if matches!(orthography, GentufaOrthography::Zbalermorna) {
         ""
     } else {
         &block.label
@@ -872,7 +872,7 @@ pub(super) fn render_ref_marker(
     marker: &ReferenceMarker,
     reference_hover: Signal<ReferenceInteractionState>,
     hover_state: &ReferenceInteractionState,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let view = reference_marker_view_model(marker, hover_state).into_data();
     let class = view.class;
@@ -938,7 +938,7 @@ pub(super) fn render_ref_marker(
                         "data-ref-kind": "{kind}",
                         "data-ref-label": "{label}",
                         "data-ref-base": "{base}",
-                        { render_reference_label(&marker.label, script) }
+                        { render_reference_label(&marker.label, orthography) }
                     }
                 }
             }
@@ -969,7 +969,7 @@ pub(super) fn render_ref_marker(
                 onpointermove: move |event| {
                     reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
                 },
-                { render_reference_label(&marker.label, script) }
+                { render_reference_label(&marker.label, orthography) }
             }
         }
     }
@@ -1029,9 +1029,9 @@ pub(super) fn reference_tooltip_host_class(
 pub(super) async fn download_gentufa_blocks_svg(
     layout: GentufaBlocksLayout,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) {
-    let _ = download_gentufa_blocks_svg_result(layout, show_glosses, script).await;
+    let _ = download_gentufa_blocks_svg_result(layout, show_glosses, orthography).await;
 }
 
 #[requires(true)]
@@ -1039,9 +1039,9 @@ pub(super) async fn download_gentufa_blocks_svg(
 pub(super) async fn download_gentufa_blocks_png(
     layout: GentufaBlocksLayout,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) {
-    let _ = download_gentufa_blocks_png_result(layout, show_glosses, script).await;
+    let _ = download_gentufa_blocks_png_result(layout, show_glosses, orthography).await;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1050,14 +1050,14 @@ pub(super) async fn download_gentufa_blocks_png(
 pub(super) async fn download_gentufa_blocks_svg_result(
     layout: GentufaBlocksLayout,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Result<(), String> {
     let response = compute_request(
         COMPUTE_CHANNEL_EXPORT,
         WebComputeRequest::GentufaBlocksSvg {
             layout,
             show_glosses,
-            script,
+            orthography,
         },
     )
     .await?;
@@ -1077,14 +1077,14 @@ pub(super) async fn download_gentufa_blocks_svg_result(
 pub(super) async fn download_gentufa_blocks_svg_result(
     layout: GentufaBlocksLayout,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Result<(), String> {
     let response = compute_request(
         COMPUTE_CHANNEL_EXPORT,
         WebComputeRequest::GentufaBlocksSvg {
             layout,
             show_glosses,
-            script,
+            orthography,
         },
     )
     .await?;
@@ -1100,7 +1100,7 @@ pub(super) async fn download_gentufa_blocks_svg_result(
 pub(super) async fn download_gentufa_blocks_svg_result(
     _layout: GentufaBlocksLayout,
     _show_glosses: bool,
-    _script: GentufaScript,
+    _orthography: GentufaOrthography,
 ) -> Result<(), String> {
     Err("gentufa SVG export is not available for this platform yet".to_owned())
 }
@@ -1111,14 +1111,14 @@ pub(super) async fn download_gentufa_blocks_svg_result(
 pub(super) async fn download_gentufa_blocks_png_result(
     layout: GentufaBlocksLayout,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Result<(), String> {
     let response = compute_request(
         COMPUTE_CHANNEL_EXPORT,
         WebComputeRequest::GentufaBlocksPng {
             layout,
             show_glosses,
-            script,
+            orthography,
         },
     )
     .await?;
@@ -1134,14 +1134,14 @@ pub(super) async fn download_gentufa_blocks_png_result(
 pub(super) async fn download_gentufa_blocks_png_result(
     layout: GentufaBlocksLayout,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Result<(), String> {
     let response = compute_request(
         COMPUTE_CHANNEL_EXPORT,
         WebComputeRequest::GentufaBlocksPng {
             layout,
             show_glosses,
-            script,
+            orthography,
         },
     )
     .await?;
@@ -1157,7 +1157,7 @@ pub(super) async fn download_gentufa_blocks_png_result(
 pub(super) async fn download_gentufa_blocks_png_result(
     _layout: GentufaBlocksLayout,
     _show_glosses: bool,
-    _script: GentufaScript,
+    _orthography: GentufaOrthography,
 ) -> Result<(), String> {
     Err("gentufa PNG export is not available for this platform yet".to_owned())
 }
@@ -1237,14 +1237,14 @@ pub(super) fn render_tree_edge_cell(
     markers: Vec<&ReferenceMarker>,
     reference_hover: Signal<ReferenceInteractionState>,
     hover_state: &ReferenceInteractionState,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let has_markers = !markers.is_empty();
     rsx! {
         td { class: "col-edge col-edge-in",
             div { class: "cell-pad edge-cell",
                 for marker in markers {
-                    { render_ref_marker(marker, reference_hover, hover_state, script) }
+                    { render_ref_marker(marker, reference_hover, hover_state, orthography) }
                 }
                 if has_markers {
                     span { class: "ref-arrow edge-arrow", "→" }
@@ -1260,7 +1260,7 @@ pub(super) fn render_tree_outgoing_edges(
     markers: Vec<&ReferenceMarker>,
     reference_hover: Signal<ReferenceInteractionState>,
     hover_state: &ReferenceInteractionState,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let has_markers = !markers.is_empty();
     rsx! {
@@ -1268,7 +1268,7 @@ pub(super) fn render_tree_outgoing_edges(
             span { class: "tree-outgoing-edge edge-cell",
                 span { class: "ref-arrow edge-arrow", "→" }
                 for marker in markers {
-                    { render_ref_marker(marker, reference_hover, hover_state, script) }
+                    { render_ref_marker(marker, reference_hover, hover_state, orthography) }
                 }
             }
         }
@@ -1277,13 +1277,16 @@ pub(super) fn render_tree_outgoing_edges(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_label(label: &ReferenceLabel, script: GentufaScript) -> Element {
+pub(super) fn render_reference_label(
+    label: &ReferenceLabel,
+    orthography: GentufaOrthography,
+) -> Element {
     // A label quotes Lojban words, so it uses the page orthography.
     let slot_text = label
         .slot
         .as_ref()
-        .map(|slot| reference_slot_display_text(slot, script));
-    let stem = reference_stem_display_text(label, script);
+        .map(|slot| reference_slot_display_text(slot, orthography));
+    let stem = reference_stem_display_text(label, orthography);
     rsx! {
         span { class: "spa-cll-math",
             math { class: "math-var", display: "inline",
@@ -2044,7 +2047,7 @@ pub(super) struct GentufaResultValues {
     pub(super) view_mode: GentufaWebViewMode,
     pub(super) output: GentufaTextOutput,
     pub(super) display: GentufaDisplayState,
-    pub(super) script: GentufaScript,
+    pub(super) orthography: GentufaOrthography,
 }
 
 /// The result region of the gentufa page as one page view: the text
@@ -2071,7 +2074,7 @@ pub(super) fn gentufa_result_view(
                 signals.active_diagnostic,
                 signals.pending_cukta_scroll,
                 base_path,
-                values.script,
+                values.orthography,
             ),
             |children| rsx! { section { class: "result-section error-section", {children} } },
         ),
@@ -2098,7 +2101,7 @@ fn gentufa_success_view(
     let toolbar_layout = signals.toolbar_layout;
     let output_frame = page_find_wrap(
         page_find_seq(vec![
-            gentufa_surface_output_view(success, values.output, values.script, base_path),
+            gentufa_surface_output_view(success, values.output, values.orthography, base_path),
             page_find_excluded(PageFindExclusion::Control, move || {
                 let toolbar_layout_value = *toolbar_layout.read();
                 rsx! {
@@ -2134,12 +2137,12 @@ fn gentufa_success_view(
         GentufaWebViewMode::Blocks => gentufa_blocks_view(
             success,
             values.display.show_glosses,
-            values.script,
+            values.orthography,
             reference_hover,
             signals.activity,
             signals.export_task,
         ),
-        GentufaWebViewMode::Tree => gentufa_tree_view(success, values.script, reference_hover),
+        GentufaWebViewMode::Tree => gentufa_tree_view(success, values.orthography, reference_hover),
     };
     page_find_wrap(
         page_find_seq(vec![
@@ -2165,7 +2168,7 @@ fn gentufa_success_view(
                 signals.active_diagnostic,
                 signals.pending_cukta_scroll,
                 base_path,
-                values.script,
+                values.orthography,
             ),
             structure,
         ]),
@@ -2178,7 +2181,7 @@ fn gentufa_success_view(
 pub(super) fn gentufa_surface_output_view(
     success: &GentufaSuccess,
     output: GentufaTextOutput,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     base_path: &str,
 ) -> PageFindNode {
     let mut next_tooltip_id = 0;
@@ -2186,14 +2189,14 @@ pub(super) fn gentufa_surface_output_view(
     let content = match output {
         GentufaTextOutput::Groups => gentufa_bracket_fragments_content_view(
             &success.bracket_fragments,
-            script,
+            orthography,
             base_path,
             &mut next_tooltip_id,
             &mut tooltips,
         ),
         GentufaTextOutput::Plain => gentufa_bracket_fragments_content_view(
             &success.plain_fragments,
-            script,
+            orthography,
             base_path,
             &mut next_tooltip_id,
             &mut tooltips,
@@ -2206,7 +2209,7 @@ pub(super) fn gentufa_surface_output_view(
         GentufaTextOutput::Mekso => match &success.mekso_presentation {
             Some(presentation) => gentufa_mekso_presentation_view(
                 presentation,
-                script,
+                orthography,
                 base_path,
                 &mut next_tooltip_id,
                 &mut tooltips,
@@ -2258,7 +2261,7 @@ pub(super) fn gentufa_surface_output_view(
 )]
 fn gentufa_mekso_presentation_view(
     presentation: &GentufaMeksoPresentation,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     base_path: &str,
     next_tooltip_id: &mut usize,
     tooltips: &mut Vec<PageFindNode>,
@@ -2274,7 +2277,7 @@ fn gentufa_mekso_presentation_view(
                 data!(GentufaMeksoRun::Plain { fragments }) => {
                     gentufa_bracket_fragments_content_view(
                         fragments,
-                        script,
+                        orthography,
                         base_path,
                         next_tooltip_id,
                         tooltips,
@@ -2333,7 +2336,7 @@ fn gentufa_mekso_presentation_view(
                     // output, like the cards of the plain words.
                     let words = gentufa_bracket_fragments_content_view(
                         original,
-                        script,
+                        orthography,
                         base_path,
                         next_tooltip_id,
                         tooltips,
@@ -2690,7 +2693,7 @@ fn gentufa_mekso_fragment_text(fragment: &GentufaBracketFragment) -> String {
 )]
 pub(super) fn gentufa_bracket_fragments_content_view(
     fragments: &[GentufaBracketFragment],
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     base_path: &str,
     next_tooltip_id: &mut usize,
     tooltips: &mut Vec<PageFindNode>,
@@ -2701,7 +2704,7 @@ pub(super) fn gentufa_bracket_fragments_content_view(
             .map(|fragment| {
                 gentufa_bracket_fragment_content_view(
                     fragment,
-                    script,
+                    orthography,
                     base_path,
                     next_tooltip_id,
                     tooltips,
@@ -2721,7 +2724,7 @@ pub(super) fn gentufa_bracket_fragments_content_view(
 )]
 pub(super) fn gentufa_bracket_fragment_content_view(
     fragment: &GentufaBracketFragment,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     base_path: &str,
     next_tooltip_id: &mut usize,
     tooltips: &mut Vec<PageFindNode>,
@@ -2751,7 +2754,7 @@ pub(super) fn gentufa_bracket_fragment_content_view(
                 .unwrap_or_default();
             let content = gentufa_bracket_fragments_content_view(
                 children,
-                script,
+                orthography,
                 base_path,
                 next_tooltip_id,
                 tooltips,
@@ -2794,7 +2797,7 @@ pub(super) fn gentufa_bracket_fragment_content_view(
                     span {
                         id: "{tooltip_id}",
                         class: "bracket-dictionary-tooltip-external",
-                        { render_dictionary_tooltip(&card, trigger, &base_path, script) }
+                        { render_dictionary_tooltip(&card, trigger, &base_path, orthography) }
                     }
                 }
             });
@@ -2831,7 +2834,7 @@ pub(super) fn gentufa_elidable_text_view(text: &str, elided: bool) -> PageFindNo
 pub(super) fn gentufa_blocks_view(
     success: &GentufaSuccess,
     show_glosses: bool,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
@@ -2867,7 +2870,7 @@ pub(super) fn gentufa_blocks_view(
             block,
             &success.diagnostics,
             reference_hover,
-            script,
+            orthography,
         ));
     }
     if show_glosses {
@@ -2882,7 +2885,13 @@ pub(super) fn gentufa_blocks_view(
     let export_layout = layout.clone();
     let content = page_find_seq(vec![
         page_find_excluded(PageFindExclusion::Control, move || {
-            render_blocks_export_links(&export_layout, show_glosses, script, activity, export_task)
+            render_blocks_export_links(
+                &export_layout,
+                show_glosses,
+                orthography,
+                activity,
+                export_task,
+            )
         }),
         page_find_wrap(page_find_seq(grid), move |children| {
             rsx! {
@@ -2922,7 +2931,7 @@ pub(super) fn gentufa_block_view(
     block: &GentufaBlock,
     diagnostics: &[Diagnostic],
     reference_hover: Signal<ReferenceInteractionState>,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let row = block.row + 1;
     let col = block.col + 1;
@@ -2948,7 +2957,7 @@ pub(super) fn gentufa_block_view(
         "grid-row: {row} / span {}; grid-column: {col} / span {}; --block-color: {}; background-color: {};",
         block.row_span, block.col_span, block.color, block.color
     );
-    let native_title = block_native_title(block, diagnostics, script).to_owned();
+    let native_title = block_native_title(block, diagnostics, orthography).to_owned();
     let token_kind = block
         .token_kind
         .map(|kind| kind.to_string())
@@ -2973,7 +2982,7 @@ pub(super) fn gentufa_block_view(
             });
             let tooltip = page_find_excluded(PageFindExclusion::Tooltip, move || {
                 let trigger = TooltipHeadwordTrigger::for_link(&base_path, &card.href, &card);
-                render_dictionary_tooltip(&card, trigger, &base_path, script)
+                render_dictionary_tooltip(&card, trigger, &base_path, orthography)
             });
             page_find_wrap(page_find_seq(vec![link, tooltip]), |children| {
                 rsx! {
@@ -3000,7 +3009,7 @@ pub(super) fn gentufa_block_view(
                 span { class: "{incoming_class}",
                     for marker in incoming.iter() {
                         span { class: "ref-math ref-line",
-                            { render_ref_marker(marker, reference_hover, &hover_state, script) }
+                            { render_ref_marker(marker, reference_hover, &hover_state, orthography) }
                         }
                     }
                 }
@@ -3017,7 +3026,7 @@ pub(super) fn gentufa_block_view(
                     span { class: "ref-math",
                         for marker in outgoing.iter() {
                             span { class: "ref-arrow", "→" }
-                            { render_ref_marker(marker, reference_hover, &hover_state, script) }
+                            { render_ref_marker(marker, reference_hover, &hover_state, orthography) }
                         }
                     }
                 }
@@ -3085,7 +3094,7 @@ pub(super) fn gentufa_gloss_block_view(block: &GentufaBlock, gloss_row: usize) -
 #[ensures(true)]
 pub(super) fn gentufa_tree_view(
     success: &GentufaSuccess,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     reference_hover: Signal<ReferenceInteractionState>,
 ) -> PageFindNode {
     page_find_wrap(
@@ -3093,7 +3102,7 @@ pub(super) fn gentufa_tree_view(
             success
                 .tree_rows
                 .iter()
-                .map(|row| gentufa_tree_row_view(row, script, reference_hover))
+                .map(|row| gentufa_tree_row_view(row, orthography, reference_hover))
                 .collect(),
         ),
         |children| {
@@ -3115,7 +3124,7 @@ pub(super) fn gentufa_tree_view(
 #[ensures(true)]
 pub(super) fn gentufa_tree_row_view(
     row: &GentufaTreeRow,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     reference_hover: Signal<ReferenceInteractionState>,
 ) -> PageFindNode {
     let row_class = class_names(
@@ -3207,7 +3216,7 @@ pub(super) fn gentufa_tree_row_view(
             outgoing.iter().collect(),
             reference_hover,
             &hover_state,
-            script,
+            orthography,
         )
     }));
     let content = page_find_seq(vec![
@@ -3218,7 +3227,7 @@ pub(super) fn gentufa_tree_row_view(
                 incoming.iter().collect(),
                 reference_hover,
                 &hover_state,
-                script,
+                orthography,
             )
         }),
         page_find_wrap(page_find_seq(text_cell), |children| {

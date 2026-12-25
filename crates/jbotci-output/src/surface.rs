@@ -6,7 +6,7 @@ use jbotci_morphology::{
     WordLikeData, is_faho_tail_orthography_character,
     segment_words_for_display_with_options_and_source_id, word_needs_leading_pause_in_context,
 };
-use jbotci_orthography::{LojbanScript, render_latin_word_surface_for_script};
+use jbotci_orthography::{LojbanOrthography, render_latin_word_surface_for_orthography};
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl DisplaySpan {
     }
 }
 
-/// The phoneme options of a view in `script`.
+/// The phoneme options of a view in `orthography`.
 ///
 /// Every view in Cyrillic or Zbalermorna gets its options from here before
 /// it writes a word. These orthographies spell a glide with its own letter,
@@ -57,19 +57,19 @@ impl DisplaySpan {
 /// they make from the acute Latin form, so caps means acute there. No stress
 /// stays no stress. Latin keeps the options as they are.
 #[requires(true)]
-#[ensures(script == LojbanScript::Latin -> ret == options)]
-#[ensures(script != LojbanScript::Latin -> ret.mark_glides == GlideMark::Breve)]
-#[ensures(script != LojbanScript::Latin -> ret.mark_stress == match options.mark_stress {
+#[ensures(orthography == LojbanOrthography::Latin -> ret == options)]
+#[ensures(orthography != LojbanOrthography::Latin -> ret.mark_glides == GlideMark::Breve)]
+#[ensures(orthography != LojbanOrthography::Latin -> ret.mark_stress == match options.mark_stress {
     StressMark::None => StressMark::None,
     StressMark::Acute | StressMark::Caps => StressMark::Acute,
 })]
-pub fn phoneme_render_options_for_script(
-    script: LojbanScript,
+pub fn phoneme_render_options_for_orthography(
+    orthography: LojbanOrthography,
     options: PhonemeRenderOptions,
 ) -> PhonemeRenderOptions {
-    match script {
-        LojbanScript::Latin => options,
-        LojbanScript::Cyrillic | LojbanScript::Zbalermorna => PhonemeRenderOptions {
+    match orthography {
+        LojbanOrthography::Latin => options,
+        LojbanOrthography::Cyrillic | LojbanOrthography::Zbalermorna => PhonemeRenderOptions {
             mark_stress: match options.mark_stress {
                 StressMark::None => StressMark::None,
                 StressMark::Acute | StressMark::Caps => StressMark::Acute,
@@ -81,23 +81,28 @@ pub fn phoneme_render_options_for_script(
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|rendered| !rendered.is_empty() || text.is_empty()) || ret.is_err())]
-pub fn render_lojban_text_for_script(
+pub fn render_lojban_text_for_orthography(
     text: &str,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     options: PhonemeRenderOptions,
 ) -> Result<String, MorphologyError> {
-    render_lojban_text_for_script_with_options(text, script, &MorphologyOptions::default(), options)
+    render_lojban_text_for_orthography_with_options(
+        text,
+        orthography,
+        &MorphologyOptions::default(),
+        options,
+    )
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|rendered| !rendered.is_empty() || text.is_empty()) || ret.is_err())]
-pub fn render_lojban_text_for_script_with_options(
+pub fn render_lojban_text_for_orthography_with_options(
     text: &str,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     morphology_options: &MorphologyOptions,
     options: PhonemeRenderOptions,
 ) -> Result<String, MorphologyError> {
-    Ok(SourceSurface::new(text, script, morphology_options, options)?.render())
+    Ok(SourceSurface::new(text, orthography, morphology_options, options)?.render())
 }
 
 /// A source text that a view writes in one orthography. The view can write
@@ -111,7 +116,7 @@ pub fn render_lojban_text_for_script_with_options(
 /// The display segmentation reads the same words as morphology, and it also
 /// keeps the words that erasure removes. It stops at `fa'o`. The text after
 /// `fa'o` is not Lojban, so the surface copies it as it is.
-#[invariant(*script == LojbanScript::Latin -> spans.is_empty(), "a Latin surface needs no word spans")]
+#[invariant(*orthography == LojbanOrthography::Latin -> spans.is_empty(), "a Latin surface needs no word spans")]
 #[expensive_invariant(
     spans.windows(2).all(|pair| pair[0].byte_range().start <= pair[1].byte_range().start),
     "word spans are in source order"
@@ -119,22 +124,22 @@ pub fn render_lojban_text_for_script_with_options(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSurface<'source> {
     source: &'source str,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     phonemes: PhonemeRenderOptions,
     spans: Vec<DisplaySpan>,
 }
 
 impl<'source> SourceSurface<'source> {
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|surface| std::ptr::eq(surface.source, source) && surface.script == script) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|surface| std::ptr::eq(surface.source, source) && surface.orthography == orthography) || ret.is_err())]
     pub fn new(
         source: &'source str,
-        script: LojbanScript,
+        orthography: LojbanOrthography,
         morphology_options: &MorphologyOptions,
         phonemes: PhonemeRenderOptions,
     ) -> Result<Self, MorphologyError> {
         let mut spans = Vec::new();
-        if script != LojbanScript::Latin {
+        if orthography != LojbanOrthography::Latin {
             let segmentation = segment_words_for_display_with_options_and_source_id(
                 source,
                 morphology_options,
@@ -163,8 +168,8 @@ impl<'source> SourceSurface<'source> {
         }
         Ok(new!(SourceSurface {
             source,
-            script,
-            phonemes: phoneme_render_options_for_script(script, phonemes),
+            orthography,
+            phonemes: phoneme_render_options_for_orthography(orthography, phonemes),
             spans,
         }))
     }
@@ -178,17 +183,20 @@ impl<'source> SourceSurface<'source> {
     /// never mixes the two forms. An interrupt stays an error.
     #[requires(true)]
     #[ensures(ret.as_ref().err().is_none_or(MorphologyError::is_interrupted))]
-    #[ensures(ret.as_ref().is_ok_and(|surface| std::ptr::eq(surface.source, source) && (surface.script == script || surface.script == LojbanScript::Latin)) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|surface| std::ptr::eq(surface.source, source) && (surface.orthography == orthography || surface.orthography == LojbanOrthography::Latin)) || ret.is_err())]
     pub fn new_or_latin(
         source: &'source str,
-        script: LojbanScript,
+        orthography: LojbanOrthography,
         morphology_options: &MorphologyOptions,
         phonemes: PhonemeRenderOptions,
     ) -> Result<Self, MorphologyError> {
-        match Self::new(source, script, morphology_options, phonemes) {
-            Err(error) if !error.is_interrupted() => {
-                Self::new(source, LojbanScript::Latin, morphology_options, phonemes)
-            }
+        match Self::new(source, orthography, morphology_options, phonemes) {
+            Err(error) if !error.is_interrupted() => Self::new(
+                source,
+                LojbanOrthography::Latin,
+                morphology_options,
+                phonemes,
+            ),
             result => result,
         }
     }
@@ -201,14 +209,14 @@ impl<'source> SourceSurface<'source> {
 
     #[requires(true)]
     #[ensures(true)]
-    pub fn script(&self) -> LojbanScript {
-        self.script
+    pub fn orthography(&self) -> LojbanOrthography {
+        self.orthography
     }
 
     /// The whole text in the orthography.
     #[requires(true)]
-    #[ensures(self.script == LojbanScript::Latin -> ret.len() == self.source.len())]
-    #[expensive_ensures(self.script == LojbanScript::Latin -> ret == self.source)]
+    #[ensures(self.orthography == LojbanOrthography::Latin -> ret.len() == self.source.len())]
+    #[expensive_ensures(self.orthography == LojbanOrthography::Latin -> ret == self.source)]
     #[ensures(!ret.is_empty() || self.source.is_empty())]
     pub fn render(&self) -> String {
         self.render_range(0, self.source.len())
@@ -234,11 +242,11 @@ impl<'source> SourceSurface<'source> {
         "no word span crosses an end of the range"
     )]
     #[ensures(ret.is_some() == self.source.get(byte_start..byte_end).is_some())]
-    #[ensures(self.script == LojbanScript::Latin -> ret.as_ref().map(String::len) == self.source.get(byte_start..byte_end).map(str::len))]
-    #[expensive_ensures(self.script == LojbanScript::Latin -> ret.as_deref() == self.source.get(byte_start..byte_end))]
+    #[ensures(self.orthography == LojbanOrthography::Latin -> ret.as_ref().map(String::len) == self.source.get(byte_start..byte_end).map(str::len))]
+    #[expensive_ensures(self.orthography == LojbanOrthography::Latin -> ret.as_deref() == self.source.get(byte_start..byte_end))]
     pub fn render_range(&self, byte_start: usize, byte_end: usize) -> Option<String> {
         let text = self.source.get(byte_start..byte_end)?;
-        if self.script == LojbanScript::Latin {
+        if self.orthography == LojbanOrthography::Latin {
             return Some(text.to_owned());
         }
         let mut output = String::new();
@@ -258,8 +266,8 @@ impl<'source> SourceSurface<'source> {
             if range.start < cursor {
                 continue;
             }
-            output.push_str(&render_display_gap_for_script(
-                self.script,
+            output.push_str(&render_display_gap_for_orthography(
+                self.orthography,
                 self.source.get(cursor..range.start).unwrap_or_default(),
             ));
             match span {
@@ -269,8 +277,8 @@ impl<'source> SourceSurface<'source> {
                         phonemes,
                         self.phonemes,
                     );
-                    output.push_str(&render_latin_word_surface_for_script(
-                        self.script,
+                    output.push_str(&render_latin_word_surface_for_orthography(
+                        self.orthography,
                         *kind,
                         &latin,
                     ));
@@ -282,8 +290,8 @@ impl<'source> SourceSurface<'source> {
             }
             cursor = range.end;
         }
-        output.push_str(&render_display_gap_for_script(
-            self.script,
+        output.push_str(&render_display_gap_for_orthography(
+            self.orthography,
             self.source.get(cursor..byte_end).unwrap_or_default(),
         ));
         Some(output)
@@ -292,10 +300,10 @@ impl<'source> SourceSurface<'source> {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|rendered| !rendered.is_empty()) || ret.is_err())]
-pub fn render_lujvo_fragment_for_script(
+pub fn render_lujvo_fragment_for_orthography(
     text: &str,
     kind: LujvoFragmentKind,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     options: PhonemeRenderOptions,
 ) -> Result<String, LujvoFragmentRenderError> {
     let part = match kind {
@@ -304,13 +312,13 @@ pub fn render_lujvo_fragment_for_script(
     }?;
     let latin = part
         .phonemes()
-        .render(phoneme_render_options_for_script(script, options));
+        .render(phoneme_render_options_for_orthography(orthography, options));
     // A fuhivla-shaped rafsi is still displayed as a piece of a lujvo, not as
     // a standalone fu'ivla. Using lujvo vowel forms keeps its zbalermorna
     // letters visually identical to the same letters in the displayed whole
     // lujvo instead of switching the isolated piece to full-vowel forms.
-    Ok(render_latin_word_surface_for_script(
-        script,
+    Ok(render_latin_word_surface_for_orthography(
+        orthography,
         WordKind::Lujvo,
         &latin,
     ))
@@ -416,10 +424,10 @@ fn push_word_display_span(spans: &mut Vec<DisplaySpan>, word: &Word) {
 
 #[requires(true)]
 #[ensures(true)]
-fn render_display_gap_for_script(script: LojbanScript, gap: &str) -> String {
-    match script {
-        LojbanScript::Latin | LojbanScript::Cyrillic => gap.to_owned(),
-        LojbanScript::Zbalermorna => gap
+fn render_display_gap_for_orthography(orthography: LojbanOrthography, gap: &str) -> String {
+    match orthography {
+        LojbanOrthography::Latin | LojbanOrthography::Cyrillic => gap.to_owned(),
+        LojbanOrthography::Zbalermorna => gap
             .chars()
             .map(|ch| if ch == '.' { '\u{ed89}' } else { ch })
             .collect(),
@@ -491,14 +499,14 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn surface(source: &str, script: LojbanScript) -> SourceSurface<'_> {
+    fn surface(source: &str, orthography: LojbanOrthography) -> SourceSurface<'_> {
         SourceSurface::new(
             source,
-            script,
+            orthography,
             &MorphologyOptions::default(),
             PhonemeRenderOptions::default(),
         )
-        .unwrap_or_else(|error| panic!("{source:?} in {script}: {error}"))
+        .unwrap_or_else(|error| panic!("{source:?} in {orthography}: {error}"))
     }
 
     #[requires(source.contains(part))]
@@ -522,12 +530,12 @@ mod tests {
                 mark_glides: glides,
             };
             assert_eq!(
-                phoneme_render_options_for_script(LojbanScript::Latin, options),
+                phoneme_render_options_for_orthography(LojbanOrthography::Latin, options),
                 options
             );
-            for script in [LojbanScript::Cyrillic, LojbanScript::Zbalermorna] {
+            for orthography in [LojbanOrthography::Cyrillic, LojbanOrthography::Zbalermorna] {
                 assert_eq!(
-                    phoneme_render_options_for_script(script, options),
+                    phoneme_render_options_for_orthography(orthography, options),
                     PhonemeRenderOptions {
                         mark_stress: if stress == StressMark::None {
                             StressMark::None
@@ -546,7 +554,7 @@ mod tests {
     #[ensures(true)]
     fn surface_range_inside_zoi_keeps_the_payload_verbatim() {
         let source = "mi cusku zoi gy Steve gy";
-        let surface = surface(source, LojbanScript::Cyrillic);
+        let surface = surface(source, LojbanOrthography::Cyrillic);
         let (start, end) = range_of(source, "zoi gy Steve gy");
         assert_eq!(
             surface.render_range(start, end).as_deref(),
@@ -561,7 +569,7 @@ mod tests {
     #[ensures(true)]
     fn surface_range_across_erasure_writes_the_erased_words() {
         let source = "mi klama lo zarci si mlatu";
-        let surface = surface(source, LojbanScript::Cyrillic);
+        let surface = surface(source, LojbanOrthography::Cyrillic);
         let (start, end) = range_of(source, "lo zarci si mlatu");
         assert_eq!(
             surface.render_range(start, end).as_deref(),
@@ -574,7 +582,7 @@ mod tests {
     #[ensures(true)]
     fn surface_writes_pause_periods_as_zbalermorna_periods() {
         let source = "la .alis. klama";
-        let surface = surface(source, LojbanScript::Zbalermorna);
+        let surface = surface(source, LojbanOrthography::Zbalermorna);
         let (start, end) = range_of(source, "la .alis.");
         let range = surface.render_range(start, end).expect("a source range");
         assert!(!range.contains('.'), "{range:?}");
@@ -588,12 +596,12 @@ mod tests {
     #[ensures(true)]
     fn surface_copies_the_text_after_faho_verbatim() {
         let source = "mi klama fa'o hello world!";
-        assert_eq!(surface(source, LojbanScript::Latin).render(), source);
+        assert_eq!(surface(source, LojbanOrthography::Latin).render(), source);
         assert_eq!(
-            surface(source, LojbanScript::Cyrillic).render(),
+            surface(source, LojbanOrthography::Cyrillic).render(),
             "ми кла\u{301}ма фао hello world!"
         );
-        let zbalermorna = surface(source, LojbanScript::Zbalermorna).render();
+        let zbalermorna = surface(source, LojbanOrthography::Zbalermorna).render();
         assert!(zbalermorna.ends_with(" hello world!"), "{zbalermorna:?}");
         assert!(
             !zbalermorna
@@ -605,14 +613,14 @@ mod tests {
         // The separators right after `fa'o` are a gap, so a pause period
         // there is written in the orthography. Periods in the tail stay.
         let source = "mi klama fa'o. hello. world";
-        let zbalermorna = surface(source, LojbanScript::Zbalermorna).render();
+        let zbalermorna = surface(source, LojbanOrthography::Zbalermorna).render();
         assert!(
             zbalermorna.ends_with("\u{ED89} hello. world"),
             "{zbalermorna:?}"
         );
         // A tail of separators only is no verbatim text.
         assert_eq!(
-            surface("mi klama fa'o.", LojbanScript::Zbalermorna)
+            surface("mi klama fa'o.", LojbanOrthography::Zbalermorna)
                 .render()
                 .matches('\u{ED89}')
                 .count(),
@@ -632,7 +640,7 @@ mod tests {
             "lo broda zei y zoi cu klama",
             "lo broda zei fa'o cu klama",
         ] {
-            let rendered = surface(source, LojbanScript::Cyrillic).render();
+            let rendered = surface(source, LojbanOrthography::Cyrillic).render();
             assert!(
                 !rendered.chars().any(|ch| ch.is_ascii_alphabetic()),
                 "{source:?} gives {rendered:?}"
@@ -645,7 +653,7 @@ mod tests {
     #[ensures(true)]
     fn surface_range_visits_only_the_spans_of_the_range() {
         let source = format!("{}mi klama", "mi klama .i ".repeat(64));
-        let surface = surface(&source, LojbanScript::Cyrillic);
+        let surface = surface(&source, LojbanOrthography::Cyrillic);
         let mut targets = 0;
         for (start, _) in source.match_indices("mi klama") {
             let end = start + "mi klama".len();
@@ -667,12 +675,12 @@ mod tests {
         let source = "mi klama aa";
         let surface = SourceSurface::new_or_latin(
             source,
-            LojbanScript::Cyrillic,
+            LojbanOrthography::Cyrillic,
             &MorphologyOptions::default(),
             PhonemeRenderOptions::default(),
         )
         .expect("no interrupt");
-        assert_eq!(surface.script(), LojbanScript::Latin);
+        assert_eq!(surface.orthography(), LojbanOrthography::Latin);
         assert_eq!(surface.render(), source);
         assert_eq!(surface.render_range(3, 8).as_deref(), Some("klama"));
     }
@@ -681,9 +689,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn renders_cyrillic_glides_from_morphology() {
-        let rendered =
-            render_lojban_text_for_script("coi", LojbanScript::Cyrillic, display_options())
-                .expect("valid Lojban text");
+        let rendered = render_lojban_text_for_orthography(
+            "coi",
+            LojbanOrthography::Cyrillic,
+            display_options(),
+        )
+        .expect("valid Lojban text");
 
         assert_eq!(rendered, "шой");
     }
@@ -692,19 +703,30 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn renders_zbalermorna_glides_from_morphology() {
-        let rendered =
-            render_lojban_text_for_script("coi", LojbanScript::Zbalermorna, display_options())
-                .expect("valid Lojban text");
+        let rendered = render_lojban_text_for_orthography(
+            "coi",
+            LojbanOrthography::Zbalermorna,
+            display_options(),
+        )
+        .expect("valid Lojban text");
 
         assert_eq!(rendered, "\u{ed86}\u{eda8}");
         assert_eq!(
-            render_lojban_text_for_script("kei", LojbanScript::Zbalermorna, display_options())
-                .expect("valid Lojban text"),
+            render_lojban_text_for_orthography(
+                "kei",
+                LojbanOrthography::Zbalermorna,
+                display_options()
+            )
+            .expect("valid Lojban text"),
             "\u{ed82}\u{eda7}"
         );
         assert_eq!(
-            render_lojban_text_for_script("co'i", LojbanScript::Zbalermorna, display_options())
-                .expect("valid Lojban text"),
+            render_lojban_text_for_orthography(
+                "co'i",
+                LojbanOrthography::Zbalermorna,
+                display_options()
+            )
+            .expect("valid Lojban text"),
             "\u{ed86}\u{eda3}\u{ed8a}\u{eda2}"
         );
     }
@@ -713,9 +735,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn preserves_punctuation_and_protected_quote_payload() {
-        let rendered = render_lojban_text_for_script(
+        let rendered = render_lojban_text_for_orthography(
             "zoi gy Steve gy .djan.",
-            LojbanScript::Cyrillic,
+            LojbanOrthography::Cyrillic,
             display_options(),
         )
         .expect("valid Lojban text");
@@ -729,9 +751,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn renders_zbalermorna_pause_dots_in_lojban_gaps() {
-        let rendered =
-            render_lojban_text_for_script(".djan.", LojbanScript::Zbalermorna, display_options())
-                .expect("valid Lojban text");
+        let rendered = render_lojban_text_for_orthography(
+            ".djan.",
+            LojbanOrthography::Zbalermorna,
+            display_options(),
+        )
+        .expect("valid Lojban text");
 
         assert_eq!(rendered, "\u{ed89}\u{ed91}\u{ed96}\u{edb0}\u{ed97}\u{ed89}");
     }
@@ -740,9 +765,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn invalid_display_text_returns_morphology_error() {
-        let error =
-            render_lojban_text_for_script("hello!", LojbanScript::Cyrillic, display_options())
-                .expect_err("invalid Lojban text should not be transliterated loosely");
+        let error = render_lojban_text_for_orthography(
+            "hello!",
+            LojbanOrthography::Cyrillic,
+            display_options(),
+        )
+        .expect_err("invalid Lojban text should not be transliterated loosely");
 
         assert!(!error.to_string().is_empty());
     }
@@ -752,10 +780,10 @@ mod tests {
     #[ensures(true)]
     fn renders_bare_rafsis_exactly_in_cyrillic() {
         let render = |text| {
-            render_lujvo_fragment_for_script(
+            render_lujvo_fragment_for_orthography(
                 text,
                 LujvoFragmentKind::Rafsi,
-                LojbanScript::Cyrillic,
+                LojbanOrthography::Cyrillic,
                 display_options(),
             )
             .expect("valid bare rafsi")
@@ -773,10 +801,10 @@ mod tests {
     #[ensures(true)]
     fn renders_bare_rafsis_exactly_in_zbalermorna_regular_vowel_mode() {
         let render = |text| {
-            render_lujvo_fragment_for_script(
+            render_lujvo_fragment_for_orthography(
                 text,
                 LujvoFragmentKind::Rafsi,
-                LojbanScript::Zbalermorna,
+                LojbanOrthography::Zbalermorna,
                 display_options(),
             )
             .expect("valid bare rafsi")
@@ -801,20 +829,20 @@ mod tests {
                 .expect("a diacritic rafsi accepted by shape validation must remain fallible");
             assert_eq!(part.phonemes().as_str(), "gaŭ");
             assert_eq!(
-                render_lujvo_fragment_for_script(
+                render_lujvo_fragment_for_orthography(
                     text,
                     LujvoFragmentKind::Rafsi,
-                    LojbanScript::Cyrillic,
+                    LojbanOrthography::Cyrillic,
                     display_options(),
                 )
                 .expect("valid normalized diacritic rafsi"),
                 "гаў"
             );
             assert_eq!(
-                render_lujvo_fragment_for_script(
+                render_lujvo_fragment_for_orthography(
                     text,
                     LujvoFragmentKind::Rafsi,
-                    LojbanScript::Zbalermorna,
+                    LojbanOrthography::Zbalermorna,
                     display_options(),
                 )
                 .expect("valid normalized diacritic rafsi"),
@@ -840,10 +868,10 @@ mod tests {
             ("n", "н"),
         ] {
             assert_eq!(
-                render_lujvo_fragment_for_script(
+                render_lujvo_fragment_for_orthography(
                     text,
                     LujvoFragmentKind::BondingHyphen,
-                    LojbanScript::Cyrillic,
+                    LojbanOrthography::Cyrillic,
                     display_options(),
                 )
                 .expect("valid bonding hyphen"),
@@ -857,19 +885,19 @@ mod tests {
     #[ensures(true)]
     fn invalid_fragments_return_typed_errors_without_latin_fallback() {
         assert!(matches!(
-            render_lujvo_fragment_for_script(
+            render_lujvo_fragment_for_orthography(
                 "hello",
                 LujvoFragmentKind::Rafsi,
-                LojbanScript::Cyrillic,
+                LojbanOrthography::Cyrillic,
                 display_options(),
             ),
             Err(LujvoFragmentRenderError::InvalidRafsi)
         ));
         assert!(matches!(
-            render_lujvo_fragment_for_script(
+            render_lujvo_fragment_for_orthography(
                 "x",
                 LujvoFragmentKind::BondingHyphen,
-                LojbanScript::Cyrillic,
+                LojbanOrthography::Cyrillic,
                 display_options(),
             ),
             Err(LujvoFragmentRenderError::InvalidBondingHyphen)
@@ -968,21 +996,21 @@ mod tests {
     #[requires(!word.is_empty())]
     #[ensures(true)]
     fn assert_dictionary_rafsi_transliterates(rafsi: &str, word: &str, source: RafsiSource) {
-        for script in [LojbanScript::Cyrillic, LojbanScript::Zbalermorna] {
-            let rendered = render_lujvo_fragment_for_script(
+        for orthography in [LojbanOrthography::Cyrillic, LojbanOrthography::Zbalermorna] {
+            let rendered = render_lujvo_fragment_for_orthography(
                 rafsi,
                 LujvoFragmentKind::Rafsi,
-                script,
+                orthography,
                 display_options(),
             )
             .unwrap_or_else(|error| {
                 panic!(
-                    "dictionary rafsi {rafsi:?} ({source:?}) for {word:?} failed in {script:?}: {error}"
+                    "dictionary rafsi {rafsi:?} ({source:?}) for {word:?} failed in {orthography:?}: {error}"
                 )
             });
             assert!(
                 !rendered.chars().any(|ch| ch.is_ascii_alphabetic()),
-                "dictionary rafsi {rafsi:?} ({source:?}) for {word:?} retained ASCII Latin in {script:?}: {rendered:?}"
+                "dictionary rafsi {rafsi:?} ({source:?}) for {word:?} retained ASCII Latin in {orthography:?}: {rendered:?}"
             );
         }
     }
@@ -995,21 +1023,21 @@ mod tests {
             LujvoPart::Hyphen(_) => LujvoFragmentKind::BondingHyphen,
         };
         let text = part.phonemes().as_str();
-        for script in [LojbanScript::Cyrillic, LojbanScript::Zbalermorna] {
+        for orthography in [LojbanOrthography::Cyrillic, LojbanOrthography::Zbalermorna] {
             let rendered =
-                render_lujvo_fragment_for_script(text, kind, script, display_options())
+                render_lujvo_fragment_for_orthography(text, kind, orthography, display_options())
                     .unwrap_or_else(|error| {
                         panic!(
-                            "decomposition part {text:?} of dictionary lujvo {word:?} failed in {script:?}: {error}"
+                            "decomposition part {text:?} of dictionary lujvo {word:?} failed in {orthography:?}: {error}"
                         )
                     });
             assert!(
                 !rendered.chars().any(|ch| ch.is_ascii_alphabetic()),
-                "decomposition part {text:?} of dictionary lujvo {word:?} retained ASCII Latin in {script:?}: {rendered:?}"
+                "decomposition part {text:?} of dictionary lujvo {word:?} retained ASCII Latin in {orthography:?}: {rendered:?}"
             );
             assert!(
                 !rendered.contains("⟨invalid "),
-                "decomposition part {text:?} of dictionary lujvo {word:?} produced an error marker in {script:?}: {rendered:?}"
+                "decomposition part {text:?} of dictionary lujvo {word:?} produced an error marker in {orthography:?}: {rendered:?}"
             );
         }
     }

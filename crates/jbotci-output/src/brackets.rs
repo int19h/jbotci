@@ -6,7 +6,7 @@ use bityzba::{invariant, requires};
 use jbotci_morphology::{
     Cmavo, LeadingPauseContext, Phonemes, ValsiUnit, ValsiUnitData, Word, WordLike, WordLikeData,
 };
-use jbotci_orthography::render_latin_word_surface_for_script;
+use jbotci_orthography::render_latin_word_surface_for_orthography;
 use jbotci_syntax::generated_model::{
     AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
     TextSyntax as GeneratedTextSyntax, TreeNode as GeneratedSyntaxTreeNode,
@@ -187,8 +187,8 @@ fn valsi_unit_brackets(
             // A hesitation is written like a cmavo, as `vlatai` writes a
             // single hesitation. Only the word inside the brackets is
             // converted; the category name stays as it is.
-            let word = render_latin_word_surface_for_script(
-                context.options.script,
+            let word = render_latin_word_surface_for_orthography(
+                context.options.orthography,
                 jbotci_morphology::WordKind::Cmavo,
                 &surface::render_phonemes(phonemes, context.options.view_phonemes()),
             );
@@ -922,7 +922,8 @@ fn word_leaf_in_context(
     } else {
         surface::format_word_with_options_in_context(word, source.options.view_phonemes(), context)
     };
-    let text = render_latin_word_surface_for_script(source.options.script, word.kind(), &latin);
+    let text =
+        render_latin_word_surface_for_orthography(source.options.orthography, word.kind(), &latin);
     source.admit_leaf(&text)?;
     Ok(sexpr::leaf_with_range(
         text,
@@ -981,8 +982,8 @@ pub(crate) fn elided_terminator_leaf_at_byte_end(
     byte_end: Option<usize>,
     source: &BracketContext,
 ) -> Result<sexpr::SExpr, OutputError> {
-    let text = render_latin_word_surface_for_script(
-        source.options.script,
+    let text = render_latin_word_surface_for_orthography(
+        source.options.orthography,
         jbotci_morphology::WordKind::Cmavo,
         &elided_cmavo_text(cmavo, source.options.view_phonemes()),
     );

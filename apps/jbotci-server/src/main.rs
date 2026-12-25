@@ -1569,7 +1569,7 @@ mod memory_measurement_tests {
             "",
             &state,
             format,
-            jbotci_web_core::GentufaScript::Latin,
+            jbotci_web_core::GentufaOrthography::Latin,
         );
         http_probe(
             app,
