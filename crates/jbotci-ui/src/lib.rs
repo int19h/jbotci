@@ -89,7 +89,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::str::FromStr;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 #[cfg(target_arch = "wasm32")]
 mod browser_dom;

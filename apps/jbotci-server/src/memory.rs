@@ -48,6 +48,9 @@ struct ReservePause;
 #[invariant(true)]
 #[derive(Debug)]
 struct ReservePause {
+    /// How many reservations reached the pause. A test reads it to see that a
+    /// reservation entered the pause without a wait on real time.
+    entered: AtomicUsize,
     started: std::sync::Barrier,
     release: std::sync::Barrier,
 }
@@ -165,6 +168,7 @@ impl BudgetAccount {
     #[ensures(true)]
     pub fn pause_next_reservations_for_test(&self, parties: usize) -> ReservePauseHandle<'_> {
         let pause = Arc::new(ReservePause {
+            entered: AtomicUsize::new(0),
             started: std::sync::Barrier::new(parties),
             release: std::sync::Barrier::new(parties),
         });
@@ -238,6 +242,7 @@ impl BudgetAccount {
         let pause = self.pause.lock().unwrap().clone();
         #[cfg(feature = "memory_probe")]
         if let Some(pause) = pause {
+            pause.entered.fetch_add(1, Ordering::AcqRel);
             pause.started.wait();
             pause.release.wait();
         }
@@ -272,6 +277,13 @@ impl ReservePauseHandle<'_> {
     #[ensures(true)]
     pub fn wait_started(&self) {
         self.pause.started.wait();
+    }
+
+    /// How many reservations on the account reached this pause so far.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn entered(&self) -> usize {
+        self.pause.entered.load(Ordering::Acquire)
     }
 
     #[requires(true)]
@@ -339,6 +351,41 @@ pub fn with_budget_scope<T>(account: Arc<BudgetAccount>, job: impl FnOnce() -> T
     result
 }
 
+/// Puts the account that was active back on this thread, also on unwind.
+#[invariant(true)]
+#[derive(Debug)]
+struct UnchargedRestore {
+    previous: *const BudgetAccount,
+    not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for UnchargedRestore {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        ACTIVE_ACCOUNT.with(|active| active.set(self.previous));
+    }
+}
+
+/// Run `job` with no account active on this thread.
+///
+/// Use this only for an allocation that holds the admission itself. Such an
+/// allocation is freed only after the admission ends, so the admission cannot
+/// release it. If it is charged, the final sample of a finished request
+/// shows live bytes (#1335). The values inside it stay charged when they
+/// were allocated in the scope.
+#[requires(true)]
+#[ensures(active_account() == old(active_account()))]
+pub(crate) fn outside_budget_scope<T>(job: impl FnOnce() -> T) -> T {
+    let restore = UnchargedRestore {
+        previous: ACTIVE_ACCOUNT.with(|active| active.replace(ptr::null())),
+        not_send: PhantomData,
+    };
+    let result = job();
+    drop(restore);
+    result
+}
+
 #[requires(layout.size() > 0)]
 #[ensures(ret.as_ref().is_some_and(|(charged, offset)| {
     *offset >= std::mem::size_of::<AllocationPrefix>()
@@ -349,9 +396,21 @@ fn charged_layout(layout: Layout) -> Option<(Layout, usize)> {
     Layout::new::<AllocationPrefix>().extend(layout).ok()
 }
 
+/// The account that a new allocation on this thread is charged to.
+///
+/// While this thread builds process state, such as a `ProcessTable`, no
+/// account is charged. That state outlives every request, and its builder
+/// must use only data that is the same for every request, so it belongs to
+/// no request (#1335). A block that
+/// an account owns keeps that owner when it grows during such a build: see
+/// `realloc`.
 #[requires(true)]
 #[ensures(ret.is_null() || (ret.addr() % align_of::<AllocationPrefix>()) == 0)]
+#[ensures(jbotci_process_table::building() -> ret.is_null())]
 fn active_account() -> *const BudgetAccount {
+    if jbotci_process_table::building() {
+        return ptr::null();
+    }
     ACTIVE_ACCOUNT.try_with(Cell::get).unwrap_or(ptr::null())
 }
 
