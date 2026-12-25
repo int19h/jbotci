@@ -65,9 +65,9 @@ impl QuoteDepth {
     /// The marks of a quotation at this depth: double marks outside any
     /// quotation and at every even depth, single marks at every odd depth.
     #[requires(true)]
-    #[ensures((self.enclosing % 2 == 0) == (ret.open == '\u{201c}'))]
+    #[ensures(self.enclosing.is_multiple_of(2) == (ret.open == '\u{201c}'))]
     pub(crate) fn marks(self) -> QuoteMarks {
-        if self.enclosing % 2 == 0 {
+        if self.enclosing.is_multiple_of(2) {
             new!(QuoteMarks {
                 open: '\u{201c}',
                 close: '\u{201d}',
