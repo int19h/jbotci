@@ -379,6 +379,7 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                     &jbotci_interrupt::CancellationToken::never(),
                 );
                 let data!(GentufaSourceAnalysis {
+                    morphology_options,
                     morphology,
                     parse: recovery,
                     ..
@@ -392,6 +393,7 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                     &valid.parse_tree,
                     source,
                     &words,
+                    &morphology_options,
                     &gentufa_blocks_projection_options(&options),
                     &jbotci_interrupt::CancellationToken::never(),
                 )

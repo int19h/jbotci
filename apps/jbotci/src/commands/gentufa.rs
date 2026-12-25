@@ -101,6 +101,9 @@ enum GentufaSyntaxStage {
     MorphologyFailed,
     Parsed {
         words: Vec<WordLike>,
+        /// The options of the segmentation, without tracing. A blocks
+        /// projection segments the text again for display with them.
+        morphology_options: MorphologyOptions,
         parse: SyntaxRecoveryParse,
     },
 }
@@ -192,7 +195,11 @@ fn analyze_gentufa_input(
         source_label,
         trace_stderr,
         diagnostics,
-        syntax: GentufaSyntaxStage::Parsed { words, parse },
+        syntax: GentufaSyntaxStage::Parsed {
+            words,
+            morphology_options: morphology_options.with_trace_options(TraceOptions::disabled()),
+            parse,
+        },
     }))
 }
 
@@ -222,7 +229,7 @@ fn render_gentufa(
     }) = analysis.into_data();
     let text = source.text();
     let mut diagnostics = diagnostics;
-    let (words, parse) = match syntax {
+    let (words, morphology_options, parse) = match syntax {
         GentufaSyntaxStage::MorphologyFailed => {
             let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
             let mut stderr = stderr_scope.buffer_with(&trace_stderr);
@@ -243,7 +250,11 @@ fn render_gentufa(
                 stderr,
             }));
         }
-        GentufaSyntaxStage::Parsed { words, parse } => (words, parse),
+        GentufaSyntaxStage::Parsed {
+            words,
+            morphology_options,
+            parse,
+        } => (words, morphology_options, parse),
     };
     let phoneme_options = phoneme_render_options(
         input.mark_stress,
@@ -349,6 +360,7 @@ fn render_gentufa(
                 &generated_model,
                 text,
                 words.as_slice(),
+                &morphology_options,
                 &gentufa_blocks_projection_options(&input, phoneme_options),
                 cancellation,
             )
@@ -700,7 +712,12 @@ mod tests {
         .expect("analysis");
         let data!(GentufaAnalysis { source, syntax, .. }) = analysis.into_data();
         let text = source.text();
-        let GentufaSyntaxStage::Parsed { words, parse } = syntax else {
+        let GentufaSyntaxStage::Parsed {
+            words,
+            morphology_options,
+            parse,
+        } = syntax
+        else {
             panic!("morphology succeeds for {args:?}");
         };
         let phonemes = phoneme_render_options(
@@ -716,6 +733,7 @@ mod tests {
                     &parse.parse_tree,
                     text,
                     &words,
+                    &morphology_options,
                     &options,
                     &jbotci_interrupt::CancellationToken::never(),
                 )

@@ -66,13 +66,13 @@ use jbotci_jvozba::{
     word_can_enter_jvozba_pane,
 };
 use jbotci_morphology::{
-    MorphologyOptions, PhonemeRenderOptions, RecoveredMorphologySegmentation, WordLike,
-    normalize_lojban_input_text,
+    MorphologyError, MorphologyOptions, PhonemeRenderOptions, RecoveredMorphologySegmentation,
+    WordLike, normalize_lojban_input_text,
     segment_words_with_modifiers_recovered_with_options_and_source_id_attempt,
 };
 use jbotci_output::{
     BracketRenderOptions, BracketSourceFragment, BracketSourceFragmentRole, BracketSourceRange,
-    DefinitionPlaceMap, GlyphStyle, OutputError, TreeRenderOptions,
+    DefinitionPlaceMap, GlyphStyle, OutputError, SourceSurface, TreeRenderOptions,
     format_definition_line_with_indexed_places, generated_reference_display,
     generated_reference_slot_name_for_place_slot, indexed_place_spans_for_definition_line,
     indexed_place_spans_for_notes_line, ipa_morphology_text, phoneme_render_options_for_script,
@@ -950,6 +950,7 @@ fn valid_gentufa_result_for_web(
         &generated_model,
         source,
         words,
+        morphology_options,
         &gentufa_blocks_projection_options(options),
         cancellation,
     ) {
@@ -1261,6 +1262,7 @@ pub fn generated_model_gentufa_blocks_projection(
     syntax: &jbotci_syntax::generated_model::TextSyntax,
     source: &str,
     words: &[WordLike],
+    morphology_options: &MorphologyOptions,
     options: &GentufaBlocksProjectionOptions,
     cancellation: &CancellationToken,
 ) -> Result<GentufaBlocksProjection, OutputError> {
@@ -1270,6 +1272,21 @@ pub fn generated_model_gentufa_blocks_projection(
         gentufa_blocks_reference_options(&options.blocks),
         cancellation,
     )?;
+    // Tooltip rows quote source text, and the view writes it in its
+    // orthography.
+    let surface = SourceSurface::new(
+        source,
+        options.blocks.script,
+        morphology_options,
+        options.blocks.phonemes,
+    )
+    .map_err(|error| match error {
+        MorphologyError::Interrupted => OutputError::Interrupted,
+        error => OutputError::Render(format!(
+            "failed to segment the text for the {} orthography: {error}",
+            options.blocks.script
+        )),
+    })?;
     let syntax_index = Some(&reference_display.analysis.syntax_index);
     let references = Some(&reference_display.references);
     Ok(gentufa_blocks_projection_with(
@@ -1301,7 +1318,7 @@ pub fn generated_model_gentufa_blocks_projection(
             attach_generated_reference_tooltips_to_blocks_layout(
                 layout,
                 &reference_display.analysis,
-                source,
+                &surface,
                 &options.blocks,
                 "",
                 annotations,
@@ -1577,7 +1594,7 @@ fn rafsi_breakdown_for_block(block: &GentufaBlock) -> Vec<String> {
 fn attach_generated_reference_tooltips_to_blocks_layout(
     layout: BareGentufaBlocksLayout,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
@@ -1591,7 +1608,7 @@ fn attach_generated_reference_tooltips_to_blocks_layout(
             .zip(recipients)
             .map(|(block, annotation)| {
                 attach_generated_reference_tooltips_to_block(
-                    block, analysis, source, options, base_path, annotation,
+                    block, analysis, surface, options, base_path, annotation,
                 )
             })
             .collect(),
@@ -1605,7 +1622,7 @@ fn attach_generated_reference_tooltips_to_blocks_layout(
 fn attach_generated_reference_tooltips_to_block(
     block: BareGentufaBlock,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
     dictionary_annotation: Option<&GentufaBlockAnnotation<DictionaryTooltipCard>>,
@@ -1625,7 +1642,7 @@ fn attach_generated_reference_tooltips_to_block(
         ref_markers: attach_generated_reference_tooltips_to_markers(
             block.ref_markers,
             analysis,
-            source,
+            surface,
             options,
             base_path,
         ),
@@ -1654,7 +1671,7 @@ fn attach_generated_reference_tooltips_to_block(
 fn attach_generated_reference_tooltips_to_markers(
     markers: Vec<BareReferenceMarker>,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
 ) -> Vec<ReferenceMarker> {
@@ -1662,7 +1679,7 @@ fn attach_generated_reference_tooltips_to_markers(
         .into_iter()
         .map(|marker| {
             let tooltip = generated_reference_tooltip_for_marker(
-                &marker, analysis, source, options, base_path,
+                &marker, analysis, surface, options, base_path,
             );
             generated_reference_marker_with_tooltip(marker, tooltip)
         })
@@ -1696,10 +1713,11 @@ fn generated_reference_marker_with_tooltip(
 fn generated_reference_tooltip_for_marker(
     marker: &BareReferenceMarker,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
 ) -> Option<ReferenceTooltip> {
+    let source = surface.source();
     let marker_source = marker.source.as_ref()?;
     match (marker.role, marker_source.as_data()) {
         (
@@ -1749,7 +1767,7 @@ fn generated_reference_tooltip_for_marker(
                     target_text: generated_reference_target_text_for_node(
                         analysis,
                         assignment.sumti.0,
-                        source,
+                        surface,
                     ),
                 }));
             }
@@ -1776,7 +1794,7 @@ fn generated_reference_tooltip_for_marker(
                 target_text: generated_reference_target_text_for_node(
                     analysis,
                     RawSyntaxNodeId(*target_node),
-                    source,
+                    surface,
                 ),
             })],
         )),
@@ -1800,33 +1818,24 @@ fn generated_reference_slot_label_for_place_slot(
     ))
 }
 
+/// The source text of `node` in the orthography of the view. Latin keeps
+/// the raw source text, with the spacing of the user.
 #[requires(true)]
 #[ensures(true)]
 fn generated_reference_target_text_for_node(
     analysis: &GeneratedReferenceAnalysis<'_>,
     node: RawSyntaxNodeId,
-    source: &str,
+    surface: &SourceSurface<'_>,
 ) -> String {
     analysis
         .syntax_index
         .metadata(node)
-        .and_then(|metadata| source_text_for_metadata(source, metadata))
+        .and_then(|metadata| {
+            let first = metadata.first_source_span.as_ref()?;
+            let last = metadata.last_source_span.as_ref()?;
+            surface.render_range(first.byte_start, last.byte_end)
+        })
         .unwrap_or_default()
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-fn source_text_for_metadata(
-    source: &str,
-    metadata: &jbotci_semantics::references::SyntaxNodeMetadata,
-) -> Option<String> {
-    let first = metadata.first_source_span.as_ref()?;
-    let last = metadata.last_source_span.as_ref()?;
-    // Tooltips preserve the user's raw spacing between boundary tokens.
-    source
-        .get(first.byte_start..last.byte_end)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
 }
 
 #[requires(true)]
@@ -4252,10 +4261,10 @@ pub fn render_gentufa_state_web_export_with_limits(
         }
     };
     let data!(GentufaSourceAnalysis {
+        morphology_options,
         morphology,
         parse,
         diagnostics,
-        ..
     }) = analysis.into_data();
     let options = gentufa_blocks_projection_options(&options);
     let projection = match parse.as_data() {
@@ -4263,6 +4272,7 @@ pub fn render_gentufa_state_web_export_with_limits(
             &parse.parse_tree,
             &state.text,
             &morphology.words,
+            &morphology_options,
             &options,
             cancellation,
         ),
@@ -10991,6 +11001,48 @@ mod tests {
         let outgoing = outgoing_tooltip_for_block(&success, "klama");
         assert!(row_label_keys(outgoing).contains("k<fai>"));
         assert!(row_target_texts(outgoing).contains("do"));
+    }
+
+    /// The row target quotes Lojban source text, so a view writes it in its
+    /// orthography. The label keys stay Latin, so the rows still resolve.
+    /// Latin keeps the raw text with the spacing of the user, and the other
+    /// orthographies keep that spacing too.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_tooltip_row_targets_use_the_orthography() {
+        for (script, mi_target, do_target, zarci_target) in [
+            (GentufaScript::Latin, "mi", "do", "lo  zarci"),
+            (GentufaScript::Cyrillic, "ми", "до", "ло  за\u{301}рши"),
+            (
+                GentufaScript::Zbalermorna,
+                "\u{ed87}\u{eda2}",
+                "\u{ed91}\u{eda3}",
+                "\u{ed84}\u{eda3}  \u{ed95}\u{eda0}\u{ed98}\u{ed94}\u{ed86}\u{eda2}",
+            ),
+        ] {
+            let options = GentufaWebOptions {
+                script,
+                ..GentufaWebOptions::default()
+            };
+            let success = parse_success_with_options("mi fai do klama", options.clone());
+            let outgoing = outgoing_tooltip_for_block(&success, "klama");
+            assert!(row_label_keys(outgoing).contains("k<fai>"), "{script:?}");
+            assert_eq!(
+                row_target_texts(outgoing),
+                BTreeSet::from([mi_target.to_owned(), do_target.to_owned()]),
+                "{script:?}"
+            );
+
+            let success = parse_success_with_options("mi klama lo  zarci", options);
+            let outgoing = outgoing_tooltip_for_block(&success, "klama");
+            assert!(row_label_keys(outgoing).contains("k<2>"), "{script:?}");
+            assert!(
+                row_target_texts(outgoing).contains(zarci_target),
+                "{script:?}: {:?}",
+                row_target_texts(outgoing)
+            );
+        }
     }
 
     #[test]

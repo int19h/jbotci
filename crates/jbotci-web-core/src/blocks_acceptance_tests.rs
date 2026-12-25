@@ -263,6 +263,7 @@ fn analyze_and_verify_projection(
                 valid_tree,
                 source,
                 &words,
+                &morph_opts,
                 &proj_opts,
                 &CancellationToken::never(),
             )
@@ -2011,6 +2012,7 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
                 &syntax,
                 &text,
                 &words,
+                &MorphologyOptions::default(),
                 &gentufa_blocks_projection_options(&options),
                 &CancellationToken::never(),
             )

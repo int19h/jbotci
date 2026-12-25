@@ -91,7 +91,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use sexpr::TextLayout;
 pub use surface::{
-    LujvoFragmentKind, LujvoFragmentRenderError, phoneme_render_options_for_script,
+    LujvoFragmentKind, LujvoFragmentRenderError, SourceSurface, phoneme_render_options_for_script,
     render_lojban_text_for_script, render_lojban_text_for_script_with_options,
     render_lujvo_fragment_for_script,
 };

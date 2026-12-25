@@ -1,4 +1,4 @@
-use bityzba::{data, invariant, requires};
+use bityzba::{data, invariant, new, requires};
 pub use jbotci_morphology::LujvoFragmentError as LujvoFragmentRenderError;
 use jbotci_morphology::{
     GlideMark, LeadingPauseContext, LeadingPauseVowelMode, LujvoPart, MorphologyError,
@@ -81,17 +81,131 @@ pub fn render_lojban_text_for_script_with_options(
     morphology_options: &MorphologyOptions,
     options: PhonemeRenderOptions,
 ) -> Result<String, MorphologyError> {
-    if script == LojbanScript::Latin {
-        return Ok(text.to_owned());
+    Ok(SourceSurface::new(text, script, morphology_options, options)?.render())
+}
+
+/// A source text that a view writes in one orthography. The view can write
+/// the whole text, or the text of one byte range.
+///
+/// A Latin surface is the source text itself, so it keeps no word spans.
+/// Another orthography uses the display segmentation of the whole text. A
+/// range is never segmented alone, because the words of a range can depend
+/// on the text around it, for example through quotes and erasure.
+#[invariant(*script == LojbanScript::Latin -> spans.is_empty(), "a Latin surface needs no word spans")]
+#[expensive_invariant(
+    spans.windows(2).all(|pair| pair[0].byte_range().start <= pair[1].byte_range().start),
+    "word spans are in source order"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSurface<'source> {
+    source: &'source str,
+    script: LojbanScript,
+    phonemes: PhonemeRenderOptions,
+    spans: Vec<DisplaySpan>,
+}
+
+impl<'source> SourceSurface<'source> {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|surface| surface.source == source && surface.script == script) || ret.is_err())]
+    pub fn new(
+        source: &'source str,
+        script: LojbanScript,
+        morphology_options: &MorphologyOptions,
+        phonemes: PhonemeRenderOptions,
+    ) -> Result<Self, MorphologyError> {
+        let mut spans = Vec::new();
+        if script != LojbanScript::Latin {
+            let words = segment_words_for_display_with_options_and_source_id(
+                source,
+                morphology_options,
+                None,
+            )?;
+            collect_display_spans(&words, &mut spans);
+            spans.sort_by_key(|span| {
+                let range = span.byte_range();
+                (range.start, range.end)
+            });
+        }
+        Ok(new!(SourceSurface {
+            source,
+            script,
+            phonemes: phoneme_render_options_for_script(script, phonemes),
+            spans,
+        }))
     }
-    let words =
-        segment_words_for_display_with_options_and_source_id(text, morphology_options, None)?;
-    Ok(render_display_words_for_script(
-        text,
-        script,
-        &words,
-        phoneme_render_options_for_script(script, options),
-    ))
+
+    #[requires(true)]
+    #[ensures(ret == self.source)]
+    pub fn source(&self) -> &'source str {
+        self.source
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn script(&self) -> LojbanScript {
+        self.script
+    }
+
+    /// The whole text in the orthography.
+    #[requires(true)]
+    #[ensures(self.script == LojbanScript::Latin -> ret == self.source)]
+    #[ensures(!ret.is_empty() || self.source.is_empty())]
+    pub fn render(&self) -> String {
+        self.render_range(0, self.source.len())
+            .expect("the whole source is a valid range")
+    }
+
+    /// The text of the byte range `byte_start..byte_end` in the orthography.
+    /// The range is `None` when it is not a range of the source text, the
+    /// same as for [`str::get`].
+    ///
+    /// The range must start and end at word boundaries. A word that crosses
+    /// a range end is not written.
+    #[requires(true)]
+    #[ensures(ret.is_some() == self.source.get(byte_start..byte_end).is_some())]
+    #[ensures(self.script == LojbanScript::Latin -> ret.as_deref() == self.source.get(byte_start..byte_end))]
+    pub fn render_range(&self, byte_start: usize, byte_end: usize) -> Option<String> {
+        let text = self.source.get(byte_start..byte_end)?;
+        if self.script == LojbanScript::Latin {
+            return Some(text.to_owned());
+        }
+        let mut output = String::new();
+        let mut cursor = byte_start;
+        for span in &self.spans {
+            let range = span.byte_range();
+            if range.start < cursor || range.end > byte_end {
+                continue;
+            }
+            output.push_str(&render_display_gap_for_script(
+                self.script,
+                self.source.get(cursor..range.start).unwrap_or_default(),
+            ));
+            match span {
+                DisplaySpan::LojbanWord { kind, phonemes, .. } => {
+                    let latin = render_word_phonemes_without_pause_with_options(
+                        *kind,
+                        phonemes,
+                        self.phonemes,
+                    );
+                    output.push_str(&render_latin_word_surface_for_script(
+                        self.script,
+                        *kind,
+                        &latin,
+                    ));
+                }
+                DisplaySpan::VerbatimText {
+                    byte_start,
+                    byte_end,
+                } => output.push_str(self.source.get(*byte_start..*byte_end).unwrap_or_default()),
+            }
+            cursor = range.end;
+        }
+        output.push_str(&render_display_gap_for_script(
+            self.script,
+            self.source.get(cursor..byte_end).unwrap_or_default(),
+        ));
+        Some(output)
+    }
 }
 
 #[requires(true)]
@@ -128,52 +242,6 @@ pub(crate) fn format_word_with_options_in_context(
     context: LeadingPauseContext,
 ) -> String {
     render_word(word, options, context)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn render_display_words_for_script(
-    source: &str,
-    script: LojbanScript,
-    words: &[WordLike],
-    options: PhonemeRenderOptions,
-) -> String {
-    let mut spans = Vec::new();
-    collect_display_spans(words, &mut spans);
-    spans.sort_by_key(|span| {
-        let range = span.byte_range();
-        (range.start, range.end)
-    });
-
-    let mut output = String::new();
-    let mut cursor = 0;
-    for span in spans {
-        let range = span.byte_range();
-        if range.start < cursor || range.end > source.len() {
-            continue;
-        }
-        output.push_str(&render_display_gap_for_script(
-            script,
-            source.get(cursor..range.start).unwrap_or_default(),
-        ));
-        match span {
-            DisplaySpan::LojbanWord { kind, phonemes, .. } => {
-                let latin =
-                    render_word_phonemes_without_pause_with_options(kind, &phonemes, options);
-                output.push_str(&render_latin_word_surface_for_script(script, kind, &latin));
-            }
-            DisplaySpan::VerbatimText {
-                byte_start,
-                byte_end,
-            } => output.push_str(source.get(byte_start..byte_end).unwrap_or_default()),
-        }
-        cursor = range.end;
-    }
-    output.push_str(&render_display_gap_for_script(
-        script,
-        source.get(cursor..).unwrap_or_default(),
-    ));
-    output
 }
 
 #[requires(true)]
