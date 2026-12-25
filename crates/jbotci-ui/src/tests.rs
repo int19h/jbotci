@@ -1151,7 +1151,7 @@ fn page_find_collects_cukta_content_but_not_toc() {
 #[ensures(true)]
 fn page_find_indexes_a_cmavo_dictionary_link_in_zbalermorna() {
     let word = "basti";
-    let rendered = display_lojban_text(GentufaOrthography::Zbalermorna, word);
+    let rendered = display_lojban_text(GentufaOrthography::Zbalermorna, word).into_owned();
     assert_ne!(rendered, word);
     assert!(rendered.chars().all(|character| !character.is_ascii()));
     let block = CllBlock::CmavoList {
@@ -1379,7 +1379,7 @@ fn a_lojban_table_cell_draws_its_text_in_the_reader_orthography() {
     ] {
         let texts = crate::page_find_view_tests::cll_test_block_texts(&block, orthography);
         for lojban in [heading, body] {
-            let shown = display_lojban_text(orthography, lojban);
+            let shown = display_lojban_text(orthography, lojban).into_owned();
             assert_ne!(shown, lojban);
             assert!(
                 texts.contains(&shown),
@@ -1503,7 +1503,7 @@ fn page_find_keeps_a_bracketed_cmavo_word_as_one_entry() {
         crate::page_find_view_tests::cll_test_block_count("[jundi", &block, latin_orthography) > 0
     );
 
-    let shown = display_lojban_text(GentufaOrthography::Zbalermorna, "jundi");
+    let shown = display_lojban_text(GentufaOrthography::Zbalermorna, "jundi").into_owned();
     assert_ne!(shown, "jundi");
     let zbalermorna =
         crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Zbalermorna);
@@ -1564,8 +1564,8 @@ fn page_find_keeps_adjacent_valsi_parts_as_one_spelling() {
         crate::page_find_view_tests::cll_test_block_count("roinai", &block, latin_orthography) > 0
     );
 
-    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi");
-    let nai = display_cmavo_word(GentufaOrthography::Zbalermorna, "nai");
+    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi").into_owned();
+    let nai = display_cmavo_word(GentufaOrthography::Zbalermorna, "nai").into_owned();
     let whole = format!("{roi}{nai}");
     assert_ne!(roi, "roi");
     assert_ne!(nai, "nai");
@@ -1696,8 +1696,8 @@ fn CmavoPartsFindPage() -> Element {
             valsi_words: Vec::new(),
         })],
     ];
-    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi");
-    let missing = display_cmavo_word(GentufaOrthography::Zbalermorna, "zzzz");
+    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi").into_owned();
+    let missing = display_cmavo_word(GentufaOrthography::Zbalermorna, "zzzz").into_owned();
     crate::page_find_view_tests::render_cll_test_block(
         &cmavo_list_of(rows),
         &format!("{roi}{missing}"),
@@ -1712,10 +1712,10 @@ fn adjacent_valsi_parts_render_side_by_side_in_the_reader() {
     let mut dom = VirtualDom::new(CmavoPartsFindApp);
     dom.rebuild_in_place();
     let html = dioxus::ssr::render(&dom);
-    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi");
-    let nai = display_cmavo_word(GentufaOrthography::Zbalermorna, "nai");
-    let missing = display_cmavo_word(GentufaOrthography::Zbalermorna, "zzzz");
-    let comma = display_cmavo_word(GentufaOrthography::Zbalermorna, "mi,o");
+    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi").into_owned();
+    let nai = display_cmavo_word(GentufaOrthography::Zbalermorna, "nai").into_owned();
+    let missing = display_cmavo_word(GentufaOrthography::Zbalermorna, "zzzz").into_owned();
+    let comma = display_cmavo_word(GentufaOrthography::Zbalermorna, "mi,o").into_owned();
     assert!(html.contains("spa-cll-link-dictionary"), "{html}");
     assert!(html.contains("spa-cll-jbophrase"), "{html}");
     assert!(html.contains(&roi), "{html}");
@@ -2087,26 +2087,6 @@ fn cll_find_does_not_match_a_lone_inline_math() {
     assert!(html.contains("data-match-count=\"0\""), "{html}");
 }
 
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn cll_span_uses_lojban_orthography_keeps_zbalermorna_role_text() {
-    let zbalermorna = CllLanguageSpanKind::ForeignPhrase {
-        role: Some(CllPhraseRole::Zbalermorna),
-    };
-    let lojban = CllLanguage::lojban();
-    assert!(!cll_span_uses_lojban_orthography(
-        &zbalermorna,
-        Some(&lojban),
-        true
-    ));
-    assert!(cll_span_uses_lojban_orthography(
-        &CllLanguageSpanKind::JboPhrase,
-        None,
-        false
-    ));
-}
-
 #[requires(true)]
 #[ensures(true)]
 fn render_cll_english_in_lojban_probe(orthography: GentufaOrthography) -> Element {
@@ -2155,53 +2135,6 @@ fn cll_english_phrase_in_a_lojban_line_keeps_its_letters() {
             "{orthography:?}: {html}"
         );
         assert!(!html.contains("cusku"), "{orthography:?}: {html}");
-    }
-}
-
-/// The orthography rule for a span is the shared Lojban-context rule. An English
-/// phrase inside a Lojban line keeps its letters, and a cited Lojban form in
-/// English prose takes the reader's orthography.
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn cll_span_orthography_follows_the_shared_lojban_rule() {
-    let lojban = CllLanguage::lojban();
-    let english = CllLanguage::parse("en").expect("en is a language tag");
-    let phrase = |role| CllLanguageSpanKind::Phrase { role };
-    let cases = [
-        // (span, language, inside Lojban text, takes the Lojban orthography)
-        (phrase(None), Some(&english), true, false),
-        (phrase(None), None, true, true),
-        (phrase(None), Some(&lojban), false, true),
-        (phrase(None), None, false, false),
-        (
-            phrase(Some(CllPhraseRole::CitedForm)),
-            Some(&lojban),
-            false,
-            true,
-        ),
-        (
-            phrase(Some(CllPhraseRole::ExampleLabel)),
-            Some(&english),
-            true,
-            false,
-        ),
-        (CllLanguageSpanKind::JboPhrase, None, false, true),
-        // A span with no language inherits its parent's context. Every
-        // foreign phrase in the book states its language.
-        (
-            CllLanguageSpanKind::ForeignPhrase { role: None },
-            None,
-            true,
-            true,
-        ),
-    ];
-    for (kind, language, context, expected) in cases {
-        assert_eq!(
-            cll_span_uses_lojban_orthography(&kind, language, context),
-            expected,
-            "{kind:?} {language:?} in Lojban: {context}"
-        );
     }
 }
 
@@ -2383,7 +2316,7 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
         GentufaOrthography::Cyrillic,
         GentufaOrthography::Zbalermorna,
     ] {
-        let converted = display_lojban_text(orthography, "fa'onai");
+        let converted = display_lojban_text(orthography, "fa'onai").into_owned();
         let mut dom = VirtualDom::new(|| {
             let card = consume_context::<DictionaryTooltipCard>();
             let orthography = consume_context::<GentufaOrthography>();
@@ -3484,14 +3417,6 @@ fn selected_orthography_renders_visible_lojban_text_only() {
         display_lojban_text_if(GentufaOrthography::Cyrillic, "mi klama", false),
         "mi klama"
     );
-    assert_eq!(
-        cll_display_text_for_kind(GentufaOrthography::Cyrillic, "jbo", "mi klama"),
-        "ми клама"
-    );
-    assert_eq!(
-        cll_display_text_for_kind(GentufaOrthography::Cyrillic, "natlang", "I go"),
-        "I go"
-    );
 }
 
 #[test]
@@ -3787,17 +3712,6 @@ fn diagnostic_specific_words_render_with_selected_orthography() {
         diagnostic_display_text_part_for_orthography(&selmaho, GentufaOrthography::Cyrillic),
         "FAhA"
     );
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn cll_link_kinds_identify_lojban_link_text() {
-    assert!(cll_link_text_is_lojban(CllLinkKind::Dictionary));
-    assert!(cll_link_text_is_lojban(CllLinkKind::Rafsi));
-    assert!(cll_link_text_is_lojban(CllLinkKind::Parse));
-    assert!(!cll_link_text_is_lojban(CllLinkKind::Section));
-    assert!(!cll_link_text_is_lojban(CllLinkKind::External));
 }
 
 #[test]

@@ -190,7 +190,7 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn lojban_text(orthography: String, text: String) -> String {
-    display_lojban_text(parse_orthography(&orthography), &text)
+    display_lojban_text(parse_orthography(&orthography), &text).into_owned()
 }
 
 /// The warning text of a card for a word that is not valid Lojban.
