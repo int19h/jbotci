@@ -184,11 +184,15 @@ fn valsi_unit_brackets(
         data!(ValsiUnit::PlainWord(word)) => return word_leaf(word, context),
         data!(ValsiUnit::YLetterWord { word, .. }) => return word_like_brackets(word, context),
         data!(ValsiUnit::Hesitation { phonemes, .. }) => {
-            let text = format!(
-                "[{} {}]",
-                unit.category().name(),
-                surface::render_phonemes(phonemes, context.options.view_phonemes())
+            // A hesitation is written like a cmavo, as `vlatai` writes a
+            // single hesitation. Only the word inside the brackets is
+            // converted; the category name stays as it is.
+            let word = render_latin_word_surface_for_script(
+                context.options.script,
+                jbotci_morphology::WordKind::Cmavo,
+                &surface::render_phonemes(phonemes, context.options.view_phonemes()),
             );
+            let text = format!("[{} {word}]", unit.category().name());
             context.admit_leaf(&text)?;
             sexpr::leaf_with_range(text, None)
         }

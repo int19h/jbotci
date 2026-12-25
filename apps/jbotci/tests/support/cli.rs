@@ -270,6 +270,84 @@ fn vlatai_reports_hesitation_in_text_and_json() {
         );
     }
 
+    // In another orthography, each hesitation in the word list has the
+    // letters that the phonemes line gives for the same hesitation alone.
+    let phonemes_line = |orthography: &str, input: &str| -> String {
+        let alone = run_cli_capture(
+            &["jbotci", "vlatai", "--orthography", orthography, input],
+            false,
+        );
+        assert_eq!(alone.status, CliStatus::Success, "{orthography} {input}");
+        alone
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("phonemes: "))
+            .expect("phonemes line")
+            .to_owned()
+    };
+    let words_line = |orthography: &str, input: &str| -> String {
+        let list = run_cli_capture(
+            &["jbotci", "vlatai", "--orthography", orthography, input],
+            false,
+        );
+        assert_eq!(list.status, CliStatus::Failure, "{orthography} {input}");
+        list.stdout
+            .lines()
+            .find(|line| line.starts_with("words: "))
+            .expect("words line")
+            .to_owned()
+    };
+    assert_eq!(
+        words_line("cyrillic", "mi y klama"),
+        "words: (ми [hesitation ъ] кла\u{301}ма)"
+    );
+    assert_eq!(phonemes_line("zbalermorna", "y"), "\u{eda5}");
+    for orthography in ["cyrillic", "zbalermorna"] {
+        let y = phonemes_line(orthography, "y");
+        let yyy = phonemes_line(orthography, "yyy");
+        let klama = phonemes_line(orthography, "klama");
+        let mi = phonemes_line(orthography, "mi");
+        assert_eq!(
+            words_line(orthography, "mi y klama"),
+            format!("words: ({mi} [hesitation {y}] {klama})"),
+            "{orthography}"
+        );
+        assert_eq!(
+            words_line(orthography, "y klama"),
+            format!("words: ([hesitation {y}] {klama})"),
+            "{orthography}"
+        );
+        assert_eq!(
+            words_line(orthography, "yyy klama"),
+            format!("words: ([hesitation {yyy}] {klama})"),
+            "{orthography}"
+        );
+        for input in ["y y", "y.y"] {
+            assert_eq!(
+                words_line(orthography, input),
+                format!("words: ([hesitation {y}] [hesitation {y}])"),
+                "{orthography} {input}"
+            );
+        }
+        // `y bu` stays one lerfu word.
+        let y_bu = run_cli_capture(
+            &["jbotci", "vlatai", "--orthography", orthography, "y bu"],
+            false,
+        );
+        assert_eq!(y_bu.status, CliStatus::Success, "{orthography}");
+        assert!(
+            y_bu.stdout.contains("category: lerfu-word\n"),
+            "{orthography}: {}",
+            y_bu.stdout
+        );
+        assert!(
+            !y_bu.stdout.contains("hesitation"),
+            "{orthography}: {}",
+            y_bu.stdout
+        );
+    }
+    assert_eq!(phonemes_line("cyrillic", "y bu"), "ъ бу");
+
     let by = "y'y";
     let text = run_cli_capture(&["jbotci", "vlatai", by], false);
     assert_eq!(text.status, CliStatus::Success);
