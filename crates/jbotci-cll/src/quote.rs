@@ -81,17 +81,6 @@ impl QuoteDepth {
     }
 }
 
-/// Whether a reader of the book's XML writes the marks of quotations.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuotationMarks {
-    /// Every text that people read, search or embed has the marks.
-    Written,
-    /// Only the hash behind a synthetic block id reads the text without the
-    /// marks, so that the published ids stay the same.
-    Omitted,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
