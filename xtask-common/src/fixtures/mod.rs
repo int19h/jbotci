@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use bityzba::{data, ensures, expensive_ensures, invariant, requires};
 use jbotci_diagnostics::{Diagnostic, DiagnosticSeverity, source_text_for_span};
 use jbotci_dialect::{DialectDefinition, parse_dialect_definition};
-use jbotci_orthography::LojbanScript;
+use jbotci_orthography::LojbanOrthography;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 use walkdir::WalkDir;
@@ -171,7 +171,7 @@ impl TestCase {
                 .vlasei
                 .as_ref()
                 .and_then(|vlasei| vlasei.brackets.as_ref())
-                .is_some_and(|brackets| brackets.has_script(LojbanScript::Latin))
+                .is_some_and(|brackets| brackets.has_orthography(LojbanOrthography::Latin))
             {
                 facets.insert(Facet::VlaseiBrackets);
             }
@@ -179,7 +179,7 @@ impl TestCase {
                 .vlasei
                 .as_ref()
                 .and_then(|vlasei| vlasei.brackets.as_ref())
-                .is_some_and(|brackets| brackets.has_script(LojbanScript::Cyrillic))
+                .is_some_and(|brackets| brackets.has_orthography(LojbanOrthography::Cyrillic))
             {
                 facets.insert(Facet::VlaseiBracketsCyrillic);
             }
@@ -187,7 +187,7 @@ impl TestCase {
                 .vlasei
                 .as_ref()
                 .and_then(|vlasei| vlasei.brackets.as_ref())
-                .is_some_and(|brackets| brackets.has_script(LojbanScript::Zbalermorna))
+                .is_some_and(|brackets| brackets.has_orthography(LojbanOrthography::Zbalermorna))
             {
                 facets.insert(Facet::VlaseiBracketsZbalermorna);
             }
@@ -295,7 +295,7 @@ impl TestCase {
                 .as_ref()
                 .and_then(|output| output.vlasei.as_ref())
                 .and_then(|output| output.brackets.as_ref())
-                .and_then(|brackets| brackets.expectation_for_script(LojbanScript::Latin))
+                .and_then(|brackets| brackets.expectation_for_orthography(LojbanOrthography::Latin))
                 .map(|_| ExpectationStatus::Success),
             Facet::VlaseiBracketsCyrillic => self
                 .expectations
@@ -303,7 +303,9 @@ impl TestCase {
                 .as_ref()
                 .and_then(|output| output.vlasei.as_ref())
                 .and_then(|output| output.brackets.as_ref())
-                .and_then(|brackets| brackets.expectation_for_script(LojbanScript::Cyrillic))
+                .and_then(|brackets| {
+                    brackets.expectation_for_orthography(LojbanOrthography::Cyrillic)
+                })
                 .map(|_| ExpectationStatus::Success),
             Facet::VlaseiBracketsZbalermorna => self
                 .expectations
@@ -311,7 +313,9 @@ impl TestCase {
                 .as_ref()
                 .and_then(|output| output.vlasei.as_ref())
                 .and_then(|output| output.brackets.as_ref())
-                .and_then(|brackets| brackets.expectation_for_script(LojbanScript::Zbalermorna))
+                .and_then(|brackets| {
+                    brackets.expectation_for_orthography(LojbanOrthography::Zbalermorna)
+                })
                 .map(|_| ExpectationStatus::Success),
             Facet::VlaseiTree => self
                 .expectations
@@ -591,39 +595,50 @@ pub struct CommandOutputExpectation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[invariant(::Legacy(_) => true)]
-#[invariant(::Scripts(_) => true)]
+#[invariant(::Orthographies(_) => true)]
 pub enum BracketExpectations {
     Legacy(TextExpectation),
-    Scripts(ScriptBracketExpectations),
+    Orthographies(OrthographyBracketExpectations),
 }
 
 impl BracketExpectations {
     #[requires(true)]
-    #[ensures(ret == self.expectation_for_script(script).is_some())]
-    pub fn has_script(&self, script: LojbanScript) -> bool {
-        self.expectation_for_script(script).is_some()
+    #[ensures(ret == self.expectation_for_orthography(orthography).is_some())]
+    pub fn has_orthography(&self, orthography: LojbanOrthography) -> bool {
+        self.expectation_for_orthography(orthography).is_some()
     }
 
     #[requires(true)]
     #[ensures(true)]
-    pub fn expectation_for_script(&self, script: LojbanScript) -> Option<&TextExpectation> {
+    pub fn expectation_for_orthography(
+        &self,
+        orthography: LojbanOrthography,
+    ) -> Option<&TextExpectation> {
         match self {
-            Self::Legacy(expectation) if script == LojbanScript::Latin => Some(expectation),
+            Self::Legacy(expectation) if orthography == LojbanOrthography::Latin => {
+                Some(expectation)
+            }
             Self::Legacy(_) => None,
-            Self::Scripts(expectations) => expectations.expectation_for_script(script),
+            Self::Orthographies(expectations) => {
+                expectations.expectation_for_orthography(orthography)
+            }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    pub fn expectation_for_script_mut(
+    pub fn expectation_for_orthography_mut(
         &mut self,
-        script: LojbanScript,
+        orthography: LojbanOrthography,
     ) -> Option<&mut TextExpectation> {
         match self {
-            Self::Legacy(expectation) if script == LojbanScript::Latin => Some(expectation),
+            Self::Legacy(expectation) if orthography == LojbanOrthography::Latin => {
+                Some(expectation)
+            }
             Self::Legacy(_) => None,
-            Self::Scripts(expectations) => expectations.expectation_for_script_mut(script),
+            Self::Orthographies(expectations) => {
+                expectations.expectation_for_orthography_mut(orthography)
+            }
         }
     }
 
@@ -637,7 +652,7 @@ impl BracketExpectations {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[invariant(true)]
-pub struct ScriptBracketExpectations {
+pub struct OrthographyBracketExpectations {
     #[serde(default)]
     pub latin: Option<TextExpectation>,
     #[serde(default)]
@@ -646,27 +661,30 @@ pub struct ScriptBracketExpectations {
     pub zbalermorna: Option<TextExpectation>,
 }
 
-impl ScriptBracketExpectations {
+impl OrthographyBracketExpectations {
     #[requires(true)]
     #[ensures(true)]
-    pub fn expectation_for_script(&self, script: LojbanScript) -> Option<&TextExpectation> {
-        match script {
-            LojbanScript::Latin => self.latin.as_ref(),
-            LojbanScript::Cyrillic => self.cyrillic.as_ref(),
-            LojbanScript::Zbalermorna => self.zbalermorna.as_ref(),
+    pub fn expectation_for_orthography(
+        &self,
+        orthography: LojbanOrthography,
+    ) -> Option<&TextExpectation> {
+        match orthography {
+            LojbanOrthography::Latin => self.latin.as_ref(),
+            LojbanOrthography::Cyrillic => self.cyrillic.as_ref(),
+            LojbanOrthography::Zbalermorna => self.zbalermorna.as_ref(),
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    pub fn expectation_for_script_mut(
+    pub fn expectation_for_orthography_mut(
         &mut self,
-        script: LojbanScript,
+        orthography: LojbanOrthography,
     ) -> Option<&mut TextExpectation> {
-        match script {
-            LojbanScript::Latin => self.latin.as_mut(),
-            LojbanScript::Cyrillic => self.cyrillic.as_mut(),
-            LojbanScript::Zbalermorna => self.zbalermorna.as_mut(),
+        match orthography {
+            LojbanOrthography::Latin => self.latin.as_mut(),
+            LojbanOrthography::Cyrillic => self.cyrillic.as_mut(),
+            LojbanOrthography::Zbalermorna => self.zbalermorna.as_mut(),
         }
     }
 }

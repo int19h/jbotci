@@ -28,8 +28,8 @@ use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 
 use crate::references::ReferenceDisplayModel;
-use crate::{GlyphStyle, Indentation, LojbanScript, OutputError, TreeRenderOptions};
-use jbotci_orthography::render_latin_word_surface_for_script;
+use crate::{GlyphStyle, Indentation, LojbanOrthography, OutputError, TreeRenderOptions};
+use jbotci_orthography::render_latin_word_surface_for_orthography;
 
 #[cfg(any(test, feature = "fixture-test-support"))]
 pub mod fixture_test_support;
@@ -803,7 +803,7 @@ fn render_tree_value_with_budget_and_trace(
     let mut renderer = TreeRenderer {
         color: options.color,
         glyphs: options.glyphs,
-        script: options.script,
+        orthography: options.orthography,
         phonemes: options.view_phonemes(),
         indent_step: options.indent,
         show_spans: options.show_spans,
@@ -2780,26 +2780,30 @@ fn elided_cmavo_tree_value_with_leaf(
 fn elided_cmavo_text(cmavo: Cmavo, options: TreeRenderOptions) -> String {
     let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
         .expect("cmavo canonical text is valid phoneme text");
-    word_leaf_in_script(
+    word_leaf_in_orthography(
         WordKind::Cmavo,
         crate::surface::render_phonemes(&phonemes, options.view_phonemes()),
-        options.script,
+        options.orthography,
     )
 }
 
-/// A word leaf in `script`. The renderer builds every leaf in Latin first,
+/// A word leaf in `orthography`. The renderer builds every leaf in Latin first,
 /// so a Latin tree keeps that text without a copy. The writer trace and the
 /// provenance table record the returned text, which is what the writer emits.
 /// Reference labels use the same text, so a label quotes a word in the
 /// orthography of the tree.
 #[requires(true)]
 #[ensures(true)]
-#[expensive_ensures(script == LojbanScript::Latin -> ret == old(latin.clone()))]
-pub(crate) fn word_leaf_in_script(kind: WordKind, latin: String, script: LojbanScript) -> String {
-    if script == LojbanScript::Latin {
+#[expensive_ensures(orthography == LojbanOrthography::Latin -> ret == old(latin.clone()))]
+pub(crate) fn word_leaf_in_orthography(
+    kind: WordKind,
+    latin: String,
+    orthography: LojbanOrthography,
+) -> String {
+    if orthography == LojbanOrthography::Latin {
         latin
     } else {
-        render_latin_word_surface_for_script(script, kind, &latin)
+        render_latin_word_surface_for_orthography(orthography, kind, &latin)
     }
 }
 
@@ -3053,7 +3057,7 @@ pub(crate) fn collapse_value_with_provenance(
 struct TreeRenderer<'references> {
     color: bool,
     glyphs: GlyphStyle,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     phonemes: PhonemeRenderOptions,
     indent_step: Indentation,
     show_spans: bool,
@@ -3542,7 +3546,7 @@ impl TreeRenderer<'_> {
             output.push_str(&self.punctuation_token(self.glyphs.slot_open()));
             let text = match slot {
                 crate::references::ReferenceSlotName::Fai => {
-                    crate::references::fai_slot_display_text(self.script, self.phonemes)
+                    crate::references::fai_slot_display_text(self.orthography, self.phonemes)
                 }
                 _ => slot.text(),
             };
@@ -4259,7 +4263,7 @@ fn word_node_value(
     };
     // A decomposed lujvo joins its Latin rafsi with the separator glyph, and
     // the whole leaf is written in the orthography, as the brackets do.
-    let phonemes = word_leaf_in_script(kind, phonemes, options.script);
+    let phonemes = word_leaf_in_orthography(kind, phonemes, options.orthography);
     leaf_budget
         .charge(phonemes.len())
         .map_err(|error| OutputError::Limit { limit: error.limit })?;

@@ -10,7 +10,7 @@ use jbotci_morphology::{
     Cmavo, PhonemeRenderOptions, Phonemes, Word, WordKind, WordLike, WordLikeData,
     canonicalize_text, segment_words_with_modifiers,
 };
-use jbotci_orthography::{LojbanScript, render_latin_word_surface_for_script};
+use jbotci_orthography::{LojbanOrthography, render_latin_word_surface_for_orthography};
 use jbotci_semantics::references::{
     DiscourseReferences, GeneratedReferenceAnalysis, GeneratedSyntaxIndex, PlaceAnalysis,
     PlaceFrameKind, PlaceSlot, RawSyntaxNodeId, ReferenceEdgeId, ReferenceKind, ReferenceTarget,
@@ -25,8 +25,8 @@ use jbotci_tree::TreeVisitor;
 use serde::{Deserialize, Serialize};
 
 use crate::TreeRenderOptions;
-use crate::surface::phoneme_render_options_for_script;
-use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_script};
+use crate::surface::phoneme_render_options_for_orthography;
+use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthography};
 
 /// A reference name. `stem` is the start of the word that the name stands
 /// for, and `stem_kind` is the kind of that word. A view that writes the
@@ -71,19 +71,25 @@ impl ReferenceSlotName {
     }
 }
 
-/// The slot text of a `fai` place label in `script`. The slot names the
+/// The slot text of a `fai` place label in `orthography`. The slot names the
 /// cmavo `fai`, so a view in another orthography writes it like a word
 /// leaf, with `phonemes`. Latin keeps the plain text `fai`, which is also
 /// the slot key.
 #[requires(true)]
-#[ensures(script == LojbanScript::Latin -> ret == "fai")]
+#[ensures(orthography == LojbanOrthography::Latin -> ret == "fai")]
 #[ensures(!ret.is_empty())]
-pub fn fai_slot_display_text(script: LojbanScript, phonemes: PhonemeRenderOptions) -> String {
-    if script == LojbanScript::Latin {
+pub fn fai_slot_display_text(
+    orthography: LojbanOrthography,
+    phonemes: PhonemeRenderOptions,
+) -> String {
+    if orthography == LojbanOrthography::Latin {
         return Cmavo::Fai.canonical_text().to_owned();
     }
-    let latin = FAI_PHONEMES.render(phoneme_render_options_for_script(script, phonemes));
-    render_latin_word_surface_for_script(script, WordKind::Cmavo, &latin)
+    let latin = FAI_PHONEMES.render(phoneme_render_options_for_orthography(
+        orthography,
+        phonemes,
+    ));
+    render_latin_word_surface_for_orthography(orthography, WordKind::Cmavo, &latin)
 }
 
 /// The phonemes of the cmavo `fai`. The canonical text `fai` does not say
@@ -1185,7 +1191,7 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> ReferenceLabe
         kind,
         // A modal place label quotes the words of its tag, and the tree
         // writes those words in its orthography.
-        text: word_leaf_in_script(kind, text, options.script),
+        text: word_leaf_in_orthography(kind, text, options.orthography),
     })
 }
 

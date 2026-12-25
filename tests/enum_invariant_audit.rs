@@ -3722,8 +3722,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This test command carries the pass request.",
     ),
     (
-        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Script",
-        "Every script is a valid request.",
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Orthography",
+        "Every orthography is a valid request.",
     ),
     (
         "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::GentufaView",
@@ -4195,11 +4195,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "xtask-common/src/fixtures/mod.rs:BracketExpectations::Legacy",
-        "fixture bracket expectation wrapper delegates text validity to TextExpectation and restricts script selection through accessors",
+        "fixture bracket expectation wrapper delegates text validity to TextExpectation and restricts orthography selection through accessors",
     ),
     (
-        "xtask-common/src/fixtures/mod.rs:BracketExpectations::Scripts",
-        "fixture bracket expectation wrapper delegates per-script optionality to ScriptBracketExpectations",
+        "xtask-common/src/fixtures/mod.rs:BracketExpectations::Orthographies",
+        "fixture bracket expectation wrapper delegates per-orthography optionality to OrthographyBracketExpectations",
     ),
     (
         "xtask-common/src/fixtures/mod.rs:FixtureError::DuplicateId",

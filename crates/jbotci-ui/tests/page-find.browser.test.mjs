@@ -723,11 +723,11 @@ const HOST_CASES = [
   {
     case: "vlacku-matrix",
     run: async (host) => {
-      for (const [script, expected] of [["latin", 9], ["cyrillic", 9], ["zbalermorna", 3]]) {
-        await host.page.evaluate((script) => window.__host.set_script(script), script);
+      for (const [orthography, expected] of [["latin", 9], ["cyrillic", 9], ["zbalermorna", 3]]) {
+        await host.page.evaluate((orthography) => window.__host.set_orthography(orthography), orthography);
         await host.settle();
-        const query = await host.page.evaluate((script) => window.__host.lojban_text(script, "spageti"), script);
-        checkFound(await host.find(query), `${script} spageti`, { count: expected });
+        const query = await host.page.evaluate((orthography) => window.__host.lojban_text(orthography, "spageti"), orthography);
+        checkFound(await host.find(query), `${orthography} spageti`, { count: expected });
         checkFound(await host.find("Download"), "Download", { count: 1 });
       }
     },
@@ -914,12 +914,12 @@ const HOST_CASES = [
     run: async (host) => {
       checkFound(await host.find("bro"), "bro", { count: 2, marks: [0, 1] });
       checkFound(await host.find("none"), "none", { count: 1 });
-      for (const script of ["latin", "cyrillic", "zbalermorna"]) {
-        await host.page.evaluate((script) => window.__host.set_script(script), script);
+      for (const orthography of ["latin", "cyrillic", "zbalermorna"]) {
+        await host.page.evaluate((orthography) => window.__host.set_orthography(orthography), orthography);
         await host.settle();
         for (const word of ["klama", "bangu", "zmadu"]) {
-          const shown = await host.page.evaluate(([script, word]) => window.__host.lojban_text(script, word), [script, word]);
-          checkFound(await host.find(shown), `${script} ${word}`, { count: 1 });
+          const shown = await host.page.evaluate(([orthography, word]) => window.__host.lojban_text(orthography, word), [orthography, word]);
+          checkFound(await host.find(shown), `${orthography} ${word}`, { count: 1 });
         }
       }
     },

@@ -5148,9 +5148,9 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn kept_words_use_the_selected_script() {
+    fn kept_words_use_the_selected_orthography() {
         let options = BracketRenderOptions {
-            script: jbotci_orthography::LojbanScript::Cyrillic,
+            orthography: jbotci_orthography::LojbanOrthography::Cyrillic,
             ..acceptance_options()
         };
         let document = project("li mo'e lo danlu te'u su'i re", options);

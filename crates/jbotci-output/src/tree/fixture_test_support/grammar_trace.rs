@@ -357,7 +357,7 @@ pub struct IndependentGrammarTrace {
 impl IndependentGrammarTrace {
     /// Build and cross-check an independent grammar trace from a recovered parse.
     #[requires(
-        options.script == jbotci_orthography::LojbanScript::Latin,
+        options.orthography == jbotci_orthography::LojbanOrthography::Latin,
         "the oracle writes Latin leaf text, so it checks only Latin trees"
     )]
     #[ensures(ret.as_ref().is_ok_and(|trace| !trace.nodes.is_empty()) || ret.is_err())]
@@ -406,7 +406,7 @@ impl IndependentGrammarTrace {
 
     /// Build an independent grammar trace from a strict syntax tree.
     #[requires(
-        options.script == jbotci_orthography::LojbanScript::Latin,
+        options.orthography == jbotci_orthography::LojbanOrthography::Latin,
         "the oracle writes Latin leaf text, so it checks only Latin trees"
     )]
     #[ensures(ret.as_ref().is_ok_and(|trace| !trace.nodes.is_empty() && !trace.has_recovery_errors) || ret.is_err())]
@@ -580,7 +580,7 @@ struct IndependentTraceVisitor<'a> {
 
 impl<'a> IndependentTraceVisitor<'a> {
     #[requires(
-        options.script == jbotci_orthography::LojbanScript::Latin,
+        options.orthography == jbotci_orthography::LojbanOrthography::Latin,
         "the oracle writes Latin leaf text, so it checks only Latin trees"
     )]
     #[ensures(ret.nodes.borrow().is_empty() && ret.leaves.borrow().is_empty())]

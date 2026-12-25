@@ -235,8 +235,8 @@ use jbotci_morphology::{
 use jbotci_output::{
     BracketRenderOptions, DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DefinitionPlaceMap,
     DiagnosticDetailMode, DiagnosticRenderOptions, GlideMark, GlyphStyle, JsonRenderOptions,
-    LojbanScript, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
-    phoneme_render_options_for_script, render_json_value_with_options, render_trace_report,
+    LojbanOrthography, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
+    phoneme_render_options_for_orthography, render_json_value_with_options, render_trace_report,
 };
 use jbotci_phonetic::{AlineFeature, AlineNormalizer, AlineParameters, AlineSaliences};
 use jbotci_search::vlacku::{
@@ -596,14 +596,14 @@ pub enum Orthography {
     Latin,
     /// The Cyrillic orthography.
     Cyrillic,
-    /// Zbalermorna, the native Lojban script. Its letters are Private Use Area
+    /// Zbalermorna, the native Lojban orthography. Its letters are Private Use Area
     /// characters from U+ED80.
     Zbalermorna,
 }
 
-impl From<Orthography> for LojbanScript {
+impl From<Orthography> for LojbanOrthography {
     #[requires(true)]
-    #[ensures((orthography == Orthography::Latin) == (ret == LojbanScript::Latin))]
+    #[ensures((orthography == Orthography::Latin) == (ret == LojbanOrthography::Latin))]
     fn from(orthography: Orthography) -> Self {
         match orthography {
             Orthography::Latin => Self::Latin,
@@ -1898,7 +1898,7 @@ fn phoneme_render_options(
     };
     // Cyrillic and Zbalermorna spell a glide with its own letter, so the
     // transliteration needs the glides marked, as in the web app.
-    phoneme_render_options_for_script(
+    phoneme_render_options_for_orthography(
         orthography.into(),
         PhonemeRenderOptions {
             mark_stress: mark_stress
