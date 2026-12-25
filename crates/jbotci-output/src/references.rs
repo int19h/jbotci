@@ -20,7 +20,7 @@ use jbotci_syntax::tree::Token;
 use jbotci_tree::TreeVisitor;
 
 use crate::TreeRenderOptions;
-use crate::tree::TreeValue;
+use crate::tree::{TreeValue, word_leaf_in_script};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[invariant(true)]
@@ -1117,7 +1117,9 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> TreeWordLabel
     };
     TreeWordLabel {
         constructor: word_constructor_name(kind),
-        text,
+        // A modal place label quotes the words of its tag, and the tree
+        // writes those words in its orthography.
+        text: word_leaf_in_script(kind, text, options.script),
     }
 }
 

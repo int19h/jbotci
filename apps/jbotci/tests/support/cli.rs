@@ -6613,6 +6613,26 @@ fn gentufa_tree_orthography_covers_word_leaves_elided_words_and_rafsi() {
          bridi_tail: SelbriSimpleBridiTail {\n    selbri: Gismu \"кла́ма\",\n    \
          vau: Cmavo \"вау\",\n  },\n}\n"
     );
+    // A place label quotes the words that it refers to in the same
+    // orthography as the leaves, including the words of a modal tag.
+    let refs = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--orthography",
+        "cyrillic",
+        "--format",
+        "tree",
+        "--show-refs",
+        "mi klama bau la lojban fi'o tavla do",
+    ]);
+    for expected in [
+        "к⟨1⟩→ Cmavo \"ми\"",
+        "selbri: Gismu \"кла́ма\" →к",
+        "sumti: к⟨баў⟩→ NameSumti",
+        "sumti: к⟨фио та́вла⟩→ Cmavo \"до\"",
+    ] {
+        assert!(refs.contains(expected), "{expected}: {refs}");
+    }
 }
 
 #[test]

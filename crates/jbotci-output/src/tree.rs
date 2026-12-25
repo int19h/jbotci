@@ -2782,10 +2782,12 @@ fn elided_cmavo_text(cmavo: Cmavo, options: TreeRenderOptions) -> String {
 /// A word leaf in `script`. The renderer builds every leaf in Latin first,
 /// so a Latin tree keeps that text without a copy. The writer trace and the
 /// provenance table record the returned text, which is what the writer emits.
+/// Reference labels use the same text, so a label quotes a word in the
+/// orthography of the tree.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(script == LojbanScript::Latin -> ret == old(latin.clone()))]
-fn word_leaf_in_script(kind: WordKind, latin: String, script: LojbanScript) -> String {
+pub(crate) fn word_leaf_in_script(kind: WordKind, latin: String, script: LojbanScript) -> String {
     if script == LojbanScript::Latin {
         latin
     } else {
