@@ -917,11 +917,17 @@ pub(crate) fn render_search_output_in_scope(
                     }
                 }
                 let preview = truncate_preview(&item.chunk.text, 420);
-                let preview = render::dialect_text_in_scope(&preview, dialect, &scope);
+                // A status note writes the preview after its label, in the
+                // middle of a line. Any other preview starts a block.
                 if item.chunk.is_status_note() {
-                    render::push_status_note_markdown(&mut rendered, &preview);
+                    render::push_status_note_markdown(
+                        &mut rendered,
+                        &render::dialect_text_in_scope(&preview, dialect, &scope),
+                    );
                 } else {
-                    rendered.push_str(&preview);
+                    rendered.push_str(&render::dialect_block_text_in_scope(
+                        &preview, dialect, false, &scope,
+                    ));
                 }
                 rendered.push_str("\n\n");
             }
@@ -2046,7 +2052,8 @@ mod tests {
 
     /// The title and the place of a GitHub search hit follow the rule for book
     /// text: each `<` and `&` gets a backslash, so a tag or an entity written
-    /// as text in the book stays text.
+    /// as text in the book stays text. The preview starts a block, so its
+    /// text cannot open one.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -2060,6 +2067,7 @@ mod tests {
             .with_data(bityzba::data! {
                 label: "a <b> & c".to_owned(),
                 section_title: "x <y> &amp;".to_owned(),
+                text: "# word".to_owned(),
             });
         let output = CuktaSearchOutput {
             mode: CuktaSearchMode::Word,
@@ -2085,6 +2093,8 @@ mod tests {
             "{markdown}"
         );
         assert!(markdown.contains(" x \\<y> \\&amp;\n\n"), "{markdown}");
+        // The preview starts a block, so its text opens none.
+        assert!(markdown.ends_with("\n\n\\# word\n\n"), "{markdown}");
     }
 
     /// The presentational role is a canonical name by construction, so serde
@@ -2540,6 +2550,28 @@ mod tests {
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
             );
             assert_eq!(sha256_hex(&rendered), expected_sha256, "{reference}");
+        }
+    }
+
+    /// Item 9 of the EBNF notation list defines `#`. On GitHub the item
+    /// starts with that literal `#`, so it gets a backslash and stays an
+    /// ordinary item instead of a heading. Item 6 keeps its `&` escape.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_ebnf_notation_items_keep_their_symbols() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let section = cll_lookup_section(site, "ebnf-about").expect("the section exists");
+        let rendered = render_section(
+            site,
+            section,
+            CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+        );
+        for item in [
+            "\n6. \\& represents and/or.",
+            "\n9. \\# is shorthand for \u{201c}[free ...]\u{201d}, a construct which appears in many places.\n",
+        ] {
+            assert!(rendered.contains(item), "{item:?}\n{rendered}");
         }
     }
 

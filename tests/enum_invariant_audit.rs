@@ -10,6 +10,22 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-cll/src/render/markdown.rs:BlockStartLiteral::Measured",
+        "Any length of literal text can come before the first markup.",
+    ),
+    (
+        "crates/jbotci-cll/src/render/markdown.rs:BlockStartLiteral::Measuring",
+        "Any length of literal text can start a block.",
+    ),
+    (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubBlockStartEscape::Backslash",
+        "The offset is relative to a line that the type does not hold.",
+    ),
+    (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubBlockStartEscape::IndentEntity",
+        "The offset is relative to a line that the type does not hold.",
+    ),
+    (
         "crates/jbotci-jvozba/src/failure.rs:CandidateFailure::Recognition",
         "The plan rejection is a validated morphology type.",
     ),

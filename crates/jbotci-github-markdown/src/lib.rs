@@ -14,6 +14,11 @@
 //! - [`write_github_markup_text`] writes text whose Markdown markup stays
 //!   live, but which cannot start HTML.
 //!
+//! [`github_block_start_escape`] finds the one change that keeps the start
+//! of a line of such text from opening a block, such as a heading or a list.
+//! The caller applies it with [`GithubBlockStartEscape::write`] to text that
+//! is its own literal text, never to markup that it wrote itself.
+//!
 //! Both text writers use one rule for `<` and `&`: each one gets a
 //! backslash. CommonMark lets a backslash escape any ASCII punctuation, so
 //! `\<` always shows `<` and `\&` always shows `&`. The rule looks at no
@@ -25,7 +30,7 @@ use std::fmt;
 use std::ops::Deref;
 
 #[allow(unused_imports)]
-use bityzba::{ensures, expensive_ensures, invariant, requires};
+use bityzba::{ensures, expensive_ensures, expensive_requires, invariant, requires};
 
 /// Writes `tex` as inline math: `` $`tex`$ ``.
 ///
@@ -116,6 +121,173 @@ where
     output.write_str(&text[start..])
 }
 
+/// The change that keeps the start of a line of live Markdown from opening a
+/// block, from [`github_block_start_escape`]. `at` is a byte offset in that
+/// line.
+#[invariant(::Backslash { .. } => true)]
+#[invariant(::IndentEntity { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubBlockStartEscape {
+    /// A backslash goes before the ASCII punctuation character at `at`.
+    Backslash { at: usize },
+    /// The space or tab at `at` becomes `&#32;` or `&#9;`, so the indent no
+    /// longer reaches four columns.
+    IndentEntity { at: usize },
+}
+
+impl GithubBlockStartEscape {
+    /// The byte offset of the escape in its line.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn at(self) -> usize {
+        match self {
+            Self::Backslash { at } | Self::IndentEntity { at } => at,
+        }
+    }
+
+    /// Writes `text` with this escape. `text` is the part of the line that
+    /// starts at byte `offset` and holds the byte of the escape.
+    #[requires(offset <= self.at() && self.at() < offset + text.len())]
+    #[requires(match self {
+        Self::Backslash { at } => text.as_bytes()[at - offset].is_ascii_punctuation(),
+        Self::IndentEntity { at } => matches!(text.as_bytes()[at - offset], b' ' | b'\t'),
+    })]
+    #[ensures(true)]
+    pub fn write(self, output: &mut impl fmt::Write, text: &str, offset: usize) -> fmt::Result {
+        let local = self.at() - offset;
+        output.write_str(&text[..local])?;
+        match self {
+            Self::Backslash { .. } => {
+                output.write_char('\\')?;
+                output.write_str(&text[local..])
+            }
+            Self::IndentEntity { .. } => {
+                output.write_str(if text.as_bytes()[local] == b' ' {
+                    "&#32;"
+                } else {
+                    "&#9;"
+                })?;
+                output.write_str(&text[local + 1..])
+            }
+        }
+    }
+}
+
+/// The escape that keeps the first line of `line`, live Markdown, from
+/// opening a block.
+///
+/// The line starts a block, such as a paragraph or the content after a list
+/// marker or a quote prefix. When `under_text` is set, the line instead
+/// continues a paragraph, so only a block that can interrupt a paragraph
+/// counts. The blocks are:
+///
+/// - an indented code block, which cannot interrupt a paragraph;
+/// - an ATX heading, a block quote, a fenced code block and a thematic break;
+/// - a bullet or ordered list item; under text, only one that is not empty,
+///   and an ordered one only when it starts at 1;
+/// - under text, a setext underline or a one-column table line;
+/// - at a block start, a link reference or footnote definition. A line that
+///   starts with `[label]:` gets the escape whether or not a destination
+///   follows. The brackets are the caller's literal text, so `\[` shows the
+///   same as `[`.
+///
+/// An HTML block starts with `<`. The text writers of this crate put a
+/// backslash before every `<`, so this function does not look for one.
+#[requires(true)]
+#[ensures(ret.is_none_or(|escape| escape.at() < line.len()))]
+pub fn github_block_start_escape(line: &str, under_text: bool) -> Option<GithubBlockStartEscape> {
+    let first_line = line.find(['\n', '\r']).map_or(line, |end| &line[..end]);
+    if indented_code_byte(first_line).is_some() {
+        return (!under_text).then_some(GithubBlockStartEscape::IndentEntity { at: 0 });
+    }
+    let at = first_line
+        .as_bytes()
+        .iter()
+        .take(3)
+        .take_while(|byte| **byte == b' ')
+        .count();
+    let tail = &first_line[at..];
+    let backslash = |offset: usize| Some(GithubBlockStartEscape::Backslash { at: at + offset });
+    let tail_bytes = tail.as_bytes();
+    let &first = tail_bytes.first()?;
+    let has_content_after = |marker: usize| commonmark_line_has_text(&tail[marker..]);
+    let hashes = tail_bytes.iter().take_while(|byte| **byte == b'#').count();
+    if (1..=6).contains(&hashes) && ends_line_marker(tail_bytes, hashes) {
+        return backslash(0);
+    }
+    if first == b'>' {
+        return backslash(0);
+    }
+    let fence = tail_bytes.iter().take_while(|byte| **byte == first).count();
+    if fence >= 3 && (first == b'~' || (first == b'`' && !tail[fence..].contains('`'))) {
+        return backslash(0);
+    }
+    if thematic_break_bytes(tail).is_some() {
+        return backslash(0);
+    }
+    if matches!(first, b'-' | b'+' | b'*')
+        && ends_line_marker(tail_bytes, 1)
+        && (!under_text || has_content_after(1))
+    {
+        return backslash(0);
+    }
+    let digits = tail_bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if (1..=9).contains(&digits)
+        && matches!(tail_bytes.get(digits), Some(b'.' | b')'))
+        && ends_line_marker(tail_bytes, digits + 1)
+        && (!under_text || (&tail[..digits] == "1" && has_content_after(digits + 1)))
+    {
+        return backslash(digits);
+    }
+    if under_text {
+        return (setext_underline(tail) || one_column_delimiter(tail))
+            .then_some(GithubBlockStartEscape::Backslash { at });
+    }
+    starts_definition(tail).then_some(GithubBlockStartEscape::Backslash { at })
+}
+
+/// True when a line marker of `length` bytes at the start of `bytes` ends
+/// there: a space, a tab or the end of the line follows it.
+#[requires(length <= bytes.len())]
+#[ensures(true)]
+fn ends_line_marker(bytes: &[u8], length: usize) -> bool {
+    bytes
+        .get(length)
+        .is_none_or(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+/// True when `tail` starts like a link reference or footnote definition: a
+/// `[`, a label of at most 999 characters, then `]:`. The label holds no
+/// unescaped bracket and a character that is not a space, a tab or a line
+/// ending.
+#[requires(true)]
+#[ensures(ret -> tail.starts_with('['))]
+fn starts_definition(tail: &str) -> bool {
+    let Some(rest) = tail.strip_prefix('[') else {
+        return false;
+    };
+    let mut escaped = false;
+    for (count, (index, character)) in rest.char_indices().enumerate() {
+        if count > 999 {
+            return false;
+        }
+        match character {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => return false,
+            ']' => {
+                return rest[index + 1..].starts_with(':')
+                    && commonmark_line_has_text(&rest[..index]);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Where the next text starts, for [`write_github_text`].
 ///
 /// A line marker, such as `#` or `-`, is markup only at the start of a line,
@@ -204,10 +376,10 @@ where
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 #[ensures(ret.last().is_some_and(|(_, ending)| ending.is_empty()))]
-#[ensures(ret.iter().all(|(line, ending)| {
+#[expensive_ensures(ret.iter().all(|(line, ending)| {
     !line.contains(['\n', '\r']) && matches!(*ending, "" | "\n" | "\r" | "\r\n")
 }))]
-#[ensures(ret.iter().map(|(line, ending)| line.len() + ending.len()).sum::<usize>() == text.len())]
+#[expensive_ensures(ret.iter().map(|(line, ending)| line.len() + ending.len()).sum::<usize>() == text.len())]
 pub fn commonmark_lines(text: &str) -> Vec<(&str, &str)> {
     let bytes = text.as_bytes();
     let mut lines = Vec::new();
@@ -251,7 +423,7 @@ pub fn commonmark_line_has_text(line: &str) -> bool {
 /// line stays text. If `under_text` is also set, a setext underline stays
 /// text, and so does a one-column table line. An indented code block stays
 /// text when the line starts the text or follows a blank line.
-#[requires(!line.contains(['\n', '\r']))]
+#[expensive_requires(!line.contains(['\n', '\r']))]
 #[ensures(true)]
 fn write_github_line(
     output: &mut impl fmt::Write,
@@ -343,11 +515,7 @@ fn write_github_marker(output: &mut impl fmt::Write, marker: &str) -> fmt::Resul
 #[ensures(ret.is_none_or(|skip| skip > 0 && skip <= tail.len()))]
 fn line_marker_bytes(tail: &str) -> Option<usize> {
     let bytes = tail.as_bytes();
-    let ends_marker = |at: usize| {
-        bytes
-            .get(at)
-            .is_none_or(|byte| matches!(byte, b' ' | b'\t'))
-    };
+    let ends_marker = |at: usize| ends_line_marker(bytes, at);
     let &first = bytes.first()?;
     let hashes = bytes.iter().take_while(|byte| **byte == b'#').count();
     if (1..=6).contains(&hashes) && ends_marker(hashes) {
@@ -414,7 +582,8 @@ fn setext_underline(tail: &str) -> bool {
 /// and a form feed as a space in a delimiter line. A line of only `-` is
 /// also a setext underline, and both rules escape the first character.
 #[requires(true)]
-#[ensures(ret -> tail.starts_with([':', '-']) && tail.contains('-'))]
+#[ensures(ret -> tail.starts_with([':', '-']))]
+#[expensive_ensures(ret -> tail.contains('-'))]
 fn one_column_delimiter(tail: &str) -> bool {
     let bytes = tail.as_bytes();
     matches!(bytes.first(), Some(b':' | b'-'))
@@ -534,6 +703,109 @@ mod tests {
         assert_eq!(output, "*a* \\<sub>1\\</sub> \\&amp; b \\< c \\& d \\<");
         output.push_str("b>");
         assert!(output.ends_with("\\<b>"));
+    }
+
+    /// `line` with the escape that `github_block_start_escape` finds.
+    #[requires(true)]
+    #[ensures(true)]
+    fn block_start(line: &str, under_text: bool) -> String {
+        match github_block_start_escape(line, under_text) {
+            Some(escape) => {
+                let mut output = String::new();
+                escape.write(&mut output, line, 0).unwrap();
+                output
+            }
+            None => line.to_owned(),
+        }
+    }
+
+    /// Each block that live text could open at the start of a block gets
+    /// one escape, and text that opens no block stays as it is.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_block_start_escapes_the_marker_of_each_block() {
+        for (line, expected) in [
+            ("# word", "\\# word"),
+            ("## word", "\\## word"),
+            ("###### x", "\\###### x"),
+            ("#", "\\#"),
+            ("  # word", "  \\# word"),
+            ("> word", "\\> word"),
+            ("- word", "\\- word"),
+            ("+ word", "\\+ word"),
+            ("* word", "\\* word"),
+            ("-", "\\-"),
+            ("1. word", "1\\. word"),
+            ("123456789) word", "123456789\\) word"),
+            ("---", "\\---"),
+            ("_ _ _", "\\_ _ _"),
+            ("```rust", "\\```rust"),
+            ("~~~ a ` b", "\\~~~ a ` b"),
+            ("[label]: /url", "\\[label]: /url"),
+            ("[^note]: text", "\\[^note]: text"),
+            ("    code", "&#32;   code"),
+            ("\tcode", "&#9;code"),
+            // None of these opens a block.
+            ("a # b", "a # b"),
+            ("#word", "#word"),
+            ("####### seven", "####### seven"),
+            ("1234567890. ten digits", "1234567890. ten digits"),
+            ("-word", "-word"),
+            ("``` a ` b", "``` a ` b"),
+            ("``code``", "``code``"),
+            ("===", "==="),
+            ("[a]", "[a]"),
+            ("[ ]: x", "[ ]: x"),
+            ("[a[b]]: x", "[a[b]]: x"),
+            ("*a*", "*a*"),
+            ("    ", "    "),
+        ] {
+            assert_eq!(block_start(line, false), expected, "{line:?}");
+        }
+    }
+
+    /// A line that continues a paragraph opens only a block that can
+    /// interrupt the paragraph.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_line_under_text_escapes_only_what_interrupts_a_paragraph() {
+        for (line, expected) in [
+            ("# word", "\\# word"),
+            ("> word", "\\> word"),
+            ("- word", "\\- word"),
+            ("1. word", "1\\. word"),
+            ("===", "\\==="),
+            (":-", "\\:-"),
+            ("---", "\\---"),
+            ("```", "\\```"),
+            // A lone hyphen is a setext underline, which turns the line
+            // above into a heading.
+            ("-", "\\-"),
+            // An empty item, an ordered item that does not start at 1, an
+            // indented line and a definition cannot interrupt a paragraph.
+            ("*", "*"),
+            ("1.", "1."),
+            ("2. word", "2. word"),
+            ("    code", "    code"),
+            ("[label]: /url", "[label]: /url"),
+        ] {
+            assert_eq!(block_start(line, true), expected, "{line:?}");
+        }
+    }
+
+    /// The escape applies to the part of the line that holds it, so a
+    /// caller can write a line in pieces.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_escape_applies_to_the_piece_that_holds_it() {
+        let escape = github_block_start_escape("12. word", false).unwrap();
+        assert_eq!(escape, GithubBlockStartEscape::Backslash { at: 2 });
+        let mut output = String::from("12");
+        escape.write(&mut output, ". word", 2).unwrap();
+        assert_eq!(output, "12\\. word");
     }
 
     /// Literal text escapes inline markup, and a line marker at the start
