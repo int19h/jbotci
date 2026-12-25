@@ -746,14 +746,14 @@ fn Host() -> Element {
     rsx! {
         div { class: "spa-shell",
             div { class: "app-topbar page-find-host-topbar",
-                { render_page_find_control(route_value, page_find_state, find.paint()) }
+                { render_page_find_control(route_value, page_find_state, &find) }
             }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
                     if keyed_rows {
-                        { render_page_find_presentation(&find) }
+                        { render_page_find_presentation(find.presentation()) }
                     } else {
-                        { render_route_page(route_value, pages, "", find) }
+                        { render_route_page(route_value, pages, "", find.into_presentation()) }
                     }
                 }
             }

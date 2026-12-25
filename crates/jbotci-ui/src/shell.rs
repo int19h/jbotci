@@ -418,7 +418,6 @@ pub(super) fn AppShell() -> Element {
     let route_find = use_page_find_presentation(route, page_find_state, move || {
         route_find_view(*route.read(), route_pages, &route_view_base_path)
     });
-    let page_find_paint = route_find.paint().clone();
     let committed_gentufa_state = gentufa_state_from_parts(
         &parsed_text_value,
         &parsed_dialect_value,
@@ -1138,13 +1137,13 @@ pub(super) fn AppShell() -> Element {
                 topbar_settings_open,
                 *topbar_nav_layout.read(),
                 page_find_state,
-                &page_find_paint,
+                &route_find,
                 &activity_value,
                 activity_indicator_visible_value,
             ) }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
-                    { render_route_page(route_value, route_pages, &base_path, route_find.clone()) }
+                    { render_route_page(route_value, route_pages, &base_path, route_find.into_presentation()) }
                 }
             }
             ReferenceTooltipLayer { state: reference_hover, route: route_value, script: settings_value.script }
@@ -1169,7 +1168,7 @@ pub(super) fn render_topbar(
     settings_open: Signal<bool>,
     nav_layout: TopbarNavLayout,
     page_find_state: Signal<PageFindState>,
-    page_find: &PageFindPaint,
+    page_find: &DrawnPageFind,
     activity: &AsyncActivityState,
     activity_visible: bool,
 ) -> Element {
@@ -1600,19 +1599,20 @@ pub(super) fn topbar_carousel_route_label(route: AppRoute) -> &'static str {
 pub(super) fn render_page_find_control(
     route: AppRoute,
     mut page_find_state: Signal<PageFindState>,
-    page_find: &PageFindPaint,
+    page_find: &DrawnPageFind,
 ) -> Element {
-    let query = page_find.query().to_owned();
+    let paint = page_find.paint();
+    let query = paint.query().to_owned();
     let placeholder = page_find_placeholder(route);
-    let match_count = page_find.match_count();
-    let counter = page_find_counter_text(page_find.active_index, match_count, !query.is_empty());
+    let match_count = paint.match_count();
+    let counter = page_find_counter_text(paint.active_index, match_count, !query.is_empty());
     let controls_disabled = match_count == 0;
     let query_for_keydown = query.clone();
     // Each handler steps in the result set that this control drew. The
     // shared boundary rejects the step if that set is no longer current.
-    let index_for_keydown = page_find.index.clone();
-    let index_for_previous = page_find.index.clone();
-    let index_for_next = page_find.index.clone();
+    let find_for_keydown = page_find.clone();
+    let find_for_previous = page_find.clone();
+    let find_for_next = page_find.clone();
     rsx! {
         div { class: "page-find-control", role: "search",
             span { class: "page-find-icon", aria_hidden: "true",
@@ -1649,8 +1649,17 @@ pub(super) fn render_page_find_control(
                         } else {
                             PageFindDirection::Next
                         };
+                        // Read the view outside `with_mut`. After a change
+                        // to the page, the read runs the build of the page.
+                        let current_view = find_for_keydown.current_view();
                         page_find_state.with_mut(|state| {
-                            step_page_find(state, route, direction, index_for_keydown.as_deref());
+                            step_page_find(
+                                state,
+                                route,
+                                direction,
+                                find_for_keydown.presentation(),
+                                &current_view,
+                            );
                         });
                     } else if key == Key::Escape && !query_for_keydown.is_empty() {
                         event.prevent_default();
@@ -1703,12 +1712,14 @@ pub(super) fn render_page_find_control(
                     title: "Previous",
                     disabled: controls_disabled,
                     onclick: move |_| {
+                        let current_view = find_for_previous.current_view();
                         page_find_state.with_mut(|state| {
                             step_page_find(
                                 state,
                                 route,
                                 PageFindDirection::Previous,
-                                index_for_previous.as_deref(),
+                                find_for_previous.presentation(),
+                                &current_view,
                             );
                         });
                     },
@@ -1736,12 +1747,14 @@ pub(super) fn render_page_find_control(
                     title: "Next",
                     disabled: controls_disabled,
                     onclick: move |_| {
+                        let current_view = find_for_next.current_view();
                         page_find_state.with_mut(|state| {
                             step_page_find(
                                 state,
                                 route,
                                 PageFindDirection::Next,
-                                index_for_next.as_deref(),
+                                find_for_next.presentation(),
+                                &current_view,
                             );
                         });
                     },
