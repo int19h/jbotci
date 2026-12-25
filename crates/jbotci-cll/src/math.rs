@@ -365,14 +365,25 @@ fn render_math_body(node: Node<'_, '_>) -> String {
     }
 }
 
+/// The MathML of the children of `parent`.
+///
+/// The text of a token element stays its own text, so `<mi>x</mi>` keeps the
+/// italic of a one-letter identifier and `<mo>+</mo>` keeps the spacing of
+/// an operator. Other text is not MathML content, so it goes in an `mtext`.
 #[requires(parent.is_element())]
 #[ensures(true)]
 fn render_math_nodes(parent: Node<'_, '_>) -> String {
+    let in_token = matches!(parent.tag_name().name(), "mi" | "mn" | "mo" | "mtext");
     let mut parts = Vec::new();
     for child in parent.children() {
         if child.is_text() {
             let text = trim_xml_space(child.text().unwrap_or_default());
-            if !text.is_empty() {
+            if text.is_empty() {
+                continue;
+            }
+            if in_token {
+                parts.push(escape_html(text));
+            } else {
                 parts.push(format!("<mtext>{}</mtext>", escape_html(text)));
             }
         } else if child.is_element() {
@@ -1841,8 +1852,8 @@ mod tests {
     use roxmltree::Document;
 
     use super::{
-        Delimiter, FenceSide, HorizontalItem, HorizontalItemData, MathHeight, MoAttributes,
-        TexPiece, render_math_latex_node, render_math_text,
+        CllMathDisplay, Delimiter, FenceSide, HorizontalItem, HorizontalItemData, MathHeight,
+        MoAttributes, TexPiece, render_math_latex_node, render_math_node, render_math_text,
     };
 
     #[requires(true)]
@@ -2918,6 +2929,22 @@ mod tests {
         ] {
             assert_eq!(parse(unknown), Err(message.to_owned()), "{unknown}");
         }
+    }
+
+    /// The MathML keeps the text of each token element as its own text. An
+    /// extra `mtext` inside a token makes the browser read an identifier as
+    /// text, which moves the scripts and loses the operator spacing.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn markup_keeps_token_text_as_authored() {
+        let xml = "<mmlinlinemath><mrow><msup><mi>x</mi><mn>2</mn></msup><mo lspace=\"0\" rspace=\"0\">+</mo><mn>2</mn><mtext>&#xA0;rats</mtext><mo>&#x2062;</mo></mrow></mmlinlinemath>";
+        let document = Document::parse(xml)
+            .unwrap_or_else(|error| panic!("math fixture should parse: {error} in {xml}"));
+        assert_eq!(
+            render_math_node(document.root_element(), CllMathDisplay::Inline).markup,
+            "<math><mrow><msup><mi>x</mi><mn>2</mn></msup><mo lspace=\"0\" rspace=\"0\">+</mo><mn>2</mn><mtext>\u{a0}rats</mtext><mo>\u{2062}</mo></mrow></math>"
+        );
     }
 
     #[requires(true)]
