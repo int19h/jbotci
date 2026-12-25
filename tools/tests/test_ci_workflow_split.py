@@ -227,7 +227,9 @@ class CiWorkflowSplitTests(unittest.TestCase):
         )
         self.assertIn("cargo test -r --locked --workspace", self.test_workflow)
         self.assertIn(
-            "cargo test -r --locked -p jbotci-server --features memory_probe",
+            "cargo test -r --locked --workspace --features jbotci-dictionary/import,"
+            "jbotci-morphology/morphology_work_test_hook,jbotci-server/memory_probe "
+            "--lib --bins --no-run",
             self.test_workflow,
         )
         self.assertIn(

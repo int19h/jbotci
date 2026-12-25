@@ -183,10 +183,29 @@ jobs:
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook
 
       # The memory probe tests check that a finished request owns no live
-      # bytes (#1335). They need the memory_probe feature, which only this
-      # crate has, so the workspace run above does not reach them.
+      # bytes (#1335). They need the memory_probe feature of jbotci-server,
+      # which the workspace run above leaves off, because that run tests the
+      # production build. This build selects the same packages and features
+      # as that run, plus memory_probe. Cargo then unifies dependency features
+      # in the same way, and only jbotci-server builds again; `-p
+      # jbotci-server` would select a different feature set and rebuild many
+      # crates. Cargo has no flag that runs the lib tests of one package in a
+      # workspace build, so the step runs the two jbotci-server test binaries
+      # that the build reports, from the package directory as cargo does.
       - name: Run server memory probe tests
-        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p jbotci-server --features memory_probe
+        run: |
+          python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook,jbotci-server/memory_probe --lib --bins --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/memory-probe-build.jsonl"
+          jq -r 'select(.reason == "compiler-artifact" and .profile.test and (.manifest_path | endswith("/apps/jbotci-server/Cargo.toml"))) | .executable' \
+            "${RUNNER_TEMP}/memory-probe-build.jsonl" > "${RUNNER_TEMP}/memory-probe-tests.txt"
+          if [ "$(wc -l < "${RUNNER_TEMP}/memory-probe-tests.txt")" -ne 2 ]; then
+            echo "::error::Expected the lib and bin test binaries of jbotci-server." >&2
+            cat "${RUNNER_TEMP}/memory-probe-tests.txt" >&2
+            exit 1
+          fi
+          cd apps/jbotci-server
+          while read -r test_binary; do
+            "${test_binary}"
+          done < "${RUNNER_TEMP}/memory-probe-tests.txt"
 
       - name: Check strict and recovered fixture output parity
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p xtask-full --test tree_parity -- --ignored --nocapture
