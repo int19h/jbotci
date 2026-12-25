@@ -1329,16 +1329,21 @@ mod budget_integration_tests {
         assert!(expired.context.is_none());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// Hand a normal tool result to `admitted_tool_json_response` after its
+    /// admission deadline. The deadline is the current instant, and the
+    /// clock then moves forward by `after_deadline`.
     #[requires(true)]
     #[ensures(true)]
-    async fn an_expired_tool_result_becomes_a_coded_timeout_without_extending_the_operation() {
-        let execution = ServerExecution::new(crate::ServerPolicy::default());
+    async fn late_tool_result_response(
+        execution: &std::sync::Arc<ServerExecution>,
+        after_deadline: std::time::Duration,
+    ) -> Response<Body> {
         let context = execution
             .admit(None)
             .await
             .unwrap()
             .with_data(data! { deadline: tokio::time::Instant::now() });
+        tokio::time::advance(after_deadline).await;
         let original_deadline = context.deadline;
         let response = admitted_tool_json_response(
             json!(7),
@@ -1355,6 +1360,24 @@ mod budget_integration_tests {
         )
         .await;
         assert_eq!(context.deadline, original_deadline);
+        response
+    }
+
+    // The error-delivery grace is part of the contract: an operation that
+    // missed its deadline still gets `error_delivery` after that deadline to
+    // encode its coded refusal. This test needs the grace, because the
+    // deadline is already over when the result arrives, and without the
+    // grace the encoder is refused at once. The clock is paused, so
+    // the grace cannot run out while the encoder works: Tokio does not
+    // advance a paused clock while a blocking task is alive. A loaded runner
+    // therefore cannot change the outcome (#1312). The next test shows the
+    // other edge of the window.
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_expired_tool_result_becomes_a_coded_timeout_without_extending_the_operation() {
+        let execution = ServerExecution::new(crate::ServerPolicy::default());
+        let response = late_tool_result_response(&execution, std::time::Duration::ZERO).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.extensions().get::<ServerErrorCode>(),
@@ -1374,6 +1397,28 @@ mod budget_integration_tests {
             !String::from_utf8(bytes.to_vec())
                 .unwrap()
                 .contains("LATE NORMAL RESULT")
+        );
+    }
+
+    /// The grace window ends at the operation deadline plus `error_delivery`.
+    /// A result that arrives at that instant gets the plain deadline response.
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_expired_tool_result_after_the_error_delivery_grace_is_a_plain_timeout() {
+        let execution = ServerExecution::new(crate::ServerPolicy::default());
+        let response = late_tool_result_response(&execution, execution.policy.error_delivery).await;
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            response.extensions().get::<ServerErrorCode>(),
+            Some(&ServerErrorCode::Deadline)
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            bytes.as_ref(),
+            ServerErrorCode::Deadline.message().as_bytes()
         );
     }
 

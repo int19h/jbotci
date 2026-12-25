@@ -40,7 +40,7 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
                     color,
                     glyphs,
                     output_terminal_width,
-                    sumti_places: input.sumti_places,
+                    places: input.places,
                     show_etymology: input.show_etymology,
                 }),
                 tool_render_limits(limits).text,
@@ -280,7 +280,7 @@ pub struct VlackuRenderOptions {
     pub color: bool,
     pub glyphs: GlyphStyle,
     pub output_terminal_width: Option<usize>,
-    pub sumti_places: CliSumtiPlaces,
+    pub places: CliPlaces,
     pub show_etymology: bool,
 }
 
@@ -297,7 +297,7 @@ pub(crate) fn render_vlacku_output(
             color,
             glyphs,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     )
@@ -317,7 +317,7 @@ pub(crate) fn render_vlacku_output_with_width(
             color,
             glyphs,
             output_terminal_width,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     )
@@ -372,7 +372,7 @@ pub(crate) fn render_dictionary_definitions_with_limits(
             color,
             glyphs,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false
         }),
         tool_render_limits(limits).text,
@@ -486,8 +486,7 @@ fn render_vlacku_card(
             lines.push('\n');
         };
         let glosses = scope.join(&card.glosses, "; ");
-        let rendered =
-            vlacku_reference_text_for_sumti_places(&glosses, &place_map, options, &scope);
+        let rendered = vlacku_reference_text_for_places(&glosses, &place_map, options, &scope);
         push_rendered_vlacku_detail_lines(&mut lines, &rendered, options);
     }
     if !card.definition.trim().is_empty() {
@@ -501,8 +500,7 @@ fn render_vlacku_card(
             lines.push('\n');
         };
         for line in card.definition.lines() {
-            let rendered =
-                vlacku_definition_text_for_sumti_places(line, &place_map, options, &scope);
+            let rendered = vlacku_definition_text_for_places(line, &place_map, options, &scope);
             push_rendered_vlacku_detail_lines(&mut lines, &rendered, options);
         }
     } else if !card.known {
@@ -528,8 +526,7 @@ fn render_vlacku_card(
             lines.push('\n');
         };
         for line in card.notes.lines() {
-            let rendered =
-                vlacku_reference_text_for_sumti_places(line, &place_map, options, &scope);
+            let rendered = vlacku_reference_text_for_places(line, &place_map, options, &scope);
             push_rendered_vlacku_detail_lines(&mut lines, &rendered, options);
         }
     }
@@ -549,8 +546,7 @@ fn render_vlacku_card(
                 lines.push('\n');
             };
             for line in etymology.lines() {
-                let rendered =
-                    vlacku_reference_text_for_sumti_places(line, &place_map, options, &scope);
+                let rendered = vlacku_reference_text_for_places(line, &place_map, options, &scope);
                 push_rendered_vlacku_detail_lines(&mut lines, &rendered, options);
             }
         }
@@ -581,36 +577,34 @@ fn push_rendered_vlacku_detail_lines(
 
 #[requires(true)]
 #[ensures(true)]
-fn vlacku_definition_text_for_sumti_places(
+fn vlacku_definition_text_for_places(
     text: &str,
     place_map: &DefinitionPlaceMap,
     options: &VlackuRenderOptions,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
-    match options.sumti_places {
-        CliSumtiPlaces::Raw => scope.copy(text),
-        CliSumtiPlaces::Index => {
-            jbotci_output::format_definition_line_with_indexed_places_in_scope(
-                text,
-                place_map,
-                options.glyphs,
-                scope,
-            )
-        }
+    match options.places {
+        CliPlaces::Raw => scope.copy(text),
+        CliPlaces::Index => jbotci_output::format_definition_line_with_indexed_places_in_scope(
+            text,
+            place_map,
+            options.glyphs,
+            scope,
+        ),
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn vlacku_reference_text_for_sumti_places(
+fn vlacku_reference_text_for_places(
     text: &str,
     place_map: &DefinitionPlaceMap,
     options: &VlackuRenderOptions,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
-    match options.sumti_places {
-        CliSumtiPlaces::Raw => scope.copy(text),
-        CliSumtiPlaces::Index => jbotci_output::format_notes_line_with_indexed_places_in_scope(
+    match options.places {
+        CliPlaces::Raw => scope.copy(text),
+        CliPlaces::Index => jbotci_output::format_notes_line_with_indexed_places_in_scope(
             text,
             place_map,
             options.glyphs,
@@ -894,7 +888,7 @@ fn render_vlacku_plain_or_indexed_places(
     options: &VlackuRenderOptions,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
-    if options.sumti_places == CliSumtiPlaces::Raw {
+    if options.places == CliPlaces::Raw {
         return light_in_scope(input, options.color, &scope);
     }
 

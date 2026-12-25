@@ -22,8 +22,9 @@ use super::fixture_test_support::{
     tree_oracle::{verify_rendered_and_traced_tree, verify_tree_value_against_trace},
     verify_direct_recovered_json_order, verify_direct_recovered_json_string,
     verify_recovered_json_and_tree_elided_leaves, verify_recovered_json_round_trip,
-    verify_rendered_pretty_tree_text_schema, verify_strict_and_recovered_json_parity,
-    verify_strict_json_and_tree_elided_leaves, verify_strict_tree_grammar_order,
+    verify_recovered_plain_and_show_elided_json_shapes, verify_rendered_pretty_tree_text_schema,
+    verify_strict_and_recovered_json_parity, verify_strict_json_and_tree_elided_leaves,
+    verify_strict_plain_and_show_elided_json_shapes, verify_strict_tree_grammar_order,
     verify_tree_grammar_order,
 };
 use super::provenance::TreeProvenanceTable;
@@ -97,6 +98,25 @@ fn parse_recovered_with_dialect(source: &str, dialect_src: &str) -> RecoveredSyn
     let syntax_opts = ParseOptions::default().with_dialect_definition(&dialect);
     parse_syntax_tree_recovered_with_source_and_options(&words, source, &syntax_opts)
         .expect("dialect recovered parse")
+}
+
+/// Compaction reads a one-key object whose key names a generated variant as
+/// that variant's wrapper, and keeps the key when the payload compacts away
+/// (#1301). A named field with such a name would be read the same way.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn no_generated_field_is_named_like_a_variant() {
+    for schema in GENERATED_MODEL_FIELD_SCHEMAS {
+        for field in schema.fields.iter().filter(|field| !field.positional) {
+            assert!(
+                crate::json::find_generated_variant_schema(field.name).is_none(),
+                "field `{}` of `{}` has the name of a generated variant",
+                field.name,
+                schema.constructor
+            );
+        }
+    }
 }
 
 #[test]
@@ -1792,6 +1812,18 @@ fn renders_bare_tag_ku_in_all_formats() {
         )
         .expect("recovered tree");
         assert_eq!(ba_recovered_tree, ba_strict_tree);
+        let ba_plain_json = crate::compact_generated_model_json_string_with_options(
+            &ba_strict,
+            JsonRenderOptions {
+                show_elided: false,
+                ..elided_json_opts
+            },
+        )
+        .expect("strict plain json");
+        assert!(
+            ba_plain_json.contains(r#""sumti":{"TaggedElidedSumti":null}"#),
+            "{ba_plain_json}"
+        );
         let ba_strict_json =
             crate::compact_generated_model_json_string_with_options(&ba_strict, elided_json_opts)
                 .expect("strict json");
@@ -1869,17 +1901,30 @@ fn one_field_products_preserve_elided_terminators() {
 
         for &(source, expected_ctor, expected_elided) in cases {
             let (strict, recovered) = parse_strict_and_recovered_default(source);
+            let plain_json =
+                compact_recovered_syntax_json_string_with_options(&recovered, plain_json_opts)
+                    .expect("plain json");
             let elided_json =
                 compact_recovered_syntax_json_string_with_options(&recovered, elided_json_opts)
                     .expect("elided json");
-            assert!(
-                elided_json.contains(&format!(r#""{expected_ctor}""#)),
-                "expected constructor `{expected_ctor}` in `{source}` JSON: {elided_json}"
-            );
+            for json in [&plain_json, &elided_json] {
+                assert!(
+                    json.contains(&format!(r#""{expected_ctor}""#)),
+                    "expected constructor `{expected_ctor}` in `{source}` JSON: {json}"
+                );
+            }
             assert!(
                 elided_json.contains(&format!(r#""phonemes":"{expected_elided}""#)),
                 "expected elided `{expected_elided}` in `{source}` JSON: {elided_json}"
             );
+            let strict_removed =
+                verify_strict_plain_and_show_elided_json_shapes(&strict, plain_json_opts)
+                    .unwrap_or_else(|e| panic!("strict JSON shapes differ for `{source}`: {e}"));
+            let recovered_removed =
+                verify_recovered_plain_and_show_elided_json_shapes(&recovered, plain_json_opts)
+                    .unwrap_or_else(|e| panic!("recovered JSON shapes differ for `{source}`: {e}"));
+            assert!(strict_removed > 0, "`{source}` shows an elided terminator");
+            assert_eq!(strict_removed, recovered_removed, "`{source}`");
             for opts in [plain_json_opts, elided_json_opts] {
                 verify_strict_json_and_tree_elided_leaves(&strict, source, opts)
                     .unwrap_or_else(|e| panic!("strict elided parity failed for `{source}`: {e}"));

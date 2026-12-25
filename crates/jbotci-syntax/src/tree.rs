@@ -12,8 +12,8 @@ use std::{
 
 #[allow(unused_imports)]
 use bityzba::{
-    contract_trait, data, ensures, expensive_invariant, expensive_requires, invariant, new,
-    requires,
+    contract_trait, data, ensures, expensive_ensures, expensive_invariant, expensive_requires,
+    invariant, new, requires,
 };
 use jbotci_morphology::{Cmavo, Selmaho, SourceAttributionOrder, Word, WordLike};
 use jbotci_source::SourceSpan;
@@ -1151,7 +1151,18 @@ impl WithIndicators<WordLike> {
     /// The byte range of the whole token. Indicators and a final nai
     /// belong to the token, so the range runs past the core word.
     #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
+    #[ensures(ret.is_some())]
+    #[expensive_ensures(ret.as_ref().is_some_and(|range| {
+        let mut contains_every_span = true;
+        let mut span_reaches_start = false;
+        let mut span_reaches_end = false;
+        self.visit_source_attributions(&mut |span, _| {
+            contains_every_span &= range.start <= span.byte_start && span.byte_end <= range.end;
+            span_reaches_start |= span.byte_start == range.start;
+            span_reaches_end |= span.byte_end == range.end;
+        });
+        contains_every_span && span_reaches_start && span_reaches_end
+    }))]
     pub fn byte_range(&self) -> Option<std::ops::Range<usize>> {
         let mut byte_start = usize::MAX;
         let mut byte_end = 0;
