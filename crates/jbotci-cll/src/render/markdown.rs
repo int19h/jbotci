@@ -1,8 +1,8 @@
 //! Markdown rendering of the book model in two dialects.
 //!
 //! GitHub-flavoured Markdown is what the CLI and the MCP tool emit: pipe
-//! tables, `$…$` math, sub- and superscript markers and the book's text
-//! verbatim. A joined run of cmavo parts is not book prose. That run uses one
+//! tables, math in the forms of `jbotci_github_markdown`, Unicode or HTML sub-
+//! and superscripts, and the book's text verbatim. A joined run of cmavo parts is not book prose. That run uses one
 //! GitHub escaper so markup in the run stays text. Discord's dialect has none
 //! of those, escapes ordinary text so the
 //! client cannot misread it as formatting, and folds tabular content into code
@@ -12,7 +12,14 @@
 
 use std::borrow::Cow;
 
+use jbotci_github_markdown::{
+    GithubLinePosition, write_github_display_math, write_github_inline_math,
+    write_github_markup_text, write_github_text,
+};
+use jbotci_unicode_script::{ScriptPosition, script_character};
+
 use super::*;
+use crate::quote::QuoteDepth;
 use crate::visitor::visit_inline_run_through_spans;
 use crate::xml_space::{
     NO_BREAK_SPACE, is_all_xml_space, plain_preformatted_text, plain_prose_text, split_plain_space,
@@ -25,17 +32,15 @@ use crate::xml_space::{
 #[ensures(true)]
 fn push_text(output: &mut jbotci_budget::TextBuffer, text: &str, dialect: CllMarkdownDialect) {
     let scope = output.scope();
-    let text = &plain_prose_text(text);
-    match dialect {
-        CllMarkdownDialect::GitHub => output.push_str(text),
-        CllMarkdownDialect::Discord => {
-            output.push_str(&escape_discord_markdown_in_scope(text, &scope))
-        }
-    }
+    output.push_str(&dialect_text_in_scope(text, dialect, &scope));
 }
 
 /// `text` as inert content in the dialect. Markdown writes U+00A0 as an
 /// ordinary space.
+///
+/// GitHub gets the book's text as it is, except that each `<` and `&` gets
+/// a backslash. The dialect writes real `<sub>` and `<sup>` tags, so a tag
+/// or an entity reference written as text in the book must stay text.
 #[requires(true)]
 #[ensures(!ret.contains(NO_BREAK_SPACE))]
 pub(crate) fn dialect_text_in_scope<'text>(
@@ -45,7 +50,13 @@ pub(crate) fn dialect_text_in_scope<'text>(
 ) -> Cow<'text, str> {
     let text = plain_prose_text(text);
     match dialect {
-        CllMarkdownDialect::GitHub => text,
+        CllMarkdownDialect::GitHub if !text.contains(['<', '&']) => text,
+        CllMarkdownDialect::GitHub => {
+            let mut escaped = scope.buffer();
+            // An exceeded scope is recorded in the scope, so the caller sees it.
+            let _ = write_github_markup_text(&mut escaped, &text);
+            Cow::Owned(escaped.into_piece())
+        }
         CllMarkdownDialect::Discord => Cow::Owned(escape_discord_markdown_in_scope(&text, &scope)),
     }
 }
@@ -200,9 +211,10 @@ pub(crate) fn render_block_markdown_to(
         }
         CllBlock::DisplayMath { text, latex, .. } => match dialect {
             CllMarkdownDialect::GitHub => {
-                output.push_str("$$\n");
-                output.push_str(&plain_prose_text(latex));
-                output.push_str("\n$$\n\n");
+                // The scope records an exceeded limit, so the result adds
+                // nothing.
+                let _ = write_github_display_math(output, &plain_prose_text(latex));
+                output.push_str("\n\n");
             }
             // Discord renders no math; the readable text form is shown, or
             // the LaTeX source when the book carries no text form.
@@ -304,7 +316,7 @@ pub(crate) fn render_block_markdown_to(
 /// An example: its label, then its content blocks, or its legacy line list
 /// when the book carries no blocks for it.
 #[requires(true)]
-#[ensures(output.scope().is_exceeded() || output.contains(plain_prose_text(&example.label).as_ref()) || dialect == CllMarkdownDialect::Discord)]
+#[ensures(output.scope().is_exceeded() || output.contains(dialect_text_in_scope(&example.label, dialect, &output.scope()).as_ref()) || dialect == CllMarkdownDialect::Discord)]
 #[expensive_ensures(
     output.scope().is_exceeded() || !output[old(output.len())..].contains(NO_BREAK_SPACE),
     "Markdown writes U+00A0 as an ordinary space"
@@ -318,9 +330,10 @@ pub(crate) fn render_example_markdown_to(
     let scope = output.scope();
     match dialect {
         CllMarkdownDialect::GitHub => {
-            output.push_str(
-                &scope.format(format_args!("### {}\n\n", plain_prose_text(&example.label))),
-            );
+            output.push_str(&scope.format(format_args!(
+                "### {}\n\n",
+                dialect_text_in_scope(&example.label, dialect, &scope)
+            )));
         }
         // Discord headings are large; a bold line keeps a section with many
         // examples readable, and the example title becomes subtext.
@@ -343,7 +356,7 @@ pub(crate) fn render_example_markdown_to(
             match dialect {
                 CllMarkdownDialect::GitHub => {
                     let display = line.display_text();
-                    let text = plain_prose_text(&display);
+                    let text = dialect_text_in_scope(&display, dialect, &scope);
                     if line.kind == CllExampleLineKind::Text {
                         output.push_str(&text);
                     } else {
@@ -380,7 +393,7 @@ pub(crate) fn render_inlines_markdown(
     dialect: CllMarkdownDialect,
     scope: &jbotci_budget::TextScope,
 ) -> String {
-    render_inlines_markdown_in(inlines, dialect, false, scope)
+    render_inlines_markdown_in(inlines, dialect, false, QuoteDepth::OUTSIDE, scope)
 }
 
 /// Markdown for `inlines` whose parent is Lojban text when `lojban` is true.
@@ -398,6 +411,7 @@ fn render_inlines_markdown_in(
     inlines: &[CllInline],
     dialect: CllMarkdownDialect,
     lojban: bool,
+    quote_depth: QuoteDepth,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
@@ -412,13 +426,29 @@ fn render_inlines_markdown_in(
             CllInline::Text(text) => push_text(&mut output, text, dialect),
             CllInline::Emphasis { inlines, .. } => {
                 output.push('*');
-                output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
+                output.push_str(&render_inlines_markdown_in(
+                    inlines,
+                    dialect,
+                    lojban,
+                    quote_depth,
+                    scope,
+                ));
                 output.push('*');
             }
+            // The book's own Markdown build writes the marks that a browser
+            // shows for `<q>`: double marks outside, single marks inside,
+            // and so on alternately. The plain text uses the same rule.
             CllInline::Quote { inlines, .. } => {
-                output.push('"');
-                output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
-                output.push('"');
+                let marks = quote_depth.marks();
+                output.push(marks.open);
+                output.push_str(&render_inlines_markdown_in(
+                    inlines,
+                    dialect,
+                    lojban,
+                    quote_depth.inside(),
+                    scope,
+                ));
+                output.push(marks.close);
             }
             CllInline::LanguageSpan {
                 kind,
@@ -429,6 +459,7 @@ fn render_inlines_markdown_in(
                     inlines,
                     dialect,
                     cll_lojban_context(lojban, kind, language.as_ref()),
+                    quote_depth,
                     scope,
                 );
                 match dialect {
@@ -443,7 +474,7 @@ fn render_inlines_markdown_in(
                 }
             }
             CllInline::CiteTitle { inlines } => {
-                let body = render_inlines_markdown_in(inlines, dialect, lojban, scope);
+                let body = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, scope);
                 match dialect {
                     CllMarkdownDialect::GitHub => output.push_str(&body),
                     // The web reader sets cited titles in italics; Discord can
@@ -455,32 +486,28 @@ fn render_inlines_markdown_in(
                     }
                 }
             }
-            CllInline::Subscript { inlines } => match dialect {
-                CllMarkdownDialect::GitHub => {
-                    output.push('~');
-                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
-                    output.push('~');
-                }
-                CllMarkdownDialect::Discord => {
-                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
-                }
-            },
-            CllInline::Superscript { inlines } => match dialect {
-                CllMarkdownDialect::GitHub => {
-                    output.push('^');
-                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
-                    output.push('^');
-                }
-                CllMarkdownDialect::Discord => {
-                    output.push_str(&render_inlines_markdown_in(inlines, dialect, lojban, scope));
-                }
-            },
+            CllInline::Subscript { inlines } => push_script(
+                &mut output,
+                inlines,
+                ScriptPosition::Subscript,
+                dialect,
+                lojban,
+                quote_depth,
+            ),
+            CllInline::Superscript { inlines } => push_script(
+                &mut output,
+                inlines,
+                ScriptPosition::Superscript,
+                dialect,
+                lojban,
+                quote_depth,
+            ),
             CllInline::Link {
                 target,
                 inlines,
                 kind,
             } => {
-                let text = render_inlines_markdown_in(inlines, dialect, lojban, scope);
+                let text = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, scope);
                 let text = if text.is_empty() {
                     dialect_text_in_scope(target, dialect, &scope)
                 } else {
@@ -503,7 +530,7 @@ fn render_inlines_markdown_in(
                 }
             }
             CllInline::Elidable { shown, inlines, .. } => {
-                let text = render_inlines_markdown_in(inlines, dialect, lojban, scope);
+                let text = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, scope);
                 output.push('[');
                 if text.is_empty() {
                     push_text(&mut output, shown, dialect);
@@ -513,10 +540,11 @@ fn render_inlines_markdown_in(
                 output.push(']');
             }
             CllInline::InlineMath { text, latex, .. } => match dialect {
+                // The import rejects a formula whose TeX holds a backtick.
+                // The scope records an exceeded limit, so the result adds
+                // nothing.
                 CllMarkdownDialect::GitHub => {
-                    output.push('$');
-                    output.push_str(&plain_prose_text(latex));
-                    output.push('$');
+                    let _ = write_github_inline_math(&mut output, &plain_prose_text(latex));
                 }
                 CllMarkdownDialect::Discord => {
                     output.push_str(&discord_inline_code_in_scope(
@@ -532,6 +560,61 @@ fn render_inlines_markdown_in(
         }
     });
     output.into_piece()
+}
+
+/// A sub- or superscript.
+///
+/// Text made only of characters that have a Unicode script form prints in
+/// that form in both dialects, such as the `₁` of `x₁`. Any other content
+/// prints as `<sub>…</sub>` or `<sup>…</sup>` on GitHub. Discord shows an
+/// HTML tag as text, so there the content prints as it is.
+#[requires(true)]
+#[ensures(true)]
+fn push_script(
+    output: &mut jbotci_budget::TextBuffer,
+    inlines: &[CllInline],
+    position: ScriptPosition,
+    dialect: CllMarkdownDialect,
+    lojban: bool,
+    quote_depth: QuoteDepth,
+) {
+    let scope = output.scope();
+    if let Some(text) = unicode_script_text(inlines, position) {
+        output.push_str(&text);
+        return;
+    }
+    let body = render_inlines_markdown_in(inlines, dialect, lojban, quote_depth, &scope);
+    match dialect {
+        CllMarkdownDialect::GitHub => {
+            let tag = match position {
+                ScriptPosition::Subscript => "sub",
+                ScriptPosition::Superscript => "sup",
+            };
+            output.push_str(&scope.format(format_args!("<{tag}>{body}</{tag}>")));
+        }
+        CllMarkdownDialect::Discord => output.push_str(&body),
+    }
+}
+
+/// The Unicode script form of `inlines`, when they are text and each of its
+/// characters has a script form in `position`.
+#[requires(true)]
+#[ensures(ret.is_some() == (
+    inlines.iter().any(|inline| matches!(inline, CllInline::Text(text) if !text.is_empty()))
+        && inlines.iter().all(|inline| matches!(inline, CllInline::Text(text)
+            if text.chars().all(|character| script_character(character, position).is_some())))
+))]
+fn unicode_script_text(inlines: &[CllInline], position: ScriptPosition) -> Option<String> {
+    let mut script = String::new();
+    for inline in inlines {
+        let CllInline::Text(text) = inline else {
+            return None;
+        };
+        for character in text.chars() {
+            script.push(script_character(character, position)?);
+        }
+    }
+    (!script.is_empty()).then_some(script)
 }
 
 /// The readable form of a formula, or its LaTeX when the book has none.
@@ -972,292 +1055,13 @@ fn render_cmavo_list_markdown(
     );
 }
 
-/// True when `character` starts GitHub inline markup at any position.
+/// `text` as literal GitHub Markdown, through the shared GitHub escaper.
 ///
-/// A pause dot is not in this set. `.ui` stays `.ui`. A dot is escaped only
-/// when it completes an ordered-list marker at the start of a line. `!` is
-/// not in this set. `[` is always escaped, so `!` before that `[` cannot
-/// start an image. The escaper writes the other characters as text.
-#[requires(true)]
-#[ensures(true)]
-fn github_inline_escape(character: char) -> bool {
-    matches!(
-        character,
-        '\\' | '`' | '*' | '_' | '[' | ']' | '(' | ')' | '<' | '>' | '~' | '$' | '^' | '&' | '|'
-    )
-}
-
-/// Bytes of a heading, bullet, ordered list, or thematic break at the start of `tail`.
-///
-/// The caller has already skipped up to three leading spaces. A heading is one
-/// to six `#` characters and then a space, a tab, or the end of the line. A
-/// bullet is `-` or `+` and then a space, a tab, or the end of the line. An
-/// ordered list is one to nine digits, a `.`, and then a space, a tab, or the
-/// end of the line. A thematic break is three or more of the same `-`, `*`, or
-/// `_`, with spaces or tabs between them and nothing else on the line.
-#[requires(true)]
-#[ensures(ret.is_none_or(|skip| skip > 0 && skip <= tail.len()))]
-fn github_line_marker_bytes(tail: &str) -> Option<usize> {
-    let bytes = tail.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    let hashes = bytes.iter().take_while(|byte| **byte == b'#').count();
-    if (1..=6).contains(&hashes) {
-        let after = bytes.get(hashes).copied();
-        if after.is_none_or(|byte| byte == b' ' || byte == b'\t') {
-            return Some(1);
-        }
-    }
-    if bytes[0] == b'-' || bytes[0] == b'+' {
-        let after = bytes.get(1).copied();
-        if after.is_none_or(|byte| byte == b' ' || byte == b'\t') {
-            return Some(1);
-        }
-    }
-    let digits = bytes
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if (1..=9).contains(&digits) && bytes.get(digits) == Some(&b'.') {
-        let after = bytes.get(digits + 1).copied();
-        if after.is_none_or(|byte| byte == b' ' || byte == b'\t') {
-            return Some(digits + 1);
-        }
-    }
-    github_thematic_break_bytes(tail)
-}
-
-/// One when `tail` is a thematic break, so the caller escapes its first byte.
-///
-/// The line is three or more of the same `-`, `*`, or `_`. Spaces or tabs may
-/// sit between those characters. No other character is present.
-#[requires(true)]
-#[ensures(ret.is_none_or(|skip| skip == 1 && skip <= tail.len()))]
-fn github_thematic_break_bytes(tail: &str) -> Option<usize> {
-    let bytes = tail.as_bytes();
-    let Some(&marker) = bytes.first() else {
-        return None;
-    };
-    if !matches!(marker, b'-' | b'*' | b'_') {
-        return None;
-    }
-    let mut count = 0;
-    for byte in bytes {
-        if *byte == marker {
-            count += 1;
-        } else if *byte != b' ' && *byte != b'\t' {
-            return None;
-        }
-    }
-    (count >= 3).then_some(1)
-}
-
-/// True when `tail` is a setext heading underline.
-///
-/// The caller has skipped up to three leading spaces. The line is one or more
-/// `=` characters, or one or more `-` characters, and then only spaces or tabs.
-/// A vertical tab and a form feed do not count. GitHub accepts only a space
-/// or a tab after that underline. If the previous line has text, the caller
-/// uses this.
-#[requires(true)]
-#[ensures(!ret || tail.starts_with(['=', '-']))]
-fn github_setext_underline(tail: &str) -> bool {
-    let bytes = tail.as_bytes();
-    let Some(&marker) = bytes.first() else {
-        return false;
-    };
-    if marker != b'=' && marker != b'-' {
-        return false;
-    }
-    let count = bytes.iter().take_while(|byte| **byte == marker).count();
-    count >= 1
-        && bytes[count..]
-            .iter()
-            .all(|byte| *byte == b' ' || *byte == b'\t')
-}
-
-/// True when `tail` is a one-column table delimiter.
-///
-/// The caller has skipped up to three leading spaces. The line starts with
-/// `:` or `-`. It holds only those two characters, spaces, tabs, vertical
-/// tabs, and form feeds. It has at least one `-`. GitHub accepts a vertical
-/// tab and a form feed as a space in a delimiter line. If the previous line
-/// has text, the caller uses this. A line of only `-` is also a setext
-/// underline. Both rules escape the first character.
-#[requires(true)]
-#[ensures(!ret || (tail.starts_with([':', '-']) && tail.contains('-')))]
-fn github_one_column_delimiter(tail: &str) -> bool {
-    let bytes = tail.as_bytes();
-    matches!(bytes.first(), Some(b':' | b'-'))
-        && bytes.contains(&b'-')
-        && bytes
-            .iter()
-            .all(|byte| matches!(*byte, b':' | b'-' | b' ' | b'\t' | b'\x0b' | b'\x0c'))
-}
-
-/// Writes `marker` so GitHub does not treat it as a heading, a bullet, or a list.
-///
-/// `marker` is one of `#`, `-`, `+`, `*`, `_`, `=`, and `:`, or it is one or
-/// more ASCII digits and then `.`.
-#[requires({
-    let bytes = marker.as_bytes();
-    matches!(bytes, [b'#' | b'-' | b'+' | b'*' | b'_' | b'=' | b':'])
-        || (bytes.len() >= 2
-            && bytes[..bytes.len() - 1].iter().all(u8::is_ascii_digit)
-            && bytes.last() == Some(&b'.'))
-})]
-#[ensures(true)]
-fn push_github_marker(output: &mut jbotci_budget::TextBuffer, marker: &str) {
-    if let Some(digits) = marker.strip_suffix('.') {
-        output.push_str(digits);
-        output.push('\\');
-        output.push('.');
-        return;
-    }
-    output.push('\\');
-    output.push(marker.chars().next().expect("marker is not empty"));
-}
-
-/// Writes inline GitHub text. A markup character gets a backslash.
-#[requires(true)]
-#[ensures(true)]
-fn push_github_inline(output: &mut jbotci_budget::TextBuffer, text: &str) {
-    for character in text.chars() {
-        if github_inline_escape(character) {
-            output.push('\\');
-        }
-        output.push(character);
-    }
-}
-
-/// The first indent byte when `line` is an indented code block.
-///
-/// A space counts as one column. A tab moves to the next column that is a
-/// multiple of four. The result is that first byte when the indent reaches
-/// four columns and a later character is not a space or a tab. A blank line
-/// returns nothing. This function does not look at the previous line.
-#[requires(true)]
-#[ensures(ret.is_none_or(|byte| {
-    (byte == b' ' || byte == b'\t') && line.as_bytes().first() == Some(&byte)
-}))]
-fn github_indented_code_byte(line: &str) -> Option<u8> {
-    let bytes = line.as_bytes();
-    let mut column = 0usize;
-    for (index, byte) in bytes.iter().enumerate() {
-        column = match *byte {
-            b' ' => column + 1,
-            b'\t' => column + 4 - (column % 4),
-            _ => return None,
-        };
-        if column >= 4 {
-            let rest_is_blank = bytes[index + 1..]
-                .iter()
-                .all(|later| *later == b' ' || *later == b'\t');
-            if rest_is_blank {
-                return None;
-            }
-            return Some(bytes[0]);
-        }
-    }
-    None
-}
-
-/// Writes one GitHub line.
-///
-/// If `at_line_start` is set, a heading, a list, or a thematic break on this
-/// line stays text. If `under_text` is also set, a setext underline stays
-/// text, and so does a one-column table line. An indented code block stays
-/// text when the line starts the text or follows a blank line.
-#[requires(!line.contains('\n') && !line.contains('\r'))]
-#[ensures(true)]
-fn push_github_line(
-    output: &mut jbotci_budget::TextBuffer,
-    line: &str,
-    at_line_start: bool,
-    under_text: bool,
-) {
-    // An indented code block is a non-blank line whose indent reaches four
-    // columns. It opens when the line starts the text or follows a blank line.
-    // A space is one column. A tab moves to the next multiple of four. A
-    // backslash before a space is not an escape. `&#32;` or `&#9;` is ordinary
-    // text, so the indent is gone. The other characters stay in place. Marker
-    // rules do not run on this line, so `    ---` does not become a thematic
-    // break.
-    if at_line_start && !under_text {
-        if let Some(indent) = github_indented_code_byte(line) {
-            output.push_str(if indent == b' ' { "&#32;" } else { "&#9;" });
-            push_github_inline(output, &line[1..]);
-            return;
-        }
-    }
-    let mut rest = line;
-    if at_line_start {
-        let bytes = line.as_bytes();
-        let mut indent = 0;
-        while indent < bytes.len() && indent < 3 && bytes[indent] == b' ' {
-            indent += 1;
-        }
-        let indented_code = bytes.get(indent) == Some(&b' ');
-        if !indented_code {
-            let tail = &line[indent..];
-            let skip = github_line_marker_bytes(tail).or_else(|| {
-                (under_text && (github_setext_underline(tail) || github_one_column_delimiter(tail)))
-                    .then_some(1)
-            });
-            if let Some(skip) = skip {
-                for _ in 0..indent {
-                    output.push(' ');
-                }
-                push_github_marker(output, &tail[..skip]);
-                rest = &tail[skip..];
-            }
-        }
-    }
-    push_github_inline(output, rest);
-}
-
-/// True when escaped `text` has no live GitHub line marker.
-///
-/// A line that starts the text is checked when `at_line_start` is set. Each
-/// later line starts a line. Up to three leading spaces are indent. A fourth
-/// space is an indented code line, so it is not a marker. A setext underline
-/// and a one-column delimiter count only when the previous line has text.
-#[requires(true)]
-#[ensures(true)]
-fn github_escaped_lines_stay_text(text: &str, at_line_start: bool) -> bool {
-    let mut previous_has_text = false;
-    for (index, (line, _)) in super::commonmark_lines(text).into_iter().enumerate() {
-        let starts_line = at_line_start || index > 0;
-        if starts_line {
-            let bytes = line.as_bytes();
-            let mut indent = 0;
-            while indent < bytes.len() && indent < 3 && bytes[indent] == b' ' {
-                indent += 1;
-            }
-            if bytes.get(indent) != Some(&b' ') {
-                let tail = &line[indent..];
-                if github_line_marker_bytes(tail).is_some()
-                    || (previous_has_text
-                        && (github_setext_underline(tail) || github_one_column_delimiter(tail)))
-                {
-                    return false;
-                }
-            }
-        }
-        previous_has_text = (index == 0 && !at_line_start) || super::commonmark_line_has_text(line);
-    }
-    true
-}
-
-/// `text` as literal GitHub Markdown.
-///
-/// This is the one GitHub escaper. Book prose does not use it, because the
-/// reviewed section text is copied as it is. A cmavo-part run does use it.
-/// If `text` begins a line, pass `at_line_start` as true. A line ends at LF,
-/// CRLF, or a lone CR. The ending stays in the output. A dictionary token
-/// such as `.ui` is unchanged. GitHub can turn a bare address into a link.
-/// This escaper does not stop that.
+/// Book prose does not use it: the dialect keeps the book's text as it is.
+/// A cmavo-part run does use it. If `text` begins a line, pass
+/// `at_line_start` as true. The line before `text` is taken as blank, so a
+/// setext underline on line zero stays as it is. A dictionary token such as
+/// `.ui` is unchanged.
 #[requires(true)]
 #[ensures(scope.is_exceeded() || (text.is_empty() == ret.is_empty()))]
 #[ensures(scope.is_exceeded() || !ret.contains("]("))]
@@ -1266,30 +1070,18 @@ fn github_escaped_lines_stay_text(text: &str, at_line_start: bool) -> bool {
         || !crate::cmavo_table::is_dictionary_token(text)
         || ret == text
 )]
-#[expensive_ensures(
-    scope.is_exceeded() || github_escaped_lines_stay_text(&ret, at_line_start)
-)]
 fn escape_github_markdown_in_scope(
     text: &str,
     scope: &jbotci_budget::TextScope,
     at_line_start: bool,
 ) -> String {
     let mut escaped = scope.buffer();
-    let mut previous_has_text = false;
-    for (index, (line, ending)) in super::commonmark_lines(text).into_iter().enumerate() {
-        push_github_line(
-            &mut escaped,
-            line,
-            at_line_start || index > 0,
-            previous_has_text,
-        );
-        escaped.push_str(ending);
-        // Line zero of a run that continues earlier text already has text
-        // before it. A blank line there still counts as text. Every later
-        // line uses the CommonMark blank-line rule: only a space or a tab
-        // is blank. A no-break space is text.
-        previous_has_text = (index == 0 && !at_line_start) || super::commonmark_line_has_text(line);
-    }
+    let mut position = GithubLinePosition {
+        at_line_start,
+        previous_line_has_text: false,
+    };
+    // An exceeded scope is recorded in the scope, so the caller sees it.
+    let _ = write_github_text(&mut escaped, text, &mut position);
     escaped.into_piece()
 }
 
@@ -1645,23 +1437,6 @@ mod tests {
         assert_eq!(github("Title\n-\u{000c}", true), "Title\n\\-\u{000c}");
         assert_eq!(github("Title\n=\u{000b}", true), "Title\n=\u{000b}");
         assert_eq!(github("Title\n=\u{000c}", true), "Title\n=\u{000c}");
-        assert!(github_escaped_lines_stay_text(
-            &github("Title\n:-", true),
-            true
-        ));
-        assert!(github_escaped_lines_stay_text(
-            &github("Title\n:-\u{000c}", true),
-            true
-        ));
-        assert!(github_escaped_lines_stay_text(&github(":-", true), true));
-        assert!(github_escaped_lines_stay_text(
-            &github("Title\n\n=", true),
-            true
-        ));
-        assert!(github_escaped_lines_stay_text(&github("# a", false), false));
-        assert!(!github_escaped_lines_stay_text("Title\n:-", true));
-        assert!(!github_escaped_lines_stay_text("# a", true));
-        assert!(github_escaped_lines_stay_text(":-", true));
     }
 
     #[test]
@@ -1934,5 +1709,132 @@ mod tests {
                 "discord quote {text:?}"
             );
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn inline_paragraph(inlines: Vec<CllInline>) -> CllBlock {
+        CllBlock::Paragraph {
+            anchor_id: None,
+            role: None,
+            language: None,
+            inlines,
+            text: String::new(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn text(text: &str) -> CllInline {
+        CllInline::Text(text.to_owned())
+    }
+
+    /// A script whose characters all have a Unicode script form prints in
+    /// that form. Other content prints as an HTML tag on GitHub and as it is
+    /// on Discord, which shows HTML tags as text.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn scripts_print_in_unicode_or_as_html_on_github_only() {
+        let block = inline_paragraph(vec![
+            text("x"),
+            CllInline::Subscript {
+                inlines: vec![text("12")],
+            },
+            text(" is the 4"),
+            CllInline::Superscript {
+                inlines: vec![text("th")],
+            },
+            text(", y"),
+            CllInline::Superscript {
+                inlines: vec![text("(\u{2212}1)")],
+            },
+            text(" and z"),
+            CllInline::Subscript {
+                inlines: vec![text("a b")],
+            },
+        ]);
+        assert_eq!(
+            render_dialect(&block, CllMarkdownDialect::GitHub),
+            "x\u{2081}\u{2082} is the 4<sup>th</sup>, y\u{207d}\u{207b}\u{00b9}\u{207e} and z<sub>a b</sub>\n\n"
+        );
+        assert_eq!(
+            render_dialect(&block, CllMarkdownDialect::Discord),
+            "x\u{2081}\u{2082} is the 4th, y\u{207d}\u{207b}\u{00b9}\u{207e} and za b\n\n"
+        );
+    }
+
+    /// GitHub inline math takes the backtick form, so Markdown in the TeX,
+    /// such as `_`, stays TeX. Discord keeps the readable text in a code span.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn inline_math_takes_the_github_backtick_form() {
+        let block = inline_paragraph(vec![
+            text("so "),
+            CllInline::InlineMath {
+                text: "x\u{2081}".to_owned(),
+                latex: "x_{1}^{*}".to_owned(),
+                markup: String::new(),
+            },
+            text(" holds"),
+        ]);
+        assert_eq!(
+            render_dialect(&block, CllMarkdownDialect::GitHub),
+            "so $`x_{1}^{*}`$ holds\n\n"
+        );
+        assert_eq!(
+            render_dialect(&block, CllMarkdownDialect::Discord),
+            "so `x\u{2081}` holds\n\n"
+        );
+    }
+
+    /// A quotation takes the marks that the book's own Markdown build
+    /// writes: double marks outside, single marks inside, and double marks
+    /// again inside those. Both dialects use them.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn markdown_quotations_take_the_books_marks() {
+        let quote = |inlines| CllInline::Quote { inlines };
+        let block = inline_paragraph(vec![
+            text("A "),
+            quote(vec![
+                text("b "),
+                quote(vec![text("c "), quote(vec![text("d")])]),
+            ]),
+            text(" e"),
+        ]);
+        for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+            assert_eq!(
+                render_dialect(&block, dialect),
+                "A \u{201c}b \u{2018}c \u{201c}d\u{201d}\u{2019}\u{201d} e\n\n",
+                "{dialect:?}"
+            );
+        }
+    }
+
+    /// The GitHub dialect writes real `<sub>` and `<sup>` tags, so every `<`
+    /// and `&` in the book's text gets a backslash and stays text. That
+    /// includes one that cannot start HTML on its own, because the next
+    /// inline can complete it: here `<` and `&` end one text and the next
+    /// text starts with `b>` and `amp;`.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn book_text_cannot_start_html_on_github() {
+        let block = prose_paragraph(
+            "a <sub>1</sub> <!-- x --> <?p?> <https://x> &amp; &#35; &#x2212; b < c & d &post_word &x",
+            false,
+        );
+        assert_eq!(
+            render_dialect(&block, CllMarkdownDialect::GitHub),
+            "a \\<sub>1\\</sub> \\<!-- x --> \\<?p?> \\<https://x> \\&amp; \\&#35; \\&#x2212; b \\< c \\& d \\&post_word \\&x\n\n"
+        );
+        let joined = inline_paragraph(vec![text("a <"), text("b> &"), text("amp; *c*")]);
+        assert_eq!(
+            render_dialect(&joined, CllMarkdownDialect::GitHub),
+            "a \\<b> \\&amp; *c*\n\n"
+        );
     }
 }

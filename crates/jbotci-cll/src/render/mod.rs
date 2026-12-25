@@ -21,59 +21,7 @@ pub(crate) use markdown::{
     render_inlines_markdown,
 };
 
-/// Splits `text` on a CommonMark line ending.
-///
-/// A line ending is LF, CRLF, or a lone CR. The ending bytes stay with that
-/// line. The line content has no CR and no LF.
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-#[ensures(ret.last().is_some_and(|(_, ending)| ending.is_empty()))]
-#[ensures(ret.iter().all(|(content, ending)| {
-    !content.bytes().any(|byte| byte == b'\n' || byte == b'\r')
-        && (ending.is_empty() || *ending == "\n" || *ending == "\r" || *ending == "\r\n")
-}))]
-#[ensures(
-    ret.iter()
-        .fold(0usize, |len, (content, ending)| len + content.len() + ending.len())
-        == text.len()
-)]
-fn commonmark_lines(text: &str) -> Vec<(&str, &str)> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\n' {
-            lines.push((&text[start..index], "\n"));
-            index += 1;
-            start = index;
-        } else if bytes[index] == b'\r' {
-            if bytes.get(index + 1) == Some(&b'\n') {
-                lines.push((&text[start..index], "\r\n"));
-                index += 2;
-            } else {
-                lines.push((&text[start..index], "\r"));
-                index += 1;
-            }
-            start = index;
-        } else {
-            index += 1;
-        }
-    }
-    lines.push((&text[start..], ""));
-    lines
-}
-
-/// True when `line` is not a CommonMark blank line.
-///
-/// A blank line is empty, or it holds only spaces and tabs. A no-break
-/// space is text.
-#[requires(true)]
-// The predicate is the function body. A blank line has no separate property.
-#[ensures(true)]
-fn commonmark_line_has_text(line: &str) -> bool {
-    line.bytes().any(|byte| byte != b' ' && byte != b'\t')
-}
+use jbotci_github_markdown::commonmark_lines;
 
 /// Writes `text` as lines of a Markdown block quote.
 ///

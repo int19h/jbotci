@@ -904,8 +904,8 @@ pub(crate) fn render_search_output_in_scope(
                     CllMarkdownDialect::GitHub => {
                         rendered.push_str(&scope.format(format_args!(
                             "### {}\n\n{}\n\n",
-                            xml_space::plain_prose_text(&title),
-                            xml_space::plain_prose_text(&place)
+                            render::dialect_text_in_scope(&title, dialect, scope),
+                            render::dialect_text_in_scope(&place, dialect, scope)
                         )));
                     }
                     CllMarkdownDialect::Discord => {
@@ -2470,11 +2470,11 @@ mod tests {
             ),
             (
                 "2.1",
-                "9bc644779da57540f20bacc8efabfcf1e8ee04757de99a45285364d4c0129eac",
+                "62e0715f0f49d40b4ea70001159a0eef80c3a4ac5274bc4385eac51b52f97579",
             ),
             (
                 "9.6",
-                "04162be43258cb62454f6309fc94d8c8d071a183790877129172f6b20991110a",
+                "698e4f4e6bc5d921fdc74c5e81313a6a0cb742f5687e04325cd957767fc42b50",
             ),
             (
                 "section-EBNF",
@@ -2482,7 +2482,7 @@ mod tests {
             ),
             (
                 "ebnf-text",
-                "387430e67d98f8d0384572a162cf44c44a64217884e65c793d46465644fc5b42",
+                "51a6a22b0b1ada901aa3fbbedb8395337b420bf0af986302b7f1a2747805fcdc",
             ),
         ];
 
