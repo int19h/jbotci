@@ -20,13 +20,14 @@ use std::sync::OnceLock;
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 use jbotci_cll::{
-    CllBlock, CllParagraphRole, CllSearchChunkKind, CuktaSearchMode, CuktaSearchWindow,
-    CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID, DEFAULT_CUKTA_WEB_RESULT_COUNT,
-    MAX_CUKTA_RESULT_COUNT, chrestomathy_section_parse_href, cll_first_section_id,
-    cll_index_entries, cll_lookup_section, cll_next_section_id, cll_numbered_title,
-    cll_previous_section_id, cll_resolve_section_reference, cll_search_all_chunks,
-    cll_search_chunk_href, cll_section_chapter_title, cll_section_prelude_blocks, cukta_search,
-    embedded_cll_site, format_section_display_title, truncate_preview,
+    CllBlock, CllIndexEntryData, CllIndexPath, CllParagraphRole, CllSearchChunkKind,
+    CuktaSearchMode, CuktaSearchWindow, CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID,
+    DEFAULT_CUKTA_WEB_RESULT_COUNT, MAX_CUKTA_RESULT_COUNT, chrestomathy_section_parse_href,
+    cll_first_section_id, cll_index_entries, cll_index_entry_id, cll_index_see_position,
+    cll_lookup_section, cll_next_section_id, cll_numbered_title, cll_previous_section_id,
+    cll_resolve_section_reference, cll_search_all_chunks, cll_search_chunk_href,
+    cll_section_chapter_title, cll_section_prelude_blocks, cukta_search, embedded_cll_site,
+    format_section_display_title, truncate_preview,
 };
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity,
@@ -2190,6 +2191,18 @@ pub struct CuktaTocNode {
     pub children: Vec<CuktaTocNode>,
 }
 
+/// The heading of a section page: the number that the book prints for the
+/// section, when it has one, and the title as the book marks it up. The
+/// title keeps a cited form's role, language and dictionary link, so the
+/// page draws it in the reader's script.
+#[invariant(!title_inlines.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct CuktaSectionHeading {
+    pub number: Option<jbotci_cll::CllSectionNumber>,
+    pub title_inlines: Vec<jbotci_cll::CllInline>,
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2198,12 +2211,33 @@ pub struct CuktaSectionLink {
     pub href: String,
 }
 
-#[invariant(true)]
+/// One line of the index page.
+#[invariant(anchor_id.as_ref().is_none_or(|id| !id.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CuktaIndexEntry {
-    pub key: String,
-    pub references: Vec<CuktaSectionLink>,
+    /// The id that a `see` entry links to, on the entry it links to.
+    pub anchor_id: Option<String>,
+    pub path: CllIndexPath,
+    pub target: CuktaIndexTarget,
+}
+
+/// Where an index entry sends the reader.
+#[invariant(
+    ::References { references } => !references.is_empty(),
+    "a located entry names at least one section, and every indexed section resolves"
+)]
+#[invariant(::See { href, .. } => href.as_ref().is_none_or(|href| href.starts_with('#')))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CuktaIndexTarget {
+    /// The sections that the entry indexes.
+    References { references: Vec<CuktaSectionLink> },
+    /// Another entry, with the in-page link to it.
+    See {
+        path: CllIndexPath,
+        href: Option<String>,
+    },
 }
 
 #[invariant(true)]
@@ -2276,7 +2310,7 @@ pub struct CuktaSemanticSearchHit {
 #[serde(rename_all = "kebab-case")]
 pub enum CuktaPageKind {
     Section {
-        section_heading: String,
+        section_heading: CuktaSectionHeading,
         section_parse_href: Option<String>,
         chapter_title: Option<String>,
         previous_section: Option<CuktaSectionLink>,
@@ -3490,7 +3524,10 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
                 toc: build_cukta_toc(site, base_path, Some(&section.section_id)),
                 current_section_id: Some(section.section_id.clone()),
                 page_kind: CuktaPageKind::Section {
-                    section_heading: format_section_display_title(section),
+                    section_heading: new!(CuktaSectionHeading {
+                        number: section.number,
+                        title_inlines: section.title_inlines.clone(),
+                    }),
                     section_parse_href: chrestomathy_section_parse_href(site, section),
                     chapter_title: cll_section_chapter_title(site, &section.section_id),
                     previous_section: cll_previous_section_id(site, &section.section_id).and_then(
@@ -3508,19 +3545,7 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
             toc: build_cukta_toc(site, base_path, None),
             current_section_id: None,
             page_kind: CuktaPageKind::Index {
-                entries: cll_index_entries(site)
-                    .iter()
-                    .map(|entry| CuktaIndexEntry {
-                        key: entry.key.clone(),
-                        references: entry
-                            .section_ids
-                            .iter()
-                            .filter_map(|section_id| {
-                                build_cukta_section_link(site, base_path, section_id)
-                            })
-                            .collect(),
-                    })
-                    .collect(),
+                entries: build_cukta_index_entries(site, base_path),
             },
         },
         CuktaWebView::Search(search_state) => {
@@ -5375,6 +5400,51 @@ fn build_cukta_toc_section(
         current,
         children,
     })
+}
+
+/// The lines of the index page. An entry that a `see` entry links to
+/// carries the id of that link.
+#[requires(true)]
+#[ensures(ret.len() == cll_index_entries(site).len())]
+fn build_cukta_index_entries(site: &jbotci_cll::CllSite, base_path: &str) -> Vec<CuktaIndexEntry> {
+    let entries = cll_index_entries(site);
+    let see_targets = entries
+        .iter()
+        .filter_map(|entry| match entry.as_data() {
+            data!(CllIndexEntry::See { target, .. }) => cll_index_see_position(site, target),
+            data!(CllIndexEntry::Located { .. }) => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    entries
+        .iter()
+        .enumerate()
+        .map(|(position, entry)| {
+            let target = match entry.as_data() {
+                data!(CllIndexEntry::Located { section_ids, .. }) => {
+                    new!(CuktaIndexTarget::References {
+                        references: section_ids
+                            .iter()
+                            .filter_map(|section_id| {
+                                build_cukta_section_link(site, base_path, section_id)
+                            })
+                            .collect(),
+                    })
+                }
+                data!(CllIndexEntry::See { target, .. }) => new!(CuktaIndexTarget::See {
+                    path: target.clone(),
+                    href: cll_index_see_position(site, target)
+                        .map(|position| format!("#{}", cll_index_entry_id(position))),
+                }),
+            };
+            new!(CuktaIndexEntry {
+                anchor_id: see_targets
+                    .contains(&position)
+                    .then(|| cll_index_entry_id(position)),
+                path: entry.path().clone(),
+                target,
+            })
+        })
+        .collect()
 }
 
 #[requires(true)]
@@ -8556,8 +8626,15 @@ mod tests {
             )
         };
 
+        // Every status note carries its condition.
+        let status_note = serde_json::to_string(
+            &CllParagraphRole::parse("status-note", Some("status:de-facto"))
+                .expect("the condition parses")
+                .expect("the role is present"),
+        )
+        .expect("the role serializes");
         let paragraph =
-            serde_json::from_str::<CuktaSearchResultCard>(&card("paragraph", "\"status-note\""))
+            serde_json::from_str::<CuktaSearchResultCard>(&card("paragraph", &status_note))
                 .expect("a paragraph projection may carry the designation");
         assert!(paragraph.is_status_note());
         assert!(
@@ -8567,8 +8644,7 @@ mod tests {
 
         for kind in ["section", "example"] {
             assert!(
-                serde_json::from_str::<CuktaSearchResultCard>(&card(kind, "\"status-note\""))
-                    .is_err(),
+                serde_json::from_str::<CuktaSearchResultCard>(&card(kind, &status_note)).is_err(),
                 "a {kind} projection must not carry a paragraph designation"
             );
         }

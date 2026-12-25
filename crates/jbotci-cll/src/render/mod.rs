@@ -13,11 +13,12 @@ pub use discord::{
 pub use html::cll_language_span_classes;
 #[cfg(test)]
 pub(crate) use html::render_block_html;
-pub(crate) use html::render_block_html_in_scope;
+pub(crate) use html::{render_block_html_in_scope, render_inlines_html, render_optional_lang};
 #[cfg(test)]
 pub(crate) use markdown::render_block_markdown;
 pub(crate) use markdown::{
     dialect_text_in_scope, render_block_markdown_to, render_example_markdown_to,
+    render_inlines_markdown,
 };
 
 /// Splits `text` on a CommonMark line ending.

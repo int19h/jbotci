@@ -5,7 +5,6 @@ use bityzba::{contract_trait, ensures, invariant, requires};
 use roxmltree::Node;
 
 use crate::visitor::{CllBlockVisitor, walk_block_mut, walk_inline_mut};
-use crate::xml_space::trim_xml_space_start;
 
 use super::*;
 
@@ -29,42 +28,36 @@ pub(super) fn jbo_parse_href(snippet: &str) -> Option<String> {
     (!snippet.is_empty()).then(|| format!("../gentufa?text={}", percent_encode_plain(snippet)))
 }
 
-#[requires(node.is_element())]
+#[requires(nodes.iter().all(|node| node.is_element()))]
 #[ensures(ret.as_ref().is_none_or(|href| href.starts_with("../gentufa?text=")))]
 pub(super) fn top_level_jbo_parse_href(
     anchor_mode: AnchorMode,
-    node: Node<'_, '_>,
+    nodes: &[Node<'_, '_>],
 ) -> Option<String> {
     (anchor_mode == AnchorMode::TopLevel)
-        .then(|| collect_jbo_snippet(node).and_then(|snippet| jbo_parse_href(&snippet)))
+        .then(|| collect_jbo_snippet(nodes).and_then(|snippet| jbo_parse_href(&snippet)))
         .flatten()
 }
 
-#[requires(node.is_element())]
+/// The Lojban text of the `jbo` and `jbophrase` lines in `nodes`, as one
+/// text to parse. A line drops its continuation mark
+/// (`line_text_without_continuation_mark`).
+#[requires(nodes.iter().all(|node| node.is_element()))]
 #[ensures(true)]
-pub(super) fn collect_jbo_snippet(node: Node<'_, '_>) -> Option<String> {
-    let lines = node
-        .descendants()
+pub(super) fn collect_jbo_snippet(nodes: &[Node<'_, '_>]) -> Option<String> {
+    let lines = nodes
+        .iter()
+        .flat_map(|node| node.descendants())
         .filter(|descendant| {
             descendant.is_element()
                 && (descendant.has_tag_name("jbo") || descendant.has_tag_name("jbophrase"))
         })
-        // A comment is not Lojban, so it is not part of the text to parse.
-        .map(line_text_without_comment)
+        // A comment and a span in another language are not Lojban, so they
+        // are not part of the text to parse.
+        .map(|line| line_text_without_continuation_mark(line, &lojban_line_text(line)).to_owned())
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
-    let (first, rest) = lines.split_first()?;
-    let mut parts = Vec::with_capacity(lines.len());
-    parts.push(first.clone());
-    parts.extend(rest.iter().map(|line| {
-        trim_xml_space_start(
-            trim_xml_space_start(line)
-                .trim_start_matches("...")
-                .trim_start_matches('\u{2026}'),
-        )
-        .to_owned()
-    }));
-    Some(parts.join(" "))
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 #[requires(true)]
@@ -83,9 +76,11 @@ fn percent_encode_plain(text: &str) -> String {
     output
 }
 
+/// Registers each `<anchor>` child of `node` as a place in the section
+/// `section_id`. A title and a paragraph both hold anchors this way.
 #[requires(node.is_element())]
 #[ensures(true)]
-pub(super) fn collect_title_anchors(
+pub(super) fn collect_child_anchors(
     node: Node<'_, '_>,
     section_id: &str,
     label: &str,
@@ -107,27 +102,85 @@ pub(super) fn collect_title_anchors(
 }
 
 #[requires(node.is_element())]
-#[ensures(true)]
-pub(super) fn first_anchor_id(node: Node<'_, '_>) -> Option<String> {
+#[ensures(ret.is_none_or(|anchor| anchor.has_tag_name("anchor")))]
+pub(super) fn first_anchor<'a, 'input>(node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
     node.children()
         .find(|child| child.is_element() && child.has_tag_name("anchor"))
-        .and_then(xml_id)
 }
 
+/// Groups the chapters' index terms into the book's index, ordered by key.
+///
+/// Terms with the same key are one entry. They must agree: the same markup,
+/// and either all located or all the same `see` target. A `see` target must
+/// be the primary of a located entry, and never the entry itself. Any other
+/// case is an error, because choosing one of two different terms would be a
+/// guess.
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn build_index_entries(entries: &[PendingIndexEntry]) -> Vec<CllIndexEntry> {
-    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+#[bityzba::expensive_ensures(ret.as_ref().is_ok_and(|index| index.windows(2).all(|pair| pair[0].key() < pair[1].key())) || ret.is_err())]
+pub(super) fn build_index_entries(
+    entries: Vec<PendingIndexEntry>,
+) -> Result<Vec<CllIndexEntry>, CllError> {
+    let mut grouped: BTreeMap<String, CllIndexEntry> = BTreeMap::new();
     for entry in entries {
-        let section_ids = grouped.entry(entry.key.clone()).or_default();
-        if !section_ids.contains(&entry.section_id) {
-            section_ids.push(entry.section_id.clone());
+        let key = entry.path.key();
+        if entry.see.as_ref() == Some(&entry.path) {
+            return Err(CllError::Parse(format!(
+                "index entry {key:?} sends the reader to itself"
+            )));
+        }
+        let Some(existing) = grouped.remove(&key) else {
+            let first = match entry.see {
+                Some(target) => new!(CllIndexEntry::See {
+                    path: entry.path,
+                    target
+                }),
+                None => new!(CllIndexEntry::Located {
+                    path: entry.path,
+                    section_ids: vec![entry.section_id]
+                }),
+            };
+            grouped.insert(key, first);
+            continue;
+        };
+        let merged = match (existing.into_data(), entry.see) {
+            (data!(CllIndexEntry::Located { path, mut section_ids }), None)
+                if path == entry.path =>
+            {
+                if !section_ids.contains(&entry.section_id) {
+                    section_ids.push(entry.section_id);
+                }
+                new!(CllIndexEntry::Located { path, section_ids })
+            }
+            (data!(CllIndexEntry::See { path, target }), Some(see))
+                if path == entry.path && target == see =>
+            {
+                new!(CllIndexEntry::See { path, target })
+            }
+            _ => {
+                return Err(CllError::Parse(format!(
+                    "index entry {key:?} is written two different ways"
+                )));
+            }
+        };
+        grouped.insert(key, merged);
+    }
+    let located_primaries = grouped
+        .values()
+        .filter(|entry| !entry.section_ids().is_empty())
+        .map(|entry| entry.path().terms[0].sort_text.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for (key, entry) in &grouped {
+        if let data!(CllIndexEntry::See { target, .. }) = entry.as_data()
+            && !located_primaries.contains(target.terms[0].sort_text.as_str())
+        {
+            return Err(CllError::Parse(format!(
+                "index entry {key:?} sees {:?}, which is not the primary of a located entry",
+                target.key()
+            )));
         }
     }
-    grouped
-        .into_iter()
-        .map(|(key, section_ids)| new!(CllIndexEntry { key, section_ids }))
-        .collect()
+    Ok(grouped.into_values().collect())
 }
 
 #[requires(true)]
@@ -233,6 +286,12 @@ pub(super) fn resolve_site_links(site: CllSite) -> CllSite {
         .into_iter()
         .map(|(id, section)| {
             let mut section_data = section.into_data();
+            // A title is an inline run, so a cross-reference in it resolves
+            // the same way as one in the body.
+            LinkResolutionVisitor {
+                resolutions: &resolutions,
+            }
+            .visit_inline_run_mut(&mut section_data.title_inlines);
             resolve_block_links(&mut section_data.blocks, &resolutions);
             (id, CllSection::from_data(section_data))
         })
