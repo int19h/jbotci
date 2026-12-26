@@ -3229,11 +3229,11 @@ fn cll_cmavo_word_wrap(context: CllViewContext<'_>, target: Option<&str>) -> Pag
 
 /// One cmavo-list body cell.
 ///
-/// A bracket cell is one leaf, `[` plus the scripted word plus `]`, and the
+/// A bracket cell is one leaf, `[` plus the converted word plus `]`, and the
 /// link wraps only the word. Adjacent valsi parts are one leaf too, so a
 /// search for the whole spelling, such as `roinai`, matches the cell once;
 /// each part keeps its own link or Lojban span. An unlinked dictionary
-/// token is one scripted leaf. Every other cell is a run of its inlines.
+/// token is one converted leaf. Every other cell is a run of its inlines.
 #[requires(true)]
 #[ensures(true)]
 fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> PageFindNode {

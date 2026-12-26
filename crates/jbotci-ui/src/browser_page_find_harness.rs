@@ -221,7 +221,7 @@ fn parse_orthography(orthography: &str) -> GentufaOrthography {
         "latin" => GentufaOrthography::Latin,
         "cyrillic" => GentufaOrthography::Cyrillic,
         "zbalermorna" => GentufaOrthography::Zbalermorna,
-        other => panic!("unknown script {other}"),
+        other => panic!("unknown orthography {other}"),
     }
 }
 
