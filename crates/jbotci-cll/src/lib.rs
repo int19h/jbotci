@@ -863,7 +863,7 @@ pub(crate) fn render_section_in_scope(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(scope.is_exceeded() || !ret.is_empty())]
 pub(crate) fn render_example_in_scope(
     site: &CllSite,
     example: &CllExample,
@@ -5874,6 +5874,29 @@ mod tests {
             block_github_in(site, &lojban, LojbanOrthography::Latin),
             "mi cusku John cu\n\n"
         );
+        // `me` is a valid Lojban word, so only the English language of its
+        // span keeps its letters. A rejection by the morphology would not
+        // show here.
+        assert_eq!(
+            jbotci_orthography::display_lojban_text(LojbanOrthography::Cyrillic, "me"),
+            "ме"
+        );
+        let english_word = paragraph(
+            "jbo",
+            vec![
+                CllInline::Text("mi cusku ".to_owned()),
+                phrase("en", "me"),
+                CllInline::Text(" cu".to_owned()),
+            ],
+        );
+        assert_eq!(
+            block_github_in(site, &english_word, LojbanOrthography::Cyrillic),
+            "ми шуску me шу\n\n"
+        );
+        assert_eq!(
+            block_html_in(site, &english_word, LojbanOrthography::Cyrillic),
+            "<p class=\"cll-para\" lang=\"jbo\">ми шуску <span class=\"cll-phrase\" lang=\"en\">me</span> шу</p>"
+        );
     }
 
     /// A cmavo list writes a `[word]` cell, an unlinked token, a linked
@@ -5961,6 +5984,48 @@ mod tests {
         ] {
             assert!(html.contains(expected), "{expected}\n{html}");
         }
+
+        // A token that the morphology rejects uses the loose map in the
+        // cell, the same as `display_cmavo_word`.
+        let rejected = new!(CllCmavoListCell::Word {
+            inlines: vec![CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::JboPhrase,
+                language: None,
+                inlines: vec![CllInline::Text("zzzz".to_owned())],
+            }],
+            valsi_words: Vec::new(),
+        });
+        assert_eq!(
+            rejected
+                .word_cell()
+                .and_then(CllCmavoWordCell::unlinked_token),
+            Some("zzzz")
+        );
+        assert!(
+            jbotci_orthography::render_lojban_text_for_orthography(
+                "zzzz",
+                LojbanOrthography::Cyrillic,
+                jbotci_orthography::display_lojban_phoneme_options(),
+            )
+            .is_err()
+        );
+        let loose = jbotci_orthography::render_loose_latin_text_for_orthography(
+            LojbanOrthography::Cyrillic,
+            "zzzz",
+        );
+        assert_ne!(loose, "zzzz");
+        let block = CllBlock::CmavoList {
+            id: None,
+            titles: Vec::new(),
+            headers: Vec::new(),
+            rows: vec![vec![rejected]],
+        };
+        assert_eq!(
+            block_github_in(site, &block, LojbanOrthography::Cyrillic),
+            format!("{loose}\n\n")
+        );
+        let html = block_html_in(site, &block, LojbanOrthography::Cyrillic);
+        assert!(html.contains(&format!(">{loose}</span></td>")), "{html}");
     }
 
     /// A Lojban table cell in GitHub Markdown goes through the text
