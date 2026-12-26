@@ -29,8 +29,6 @@
 //! unclassified arm causes a compile error. Both descriptor forms belong to the `sumti_6` tier
 //! and are permitted.
 
-use std::sync::OnceLock;
-
 use super::generated_model::{
     SumtiBaseSyntax, recovered,
     view::{AsView, SumtiBaseSyntaxRef, SumtiBaseSyntaxView},
@@ -121,10 +119,12 @@ where
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn trace_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("JBOTCI_TRACE_SUMTI_OPERAND_TIER").is_some_and(|value| !value.is_empty())
-    })
+    static ENABLED: jbotci_process_table::ProcessTable<bool> =
+        jbotci_process_table::ProcessTable::new(|| {
+            std::env::var_os("JBOTCI_TRACE_SUMTI_OPERAND_TIER")
+                .is_some_and(|value| !value.is_empty())
+        });
+    *ENABLED
 }
 
 /// One trace line for a recovered classification, with the consumer that asked for it.

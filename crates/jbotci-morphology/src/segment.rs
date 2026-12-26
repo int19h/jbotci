@@ -175,8 +175,11 @@ pub fn transcribe_lookup_run_cancellable(
 ) -> Result<(), jbotci_interrupt::Interrupted> {
     thread_local! {
         // A key is made for every completion label, so the default options,
-        // which build a compiled dialect, are made once for each thread.
-        static LOOKUP_OPTIONS: MorphologyOptions = MorphologyOptions::default();
+        // which build a compiled dialect, are made once for each thread. They
+        // outlive every request on this thread and take no request input, so
+        // they are built outside every request account (#1335).
+        static LOOKUP_OPTIONS: MorphologyOptions =
+            jbotci_process_table::build_outside_request(MorphologyOptions::default);
     }
     LOOKUP_OPTIONS.with(|options| {
         transcribe_lookup_run_with_cancellable(run, options, cancellation, &mut on_step)

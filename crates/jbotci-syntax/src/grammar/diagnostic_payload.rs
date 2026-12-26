@@ -208,33 +208,59 @@ impl PayloadInterner {
     }
 }
 
-thread_local! {
-    static PAYLOADS: RefCell<PayloadInterner> = RefCell::new(PayloadInterner::default());
-    static PAYLOAD_OWNER: RefCell<Weak<PayloadOwner>> = const { RefCell::new(Weak::new()) };
-}
-
+/// One generation of interned payloads on this thread.
+///
+/// Every live payload holds its generation, so the interner and every id in it
+/// live exactly as long as the last payload that uses them. The interner then
+/// drops with the generation and frees every byte that the parse interned. A
+/// thread therefore keeps no interned bytes once its parse results are gone.
+/// The server relies on this: it charges each allocation to the request that
+/// made it, and a finished request must own no live bytes (#1335).
 #[invariant(true)]
 #[derive(Debug)]
-struct PayloadOwner;
+struct PayloadGeneration {
+    interner: RefCell<PayloadInterner>,
+}
 
-impl Drop for PayloadOwner {
+impl Drop for PayloadGeneration {
+    /// Clear this thread's weak reference to the generation. A weak reference
+    /// keeps the `Rc` allocation itself alive after its value drops, so a
+    /// stale reference keeps that allocation after the last payload drops.
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        PAYLOADS.with_borrow_mut(|payloads| {
-            *payloads = PayloadInterner::default();
+        // `try_with`: a generation can drop while the thread is exiting, after
+        // the thread-local slot is gone. Nothing is left to clear then.
+        let _ = PAYLOAD_GENERATION.try_with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if std::ptr::eq(slot.as_ptr(), self) {
+                *slot = Weak::new();
+            }
         });
     }
 }
 
+thread_local! {
+    /// The live generation of this thread, if any payload holds one. The weak
+    /// reference does not keep the generation alive, and the generation clears
+    /// it when it drops.
+    static PAYLOAD_GENERATION: RefCell<Weak<PayloadGeneration>> =
+        const { RefCell::new(Weak::new()) };
+}
+
+/// The live generation of this thread, or a new one when no payload is live.
+/// Payloads are not `Send`, so all live payloads of a thread share one
+/// generation, and their ids index the same interner.
 #[requires(true)]
-#[ensures(Rc::strong_count(&ret) > 0)]
-fn payload_owner() -> Rc<PayloadOwner> {
-    PAYLOAD_OWNER.with_borrow_mut(|weak| {
+#[ensures(PAYLOAD_GENERATION.with_borrow(|weak| weak.upgrade().is_some_and(|live| Rc::ptr_eq(&live, &ret))))]
+fn payload_generation() -> Rc<PayloadGeneration> {
+    PAYLOAD_GENERATION.with_borrow_mut(|weak| {
         weak.upgrade().unwrap_or_else(|| {
-            let owner = Rc::new(PayloadOwner);
-            *weak = Rc::downgrade(&owner);
-            owner
+            let generation = Rc::new(PayloadGeneration {
+                interner: RefCell::new(PayloadInterner::default()),
+            });
+            *weak = Rc::downgrade(&generation);
+            generation
         })
     })
 }
@@ -243,7 +269,7 @@ fn payload_owner() -> Rc<PayloadOwner> {
 #[derive(Clone)]
 pub(super) struct ExpectationGroups {
     id: GroupSequenceId,
-    _owner: Rc<PayloadOwner>,
+    generation: Rc<PayloadGeneration>,
 }
 
 impl fmt::Debug for ExpectationGroups {
@@ -278,12 +304,19 @@ impl Hash for ExpectationGroups {
 }
 
 impl ExpectationGroups {
+    /// Read the interner that this value's id indexes.
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_interner<R>(&self, read: impl FnOnce(&PayloadInterner) -> R) -> R {
+        read(&self.generation.interner.borrow())
+    }
+
     #[requires(true)]
     #[ensures(ret.is_empty())]
     pub(super) fn empty() -> Self {
         Self {
             id: GroupSequenceId(0),
-            _owner: payload_owner(),
+            generation: payload_generation(),
         }
     }
 
@@ -293,16 +326,16 @@ impl ExpectationGroups {
         if groups.is_empty() {
             return Self::empty();
         }
-        PAYLOADS.with_borrow_mut(|interner| {
+        let generation = payload_generation();
+        let id = {
+            let mut interner = generation.interner.borrow_mut();
             let groups = groups
                 .into_iter()
                 .map(|group| interner.intern_group(group))
                 .collect();
-            Self {
-                id: interner.intern_group_sequence(groups),
-                _owner: payload_owner(),
-            }
-        })
+            interner.intern_group_sequence(groups)
+        };
+        Self { id, generation }
     }
 
     #[requires(true)]
@@ -314,7 +347,7 @@ impl ExpectationGroups {
     #[requires(true)]
     #[ensures(true)]
     fn interned_len(&self) -> usize {
-        PAYLOADS.with_borrow(|interner| interner.group_sequence(self.id).len())
+        self.with_interner(|interner| interner.group_sequence(self.id).len())
     }
 
     #[requires(true)]
@@ -328,7 +361,7 @@ impl ExpectationGroups {
     pub(super) fn to_vec(&self) -> Vec<ExpectedTokenGroup> {
         #[cfg(any(test, feature = "parser_work_counters"))]
         super::note_recovery_materialization(self.len(), 0);
-        PAYLOADS.with_borrow(|interner| {
+        self.with_interner(|interner| {
             interner
                 .group_sequence(self.id)
                 .iter()
@@ -340,67 +373,63 @@ impl ExpectationGroups {
     #[requires(!group.tokens.is_empty())]
     #[ensures(self.len() == old(self.len()) + 1)]
     pub(super) fn push(&mut self, group: ExpectedTokenGroup) {
-        PAYLOADS.with_borrow_mut(|interner| {
-            let mut groups = interner.group_sequence(self.id).to_vec();
-            groups.push(interner.intern_group(group));
-            self.id = interner.intern_group_sequence(groups);
-        });
+        let interner = &mut *self.generation.interner.borrow_mut();
+        let mut groups = interner.group_sequence(self.id).to_vec();
+        groups.push(interner.intern_group(group));
+        self.id = interner.intern_group_sequence(groups);
     }
 
     #[requires(!construct.is_empty())]
     #[ensures(self.len() == old(self.len()))]
     pub(super) fn label_with(&mut self, construct: &str) {
-        PAYLOADS.with_borrow_mut(|interner| {
-            let groups = interner
-                .group_sequence(self.id)
-                .iter()
-                .map(|id| {
-                    #[cfg(any(test, feature = "parser_work_counters"))]
-                    super::note_trial_payload_group_clone();
-                    let group = interner.groups[id.0].clone();
-                    if group.reason.is_some() {
-                        *id
-                    } else {
-                        interner.intern_group(group.with_data(bityzba::data! {
-                            reason: Some(start_nested_reason(construct)),
-                        }))
-                    }
-                })
-                .collect();
-            self.id = interner.intern_group_sequence(groups);
-        });
+        let interner = &mut *self.generation.interner.borrow_mut();
+        let groups = interner
+            .group_sequence(self.id)
+            .iter()
+            .map(|id| {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                super::note_trial_payload_group_clone();
+                let group = interner.groups[id.0].clone();
+                if group.reason.is_some() {
+                    *id
+                } else {
+                    interner.intern_group(group.with_data(bityzba::data! {
+                        reason: Some(start_nested_reason(construct)),
+                    }))
+                }
+            })
+            .collect();
+        self.id = interner.intern_group_sequence(groups);
     }
 
     #[requires(!construct.is_empty())]
     #[ensures(self.len() == old(self.len()))]
     pub(super) fn apply_context(&mut self, construct: &str) {
-        PAYLOADS.with_borrow_mut(|interner| {
-            let groups = interner
-                .group_sequence(self.id)
-                .iter()
-                .map(|id| {
-                    #[cfg(any(test, feature = "parser_work_counters"))]
-                    super::note_trial_payload_group_clone();
-                    let group = interner.groups[id.0].clone();
-                    interner.intern_group(apply_context_to_group(group, construct))
-                })
-                .collect();
-            self.id = interner.intern_group_sequence(groups);
-        });
+        let interner = &mut *self.generation.interner.borrow_mut();
+        let groups = interner
+            .group_sequence(self.id)
+            .iter()
+            .map(|id| {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                super::note_trial_payload_group_clone();
+                let group = interner.groups[id.0].clone();
+                interner.intern_group(apply_context_to_group(group, construct))
+            })
+            .collect();
+        self.id = interner.intern_group_sequence(groups);
     }
 
-    #[requires(true)]
+    #[requires(Rc::ptr_eq(&self.generation, &source.generation))]
     #[ensures(true)]
     pub(super) fn append_unique(&mut self, source: Self) {
-        PAYLOADS.with_borrow_mut(|interner| {
-            let mut target = interner.group_sequence(self.id).to_vec();
-            for id in interner.group_sequence(source.id).iter() {
-                if !target.contains(id) {
-                    target.push(*id);
-                }
+        let interner = &mut *self.generation.interner.borrow_mut();
+        let mut target = interner.group_sequence(self.id).to_vec();
+        for id in interner.group_sequence(source.id).iter() {
+            if !target.contains(id) {
+                target.push(*id);
             }
-            self.id = interner.intern_group_sequence(target);
-        });
+        }
+        self.id = interner.intern_group_sequence(target);
     }
 }
 
@@ -416,7 +445,7 @@ impl Default for ExpectationGroups {
 #[derive(Clone)]
 pub(super) struct ContextPaths {
     id: ContextPathSetId,
-    _owner: Rc<PayloadOwner>,
+    generation: Rc<PayloadGeneration>,
 }
 
 impl fmt::Debug for ContextPaths {
@@ -451,12 +480,19 @@ impl Hash for ContextPaths {
 }
 
 impl ContextPaths {
+    /// Read the interner that this value's id indexes.
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_interner<R>(&self, read: impl FnOnce(&PayloadInterner) -> R) -> R {
+        read(&self.generation.interner.borrow())
+    }
+
     #[requires(true)]
     #[ensures(ret.is_empty())]
     pub(super) fn empty() -> Self {
         Self {
             id: ContextPathSetId(0),
-            _owner: payload_owner(),
+            generation: payload_generation(),
         }
     }
 
@@ -464,7 +500,9 @@ impl ContextPaths {
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn from_paths(paths: Vec<Vec<SyntaxConstructContext>>) -> Self {
-        PAYLOADS.with_borrow_mut(|interner| {
+        let generation = payload_generation();
+        let id = {
+            let mut interner = generation.interner.borrow_mut();
             let paths = paths
                 .into_iter()
                 .map(|path| {
@@ -475,23 +513,21 @@ impl ContextPaths {
                     id
                 })
                 .collect();
-            Self {
-                id: interner.intern_context_path_set(paths),
-                _owner: payload_owner(),
-            }
-        })
+            interner.intern_context_path_set(paths)
+        };
+        Self { id, generation }
     }
 
     #[requires(true)]
-    #[ensures(ret == PAYLOADS.with_borrow(|interner| interner.context_path_set(self.id).is_empty()))]
+    #[ensures(ret == self.with_interner(|interner| interner.context_path_set(self.id).is_empty()))]
     pub(super) fn is_empty(&self) -> bool {
-        PAYLOADS.with_borrow(|interner| interner.context_path_set(self.id).is_empty())
+        self.with_interner(|interner| interner.context_path_set(self.id).is_empty())
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn to_vec(&self) -> Vec<Vec<SyntaxConstructContext>> {
-        let paths = PAYLOADS.with_borrow(|interner| {
+        let paths = self.with_interner(|interner| {
             interner
                 .context_path_set(self.id)
                 .iter()
@@ -506,7 +542,7 @@ impl ContextPaths {
     #[requires(true)]
     #[ensures(ret.iter().all(|context| !context.construct.is_empty()))]
     pub(super) fn select_current_context(&self) -> Option<SyntaxConstructContext> {
-        PAYLOADS.with_borrow(|interner| {
+        self.with_interner(|interner| {
             let paths = interner.context_path_set(self.id);
             #[cfg(test)]
             if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
@@ -537,13 +573,13 @@ impl ContextPaths {
     pub(super) fn select_outer_common_context_including_roots(
         &self,
     ) -> Option<SyntaxConstructContext> {
-        PAYLOADS.with_borrow(|interner| select_outer_common_context(interner, self.id, true))
+        self.with_interner(|interner| select_outer_common_context(interner, self.id, true))
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn merged_context_names(&self) -> Vec<String> {
-        PAYLOADS.with_borrow(|interner| {
+        self.with_interner(|interner| {
             let paths = interner.context_path_set(self.id);
             let mut names = Vec::new();
             for path in paths.iter() {
@@ -570,18 +606,17 @@ impl ContextPaths {
         if current == descendant {
             return None;
         }
-        PAYLOADS
-            .with_borrow(|interner| {
-                immediate_child_from_context_paths(interner, self.id, current, descendant)
-            })
-            .or_else(|| crate::syntax_immediate_child_under(current, descendant))
-            .or_else(|| {
-                current
-                    .starts_with("forethought ")
-                    .then(|| crate::syntax_construct_parent(current))
-                    .flatten()
-                    .and_then(|parent| crate::syntax_immediate_child_under(parent, descendant))
-            })
+        self.with_interner(|interner| {
+            immediate_child_from_context_paths(interner, self.id, current, descendant)
+        })
+        .or_else(|| crate::syntax_immediate_child_under(current, descendant))
+        .or_else(|| {
+            current
+                .starts_with("forethought ")
+                .then(|| crate::syntax_construct_parent(current))
+                .flatten()
+                .and_then(|parent| crate::syntax_immediate_child_under(parent, descendant))
+        })
     }
 
     #[requires(true)]
@@ -590,7 +625,7 @@ impl ContextPaths {
         if limit == 0 || self.is_empty() {
             return Vec::new();
         }
-        PAYLOADS.with_borrow(|interner| {
+        self.with_interner(|interner| {
             if let Some(current) = self.select_current_context()
                 && let Some(path) = report_path_from_current_context(interner, self.id, &current)
             {
@@ -612,40 +647,38 @@ impl ContextPaths {
     #[requires(!context.construct.is_empty())]
     #[ensures(true)]
     pub(super) fn push_context(&mut self, context: SyntaxConstructContext) {
-        PAYLOADS.with_borrow_mut(|interner| {
-            let mut paths = interner.context_path_set(self.id).to_vec();
-            if paths.is_empty() {
-                paths.push(ContextPathId(0));
-            }
-            for path in &mut paths {
-                *path = interner.append_context_to_path(*path, &context);
-            }
-            self.id = interner.intern_context_path_set(paths);
-        });
+        let interner = &mut *self.generation.interner.borrow_mut();
+        let mut paths = interner.context_path_set(self.id).to_vec();
+        if paths.is_empty() {
+            paths.push(ContextPathId(0));
+        }
+        for path in &mut paths {
+            *path = interner.append_context_to_path(*path, &context);
+        }
+        self.id = interner.intern_context_path_set(paths);
     }
 
-    #[requires(true)]
+    #[requires(Rc::ptr_eq(&self.generation, &source.generation))]
     #[ensures(true)]
     pub(super) fn append_unique(&mut self, source: Self) {
-        PAYLOADS.with_borrow_mut(|interner| {
-            let source = interner.context_path_set(source.id);
-            let mut target = interner.context_path_set(self.id).to_vec();
-            if source.is_empty() {
-                if !target.is_empty() && !target.contains(&ContextPathId(0)) {
-                    target.push(ContextPathId(0));
-                }
-            } else {
-                if target.is_empty() {
-                    target.push(ContextPathId(0));
-                }
-                for path in source.iter() {
-                    if !target.contains(path) {
-                        target.push(*path);
-                    }
+        let interner = &mut *self.generation.interner.borrow_mut();
+        let source = interner.context_path_set(source.id);
+        let mut target = interner.context_path_set(self.id).to_vec();
+        if source.is_empty() {
+            if !target.is_empty() && !target.contains(&ContextPathId(0)) {
+                target.push(ContextPathId(0));
+            }
+        } else {
+            if target.is_empty() {
+                target.push(ContextPathId(0));
+            }
+            for path in source.iter() {
+                if !target.contains(path) {
+                    target.push(*path);
                 }
             }
-            self.id = interner.intern_context_path_set(target);
-        });
+        }
+        self.id = interner.intern_context_path_set(target);
     }
 }
 
@@ -1152,17 +1185,33 @@ mod lifetime_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn interner_resets_after_last_live_payload_drops() {
+    fn interner_drops_with_the_last_live_payload() {
         let groups = ExpectationGroups::from_vec(vec![ExpectedTokenGroup::from_vec(vec![new!(
             SyntaxExpectedToken::Named("lo".to_owned())
         )])]);
         let mut paths = ContextPaths::empty();
         paths.push_context(SyntaxConstructContext::new("sumti".to_owned(), 0, 0));
-        assert!(PAYLOADS.with_borrow(|payloads| payloads.groups.len() > 0));
+        assert!(Rc::ptr_eq(&groups.generation, &paths.generation));
+        assert!(groups.with_interner(|payloads| !payloads.groups.is_empty()));
+        let generation = Rc::downgrade(&groups.generation);
         drop(groups);
+        assert!(
+            generation.upgrade().is_some(),
+            "the paths keep the interner"
+        );
         drop(paths);
 
-        assert!(PAYLOADS.with_borrow(|payloads| {
+        assert!(
+            generation.upgrade().is_none(),
+            "no payload keeps the interner"
+        );
+        assert!(
+            PAYLOAD_GENERATION.with_borrow(|weak| weak.ptr_eq(&Weak::new())),
+            "the thread keeps no weak reference that holds the old allocation"
+        );
+        drop(generation);
+        let fresh = ExpectationGroups::empty();
+        assert!(fresh.with_interner(|payloads| {
             payloads.groups.is_empty()
                 && payloads.group_sequences.len() == 1
                 && payloads.context_paths.len() == 1

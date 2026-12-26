@@ -2968,19 +2968,20 @@ pub(super) async fn embedding_search_json(
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static NATIVE_EMBEDDING_SEARCH_WORKER: OnceLock<Mutex<Option<NativeEmbeddingSearchWorkerHandle>>> =
-    OnceLock::new();
+static NATIVE_EMBEDDING_SEARCH_WORKER: jbotci_process_table::ProcessTable<
+    Mutex<Option<NativeEmbeddingSearchWorkerHandle>>,
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(None));
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static NATIVE_EMBEDDING_SETUP_PROGRESS: OnceLock<Mutex<Option<jbotci_embeddings::SetupProgress>>> =
-    OnceLock::new();
+static NATIVE_EMBEDDING_SETUP_PROGRESS: jbotci_process_table::ProcessTable<
+    Mutex<Option<jbotci_embeddings::SetupProgress>>,
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(None));
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|progress| !progress.kind.is_empty()))]
 pub(super) fn native_embedding_setup_progress() -> Option<jbotci_embeddings::SetupProgress> {
     NATIVE_EMBEDDING_SETUP_PROGRESS
-        .get_or_init(|| Mutex::new(None))
         .lock()
         .ok()
         .and_then(|progress| progress.clone())
@@ -2990,10 +2991,7 @@ pub(super) fn native_embedding_setup_progress() -> Option<jbotci_embeddings::Set
 #[requires(!progress.kind.is_empty())]
 #[ensures(true)]
 pub(super) fn set_native_embedding_setup_progress(progress: jbotci_embeddings::SetupProgress) {
-    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS.lock() {
         *stored = Some(progress);
     }
 }
@@ -3002,10 +3000,7 @@ pub(super) fn set_native_embedding_setup_progress(progress: jbotci_embeddings::S
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn clear_native_embedding_setup_progress() {
-    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS.lock() {
         *stored = None;
     }
 }
@@ -3342,7 +3337,7 @@ pub(super) fn native_embedding_cukta_search_json(
 #[ensures(true)]
 pub(super) fn native_embedding_search_worker_cell()
 -> &'static Mutex<Option<NativeEmbeddingSearchWorkerHandle>> {
-    NATIVE_EMBEDDING_SEARCH_WORKER.get_or_init(|| Mutex::new(None))
+    &*NATIVE_EMBEDDING_SEARCH_WORKER
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]

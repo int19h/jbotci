@@ -13,6 +13,15 @@ pub(crate) struct PayloadCounts {
 }
 
 impl PayloadCounts {
+    /// No payload. A `thread_local!` initialiser must be `const` (#1335), and
+    /// `Default::default` is not a `const fn`.
+    const ZERO: Self = Self {
+        normalized_bytes: 0,
+        endpoint_slots: 0,
+        witness_slots: 0,
+        index_slots: 0,
+    };
+
     #[requires(true)]
     #[ensures(true)]
     fn add(self, right: Self) -> Self {
@@ -51,8 +60,8 @@ impl PayloadCounts {
 }
 
 thread_local! {
-    static LIVE: Cell<PayloadCounts> = Cell::new(PayloadCounts::default());
-    static PEAK: Cell<PayloadCounts> = Cell::new(PayloadCounts::default());
+    static LIVE: Cell<PayloadCounts> = const { Cell::new(PayloadCounts::ZERO) };
+    static PEAK: Cell<PayloadCounts> = const { Cell::new(PayloadCounts::ZERO) };
 }
 
 #[invariant(true)]

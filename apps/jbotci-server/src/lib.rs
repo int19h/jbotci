@@ -2606,8 +2606,8 @@ mod tests {
 
     static BLOCKING_PAGE_META_CALLS: AtomicUsize = AtomicUsize::new(0);
     static COUNTING_PAGE_META_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static PAGE_META_BUILDER_TEST: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+    static PAGE_META_BUILDER_TEST: jbotci_process_table::ProcessTable<tokio::sync::Mutex<()>> =
+        jbotci_process_table::ProcessTable::new(|| tokio::sync::Mutex::new(()));
 
     #[requires(true)]
     #[ensures(true)]

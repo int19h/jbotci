@@ -11,10 +11,10 @@
 //! not see those types.
 
 use std::fmt;
+use std::sync::Arc;
 #[cfg(feature = "cancellation_test_hook")]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, expensive_ensures, invariant, new, requires};
@@ -65,7 +65,8 @@ impl CancellationToken {
     #[requires(true)]
     #[ensures(!ret.is_cancelled_uninstrumented())]
     pub fn never() -> Self {
-        static FLAG: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
+        static FLAG: jbotci_process_table::ProcessTable<Arc<AtomicBool>> =
+            jbotci_process_table::ProcessTable::new(|| Arc::new(AtomicBool::new(false)));
         Self {
             flag: Arc::clone(&FLAG),
             #[cfg(feature = "cancellation_test_hook")]

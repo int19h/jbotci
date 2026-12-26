@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::LazyLock;
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
@@ -95,17 +94,20 @@ pub fn fai_slot_display_text(
 /// The phonemes of the cmavo `fai`. The canonical text `fai` does not say
 /// that its `i` is a glide. Only morphology knows that, so the phonemes come
 /// from a segmentation of the word. A label render must not run morphology
-/// each time, because the web view renders labels on its UI thread.
-static FAI_PHONEMES: LazyLock<Phonemes> = LazyLock::new(|| {
-    let words = segment_words_with_modifiers(Cmavo::Fai.canonical_text())
-        .expect("the cmavo fai is a valid word");
-    let [word] = words.as_slice() else {
-        panic!("the cmavo fai is one word");
-    };
-    word.bare_word()
-        .expect("the cmavo fai is a plain word")
-        .phonemes()
-});
+/// each time, because the web view renders labels on its UI thread. The
+/// table is built outside every request account (#1335). Its builder reads
+/// only the constant text `fai` and the default morphology options.
+static FAI_PHONEMES: jbotci_process_table::ProcessTable<Phonemes> =
+    jbotci_process_table::ProcessTable::new(|| {
+        let words = segment_words_with_modifiers(Cmavo::Fai.canonical_text())
+            .expect("the cmavo fai is a valid word");
+        let [word] = words.as_slice() else {
+            panic!("the cmavo fai is one word");
+        };
+        word.bare_word()
+            .expect("the cmavo fai is a plain word")
+            .phonemes()
+    });
 
 /// A Lojban word that a reference label quotes, with its kind. A view that
 /// writes the word in another orthography needs the kind.

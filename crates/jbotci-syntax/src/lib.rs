@@ -345,9 +345,9 @@ pub fn measure_recovery_work_source_entry() -> RecoveryWork {
 }
 
 /// Labels emitted by the syntax attempt APIs, derived from grammar metadata.
-pub static SYNTAX_TRACE_FILTERS: std::sync::LazyLock<
+pub static SYNTAX_TRACE_FILTERS: jbotci_process_table::ProcessTable<
     Vec<jbotci_diagnostics::TraceFilterRegistration>,
-> = std::sync::LazyLock::new(grammar::trace_filter_registry);
+> = jbotci_process_table::ProcessTable::new(grammar::trace_filter_registry);
 
 /// Granularity for partitioning the formal top-level units of a text token stream.
 #[invariant(true)]
