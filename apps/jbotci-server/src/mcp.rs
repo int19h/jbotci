@@ -293,8 +293,9 @@ fn mcp_tools() -> Vec<Value> {
              sentence is structured and which word fills each role. For word-level analysis only use \
              `vlasei`. Recoverable errors return a marked partial tree plus diagnostics. Defaults \
              to a readable tree with place references. Use `plain` for normalized words without \
-             structural brackets. Use `mekso` for normalized words with TeX math in Markdown. Set \
-             `orthography` to write the words in Cyrillic or Zbalermorna.",
+             structural brackets. Use `mekso/gfm` for normalized words with TeX math in \
+             GitHub-flavored Markdown, or `mekso/mathml` for normalized words with MathML formulas \
+             in an HTML fragment. Set `orthography` to write the words in Cyrillic or Zbalermorna.",
             tool_request_schema::<ToolGentufaRequest>(),
         ),
         tool_definition(
@@ -1745,9 +1746,17 @@ mod budget_integration_tests {
             for text in texts {
                 assert!((3986..=4000).contains(&text.len()));
                 for format in [
-                    "json", "tree", "brackets", "plain", "mekso", "raw", "svg", "png",
+                    "json",
+                    "tree",
+                    "brackets",
+                    "plain",
+                    "mekso/gfm",
+                    "mekso/mathml",
+                    "raw",
+                    "svg",
+                    "png",
                 ] {
-                    let arguments = if matches!(format, "json" | "tree" | "raw") {
+                    let arguments = if matches!(format, "json" | "tree" | "raw" | "mekso/mathml") {
                         json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
                     } else {
                         json!({ "text": &text, "format": format, "show-defs": false })

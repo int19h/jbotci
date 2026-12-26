@@ -313,6 +313,7 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
                     },
                 }),
                 linear: "2".to_owned(),
+                markdown: "$2$".to_owned(),
             })],
         }),
         mekso_error: None,

@@ -200,7 +200,8 @@ impl<'a> ToolExecutionContext<'a> {
 #[invariant(::Svg => true)]
 #[invariant(::Png => true)]
 #[invariant(::Plain => true)]
-#[invariant(::Mekso => true)]
+#[invariant(::MeksoGfm => true)]
+#[invariant(::MeksoMathml => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolGentufaFormat {
@@ -215,9 +216,15 @@ pub enum ToolGentufaFormat {
     /// structural brackets. Supports the same elision, decomposition, and
     /// definition options.
     Plain,
-    /// Normalized words with TeX math in Markdown. The result is always Markdown
-    /// source, including in pipes and output files.
-    Mekso,
+    /// Normalized words with TeX math in GitHub-flavored Markdown, ready to
+    /// paste into GitHub. The result is always Markdown source.
+    #[serde(rename = "mekso/gfm")]
+    MeksoGfm,
+    /// Normalized words with each formula as MathML, as an HTML fragment.
+    /// `indent` sets the spaces per level of the MathML (default 2; 0 writes
+    /// each formula on one line).
+    #[serde(rename = "mekso/mathml")]
+    MeksoMathml,
     /// Verbose debug dump of the raw parser AST. For troubleshooting the parser
     /// itself, not normal use.
     Raw,
@@ -242,7 +249,8 @@ impl Default for ToolGentufaFormat {
 /// parser, so it is the authoritative way to see how a sentence is structured
 /// and where each word fits. For word-level (morphology) analysis only, use
 /// `vlasei` instead. Recoverable syntax failures return the partial tree in
-/// `tree`, `brackets`, `plain`, `mekso`, `raw`, and `json` formats alongside diagnostics.
+/// `tree`, `brackets`, `plain`, `mekso/gfm`, `mekso/mathml`, `raw`, and `json` formats
+/// alongside diagnostics.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -261,7 +269,7 @@ pub struct ToolGentufaRequest {
     #[serde(default)]
     pub dialect: Option<String>,
     /// Prepend full dictionary definitions to the human-readable `tree`,
-    /// `brackets`, `plain`, `mekso`, and `raw` formats. Definitions ground the parse and are on
+    /// `brackets`, `plain`, `mekso/gfm`, `mekso/mathml`, and `raw` formats. Definitions ground the parse and are on
     /// by default; set this to `false` to save tokens. The flag is suppressed
     /// for `json`, `svg`, and `png` so those formats remain pure documents.
     #[serde(default = "tool_show_defs_default")]
@@ -298,13 +306,15 @@ pub struct ToolGentufaRequest {
     /// Off by default.
     #[serde(default)]
     pub decompose_lujvo: bool,
-    /// Spaces per indent level for `tree`/`json`, from 0 through 8. Omit for the standard width.
+    /// Spaces per indent level for `tree`/`json`/`mekso/mathml`, from 0 through 8. Omit for the
+    /// standard width.
     #[serde(default)]
     #[schemars(schema_with = "tool_indent_schema")]
     pub indent: Option<Indentation>,
     /// Orthography of the Lojban words: `latin` (the default), `cyrillic` or
-    /// `zbalermorna`. It applies to `tree`, `brackets`, `plain`, `mekso`, `svg`
-    /// and `png`, and is ignored for `json` and `raw`, which stay Latin data.
+    /// `zbalermorna`. It applies to `tree`, `brackets`, `plain`, `mekso/gfm`,
+    /// `mekso/mathml`, `svg` and `png`, and is ignored for `json` and `raw`,
+    /// which stay Latin data.
     /// Zbalermorna letters are Private Use Area characters: text output writes
     /// each one as `\u{ED8A}`, with uppercase hex digits.
     #[serde(default)]
@@ -319,11 +329,16 @@ struct ToolGentufaCommandFormat {
 
 impl ToolGentufaFormat {
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets | Self::Plain | Self::Mekso | Self::Raw))]
+    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets | Self::Plain | Self::MeksoGfm | Self::MeksoMathml | Self::Raw))]
     fn supports_definitions(self) -> bool {
         matches!(
             self,
-            Self::Tree | Self::Brackets | Self::Plain | Self::Mekso | Self::Raw
+            Self::Tree
+                | Self::Brackets
+                | Self::Plain
+                | Self::MeksoGfm
+                | Self::MeksoMathml
+                | Self::Raw
         )
     }
 
@@ -353,8 +368,12 @@ impl ToolGentufaFormat {
                 format: GentufaFormat::Plain,
                 output_type: None,
             }),
-            Self::Mekso => new!(ToolGentufaCommandFormat {
-                format: GentufaFormat::Mekso,
+            Self::MeksoGfm => new!(ToolGentufaCommandFormat {
+                format: GentufaFormat::MeksoGfm,
+                output_type: None,
+            }),
+            Self::MeksoMathml => new!(ToolGentufaCommandFormat {
+                format: GentufaFormat::MeksoMathml,
                 output_type: None,
             }),
             Self::Tree => new!(ToolGentufaCommandFormat {
@@ -387,7 +406,8 @@ impl ToolGentufaFormat {
             Self::Json => APPLICATION_JSON_CONTENT_TYPE,
             Self::Svg => "image/svg+xml; charset=utf-8",
             Self::Png => "image/png",
-            Self::Mekso => "text/markdown; charset=utf-8",
+            Self::MeksoGfm => "text/markdown; charset=utf-8",
+            Self::MeksoMathml => "text/html; charset=utf-8",
             Self::Brackets | Self::Plain | Self::Tree | Self::Raw => TEXT_PLAIN_CONTENT_TYPE,
         }
     }
@@ -1938,7 +1958,8 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
-            ToolGentufaFormat::Mekso,
+            ToolGentufaFormat::MeksoGfm,
+            ToolGentufaFormat::MeksoMathml,
             ToolGentufaFormat::Svg,
         ] {
             let latin = gentufa_in(format, Orthography::Latin);
@@ -2047,15 +2068,15 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn gentufa_mekso_uses_markdown_math_and_content_type() {
+    fn gentufa_mekso_gfm_uses_markdown_math_and_content_type() {
         let output = run_tool_gentufa(gentufa_display_request(
             "pa re",
-            ToolGentufaFormat::Mekso,
+            ToolGentufaFormat::MeksoGfm,
             false,
             false,
             true,
         ))
-        .expect("mekso MCP gentufa output");
+        .expect("mekso/gfm MCP gentufa output");
 
         assert_eq!(output.status, ToolStatus::Success);
         assert_eq!(output.stdout, b"$`12`$\n");
@@ -2063,21 +2084,85 @@ mod tests {
             output.content_type.as_deref(),
             Some("text/markdown; charset=utf-8")
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gentufa_mekso_mathml_follows_indent_and_content_type() {
+        for (indent, expected) in [
+            (
+                None,
+                "go'i li <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n  <mn>12</mn>\n</math>\n",
+            ),
+            (
+                Some(0),
+                "go'i li <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mn>12</mn></math>\n",
+            ),
+            (
+                Some(5),
+                "go'i li <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n     <mn>12</mn>\n</math>\n",
+            ),
+        ] {
+            let mut request = gentufa_display_request(
+                "go'i li pa re",
+                ToolGentufaFormat::MeksoMathml,
+                false,
+                false,
+                true,
+            );
+            request.indent = indent.map(|spaces| Indentation::try_from(spaces).unwrap());
+            let output = run_tool_gentufa(request).expect("mekso/mathml MCP gentufa output");
+            assert_eq!(output.status, ToolStatus::Success, "{indent:?}");
+            assert_eq!(
+                output.stdout_text().expect("UTF-8 output"),
+                expected,
+                "{indent:?}"
+            );
+            assert_eq!(
+                output.content_type.as_deref(),
+                Some("text/html; charset=utf-8")
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gentufa_mekso_formats_are_named_in_the_schema_and_bare_mekso_is_rejected() {
         let schema = tool_request_schema::<ToolGentufaRequest>();
-        assert!(
-            schema["properties"]["format"]["oneOf"]
-                .as_array()
-                .expect("format variants")
-                .iter()
-                .any(|variant| variant["const"] == "mekso")
-        );
-        let decoded: ToolGentufaRequest = serde_json::from_value(serde_json::json!({
+        let names: Vec<&str> = schema["properties"]["format"]["oneOf"]
+            .as_array()
+            .expect("format variants")
+            .iter()
+            .filter_map(|variant| variant["const"].as_str())
+            .collect();
+        assert!(names.contains(&"mekso/gfm"), "{names:?}");
+        assert!(names.contains(&"mekso/mathml"), "{names:?}");
+        assert!(!names.contains(&"mekso"), "{names:?}");
+        for (name, format) in [
+            ("mekso/gfm", ToolGentufaFormat::MeksoGfm),
+            ("mekso/mathml", ToolGentufaFormat::MeksoMathml),
+        ] {
+            let decoded: ToolGentufaRequest = serde_json::from_value(serde_json::json!({
+                "text": "pa re",
+                "format": name,
+                "show-defs": false,
+            }))
+            .expect("mekso request schema");
+            assert_eq!(decoded.format, format);
+        }
+        let error = serde_json::from_value::<ToolGentufaRequest>(serde_json::json!({
             "text": "pa re",
             "format": "mekso",
-            "show-defs": false,
         }))
-        .expect("mekso request schema");
-        assert_eq!(decoded.format, ToolGentufaFormat::Mekso);
+        .expect_err("bare mekso is not a format");
+        let error = error.to_string();
+        assert!(error.contains("unknown variant `mekso`"), "{error}");
+        assert!(
+            error.contains("mekso/gfm") && error.contains("mekso/mathml"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2112,7 +2197,8 @@ mod tests {
                 ToolGentufaFormat::Tree
                 | ToolGentufaFormat::Brackets
                 | ToolGentufaFormat::Plain
-                | ToolGentufaFormat::Mekso
+                | ToolGentufaFormat::MeksoGfm
+                | ToolGentufaFormat::MeksoMathml
                 | ToolGentufaFormat::Raw => {
                     unreachable!("human format excluded from loop")
                 }
@@ -2181,7 +2267,8 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
-            ToolGentufaFormat::Mekso,
+            ToolGentufaFormat::MeksoGfm,
+            ToolGentufaFormat::MeksoMathml,
             ToolGentufaFormat::Raw,
             ToolGentufaFormat::Json,
         ] {
@@ -2229,7 +2316,8 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
-            ToolGentufaFormat::Mekso,
+            ToolGentufaFormat::MeksoGfm,
+            ToolGentufaFormat::MeksoMathml,
             ToolGentufaFormat::Json,
             ToolGentufaFormat::Svg,
         ] {
@@ -2288,7 +2376,8 @@ mod tests {
             ToolGentufaFormat::Tree,
             ToolGentufaFormat::Brackets,
             ToolGentufaFormat::Plain,
-            ToolGentufaFormat::Mekso,
+            ToolGentufaFormat::MeksoGfm,
+            ToolGentufaFormat::MeksoMathml,
             ToolGentufaFormat::Raw,
         ] {
             let grounded = run_tool_gentufa(gentufa_request(format, true))
@@ -2301,7 +2390,7 @@ mod tests {
                 .strip_suffix(ungrounded)
                 .expect("show-defs only prepends definitions");
 
-            let (first, second) = if format == ToolGentufaFormat::Mekso {
+            let (first, second) = if format == ToolGentufaFormat::MeksoGfm {
                 (
                     "1\\. mi \\| by: officialdata \\| cmavo: KOhA3",
                     "\n2\\. klama \\| by: officialdata \\| gismu",

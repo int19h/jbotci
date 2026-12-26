@@ -397,7 +397,7 @@ fn CardLinkPage() -> Element {
             { render_page_find_node(&dictionary_word_link_view("dictionary-tooltip-host", "klama", "/vlacku", GentufaOrthography::Latin), &PageFindPaint::default()) }
         }
         div { id: "bracket-klama",
-            { render_page_find_node(&gentufa::gentufa_surface_output_view(&success, GentufaTextOutput::Groups, GentufaOrthography::Latin, ""), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_surface_output_view(&success, GentufaTextOutput::Groups, GentufaOrthography::Latin, gentufa::GentufaResultSerial::fresh(), ""), &PageFindPaint::default()) }
         }
         div { id: "card-link-end" }
     }

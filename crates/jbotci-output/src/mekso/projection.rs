@@ -4526,12 +4526,19 @@ mod tests {
         for run in &document.runs {
             if let data!(MeksoRun::Formula { expression, .. }) = run.as_data() {
                 let mut actual = Vec::new();
-                crate::mekso::write_inline_mathml(expression, &mut actual).expect("MathML");
+                crate::mekso::write_inline_mathml(
+                    expression,
+                    crate::Indentation::compact(),
+                    &mut actual,
+                )
+                .expect("MathML");
                 let actual = String::from_utf8(actual).expect("MathML is UTF-8");
                 let expected = expected_mathml(expression);
                 roxmltree::Document::parse(&actual).expect("valid actual MathML");
                 roxmltree::Document::parse(&expected).expect("valid expected MathML");
                 assert_eq!(actual, expected);
+                // The indented source of the popup is the same markup.
+                crate::mekso::render::tests::assert_indented_mathml(expression);
             }
         }
     }
@@ -5104,6 +5111,94 @@ mod tests {
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("mekso projection")
+    }
+
+    /// The MathML output is one HTML fragment: the words are text with `&`,
+    /// `<` and `>` escaped, and each formula is a `<math>` element. Its
+    /// spaces are those of the Markdown output.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn mathml_document_is_an_html_fragment_with_escaped_words() {
+        let math = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">";
+        let source = "zoi gy. a<b&c> .gy cu namcu li re";
+        let document = project(source, acceptance_options());
+        for (indent, expected) in [
+            (
+                crate::Indentation::compact(),
+                format!("zoi gy a&lt;b&amp;c&gt; gy cu namcu li {math}<mn>2</mn></math>"),
+            ),
+            (
+                crate::Indentation::default(),
+                format!("zoi gy a&lt;b&amp;c&gt; gy cu namcu li {math}\n  <mn>2</mn>\n</math>"),
+            ),
+        ] {
+            let mut output = Vec::new();
+            crate::mekso::append_mekso_mathml(&document, indent, &mut output).expect("MathML");
+            let output = String::from_utf8(output).expect("UTF-8");
+            assert_eq!(output, expected);
+            let fragment = format!("<div>{output}</div>");
+            roxmltree::Document::parse(&fragment).expect("one well-formed fragment");
+        }
+        for source in [
+            "li ci su'i vo pi'i mu du li cimu",
+            "li pa fe'i re .i mi klama",
+            "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu",
+        ] {
+            let document = project(source, acceptance_options());
+            let mut mathml = Vec::new();
+            crate::mekso::append_mekso_mathml(
+                &document,
+                crate::Indentation::compact(),
+                &mut mathml,
+            )
+            .expect("MathML");
+            let mathml = String::from_utf8(mathml).expect("UTF-8");
+            // Each formula takes the place of its Markdown math, with the
+            // same words and spaces around it.
+            let mut markdown = Vec::new();
+            append_mekso_markdown(&document, &mut markdown).expect("Markdown");
+            let markdown = String::from_utf8(markdown).expect("UTF-8");
+            let mut formulas = 0;
+            let mut markdown_words = markdown.clone();
+            let mut mathml_words = mathml.clone();
+            for run in &document.runs {
+                if let data!(MeksoRun::Formula { expression, .. }) = run.as_data() {
+                    let mut formula = Vec::new();
+                    crate::mekso::write_markdown_math(
+                        expression,
+                        crate::mekso::MathPlacement::Inline,
+                        &mut formula,
+                    )
+                    .expect("Markdown math");
+                    markdown_words =
+                        markdown_words.replacen(std::str::from_utf8(&formula).unwrap(), "\u{1}", 1);
+                    let mut formula = Vec::new();
+                    crate::mekso::write_inline_mathml(
+                        expression,
+                        crate::Indentation::compact(),
+                        &mut formula,
+                    )
+                    .expect("MathML");
+                    mathml_words =
+                        mathml_words.replacen(std::str::from_utf8(&formula).unwrap(), "\u{1}", 1);
+                    formulas += 1;
+                }
+            }
+            assert!(formulas > 0, "{source}");
+            assert_eq!(mathml_words, markdown_words, "{source}");
+        }
+    }
+
+    /// A word is HTML text: a control character is written as `\u{…}` as in
+    /// the other text outputs, then `&`, `<` and `>` are escaped.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn mathml_words_escape_controls_and_markup() {
+        let mut output = Vec::new();
+        crate::mekso::append_mekso_html_prose("a\u{1}<b>&c\n\td", &mut output).expect("text");
+        assert_eq!(output, b"a\\u{1}&lt;b&gt;&amp;c\n\td");
     }
 
     #[requires(!source.is_empty())]
@@ -6541,7 +6636,13 @@ mod tests {
             .filter_map(|run| match run.as_data() {
                 data!(MeksoRun::Formula { expression, .. }) => {
                     let mut output = Vec::new();
-                    crate::mekso::write_inline_mathml(expression, &mut output).expect("MathML");
+                    crate::mekso::write_inline_mathml(
+                        expression,
+                        crate::Indentation::compact(),
+                        &mut output,
+                    )
+                    .expect("MathML");
+                    crate::mekso::render::tests::assert_indented_mathml(expression);
                     Some(String::from_utf8(output).expect("MathML is UTF-8"))
                 }
                 data!(MeksoRun::Plain { .. }) => None,
