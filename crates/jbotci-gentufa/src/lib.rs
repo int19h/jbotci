@@ -293,7 +293,6 @@ pub struct GentufaBlock<Tooltip = (), ReferenceTooltip = ()> {
     pub display_text: String,
     pub glosses: Vec<String>,
     pub definition: Option<String>,
-    pub computed_gloss: Option<String>,
     pub tooltip: Option<Tooltip>,
 }
 
@@ -1460,7 +1459,6 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             vec!["GeneratedSyntaxRoot".to_owned()],
             payload.items,
             self.source,
-            None,
         )
     }
 
@@ -1863,7 +1861,6 @@ fn generated_block_tree_node_from_frame(
         vec![label],
         payload.items,
         source,
-        None,
     )
 }
 
@@ -1883,7 +1880,6 @@ pub(crate) fn generated_block_tree_node_from_parts(
     node_types: Vec<String>,
     items: Vec<BlockChildItem>,
     source: &str,
-    computed_gloss: Option<String>,
 ) -> Option<BlockTreeNode> {
     generated_block_tree_node_from_bags(
         id,
@@ -1898,7 +1894,6 @@ pub(crate) fn generated_block_tree_node_from_parts(
         MetadataBag::from_vec(node_types),
         items,
         source,
-        computed_gloss,
     )
 }
 
@@ -1918,7 +1913,6 @@ pub(crate) fn generated_block_tree_node_from_bags(
     node_types: MetadataBag<String>,
     items: Vec<BlockChildItem>,
     source: &str,
-    computed_gloss: Option<String>,
 ) -> Option<BlockTreeNode> {
     if items.is_empty() {
         return None;
@@ -1945,7 +1939,6 @@ pub(crate) fn generated_block_tree_node_from_bags(
         depth: 0,
         raw_text: source_text_for_range(source, span),
         leaf_word,
-        computed_gloss,
     }))
 }
 
@@ -2052,7 +2045,6 @@ fn split_generated_chain_link_block_node(
         token_kind: node_data.token_kind,
         ref_markers: node_data.ref_markers,
         node_types: node_data.node_types,
-        computed_gloss: node_data.computed_gloss,
     });
 
     let mut prefix_items = Vec::new();
@@ -2109,7 +2101,6 @@ struct GeneratedChainLinkFragmentSource {
     token_kind: Option<WordKind>,
     ref_markers: MetadataBag<ReferenceMarker>,
     node_types: MetadataBag<String>,
-    computed_gloss: Option<String>,
 }
 
 #[requires(true)]
@@ -2125,7 +2116,7 @@ fn generated_chain_link_fragment_node(
         return None;
     }
     let node_types = original.node_types.clone();
-    let (id, node_ids, ref_markers, computed_gloss) = if *original_identity_available {
+    let (id, node_ids, ref_markers) = if *original_identity_available {
         *original_identity_available = false;
         let mut orig_data = std::mem::replace(
             original,
@@ -2140,19 +2131,17 @@ fn generated_chain_link_fragment_node(
                 token_kind: None,
                 ref_markers: MetadataBag::empty(),
                 node_types: MetadataBag::empty(),
-                computed_gloss: None,
             }),
         )
         .into_data();
         let id = orig_data.id;
         let node_ids = std::mem::replace(&mut orig_data.node_ids, MetadataBag::empty());
         let ref_markers = std::mem::replace(&mut orig_data.ref_markers, MetadataBag::empty());
-        let computed_gloss = orig_data.computed_gloss.take();
         *original = GeneratedChainLinkFragmentSource::from_data(orig_data);
-        (id, node_ids, ref_markers, computed_gloss)
+        (id, node_ids, ref_markers)
     } else {
         let id = allocate_generated_block_id(next_id);
-        (id, MetadataBag::single(id), MetadataBag::empty(), None)
+        (id, MetadataBag::single(id), MetadataBag::empty())
     };
     generated_block_tree_node_from_bags(
         id,
@@ -2167,7 +2156,6 @@ fn generated_chain_link_fragment_node(
         node_types,
         items,
         source,
-        computed_gloss,
     )
 }
 
@@ -2421,7 +2409,6 @@ pub(crate) struct BlockTreeNode {
     depth: usize,
     raw_text: String,
     leaf_word: Option<String>,
-    computed_gloss: Option<String>,
     keep_structural_host: bool,
 }
 
@@ -2637,7 +2624,6 @@ fn merge_parent_into_child(
     }
     child.leaf_word = child.leaf_word.or(parent.leaf_word);
     child.token_kind = child.token_kind.or(parent.token_kind);
-    child.computed_gloss = child.computed_gloss.or(parent.computed_gloss);
     if child.role.is_normal() {
         child.role = parent.role;
         child.error_index = parent.error_index;
@@ -2727,7 +2713,6 @@ pub(crate) fn should_collapse_safe_multi_child_parent(node: &BlockTreeNode) -> b
             )
         })
         && node.ref_markers.is_empty()
-        && node.computed_gloss.is_none()
 }
 
 #[requires(true)]
@@ -2972,7 +2957,6 @@ fn push_single_inline_leaf_block<Tooltip>(
         let block = synthetic_leaf_block(node, part, parent_id, col, node.depth, row_span)
             .with_data(data! {
                 ref_markers: node.ref_markers.as_finalized_slice().to_vec(),
-                computed_gloss: node.computed_gloss.clone(),
             });
         if let Some(trace_leaves) = emitted_leaf_parts {
             trace_leaves.push((block.block_id.clone(), part.id));
@@ -3106,7 +3090,6 @@ fn synthetic_leaf_block<Tooltip>(
         display_text: part.display_text.clone(),
         glosses: Vec::new(),
         definition: None,
-        computed_gloss: None,
         tooltip: None,
     })
 }
@@ -3174,7 +3157,6 @@ fn block_from_tree_node<Tooltip>(
         display_text,
         glosses: Vec::new(),
         definition: None,
-        computed_gloss: node.computed_gloss.clone(),
         tooltip: None,
     })
 }
@@ -4063,7 +4045,6 @@ mod tests {
             depth: 0,
             raw_text: String::new(),
             leaf_word: None,
-            computed_gloss: None,
         });
         let mut next_id = 10;
 
@@ -4264,7 +4245,6 @@ mod tests {
             depth,
             raw_text: String::new(),
             leaf_word: None,
-            computed_gloss: None,
         })
     }
 
@@ -4543,7 +4523,6 @@ mod tests {
             depth: 0,
             raw_text: display_text.to_owned(),
             leaf_word: Some(display_text.to_owned()),
-            computed_gloss: None,
         })
     }
 

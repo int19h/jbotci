@@ -1,0 +1,5 @@
+error: missing invariant for data-carrying enum variant `Pair`; add `#[invariant(::Pair(..) => true)]` if the variant data already expresses the invariant
+ --> tests/ui/fail/enum_missing_tuple_variant_invariant.rs:8:5
+  |
+8 |     Pair(u8, u8),
+  |     ^^^^

@@ -971,7 +971,7 @@ mod memory_tests {
                 chunk_index: 0,
                 rank: 1,
                 similarity: None,
-                chunk: bityzba::new!(jbotci_cll::CllSearchChunk {
+                chunk: bityzba::new!(struct jbotci_cll::CllSearchChunk {
                     kind: jbotci_cll::CllSearchChunkKind::Section,
                     role: None,
                     section_id: "1".to_owned(),
@@ -1538,7 +1538,9 @@ mod memory_measurement_tests {
             .with_deadline_for_probe(std::time::Duration::from_secs(3600));
         let (app, probe) =
             jbotci_server::router_with_policy_for_probe(measurement_config(), policy);
-        let formats = ["tree", "brackets", "plain", "raw", "json", "svg", "png"];
+        let formats = [
+            "tree", "brackets", "plain", "mekso", "raw", "json", "svg", "png",
+        ];
         let shard = measurement_shard();
         for (path_index, path) in xtask_common::fixtures::fixture_paths(&root)
             .unwrap()

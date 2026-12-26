@@ -318,15 +318,24 @@ fn render_gentufa(
     )?);
     let mut stdout = OutputBudget::new(render_limits.text).writer();
     if input.show_defs {
-        stdout.write_all(
-            render_dictionary_definitions_with_limits(
-                words.as_slice(),
-                color_policy.stdout,
-                glyphs,
-                limits,
-            )?
-            .as_bytes(),
+        let definitions = render_dictionary_definitions_with_limits(
+            words.as_slice(),
+            if input.format == GentufaFormat::Mekso {
+                false
+            } else {
+                color_policy.stdout
+            },
+            glyphs,
+            limits,
         )?;
+        if input.format == GentufaFormat::Mekso {
+            if !definitions.is_empty() {
+                jbotci_output::mekso::append_mekso_markdown_prose(&definitions, &mut stdout)?;
+                writeln!(stdout)?;
+            }
+        } else {
+            stdout.write_all(definitions.as_bytes())?;
+        }
     }
     match input.format {
         GentufaFormat::Blocks => {
@@ -354,6 +363,27 @@ fn render_gentufa(
                 stdout,
                 stderr,
             }));
+        }
+        GentufaFormat::Mekso => {
+            let options = gentufa_bracket_render_options(&input, false, glyphs, phoneme_options);
+            let document = jbotci_output::mekso::project_mekso(
+                &generated_model,
+                text,
+                options,
+                render_limits.text,
+                cancellation,
+            )
+            .map_err(interruptible_output_error)?;
+            let empty = document.runs.is_empty();
+            jbotci_output::mekso::append_mekso_markdown_with_ascii(
+                &document,
+                input.ascii,
+                &mut stdout,
+            )?;
+            if empty {
+                write!(stdout, "{EMPTY_TEXT_RENDERING}")?;
+            }
+            writeln!(stdout)?;
         }
         GentufaFormat::Brackets | GentufaFormat::Plain => {
             let layout = input
@@ -457,6 +487,29 @@ fn render_recovered_gentufa_output(
                 limits,
                 cancellation,
             );
+        }
+        GentufaFormat::Mekso => {
+            let options = gentufa_bracket_render_options(input, false, glyphs, phonemes);
+            let document = jbotci_output::mekso::project_recovered_mekso(
+                recovered,
+                source,
+                options,
+                render_limits.text,
+                cancellation,
+            )
+            .map_err(interruptible_output_error)?;
+            let empty = document.runs.is_empty();
+            let mut output = OutputBudget::new(render_limits.text).writer();
+            jbotci_output::mekso::append_mekso_markdown_with_ascii(
+                &document,
+                input.ascii,
+                &mut output,
+            )?;
+            if empty {
+                write!(output, "{EMPTY_TEXT_RENDERING}")?;
+            }
+            writeln!(output)?;
+            output.into_string().expect("mekso output is UTF-8")
         }
         GentufaFormat::Brackets | GentufaFormat::Plain => {
             let layout = input
@@ -682,7 +735,7 @@ mod tests {
         ] {
             for show_elided in [false, true] {
                 for show_compounds in [false, true] {
-                    let mut args = vec!["jbotci", "gentufa", "--turtai", "blocks"];
+                    let mut args = vec!["jbotci", "gentufa", "--format", "blocks"];
                     if show_elided {
                         args.push("--show-elided");
                     }

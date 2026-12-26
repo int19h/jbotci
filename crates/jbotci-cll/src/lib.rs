@@ -484,7 +484,13 @@ fn push_markdown_toc_sections(
         output.push_str(&scope.format(format_args!(
             "{}- {}\n",
             scope.repeat("  ", depth),
-            render::dialect_text_in_scope(&format_section_display_title(section), dialect, &scope)
+            // The title starts the content of a list item.
+            render::dialect_block_text_in_scope(
+                &format_section_display_title(section),
+                dialect,
+                false,
+                &scope
+            )
         )));
         push_markdown_toc_sections(site, &section.child_section_ids, dialect, depth + 1, output);
     }
@@ -525,17 +531,37 @@ pub(crate) fn render_toc_in_scope(
                 &(scope.format(format_args!(
                     "{heading} {}\n\n{} — {}\n\nLineage: {}\n\n{heading}# Table of Contents\n\n",
                     render::dialect_text_in_scope(&edition.title, dialect, &scope),
-                    render::dialect_text_in_scope(&edition.version, dialect, &scope),
+                    render::dialect_block_text_in_scope(&edition.version, dialect, false, &scope),
                     render::dialect_text_in_scope(&edition.publisher, dialect, &scope),
                     render::dialect_text_in_scope(&edition.lineage(), dialect, &scope),
                 ))),
             );
             for chapter in &site.chapters {
-                output.push_str(&render::dialect_text_in_scope(
-                    &cll_numbered_title(chapter.division.chapter_number(), &chapter.chapter_title),
-                    dialect,
-                    &scope,
-                ));
+                let number = chapter.division.chapter_number();
+                match dialect {
+                    // On GitHub the chapter number is the renderer's own list
+                    // marker, and the title after it, or alone, starts the
+                    // content of a block.
+                    CllMarkdownDialect::GitHub => {
+                        if let Some(number) = number {
+                            output.push_str(&scope.format(format_args!("{number}. ")));
+                        }
+                        output.push_str(&render::dialect_block_text_in_scope(
+                            &chapter.chapter_title,
+                            dialect,
+                            false,
+                            scope,
+                        ));
+                    }
+                    // Discord escapes the whole line as text.
+                    CllMarkdownDialect::Discord => {
+                        output.push_str(&render::dialect_text_in_scope(
+                            &cll_numbered_title(number, &chapter.chapter_title),
+                            dialect,
+                            scope,
+                        ));
+                    }
+                }
                 output.push('\n');
                 push_markdown_toc_sections(
                     site,
@@ -703,9 +729,14 @@ fn render_index_path_markdown(
     scope: &jbotci_budget::TextScope,
 ) -> String {
     scope.join(
-        path.terms
-            .iter()
-            .map(|term| render::render_inlines_markdown(&term.inlines, dialect, scope)),
+        path.terms.iter().map(|term| {
+            render::render_inlines_markdown(
+                &term.inlines,
+                dialect,
+                render::InlinePosition::MidLine,
+                scope,
+            )
+        }),
         "; ",
     )
 }
@@ -775,7 +806,12 @@ pub(crate) fn render_section_in_scope(
                     "{} {}{}\n\n",
                     top_heading(dialect),
                     render::dialect_text_in_scope(&number, dialect, &scope),
-                    render::render_inlines_markdown(&section.title_inlines, dialect, scope)
+                    render::render_inlines_markdown(
+                        &section.title_inlines,
+                        dialect,
+                        render::InlinePosition::MidLine,
+                        scope
+                    )
                 ))),
             );
             for block in cll_section_prelude_blocks(site, section) {
@@ -887,7 +923,9 @@ pub(crate) fn render_search_output_in_scope(
         CllRenderTarget::Markdown(dialect) => {
             let mut rendered = scope.buffer();
             if let Some(message) = &output.message {
-                rendered.push_str(&render::dialect_text_in_scope(message, dialect, &scope));
+                rendered.push_str(&render::dialect_block_text_in_scope(
+                    message, dialect, false, &scope,
+                ));
                 rendered.push_str("\n\n");
             }
             for item in &output.matches {
@@ -904,8 +942,8 @@ pub(crate) fn render_search_output_in_scope(
                     CllMarkdownDialect::GitHub => {
                         rendered.push_str(&scope.format(format_args!(
                             "### {}\n\n{}\n\n",
-                            xml_space::plain_prose_text(&title),
-                            xml_space::plain_prose_text(&place)
+                            render::dialect_text_in_scope(&title, dialect, scope),
+                            render::dialect_text_in_scope(&place, dialect, scope)
                         )));
                     }
                     CllMarkdownDialect::Discord => {
@@ -917,11 +955,17 @@ pub(crate) fn render_search_output_in_scope(
                     }
                 }
                 let preview = truncate_preview(&item.chunk.text, 420);
-                let preview = render::dialect_text_in_scope(&preview, dialect, &scope);
+                // A status note writes the preview after its label, in the
+                // middle of a line. Any other preview starts a block.
                 if item.chunk.is_status_note() {
-                    render::push_status_note_markdown(&mut rendered, &preview);
+                    render::push_status_note_markdown(
+                        &mut rendered,
+                        &render::dialect_text_in_scope(&preview, dialect, &scope),
+                    );
                 } else {
-                    rendered.push_str(&preview);
+                    rendered.push_str(&render::dialect_block_text_in_scope(
+                        &preview, dialect, false, &scope,
+                    ));
                 }
                 rendered.push_str("\n\n");
             }
@@ -2006,6 +2050,36 @@ mod tests {
         )));
     }
 
+    /// Every section of the book in both Markdown dialects reports a limit
+    /// that cuts the output at its start, in its middle or before its last
+    /// byte. The cut can fall inside the literal text at a block start. The
+    /// budget also counts nested buffers and their capacity, so a limit of
+    /// exactly the output length does not always fit, and this test does not
+    /// ask for it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn every_book_section_reports_a_markdown_output_limit() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        for section in site.sections_by_id.values() {
+            for dialect in [CllMarkdownDialect::GitHub, CllMarkdownDialect::Discord] {
+                let target = CllRenderTarget::Markdown(dialect);
+                let full = render_section(site, section, target);
+                for limit in [1, full.len() / 2, full.len() - 1] {
+                    let limit = jbotci_budget::ByteLimit::new(limit).unwrap();
+                    assert!(
+                        matches!(
+                            render_section_with_limit(site, section, target, limit),
+                            Err(CllError::OutputLimit { .. })
+                        ),
+                        "{} at {limit:?}",
+                        section.section_id
+                    );
+                }
+            }
+        }
+    }
+
     /// An ordinary paragraph hit must not pick up the rule-status treatment.
     #[test]
     #[requires(true)]
@@ -2046,6 +2120,53 @@ mod tests {
         assert!(!markdown.contains(CLL_STATUS_NOTE_LABEL));
         assert!(!html.contains(CLL_STATUS_NOTE_LABEL));
         assert!(html.contains("class=\"cll-search-preview\""));
+    }
+
+    /// The title and the place of a GitHub search hit follow the rule for book
+    /// text: each `<` and `&` gets a backslash, so a tag or an entity written
+    /// as text in the book stays text. The preview starts a block, so its
+    /// text cannot open one.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_search_hits_escape_angle_brackets_and_ampersands() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let chunk = cll_search_all_chunks(site)
+            .iter()
+            .find(|chunk| chunk.kind == CllSearchChunkKind::Section)
+            .expect("the corpus has section chunks")
+            .clone()
+            .with_data(bityzba::data! {
+                label: "a <b> & c".to_owned(),
+                section_title: "x <y> &amp;".to_owned(),
+                text: "# word".to_owned(),
+            });
+        let output = CuktaSearchOutput {
+            mode: CuktaSearchMode::Word,
+            query: "test".to_owned(),
+            count: 1,
+            matches: vec![CllSearchMatch {
+                chunk_index: 0,
+                rank: 1,
+                similarity: None,
+                chunk,
+            }],
+            message: None,
+            has_more: false,
+        };
+
+        let markdown = render_search_output(
+            &output,
+            CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+        );
+
+        assert!(
+            markdown.starts_with("### 1. a \\<b> \\& c\n\n"),
+            "{markdown}"
+        );
+        assert!(markdown.contains(" x \\<y> \\&amp;\n\n"), "{markdown}");
+        // The preview starts a block, so its text opens none.
+        assert!(markdown.ends_with("\n\n\\# word\n\n"), "{markdown}");
     }
 
     /// The presentational role is a canonical name by construction, so serde
@@ -2474,11 +2595,11 @@ mod tests {
             ),
             (
                 "2.1",
-                "9bc644779da57540f20bacc8efabfcf1e8ee04757de99a45285364d4c0129eac",
+                "62e0715f0f49d40b4ea70001159a0eef80c3a4ac5274bc4385eac51b52f97579",
             ),
             (
                 "9.6",
-                "04162be43258cb62454f6309fc94d8c8d071a183790877129172f6b20991110a",
+                "698e4f4e6bc5d921fdc74c5e81313a6a0cb742f5687e04325cd957767fc42b50",
             ),
             (
                 "section-EBNF",
@@ -2486,7 +2607,7 @@ mod tests {
             ),
             (
                 "ebnf-text",
-                "387430e67d98f8d0384572a162cf44c44a64217884e65c793d46465644fc5b42",
+                "e9637fd1b342c708d9f59f73c9eb704451487b91d1e957fdb4d489ad3deacf1f",
             ),
         ];
 
@@ -2501,6 +2622,28 @@ mod tests {
                 CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
             );
             assert_eq!(sha256_hex(&rendered), expected_sha256, "{reference}");
+        }
+    }
+
+    /// Item 9 of the EBNF notation list defines `#`. On GitHub the item
+    /// starts with that literal `#`, so it gets a backslash and stays an
+    /// ordinary item instead of a heading. Item 6 keeps its `&` escape.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_ebnf_notation_items_keep_their_symbols() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let section = cll_lookup_section(site, "ebnf-about").expect("the section exists");
+        let rendered = render_section(
+            site,
+            section,
+            CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+        );
+        for item in [
+            "\n6. \\& represents and/or.",
+            "\n9. \\# is shorthand for \u{201c}[free ...]\u{201d}, a construct which appears in many places.\n",
+        ] {
+            assert!(rendered.contains(item), "{item:?}\n{rendered}");
         }
     }
 
@@ -5217,10 +5360,6 @@ mod tests {
         }
     }
 
-    /// Only the MathML of a formula keeps the invisible operators, U+2061 to
-    /// U+2064. Every text that the import builds, such as the lines and the
-    /// translation of an example, the text of a section and the text of a
-    /// formula, reads a formula as its linear text, which leaves them out.
     /// The book example with the given label, such as `Example 18.8`.
     #[requires(!label.is_empty())]
     #[ensures(ret.label == label)]
@@ -5436,6 +5575,10 @@ mod tests {
         }
     }
 
+    /// Only the MathML of a formula keeps the invisible operators, U+2061 to
+    /// U+2064. Every text that the import builds, such as the lines and the
+    /// translation of an example, the text of a section and the text of a
+    /// formula, reads a formula as its linear text, which leaves them out.
     #[test]
     #[requires(true)]
     #[ensures(true)]

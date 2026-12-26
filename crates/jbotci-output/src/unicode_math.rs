@@ -291,7 +291,7 @@ fn has_only_elements_and_whitespace(node: Node<'_, '_>) -> bool {
 
 #[requires(character != '\u{fffd}')]
 #[ensures(ret != '\u{fffd}')]
-fn mathematical_italic_character(character: char) -> char {
+pub(crate) fn mathematical_italic_character(character: char) -> char {
     let codepoint = match character {
         'A'..='Z' => 0x1d434 + u32::from(character) - u32::from('A'),
         'a'..='g' => 0x1d44e + u32::from(character) - u32::from('a'),

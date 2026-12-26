@@ -9611,6 +9611,45 @@ prefix "x": []
         assert!(result.cards.is_empty(), "{result:?}");
     }
 
+    /// A query that the morphology reduces to one name (a hesitation `y`,
+    /// an erasure with `si` or `su`, or a final `fa'o`) decomposes that
+    /// name exactly as the bare query does, in Lujvo mode and in Valsi mode
+    /// with lujvo decomposition. The name search reads the canonical
+    /// phonemes of the recognized word, never the query text with its
+    /// spaces. Before this fix these queries panicked in the name search.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_query_reduced_to_one_name_decomposes_like_the_bare_name() {
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { decompose_lujvo: true });
+        let summary = |result: &VlackuSearchOutput| {
+            result
+                .cards
+                .iter()
+                .map(|card| (card.word.clone(), card.known, card.decomposition.clone()))
+                .collect::<Vec<_>>()
+        };
+        let bare = search(dictionary, &[VlackuRequest::lujvo("ku'arkyklam")], &options);
+        assert_eq!(bare.outcome, VlackuOutcome::ValidMissing);
+        let expected = summary(&bare);
+        assert_eq!(expected[0].0, "ku'arkyklam");
+        assert!(!expected[0].2.is_empty(), "{bare:?}");
+        for query in [
+            "y ku'arkyklam",
+            "y k\u{fa}'arkykl\u{e1}m",
+            "klama si ku'arkyklam",
+            "broda su ku'arkyklam",
+            "ku'arkyklam fa'o",
+        ] {
+            for request in [VlackuRequest::lujvo(query), VlackuRequest::valsi(query)] {
+                let result = search(dictionary, &[request], &options);
+                assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
+                assert_eq!(summary(&result), expected, "{query}");
+            }
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

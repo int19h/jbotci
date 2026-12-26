@@ -159,8 +159,8 @@ the common corpus for parser hot-path measurements:
 ```sh
 cargo run -r -p xtask-full -- fixture-test --profile long-texts
 cargo run -r -p xtask-full -- syntax-parser-benchmark --profile long-texts --iterations 5
-target/release/jbotci --benchmark 5 vlasei --file tests/fixtures/cll/chrestomathy/texts/north-wind.lojban --turtai json --indent 0
-target/release/jbotci --benchmark 5 gentufa --file tests/fixtures/cll/chrestomathy/texts/north-wind.lojban --turtai json --indent 0
+target/release/jbotci --benchmark 5 vlasei --file tests/fixtures/cll/chrestomathy/texts/north-wind.lojban --format json --indent 0
+target/release/jbotci --benchmark 5 gentufa --file tests/fixtures/cll/chrestomathy/texts/north-wind.lojban --format json --indent 0
 ```
 
 For aggregate before/after evidence, also record the wall time for:

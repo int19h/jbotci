@@ -10,13 +10,11 @@ use bityzba::{data, ensures, invariant, new, requires};
 #[cfg(test)]
 use jbotci_morphology::WordLike;
 use jbotci_morphology::{
-    Cmavo, PhonemeRenderOptions, TreeNode as MorphologyTreeNode, ValsiUnit, ValsiUnitData,
+    PhonemeRenderOptions, TreeNode as MorphologyTreeNode, ValsiUnit, ValsiUnitData,
 };
 use jbotci_source::SourceSpan;
-use jbotci_syntax::elidable_terminator_for_field;
 use jbotci_syntax::generated_model::{
-    GENERATED_MODEL_FIELD_SCHEMAS, GeneratedModelConstructorSchema, GeneratedModelConstructorShape,
-    GeneratedModelFieldSchema,
+    GENERATED_MODEL_FIELD_SCHEMAS, GeneratedModelConstructorSchema,
 };
 use jbotci_tree::{FieldRef, TreeVisitor};
 use serde_json::{Map, Value};
@@ -149,7 +147,7 @@ pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
                     let root =
                         crate::json_builder::append_word(&mut document, word, Some(phonemes))
                             .expect("a valsi word serializes");
-                    document.finish(root).compact(false).into_value()
+                    document.finish(root).compact().into_value()
                 }
                 data!(ValsiUnit::Hesitation {
                     phonemes: run,
@@ -579,52 +577,6 @@ pub(crate) fn find_generated_variant_schema(
         .variants
         .get(constructor)
         .copied()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn schema_field_terminator(field: &GeneratedModelFieldSchema) -> Option<Cmavo> {
-    let field_ref = if field.positional {
-        FieldRef::positional_with_name(field.name, field.model_index, field.primary)
-    } else {
-        FieldRef::new(Some(field.name), field.model_index, field.primary)
-    };
-    elidable_terminator_for_field(field_ref)
-}
-
-/// Preserve the variant's identity through compaction when its positional
-/// terminator serializes as a null payload.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn variant_wraps_elidable_newtype(constructor: &str) -> bool {
-    if constructor.is_empty() {
-        return false;
-    }
-    let Some(mut constructor) = find_generated_variant_schema(constructor)
-        .and_then(|schema| schema.fields[0].value_struct_constructor)
-    else {
-        return false;
-    };
-    for _ in 0..generated_model_schema_index().structs.len() {
-        let Some(schema) = find_generated_struct_schema(constructor) else {
-            return false;
-        };
-        if schema.shape != GeneratedModelConstructorShape::TupleNewtype {
-            return false;
-        }
-        let field = &schema.fields[0];
-        if field.is_optional {
-            return schema_field_terminator(field).is_some();
-        }
-        if field.is_sequence || field.is_chain {
-            return false;
-        }
-        let Some(next) = field.value_struct_constructor else {
-            return false;
-        };
-        constructor = next;
-    }
-    false
 }
 
 #[cfg(any(test, feature = "fixture-test-support"))]

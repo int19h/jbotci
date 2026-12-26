@@ -22,7 +22,7 @@ use super::{
     tokens::{
         ExperimentalCmavoContext, cmavo_trace_label, is_brivla_relation_word, is_cmevla_word,
         is_koha_argument, is_letter_word, is_relation_word, tanru_unit_relation_word_categories,
-        token_matching, token_matching_with_experimental_context,
+        token_matching,
     },
 };
 use crate::{
@@ -3122,13 +3122,13 @@ where
 pub(crate) fn word_category<'tokens>(category: SyntaxWordCategory) -> BoxedParser<'tokens, Token> {
     if category == SyntaxWordCategory::ReplacementQuote {
         return token_matching(
-            "replacement quote",
             category.trace_label(),
             vec![
                 new!(SyntaxExpectedToken::Cmavo(Cmavo::Lohai)),
                 new!(SyntaxExpectedToken::Cmavo(Cmavo::Sahai)),
                 new!(SyntaxExpectedToken::Cmavo(Cmavo::Lehai)),
             ],
+            word_category_experimental_context(category),
             move |token, _state| token_matches_word_category(token, category),
         )
         .map_with(|token, extra: &mut MapExtra<'tokens, '_>| {
@@ -3137,8 +3137,7 @@ pub(crate) fn word_category<'tokens>(category: SyntaxWordCategory) -> BoxedParse
         })
         .boxed();
     }
-    token_matching_with_experimental_context(
-        category.display_name(),
+    token_matching(
         category.trace_label(),
         vec![new!(SyntaxExpectedToken::WordCategory(category))],
         word_category_experimental_context(category),
@@ -3152,7 +3151,7 @@ fn word_category_experimental_context(category: SyntaxWordCategory) -> Experimen
     match category {
         SyntaxWordCategory::ProSumti => ExperimentalCmavoContext::Selmaho(Selmaho::Koha),
         SyntaxWordCategory::LetterWord => ExperimentalCmavoContext::Selmaho(Selmaho::By),
-        _ => ExperimentalCmavoContext::Label(category.display_name()),
+        _ => ExperimentalCmavoContext::WordCategory(category),
     }
 }
 
@@ -3160,9 +3159,9 @@ fn word_category_experimental_context(category: SyntaxWordCategory) -> Experimen
 #[ensures(true)]
 pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token> {
     token_matching(
-        "quote marker",
         cmavo_trace_label(marker),
         vec![new!(SyntaxExpectedToken::Cmavo(marker))],
+        ExperimentalCmavoContext::QuoteMarker,
         move |token, _state| token.quote_marker_cmavo() == Some(marker),
     )
 }
@@ -3172,11 +3171,11 @@ pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token
 pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
     let categories = tanru_unit_relation_word_categories();
     let brivla = token_matching(
-        categories.selbri_word.display_name(),
         categories.selbri_word.trace_label(),
         vec![new!(SyntaxExpectedToken::WordCategory(
             categories.selbri_word,
         ))],
+        ExperimentalCmavoContext::WordCategory(categories.selbri_word),
         move |token, _state| is_brivla_relation_word(token),
     );
     // `word_category` supplies the cmevla label and the cmevla predicate.
@@ -3212,6 +3211,9 @@ pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token>
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn text_leading_cmevla_word<'tokens>() -> BoxedParser<'tokens, Token> {
+    // The predicate and the expected token come from this one category. The
+    // grammar macro records the same category for this helper.
+    let category = SyntaxWordCategory::Cmevla;
     custom::<_, _>(move |input| {
         let checkpoint = input.save();
         if input
@@ -3227,14 +3229,16 @@ pub(crate) fn text_leading_cmevla_word<'tokens>() -> BoxedParser<'tokens, Token>
 
         let is_continuation_sentinel = input.next_is_continuation_sentinel();
         match input.next() {
-            Some(word) if !is_continuation_sentinel && is_cmevla_word(&word) => Ok(word),
+            Some(word)
+                if !is_continuation_sentinel && token_matches_word_category(&word, category) =>
+            {
+                Ok(word)
+            }
             Some(_) | None => {
                 input.rewind(checkpoint);
                 Err(expected_found_tokens_at_current(
                     input,
-                    vec![new!(SyntaxExpectedToken::WordCategory(
-                        SyntaxWordCategory::Cmevla,
-                    ))],
+                    vec![new!(SyntaxExpectedToken::WordCategory(category))],
                 ))
             }
         }

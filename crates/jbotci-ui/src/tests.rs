@@ -924,8 +924,13 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
 #[requires(true)]
 #[ensures(true)]
 fn a_page_find_step_runs_only_in_the_current_result_set() {
+    let view = freeze_page_find_view(page_find_text("broda broda"));
     let content = page_find_test_content(&["broda broda"]);
-    let index = build_page_find_index("broda", content.clone());
+    let drawn = PageFindPresentation::new(view.clone(), "broda");
+    assert_eq!(
+        drawn.paint().index.as_ref().map(|index| &index.content),
+        Some(&content)
+    );
     let mut state = PageFindState::default();
     set_page_find_query(
         &mut state,
@@ -938,7 +943,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, None);
 
@@ -947,7 +953,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Previous,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, Some(1));
 
@@ -965,40 +972,91 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state, before);
-    let renamed = build_page_find_index("BRODA", content.clone());
+    let renamed = PageFindPresentation::new(view.clone(), "BRODA");
     assert!(step_page_find(
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&renamed),
+        &renamed,
+        &view,
     ));
     assert_eq!(state.cukta.active_index, Some(0));
 
-    // A clear followed by Enter before the page draws again. The old count
-    // must not set an active result on the empty query.
+    // A signal of the page changes before the page draws again, and the
+    // view memo computes a new view. With other content the drawn result
+    // set is stale. With the same content it is not, so the step runs.
+    let other_view = freeze_page_find_view(page_find_text("broda"));
+    let before = state.clone();
+    assert!(!step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        &renamed,
+        &other_view,
+    ));
+    assert_eq!(state, before);
+    let rebuilt = freeze_page_find_view(page_find_text("broda broda"));
+    assert_ne!(rebuilt, view);
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        &renamed,
+        &rebuilt,
+    ));
+    assert_eq!(state.cukta.active_index, Some(1));
+
+    // Escape or Clear, and then Enter before the page draws again. The old
+    // count must not set an active result on the empty query.
     set_page_find_query(
         &mut state,
         AppRoute::Cukta,
         String::new(),
         PageFindRouteQueryUpdate::Clear,
     );
+    assert_eq!(state.cukta.query, "");
+    assert_eq!(state.cukta.active_index, None);
+    assert_eq!(state.cukta.result_content, Some(content.clone()));
     let before = state.clone();
     assert!(!step_page_find(
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&renamed),
+        &renamed,
+        &view,
     ));
     assert_eq!(state, before);
+    let empty = PageFindPresentation::new(view.clone(), "");
     assert!(!step_page_find(
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        None
+        &empty,
+        &view,
     ));
+    assert_eq!(state, before);
+
+    // Then a new query before the page draws. The sync effect sees the same
+    // route, content and count, so it does not run again. The clear kept
+    // the content, so the result set of the new query can step.
+    set_page_find_query(
+        &mut state,
+        AppRoute::Cukta,
+        "BRODA".to_owned(),
+        PageFindRouteQueryUpdate::Replace,
+    );
+    assert!(step_page_find(
+        &mut state,
+        AppRoute::Cukta,
+        PageFindDirection::Next,
+        &renamed,
+        &view,
+    ));
+    assert_eq!(state.cukta.active_index, Some(0));
 
     // Other results under the same query own the route after the sync.
     set_page_find_query(
@@ -1014,7 +1072,8 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &mut state,
         AppRoute::Cukta,
         PageFindDirection::Next,
-        Some(&index),
+        &drawn,
+        &view,
     ));
     assert_eq!(state, before);
 }
@@ -3567,7 +3626,10 @@ fn css_font_stacks_cover_ui_controls_and_lojban_fallbacks() {
         "--lojban-font: \"Crisa\", \"Noto Sans\", \"STIX Two Math\", Verdana, sans-serif;"
     ));
     assert!(root_rule.contains(
-        "--math-font: \"STIX Two Text\", \"STIX Two Math\", \"Noto Sans\", \"Crisa\", math, serif;"
+        "--math-font: \"STIX Two Math\", \"STIX Two Text\", \"Noto Sans\", \"Crisa\", math, serif;"
+    ));
+    assert!(root_rule.contains(
+        "--diagnostic-code-font: \"STIX Two Text\", \"STIX Two Math\", \"Noto Sans\", \"Crisa\", math, serif;"
     ));
     assert!(root_rule.contains(
         "--math-symbol-font: \"STIX Two Math\", \"Noto Sans\", \"Crisa\", Verdana, sans-serif;"
@@ -3580,6 +3642,9 @@ fn css_font_stacks_cover_ui_controls_and_lojban_fallbacks() {
     assert!(form_controls_rule.contains("input,"));
     assert!(form_controls_rule.contains("textarea"));
     assert!(form_controls_rule.contains("font: inherit;"));
+
+    let diagnostic_code_rule = css_rule(css, ".parse-page .gentufa-diagnostic-code {");
+    assert!(diagnostic_code_rule.contains("font-family: var(--diagnostic-code-font);"));
 
     let blocks_rule = css_rule(css, ".spa-shell.app-page");
     assert!(blocks_rule.contains("--blocks-font: var(--ui-font);"));
@@ -5449,7 +5514,6 @@ fn test_gentufa_block(
         display_text: "test".to_owned(),
         glosses: Vec::new(),
         definition: None,
-        computed_gloss: None,
         tooltip: None,
     })
 }
@@ -6304,13 +6368,18 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
         ),
         (
             GentufaTextOutput::Plain,
-            GentufaTextOutput::Ipa,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Groups,
+        ),
+        (
+            GentufaTextOutput::Mekso,
+            GentufaTextOutput::Ipa,
+            GentufaTextOutput::Plain,
         ),
         (
             GentufaTextOutput::Ipa,
             GentufaTextOutput::Groups,
-            GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
         ),
     ] {
         assert_eq!(
@@ -6334,6 +6403,7 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
         for mode in [
             GentufaTextOutput::Groups,
             GentufaTextOutput::Plain,
+            GentufaTextOutput::Mekso,
             GentufaTextOutput::Ipa,
         ] {
             let id = mode.tab_id();

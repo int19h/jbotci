@@ -672,17 +672,17 @@ fn parses_vlacku_primary_name_and_dict_alias() {
         panic!("expected vlacku command");
     };
     assert_eq!(primary_input.requests, vec![VlackuRequest::valsi("klama")]);
-    assert_eq!(primary_input.sumti_places, CliSumtiPlaces::Index);
+    assert_eq!(primary_input.places, CliPlaces::Index);
 
     let Command::Vlacku(alias_input) =
-        Cli::try_parse_from(["jbotci", "dict", "--sumti-places", "raw", "--rafsi", "kla"])
+        Cli::try_parse_from(["jbotci", "dict", "--places", "raw", "--rafsi", "kla"])
             .expect("dict alias command")
             .command
     else {
         panic!("expected vlacku command");
     };
     assert_eq!(alias_input.requests, vec![VlackuRequest::rafsi("kla")]);
-    assert_eq!(alias_input.sumti_places, CliSumtiPlaces::Raw);
+    assert_eq!(alias_input.places, CliPlaces::Raw);
 }
 
 #[test]
@@ -1160,25 +1160,16 @@ fn parses_gentufa_formats_and_flags() {
     assert_eq!(default_input.format, GentufaFormat::Brackets);
 
     let Command::Gentufa(brackets_input) =
-        Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "brackets", "coi"])
-            .expect("turtai brackets")
+        Cli::try_parse_from(["jbotci", "gentufa", "--format", "brackets", "coi"])
+            .expect("format brackets")
             .command
     else {
         panic!("expected gentufa command")
     };
     assert_eq!(brackets_input.format, GentufaFormat::Brackets);
 
-    let Command::Gentufa(alias_input) =
-        Cli::try_parse_from(["jbotci", "gentufa", "--format", "brackets", "coi"])
-            .expect("format alias")
-            .command
-    else {
-        panic!("expected gentufa command")
-    };
-    assert_eq!(alias_input.format, GentufaFormat::Brackets);
-
     let Command::Gentufa(raw_input) =
-        Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "raw", "--show-defs", "coi"])
+        Cli::try_parse_from(["jbotci", "gentufa", "--format", "raw", "--show-defs", "coi"])
             .expect("raw with show-defs parses")
             .command
     else {
@@ -1188,22 +1179,13 @@ fn parses_gentufa_formats_and_flags() {
     assert!(raw_input.show_defs);
 
     let Command::Gentufa(tree_input) =
-        Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "tree", "coi"])
+        Cli::try_parse_from(["jbotci", "gentufa", "--format", "tree", "coi"])
             .expect("tree parses")
             .command
     else {
         panic!("expected gentufa command")
     };
     assert_eq!(tree_input.format, GentufaFormat::Tree);
-
-    let Command::Gentufa(vipcihe_input) =
-        Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "vipcihe", "coi"])
-            .expect("vipcihe parses")
-            .command
-    else {
-        panic!("expected gentufa command")
-    };
-    assert_eq!(vipcihe_input.format, GentufaFormat::Tree);
 
     let Command::Gentufa(defs_input) =
         Cli::try_parse_from(["jbotci", "gentufa", "--show-defs", "coi"])
@@ -1263,7 +1245,7 @@ fn parses_vlasei_formats_and_rejects_unknown_values() {
     assert_eq!(default_input.format, VlaseiFormat::Brackets);
 
     let Command::Vlasei(json_input) =
-        Cli::try_parse_from(["jbotci", "vlasei", "--turtai", "json", "coi"])
+        Cli::try_parse_from(["jbotci", "vlasei", "--format", "json", "coi"])
             .expect("vlasei json")
             .command
     else {
@@ -1332,7 +1314,7 @@ fn parses_vlasei_formats_and_rejects_unknown_values() {
     );
 
     assert_eq!(
-        Cli::try_parse_from(["jbotci", "vlasei", "--turtai", "xml", "coi"])
+        Cli::try_parse_from(["jbotci", "vlasei", "--format", "xml", "coi"])
             .expect_err("unknown vlasei format")
             .kind(),
         ErrorKind::InvalidValue
@@ -1918,7 +1900,7 @@ fn trace_phase_is_validated_for_command() {
 #[ensures(true)]
 fn rejects_unknown_gentufa_format_and_word_kind_flag() {
     assert_eq!(
-        Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "xml", "coi"])
+        Cli::try_parse_from(["jbotci", "gentufa", "--format", "xml", "coi"])
             .expect_err("unknown format")
             .kind(),
         ErrorKind::InvalidValue
@@ -1946,16 +1928,124 @@ fn rejects_unknown_gentufa_format_and_word_kind_flag() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn turtai_stays_a_hidden_alias_of_format() {
+    // `--turtai` was the primary name of the format option before #1425. Each
+    // subcommand declares its own format argument, so check the alias on each.
+    let Command::Vlasei(vlasei_input) =
+        Cli::try_parse_from(["jbotci", "vlasei", "--turtai", "json", "coi"])
+            .expect("vlasei --turtai")
+            .command
+    else {
+        panic!("expected vlasei command")
+    };
+    assert_eq!(vlasei_input.format, VlaseiFormat::Json);
+
+    let Command::Vlatai(vlatai_input) =
+        Cli::try_parse_from(["jbotci", "vlatai", "--turtai", "json", "coi"])
+            .expect("vlatai --turtai")
+            .command
+    else {
+        panic!("expected vlatai command")
+    };
+    assert_eq!(vlatai_input.format, VlataiFormat::Json);
+
+    let Command::Gentufa(gentufa_input) =
+        Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "raw", "coi"])
+            .expect("gentufa --turtai")
+            .command
+    else {
+        panic!("expected gentufa command")
+    };
+    assert_eq!(gentufa_input.format, GentufaFormat::Raw);
+
+    let Command::Cukta(cukta_input) =
+        Cli::try_parse_from(["jbotci", "cukta", "--turtai", "html", "lojban"])
+            .expect("cukta --turtai")
+            .command
+    else {
+        panic!("expected cukta command")
+    };
+    assert_eq!(cukta_input.format, CuktaCliFormat::Html);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn sumti_places_stays_a_hidden_alias_of_places() {
+    // `--sumti-places` was the name of the vlacku `--places` option before #1425.
+    let Command::Vlacku(input) = Cli::try_parse_from([
+        "jbotci",
+        "vlacku",
+        "--sumti-places",
+        "raw",
+        "--valsi",
+        "klama",
+    ])
+    .expect("vlacku --sumti-places")
+    .command
+    else {
+        panic!("expected vlacku command");
+    };
+    assert_eq!(input.places, CliPlaces::Raw);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vipcihe_stays_a_hidden_alias_of_tree() {
+    let Command::Gentufa(input) =
+        Cli::try_parse_from(["jbotci", "gentufa", "--format", "vipcihe", "coi"])
+            .expect("vipcihe parses")
+            .command
+    else {
+        panic!("expected gentufa command")
+    };
+    assert_eq!(input.format, GentufaFormat::Tree);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn help_shows_english_option_names_and_hides_lojban_aliases() {
+    let help_for = |subcommand: &str| {
+        let error =
+            Cli::try_parse_from(["jbotci", subcommand, "--help"]).expect_err("help is an error");
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        error.to_string()
+    };
+    for subcommand in ["vlasei", "vlatai", "gentufa", "cukta"] {
+        let help = help_for(subcommand);
+        assert!(help.contains("--format"), "{subcommand} help: {help}");
+        assert!(!help.contains("--turtai"), "{subcommand} help: {help}");
+        assert!(!help.contains("vipcihe"), "{subcommand} help: {help}");
+    }
+    let vlacku_help = help_for("vlacku");
+    assert!(
+        vlacku_help.contains("--places"),
+        "vlacku help: {vlacku_help}"
+    );
+    assert!(
+        !vlacku_help.contains("--sumti-places"),
+        "vlacku help: {vlacku_help}"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn gentufa_help_lists_formats_and_brackets_flags() {
     let error = Cli::try_parse_from(["jbotci", "gentufa", "--help"]).expect_err("help");
     assert_eq!(error.kind(), ErrorKind::DisplayHelp);
     let help = error.to_string();
-    assert!(help.contains("--turtai"));
     assert!(help.contains("--format"));
+    assert!(!help.contains("--turtai"));
     assert!(help.contains("brackets"));
+    assert!(help.contains("mekso"));
+    assert!(help.contains("Normalized words with TeX math in Markdown"));
+    assert!(help.find("plain").expect("plain help") < help.find("mekso").expect("mekso help"));
     assert!(help.contains("blocks"));
     assert!(help.contains("tree"));
-    assert!(help.contains("vipcihe"));
+    assert!(!help.contains("vipcihe"));
     assert!(!help.contains("compact"));
     assert!(help.contains("raw"));
     assert!(help.contains("--show-defs"));
@@ -1980,8 +2070,8 @@ fn vlasei_help_lists_restricted_formats() {
     let error = Cli::try_parse_from(["jbotci", "vlasei", "--help"]).expect_err("help");
     assert_eq!(error.kind(), ErrorKind::DisplayHelp);
     let help = error.to_string();
-    assert!(help.contains("--turtai"));
     assert!(help.contains("--format"));
+    assert!(!help.contains("--turtai"));
     assert!(!help.contains("plain"));
     assert!(help.contains("brackets"));
     assert!(help.contains("tree"));
@@ -2052,7 +2142,7 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
         &[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "brackets",
             "--show-elided",
             "mi klama lo zarci",
@@ -2063,7 +2153,7 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
         &[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "plain",
             "--show-elided",
             "mi klama lo zarci",
@@ -2077,12 +2167,191 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
     assert_eq!(plain.stdout, "mi kláma lo zárci ku vau\n");
     assert!(plain.stderr.is_empty(), "{}", plain.stderr);
 
-    let parsed = Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "plain", "coi"])
+    let parsed = Cli::try_parse_from(["jbotci", "gentufa", "--format", "plain", "coi"])
         .expect("plain format");
     let Command::Gentufa(input) = parsed.command else {
         panic!("expected gentufa command");
     };
     assert_eq!(input.format, GentufaFormat::Plain);
+}
+
+/// The MCP text of one gentufa request in the given format, with the CLI
+/// defaults for everything that the request does not name.
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn mcp_gentufa_bytes(text: &str, format: jbotci_cli::ToolGentufaFormat) -> Vec<u8> {
+    let output = jbotci_cli::run_tool_gentufa(jbotci_cli::ToolGentufaRequest {
+        text: text.to_owned(),
+        format,
+        dialect: None,
+        show_defs: false,
+        show_spans: false,
+        show_refs: None,
+        show_elided: false,
+        show_glosses: false,
+        show_compounds: true,
+        decompose_lujvo: false,
+        indent: None,
+    })
+    .expect("MCP gentufa output");
+    assert_eq!(output.status, jbotci_cli::ToolStatus::Success, "{text}");
+    output.stdout
+}
+
+/// CLI and MCP write the same mekso Markdown. A text without a formula reads
+/// exactly like plain on both hosts, and literal dollars and backslashes in
+/// a quotation are escaped next to a real formula (spec §3 and §7).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_matches_across_cli_and_mcp() {
+    for (text, expected) in [
+        ("li ci su'i vo pi'i mu du li cimu", None),
+        ("mi klama lo zarci", Some("plain")),
+        ("zoi gy. price $5 .gy cu jdima li re", None),
+        ("zoi gy. a\\b .gy cu namcu li re", None),
+    ] {
+        let cli = run_success_bytes(&["jbotci", "gentufa", "--format", "mekso", text]);
+        let mcp = mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Mekso);
+        assert_eq!(
+            String::from_utf8_lossy(&cli),
+            String::from_utf8_lossy(&mcp),
+            "{text}"
+        );
+        if expected == Some("plain") {
+            let plain = run_success_bytes(&["jbotci", "gentufa", "--format", "plain", text]);
+            assert_eq!(cli, plain, "{text}");
+            assert_eq!(
+                mcp,
+                mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Plain)
+            );
+        }
+    }
+    let price = String::from_utf8(run_success_bytes(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "mekso",
+        "zoi gy. price $5 .gy cu jdima li re",
+    ]))
+    .expect("UTF-8");
+    assert!(
+        price.contains("price \\$5") && price.ends_with("$`2`$\n"),
+        "{price}"
+    );
+    let backslash = String::from_utf8(run_success_bytes(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "mekso",
+        "zoi gy. a\\b .gy cu namcu li re",
+    ]))
+    .expect("UTF-8");
+    assert!(
+        backslash.contains("a\\\\b") && backslash.ends_with("$`2`$\n"),
+        "{backslash}"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
+    let expected = b"li $`(3+4) \\times 5`$ du li $`35`$\n";
+    for color in ["never", "always"] {
+        let color = format!("--color={color}");
+        assert_eq!(
+            run_success_bytes(&[
+                "jbotci",
+                "gentufa",
+                "--format",
+                "mekso",
+                "--mark-stress",
+                "none",
+                "--mark-glides",
+                "none",
+                color.as_str(),
+                "li ci su'i vo pi'i mu du li cimu",
+            ]),
+            expected
+        );
+    }
+    assert_eq!(
+        run_success_bytes(&[
+            "jbotci", "gentufa", "--format", "mekso", "--ascii", "su'e re"
+        ]),
+        b"$`\\le 2`$\n"
+    );
+
+    let path = unique_cli_output_path("gentufa-mekso-output", "txt");
+    let _ = fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().into_owned();
+    assert_eq!(
+        run_success_bytes(&[
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso",
+            "--output-file",
+            path_arg.as_str(),
+            "pa re",
+        ]),
+        b""
+    );
+    assert_eq!(fs::read(&path).expect("mekso output file"), b"$`12`$\n");
+    let _ = fs::remove_file(path);
+}
+
+/// A sumti before a broken clause renders as in the strict tree when the
+/// text goes through recovery. The broken clause keeps plain's supplied
+/// markers, its dangling operator and its error, with its number run as a
+/// formula. Both formats exit with status 1 and the same diagnostics.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
+    for (text, normal, elided) in [
+        (
+            "xy re boi klama .i li re su'i",
+            "$`\\mathrm{x2}`$ boi klama .i li $`2`$ su'i ‼‼\n",
+            "$`\\mathrm{x2}`$ boi klama vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
+        ),
+        (
+            "xy boi xi re boi klama .i li re su'i",
+            "$`x_{2}`$ klama .i li $`2`$ su'i ‼‼\n",
+            "$`x`$ boi xi $`2`$ boi klama vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
+        ),
+        (
+            "re boi xi ci boi xi vo prenu .i li re su'i",
+            "$`2_{3_{4}}`$ prenu .i li $`2`$ su'i ‼‼\n",
+            "$`2`$ boi xi $`3`$ boi xi $`4`$ boi prenu ku vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
+        ),
+    ] {
+        for (show_elided, expected) in [(None, normal), (Some("--show-elided"), elided)] {
+            let run = |format: &str| {
+                let mut args = vec![
+                    "jbotci",
+                    "gentufa",
+                    "--format",
+                    format,
+                    "--mark-stress",
+                    "none",
+                    "--mark-glides",
+                    "none",
+                ];
+                args.extend(show_elided);
+                args.push(text);
+                run_cli_capture(&args, false)
+            };
+            let mekso = run("mekso");
+            let plain = run("plain");
+            assert_eq!(mekso.status, CliStatus::Failure, "{text}");
+            assert_eq!(plain.status, CliStatus::Failure, "{text}");
+            assert_eq!(mekso.stdout, expected, "{text} {show_elided:?}");
+            assert!(mekso.stderr.contains("syntax.incomplete-mekso"), "{text}");
+            assert_eq!(mekso.stderr, plain.stderr, "{text}");
+        }
+    }
 }
 
 #[test]
@@ -2097,30 +2366,30 @@ fn gentufa_empty_erasure_has_exact_output_in_every_format() {
             b"Text {}\n"
         );
         assert_eq!(
-            run_success_bytes(&["jbotci", "gentufa", "--turtai", "brackets", source]),
+            run_success_bytes(&["jbotci", "gentufa", "--format", "brackets", source]),
             b"Text {}\n"
         );
         assert_eq!(
-            run_success_bytes(&["jbotci", "gentufa", "--turtai", "tree", source]),
+            run_success_bytes(&["jbotci", "gentufa", "--format", "tree", source]),
             b"Text {}\n"
         );
         assert_eq!(
-            run_success_bytes(&["jbotci", "gentufa", "--turtai", "raw", source]),
+            run_success_bytes(&["jbotci", "gentufa", "--format", "raw", source]),
             EMPTY_ERASURE_RAW.as_bytes()
         );
         assert_eq!(
-            run_success_bytes(&["jbotci", "gentufa", "--turtai", "json", source]),
+            run_success_bytes(&["jbotci", "gentufa", "--format", "json", source]),
             b"{}\n"
         );
         assert_eq!(
-            run_success_bytes(&["jbotci", "gentufa", "--turtai", "blocks", source]),
+            run_success_bytes(&["jbotci", "gentufa", "--format", "blocks", source]),
             EMPTY_ERASURE_SVG.as_bytes()
         );
         assert_eq!(
             run_success_bytes(&[
                 "jbotci",
                 "gentufa",
-                "--turtai",
+                "--format",
                 "blocks",
                 "--output-type",
                 "png",
@@ -2200,16 +2469,16 @@ fn gentufa_mahoi_quotes_have_exact_bracket_output() {
     run_on_normal_stack(|| {
         for (args, expected_stdout) in [
             (
-                ["jbotci", "gentufa", "--turtai", "brackets", "ma'oi", "ba"].as_slice(),
+                ["jbotci", "gentufa", "--format", "brackets", "ma'oi", "ba"].as_slice(),
                 "(ma'oĭ ba)\n",
             ),
             (
-                ["jbotci", "gentufa", "--turtai", "brackets", "ma'oi", "pu"].as_slice(),
+                ["jbotci", "gentufa", "--format", "brackets", "ma'oi", "pu"].as_slice(),
                 "(ma'oĭ pu)\n",
             ),
             (
                 [
-                    "jbotci", "gentufa", "--turtai", "brackets", "mi", "cusku", "ma'oi", "ba",
+                    "jbotci", "gentufa", "--format", "brackets", "mi", "cusku", "ma'oi", "ba",
                 ]
                 .as_slice(),
                 "(mi [cúsku {ma'oĭ ba}])\n",
@@ -2504,7 +2773,7 @@ fn gentufa_display_flags_parse_with_expected_defaults() {
     let Command::Gentufa(input) = Cli::try_parse_from([
         "jbotci",
         "gentufa",
-        "--turtai",
+        "--format",
         "blocks",
         "--show-elided",
         "--show-glosses",
@@ -2526,7 +2795,7 @@ fn gentufa_display_flags_parse_with_expected_defaults() {
     // like the pre-existing gentufa flags.
     for flag in ["--show-elided", "--show-glosses", "--no-compounds"] {
         let error = Cli::try_parse_from([
-            "jbotci", "gentufa", "--turtai", "blocks", flag, flag, "mi", "klama",
+            "jbotci", "gentufa", "--format", "blocks", flag, flag, "mi", "klama",
         ])
         .expect_err("repeated display flag is rejected");
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{flag}: {error}");
@@ -2544,60 +2813,60 @@ fn gentufa_display_flags_parse_with_expected_defaults() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_image_only_flags_are_rejected_outside_blocks() {
-    for format in ["brackets", "plain", "tree", "json", "raw"] {
+    for format in ["brackets", "plain", "mekso", "tree", "json", "raw"] {
         assert_gentufa_error_contains(
             &[
                 "jbotci",
                 "gentufa",
-                "--turtai",
+                "--format",
                 format,
                 "--show-glosses",
                 "mi",
                 "klama",
             ],
-            "`--show-glosses` is only supported with `--turtai blocks`",
+            "`--show-glosses` is only supported with `--format blocks`",
         );
         assert_gentufa_error_contains(
             &[
                 "jbotci",
                 "gentufa",
-                "--turtai",
+                "--format",
                 format,
                 "--no-compounds",
                 "mi",
                 "klama",
             ],
-            "`--no-compounds` is only supported with `--turtai blocks`",
+            "`--no-compounds` is only supported with `--format blocks`",
         );
     }
     // The default format is brackets, so a bare invocation is rejected too
     // instead of silently printing brackets without the requested effect.
     assert_gentufa_error_contains(
         &["jbotci", "gentufa", "--show-glosses", "mi", "klama"],
-        "`--show-glosses` is only supported with `--turtai blocks`",
+        "`--show-glosses` is only supported with `--format blocks`",
     );
     assert_gentufa_error_contains(
         &["jbotci", "gentufa", "--no-compounds", "mi", "klama"],
-        "`--no-compounds` is only supported with `--turtai blocks`",
+        "`--no-compounds` is only supported with `--format blocks`",
     );
     // Raw dumps the parsed model, which has no elided terminators to show.
     assert_gentufa_error_contains(
         &[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "raw",
             "--show-elided",
             "mi",
             "klama",
         ],
-        "`--show-elided` is not supported with `--turtai raw`",
+        "`--show-elided` is not supported with `--format raw`",
     );
-    for format in ["brackets", "plain", "tree", "json", "blocks"] {
+    for format in ["brackets", "plain", "mekso", "tree", "json", "blocks"] {
         let output = run_success_bytes(&[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             format,
             "--show-elided",
             "mi",
@@ -2612,7 +2881,7 @@ fn gentufa_image_only_flags_are_rejected_outside_blocks() {
 #[ensures(true)]
 fn vlasei_json_outputs_compact_morphology() {
     let cli =
-        Cli::try_parse_from(["jbotci", "vlasei", "--turtai", "json", "coi"]).expect("vlasei json");
+        Cli::try_parse_from(["jbotci", "vlasei", "--format", "json", "coi"]).expect("vlasei json");
     let mut output = Vec::new();
     let mut error = Vec::new();
     run_cli(cli, &mut output, &mut error, false).expect("vlasei json run");
@@ -2907,7 +3176,7 @@ fn vlasei_ipa_rejects_ascii_output() {
         run_cli(cli, &mut Vec::new(), &mut Vec::new(), false).expect_err("ASCII IPA rejected");
 
     assert!(error.to_string().contains("`--ascii`"));
-    assert!(error.to_string().contains("`--turtai ipa`"));
+    assert!(error.to_string().contains("`--format ipa`"));
 }
 
 #[test]
@@ -3435,7 +3704,7 @@ fn gentufa_syntax_error_labels_unique_current_construct() {
 fn gentufa_trace_writes_to_stderr_and_keeps_json_stdout_clean() {
     run_on_normal_stack(|| {
         let plain = run_cli_capture(
-            &["jbotci", "gentufa", "--turtai", "json", "mi klama"],
+            &["jbotci", "gentufa", "--format", "json", "mi klama"],
             false,
         );
         assert_eq!(plain.status, CliStatus::Success);
@@ -3446,7 +3715,7 @@ fn gentufa_trace_writes_to_stderr_and_keeps_json_stdout_clean() {
                 "jbotci",
                 "gentufa",
                 "--trace=1",
-                "--turtai",
+                "--format",
                 "json",
                 "mi klama",
             ];
@@ -3502,7 +3771,7 @@ fn gentufa_show_elided_renders_tree_and_json_terminators() {
             "jbotci",
             "gentufa",
             "--show-elided",
-            "--turtai",
+            "--format",
             "tree",
             "--show-spans",
             "mi",
@@ -3523,7 +3792,7 @@ fn gentufa_show_elided_renders_tree_and_json_terminators() {
             "jbotci",
             "gentufa",
             "--show-elided",
-            "--turtai",
+            "--format",
             "json",
             "mi",
             "klama",
@@ -3582,7 +3851,7 @@ fn gentufa_show_elided_renders_tree_and_json_terminators() {
                 "jbotci",
                 "gentufa",
                 "--show-elided",
-                "--turtai",
+                "--format",
                 "json",
                 "--indent",
                 "0",
@@ -3653,7 +3922,7 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
         let coalesced = String::from_utf8(run_success_bytes(&[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "blocks",
             "mi pa moi klama",
         ]))
@@ -3675,7 +3944,7 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
         let separate = String::from_utf8(run_success_bytes(&[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "blocks",
             "--no-compounds",
             "mi pa moi klama",
@@ -3692,7 +3961,7 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
         let glossed = String::from_utf8(run_success_bytes(&[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "blocks",
             "--show-glosses",
             "mi pa moi klama",
@@ -3707,14 +3976,14 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
         }
 
         let plain = String::from_utf8(run_success_bytes(&[
-            "jbotci", "gentufa", "--turtai", "blocks", "mi klama",
+            "jbotci", "gentufa", "--format", "blocks", "mi klama",
         ]))
         .expect("SVG is UTF-8");
         assert!(!plain.contains(">vau</text>"), "{plain}");
         let elided = String::from_utf8(run_success_bytes(&[
             "jbotci",
             "gentufa",
-            "--turtai",
+            "--format",
             "blocks",
             "--show-elided",
             "mi klama",
@@ -3732,7 +4001,7 @@ fn gentufa_recovered_blocks_svg_honors_display_controls() {
     run_on_normal_stack(|| {
         let source = "ba pu mi ku i do";
         let coalesced =
-            run_cli_capture(&["jbotci", "gentufa", "--turtai", "blocks", source], false);
+            run_cli_capture(&["jbotci", "gentufa", "--format", "blocks", source], false);
         assert_eq!(coalesced.status, CliStatus::Failure);
         assert!(!coalesced.stderr.is_empty());
         assert_eq!(coalesced.stdout.matches("data-role=\"error\"").count(), 1);
@@ -3751,7 +4020,7 @@ fn gentufa_recovered_blocks_svg_honors_display_controls() {
             &[
                 "jbotci",
                 "gentufa",
-                "--turtai",
+                "--format",
                 "blocks",
                 "--no-compounds",
                 source,
@@ -3777,7 +4046,7 @@ fn gentufa_recovered_blocks_svg_honors_display_controls() {
             &[
                 "jbotci",
                 "gentufa",
-                "--turtai",
+                "--format",
                 "blocks",
                 "--show-elided",
                 "--show-glosses",
@@ -3970,7 +4239,7 @@ fn warning_context_includes_verbatim_quote_text() {
 #[ensures(true)]
 fn gentufa_raw_output_is_debug_syntax_parse() {
     run_on_normal_stack(|| {
-        let cli = Cli::try_parse_from(["jbotci", "gentufa", "--turtai", "raw", "mi", "klama"])
+        let cli = Cli::try_parse_from(["jbotci", "gentufa", "--format", "raw", "mi", "klama"])
             .expect("gentufa raw");
         let mut output = Vec::new();
         let mut error = Vec::new();
@@ -3989,7 +4258,7 @@ fn gentufa_raw_output_is_debug_syntax_parse() {
 fn gentufa_raw_indent_zero_uses_compact_debug() {
     run_on_normal_stack(|| {
         let cli = Cli::try_parse_from([
-            "jbotci", "gentufa", "--turtai", "raw", "--indent", "0", "mi", "klama",
+            "jbotci", "gentufa", "--format", "raw", "--indent", "0", "mi", "klama",
         ])
         .expect("gentufa raw indent zero");
         let mut output = Vec::new();
@@ -4008,7 +4277,7 @@ fn gentufa_raw_indent_zero_uses_compact_debug() {
 #[ensures(true)]
 fn gentufa_raw_rejects_nonzero_indent() {
     let cli = Cli::try_parse_from([
-        "jbotci", "gentufa", "--turtai", "raw", "--indent", "2", "mi", "klama",
+        "jbotci", "gentufa", "--format", "raw", "--indent", "2", "mi", "klama",
     ])
     .expect("gentufa raw indent parses");
     let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false)
@@ -5208,7 +5477,7 @@ fn vlacku_colors_card_labels_dividers_and_rich_text() {
             color: true,
             glyphs: GlyphStyle::Unicode,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     );
@@ -5232,7 +5501,7 @@ fn vlacku_colors_card_labels_dividers_and_rich_text() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn vlacku_raw_sumti_places_keep_dollar_spans_and_color_equals() {
+fn vlacku_raw_places_keep_dollar_spans_and_color_equals() {
     let output = render_vlacku_output_with_options(
         &VlackuSearchOutput {
             cards: vec![new!(VlackuCard {
@@ -5261,7 +5530,7 @@ fn vlacku_raw_sumti_places_keep_dollar_spans_and_color_equals() {
             color: true,
             glyphs: GlyphStyle::Unicode,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Raw,
+            places: CliPlaces::Raw,
             show_etymology: false,
         }),
     );
@@ -5275,7 +5544,7 @@ fn vlacku_raw_sumti_places_keep_dollar_spans_and_color_equals() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn vlacku_raw_sumti_places_keep_gloss_and_etymology_references() {
+fn vlacku_raw_places_keep_gloss_and_etymology_references() {
     let output = render_vlacku_output_with_options(
         &VlackuSearchOutput {
             cards: vec![new!(VlackuCard {
@@ -5304,7 +5573,7 @@ fn vlacku_raw_sumti_places_keep_gloss_and_etymology_references() {
             color: false,
             glyphs: GlyphStyle::Unicode,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Raw,
+            places: CliPlaces::Raw,
             show_etymology: true,
         }),
     );
@@ -5447,7 +5716,7 @@ fn vlacku_ascii_renders_index_places_and_official_votes_as_ascii() {
             color: false,
             glyphs: GlyphStyle::Ascii,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     );
@@ -5490,7 +5759,7 @@ fn vlacku_unknown_gismu_shaped_word_renders_not_in_dictionary_note() {
             color: false,
             glyphs: GlyphStyle::Unicode,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     );
@@ -5552,7 +5821,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
             color: false,
             glyphs: GlyphStyle::Unicode,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     );
@@ -5607,7 +5876,7 @@ fn vlacku_known_card_rendering_is_byte_identical_to_before_known_flag() {
             color: false,
             glyphs: GlyphStyle::Unicode,
             output_terminal_width: None,
-            sumti_places: CliSumtiPlaces::Index,
+            places: CliPlaces::Index,
             show_etymology: false,
         }),
     );
@@ -5892,8 +6161,8 @@ fn gentufa_cap_inputs_render_every_text_format_and_svg() {
         ];
         for text in texts {
             assert!((3986..=4000).contains(&text.len()));
-            for format in ["json", "tree", "brackets", "plain", "raw"] {
-                let mut args = vec!["jbotci", "gentufa", "--turtai", format];
+            for format in ["json", "tree", "brackets", "plain", "mekso", "raw"] {
+                let mut args = vec!["jbotci", "gentufa", "--format", format];
                 if matches!(format, "json" | "tree" | "raw") {
                     args.extend(["--indent", "0"]);
                 }
@@ -5907,7 +6176,7 @@ fn gentufa_cap_inputs_render_every_text_format_and_svg() {
                 &[
                     "jbotci",
                     "gentufa",
-                    "--turtai",
+                    "--format",
                     "blocks",
                     "--output-type",
                     "svg",

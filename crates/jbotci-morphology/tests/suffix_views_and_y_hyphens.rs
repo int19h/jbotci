@@ -1,7 +1,7 @@
 //! Outputs that the linear word-end loops of #1253 must keep.
 //!
 //! Each expectation is the output of main before #1253, read with
-//! `jbotci vlasei --turtai json`. The inputs reach the cases where a
+//! `jbotci vlasei --format json`. The inputs reach the cases where a
 //! stress mark follows a `y` hyphen, and where a word starts after a
 //! comma and a postfix stress mark.
 
