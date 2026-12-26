@@ -10178,15 +10178,21 @@ mod tests {
                             assert_eq!(block.glosses, ["end simple bridi"], "{context}");
                         }
                     }
-                    for row in success
+                    // Each elided block has exactly one row, in the same order.
+                    let rows = success
                         .tree_rows
                         .iter()
                         .filter(|row| row.cells.iter().any(|cell| cell.role.is_elided()))
-                    {
-                        let block = blocks
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        rows.iter().map(|row| row.node_id).collect::<Vec<_>>(),
+                        blocks
                             .iter()
-                            .find(|block| block_id_number(&block.block_id) == row.node_id)
-                            .expect("the block of the row");
+                            .map(|block| block_id_number(&block.block_id))
+                            .collect::<Vec<_>>(),
+                        "{context}"
+                    );
+                    for (row, block) in rows.iter().zip(&blocks) {
                         assert_eq!(row.glosses, block.glosses, "{context}");
                         assert_eq!(row.cells[0].text, block.display_text, "{context}");
                     }
