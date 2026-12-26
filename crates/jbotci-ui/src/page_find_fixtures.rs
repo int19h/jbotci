@@ -2,6 +2,7 @@
 // page-find harness inject the same states, so both build them here.
 use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
+use jbotci_gentufa::WordKind;
 use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan};
 use jbotci_web_core::{GentufaCell, GentufaMeksoRun, GentufaMeksoRunData};
 
@@ -284,7 +285,7 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
     let edge_marker = ReferenceMarker {
         role: ReferenceMarkerRole::Reference,
         kind: ReferenceMarkerKind::Reference,
-        label: ReferenceLabel::new("edgeonly", None, None),
+        label: ReferenceLabel::new("edgeonly", WordKind::Gismu, None, None),
         source: None,
         tooltip: None,
     };

@@ -222,7 +222,7 @@ fn push_expectations_toml(
                     push_field(output, "json", json)?;
                 }
             }
-            if let Some(BracketExpectations::Scripts(brackets)) = &vlasei.brackets
+            if let Some(BracketExpectations::Orthographies(brackets)) = &vlasei.brackets
                 && (brackets.latin.is_some()
                     || brackets.cyrillic.is_some()
                     || brackets.zbalermorna.is_some())

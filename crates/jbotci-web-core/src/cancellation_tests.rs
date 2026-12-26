@@ -40,7 +40,7 @@ fn cancellation_is_a_web_interruption_and_not_a_parse_error() {
 #[ensures(true)]
 fn a_late_trip_stops_inside_web_svg_export() {
     use crate::{
-        GentufaExportFormat, GentufaScript, GentufaSuccess, GentufaWebResult,
+        GentufaExportFormat, GentufaOrthography, GentufaSuccess, GentufaWebResult,
         render_gentufa_blocks_web_export_with_limits,
     };
     let request = GentufaWebRequest {
@@ -68,7 +68,7 @@ fn a_late_trip_stops_inside_web_svg_export() {
             render_gentufa_blocks_web_export_with_limits(
                 &blocks_layout,
                 false,
-                GentufaScript::Latin,
+                GentufaOrthography::Latin,
                 GentufaExportFormat::Svg,
                 Some(limits),
                 token,
@@ -193,7 +193,7 @@ fn a_stage_trigger_stops_inside_web_morphology() {
 #[ensures(true)]
 fn a_stage_trigger_stops_inside_web_svg_and_png_export() {
     use crate::{
-        GentufaExportFormat, GentufaScript, GentufaSuccess, GentufaWebResult,
+        GentufaExportFormat, GentufaOrthography, GentufaSuccess, GentufaWebResult,
         render_gentufa_blocks_web_export_with_limits,
     };
     let request = GentufaWebRequest {
@@ -231,7 +231,7 @@ fn a_stage_trigger_stops_inside_web_svg_and_png_export() {
                 let result = render_gentufa_blocks_web_export_with_limits(
                     &blocks_layout,
                     false,
-                    GentufaScript::Latin,
+                    GentufaOrthography::Latin,
                     format,
                     Some(limits),
                     &token,

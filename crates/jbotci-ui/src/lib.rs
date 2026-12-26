@@ -19,10 +19,10 @@ use jbotci_dialect::{
 };
 #[cfg(test)]
 use jbotci_gentufa::ReferenceMarkerKind;
-use jbotci_gentufa::render_loose_latin_text_for_script;
+use jbotci_gentufa::render_loose_latin_text_for_orthography;
 use jbotci_output::{
-    GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark, render_lojban_text_for_script,
-    render_lujvo_fragment_for_script,
+    GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark,
+    render_lojban_text_for_orthography, render_lujvo_fragment_for_orthography,
 };
 use jbotci_source::{IndexedSource, LineColumn, ScalarOffset};
 use jbotci_web_core::CollisionScope;
@@ -35,14 +35,14 @@ use jbotci_web_core::{
     CuktaTargetOption, CuktaTocNode, CuktaWebMode, CuktaWebSearchState, CuktaWebState,
     CuktaWebView, DictionaryTooltipCard, EntryIndex, FAVICON_ASSET_PATH, GIMFIHI_MAX_COUNT,
     GIMFIHI_MAX_WEIGHT, GIMFIHI_MIN_WEIGHT, GentufaBlock, GentufaBlocksLayout,
-    GentufaBracketFragment, GentufaError, GentufaMeksoPresentation, GentufaScript, GentufaSuccess,
-    GentufaTextOutput, GentufaTreeGuide, GentufaTreeRow, GentufaWebOptions, GentufaWebRequest,
-    GentufaWebResult, GentufaWebState, GentufaWebViewMode, GimfihiCandidate, GimfihiOutput,
-    GimfihiPreset, GimfihiPresetOption, GimfihiScorer, GimfihiWebResult, GimfihiWebSource,
-    GimfihiWebState, GismuShape, MANIFEST_ASSET_PATH, PageMeta, RafsiAvailabilityData,
-    RafsiCandidate, RafsiClaimKind, ReferenceLabel, ReferenceMarker, ReferenceMarkerRole,
-    ReferenceTooltip, ReferenceTooltipInline, ReferenceTooltipInlineData, ReferenceTooltipRow,
-    VLACKU_WEB_DEFAULT_COUNT, VLACKU_WEB_MAX_COUNT, VlackuCompositionPiece,
+    GentufaBracketFragment, GentufaError, GentufaMeksoPresentation, GentufaOrthography,
+    GentufaSuccess, GentufaTextOutput, GentufaTreeGuide, GentufaTreeRow, GentufaWebOptions,
+    GentufaWebRequest, GentufaWebResult, GentufaWebState, GentufaWebViewMode, GimfihiCandidate,
+    GimfihiOutput, GimfihiPreset, GimfihiPresetOption, GimfihiScorer, GimfihiWebResult,
+    GimfihiWebSource, GimfihiWebState, GismuShape, MANIFEST_ASSET_PATH, PageMeta,
+    RafsiAvailabilityData, RafsiCandidate, RafsiClaimKind, ReferenceLabel, ReferenceMarker,
+    ReferenceMarkerRole, ReferenceTooltip, ReferenceTooltipInline, ReferenceTooltipInlineData,
+    ReferenceTooltipRow, VLACKU_WEB_DEFAULT_COUNT, VLACKU_WEB_MAX_COUNT, VlackuCompositionPiece,
     VlackuCompositionPieceKind, VlackuDictionaryCountNode, VlackuDictionaryInfo, VlackuInline,
     VlackuInlineData, VlackuJvozbaItem, VlackuJvozbaItemKind, VlackuJvozbaMode, VlackuJvozbaOutput,
     VlackuJvozbaSegmentTone, VlackuMath, VlackuSemanticEligibility, VlackuSemanticSearchHit,
@@ -53,10 +53,10 @@ use jbotci_web_core::{
     build_route_page_meta, build_vlacku_jvozba_output, dictionary_tooltip_for_entry,
     dictionary_tooltip_for_rafsi, dictionary_tooltip_for_word, gentufa_web_url,
     gimfihi_source_word_preview, gimfihi_web_url, normalize_gimfihi_state, normalize_vlacku_state,
-    parse_web_route, reference_slot_display_text, toggle_cukta_target_selection,
-    toggle_vlacku_word_type_selection, vlacku_brivla_filter_indeterminate,
-    vlacku_rafsi_allows_jvozba, vlacku_semantic_entry_eligibility, vlacku_web_url,
-    vlacku_word_type_options, web_route_url,
+    parse_web_route, reference_slot_display_text, reference_stem_display_text,
+    toggle_cukta_target_selection, toggle_vlacku_word_type_selection,
+    vlacku_brivla_filter_indeterminate, vlacku_rafsi_allows_jvozba,
+    vlacku_semantic_entry_eligibility, vlacku_web_url, vlacku_word_type_options, web_route_url,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -89,7 +89,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::str::FromStr;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 #[cfg(target_arch = "wasm32")]
 mod browser_dom;
@@ -472,7 +472,7 @@ enum TopbarNavLayout {
     Carousel,
 }
 
-#[invariant(!self.settings.shows_script_inline() || self.settings.shows_theme_inline())]
+#[invariant(!self.settings.shows_orthography_inline() || self.settings.shows_theme_inline())]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TopbarLayout {
     settings: TopbarSettingsLayout,
@@ -576,7 +576,7 @@ struct ReferenceRect {
 #[invariant(true)]
 struct UserSettings {
     theme: ThemeMode,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     stress: StressMark,
     glides: GlideMark,
     error_context_depth: usize,
@@ -1003,7 +1003,7 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Auto,
-            script: GentufaScript::Latin,
+            orthography: GentufaOrthography::Latin,
             stress: StressMark::Acute,
             glides: GlideMark::Breve,
             error_context_depth: 1,

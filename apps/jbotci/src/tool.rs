@@ -311,6 +311,14 @@ pub struct ToolGentufaRequest {
     #[serde(default)]
     #[schemars(schema_with = "tool_indent_schema")]
     pub indent: Option<Indentation>,
+    /// Orthography of the Lojban words: `latin` (the default), `cyrillic` or
+    /// `zbalermorna`. It applies to `tree`, `brackets`, `plain`, `mekso/gfm`,
+    /// `mekso/mathml`, `svg` and `png`, and is ignored for `json` and `raw`,
+    /// which stay Latin data.
+    /// Zbalermorna letters are Private Use Area characters: text output writes
+    /// each one as `\u{ED8A}`, with uppercase hex digits.
+    #[serde(default)]
+    pub orthography: Orthography,
 }
 
 #[invariant(output_type.is_some() == matches!(format, GentufaFormat::Blocks))]
@@ -338,6 +346,14 @@ impl ToolGentufaFormat {
     #[ensures(ret == matches!(self, Self::Svg | Self::Png))]
     fn is_image(self) -> bool {
         matches!(self, Self::Svg | Self::Png)
+    }
+
+    /// `json` and `raw` are Latin data; every other format renders Lojban
+    /// words in the requested orthography.
+    #[requires(true)]
+    #[ensures(ret == !matches!(self, Self::Json | Self::Raw))]
+    fn supports_orthography(self) -> bool {
+        !matches!(self, Self::Json | Self::Raw)
     }
 
     #[requires(true)]
@@ -412,6 +428,11 @@ impl From<ToolGentufaRequest> for Command {
         let show_glosses = request.show_glosses && request.format.is_image();
         let show_compounds = !request.format.is_image() || request.show_compounds;
         let show_elided = request.show_elided && request.format != ToolGentufaFormat::Raw;
+        let orthography = if request.format.supports_orthography() {
+            request.orthography
+        } else {
+            Orthography::Latin
+        };
         let command_format = request.format.command_format();
         Self::Gentufa(GentufaInput {
             file: None,
@@ -429,6 +450,7 @@ impl From<ToolGentufaRequest> for Command {
             indent: request.indent,
             mark_stress: None,
             mark_glides: None,
+            orthography,
             show_spans: request.show_spans,
             show_refs,
             show_elided,
@@ -504,9 +526,22 @@ pub struct ToolVlaseiRequest {
     #[serde(default)]
     #[schemars(schema_with = "tool_indent_schema")]
     pub indent: Option<Indentation>,
+    /// Orthography of the Lojban words: `latin` (the default), `cyrillic` or
+    /// `zbalermorna`. It applies to `tree` and `brackets`, and is ignored for
+    /// `ipa`, `json` and `raw`, which stay Latin data. Zbalermorna letters are
+    /// Private Use Area characters: text output writes each one as
+    /// `\u{ED8A}`, with uppercase hex digits.
+    #[serde(default)]
+    pub orthography: Orthography,
 }
 
 impl ToolVlaseiFormat {
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets))]
+    fn supports_orthography(self) -> bool {
+        matches!(self, Self::Tree | Self::Brackets)
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn command_format(self) -> VlaseiFormat {
@@ -547,6 +582,12 @@ impl From<ToolVlaseiRequest> for Command {
             indent: request.indent,
             mark_stress: None,
             mark_glides: None,
+            // Masked, not rejected, so every advertised format stays valid.
+            orthography: if request.format.supports_orthography() {
+                request.orthography
+            } else {
+                Orthography::Latin
+            },
             show_spans: request.show_spans,
             decompose_lujvo: request.decompose_lujvo,
             text: vec![request.text],
@@ -1822,6 +1863,7 @@ mod tests {
             show_compounds: true,
             decompose_lujvo: false,
             indent: None,
+            orthography: Default::default(),
         }
     }
 
@@ -1835,6 +1877,131 @@ mod tests {
         assert!(!json_value_contains_key(&schema, "$defs"));
         assert_eq!(schema["properties"]["format"]["type"], "string");
         assert!(schema["properties"]["format"]["oneOf"].is_array());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn orthography_schema_lists_the_three_orthographies_and_the_escape() {
+        for schema in [
+            tool_request_schema::<ToolGentufaRequest>(),
+            tool_request_schema::<ToolVlaseiRequest>(),
+        ] {
+            let orthography = &schema["properties"]["orthography"];
+            assert_eq!(orthography["type"], "string");
+            let values = orthography["oneOf"]
+                .as_array()
+                .expect("documented orthography values")
+                .iter()
+                .map(|value| value["const"].as_str().expect("value name"))
+                .collect::<Vec<_>>();
+            assert_eq!(values, ["latin", "cyrillic", "zbalermorna"]);
+            let description = orthography["description"].as_str().unwrap();
+            assert!(description.contains(r"\u{ED8A}"), "{description}");
+            assert!(description.contains("ignored for"), "{description}");
+        }
+    }
+
+    /// Run `gentufa` on `mi klama` in one format and orthography.
+    #[requires(true)]
+    #[ensures(true)]
+    fn gentufa_in(format: ToolGentufaFormat, orthography: Orthography) -> ToolRenderedOutput {
+        run_tool_gentufa(ToolGentufaRequest {
+            orthography,
+            ..gentufa_request(format, false)
+        })
+        .expect("gentufa tool runs")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlasei_in(format: ToolVlaseiFormat, orthography: Orthography) -> ToolRenderedOutput {
+        run_tool_vlasei(ToolVlaseiRequest {
+            text: "mi klama".to_owned(),
+            format,
+            dialect: None,
+            show_spans: false,
+            decompose_lujvo: false,
+            indent: None,
+            orthography,
+        })
+        .expect("vlasei tool runs")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_zbalermorna(output: &ToolRenderedOutput) -> bool {
+        String::from_utf8_lossy(&output.stdout).contains('\u{ED87}')
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gentufa_orthography_applies_to_display_formats_and_is_masked_for_latin_data() {
+        for format in [
+            ToolGentufaFormat::Tree,
+            ToolGentufaFormat::Brackets,
+            ToolGentufaFormat::Plain,
+            ToolGentufaFormat::MeksoGfm,
+            ToolGentufaFormat::MeksoMathml,
+            ToolGentufaFormat::Svg,
+        ] {
+            let latin = gentufa_in(format, Orthography::Latin);
+            assert!(!has_zbalermorna(&latin), "{format:?}");
+            let zbalermorna = gentufa_in(format, Orthography::Zbalermorna);
+            assert!(has_zbalermorna(&zbalermorna), "{format:?}");
+            let cyrillic = gentufa_in(format, Orthography::Cyrillic);
+            assert!(
+                String::from_utf8_lossy(&cyrillic.stdout).contains("м"),
+                "{format:?}"
+            );
+        }
+        let latin = gentufa_in(ToolGentufaFormat::Png, Orthography::Latin);
+        let zbalermorna = gentufa_in(ToolGentufaFormat::Png, Orthography::Zbalermorna);
+        assert_ne!(latin.stdout, zbalermorna.stdout);
+        for format in [ToolGentufaFormat::Json, ToolGentufaFormat::Raw] {
+            for orthography in [Orthography::Cyrillic, Orthography::Zbalermorna] {
+                assert_eq!(
+                    gentufa_in(format, orthography),
+                    gentufa_in(format, Orthography::Latin),
+                    "{format:?} {orthography:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlasei_orthography_applies_to_display_formats_and_is_masked_for_latin_data() {
+        for format in [ToolVlaseiFormat::Tree, ToolVlaseiFormat::Brackets] {
+            assert!(
+                !has_zbalermorna(&vlasei_in(format, Orthography::Latin)),
+                "{format:?}"
+            );
+            assert!(
+                has_zbalermorna(&vlasei_in(format, Orthography::Zbalermorna)),
+                "{format:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&vlasei_in(format, Orthography::Cyrillic).stdout)
+                    .contains("м"),
+                "{format:?}"
+            );
+        }
+        for format in [
+            ToolVlaseiFormat::Ipa,
+            ToolVlaseiFormat::Json,
+            ToolVlaseiFormat::Raw,
+        ] {
+            for orthography in [Orthography::Cyrillic, Orthography::Zbalermorna] {
+                assert_eq!(
+                    vlasei_in(format, orthography),
+                    vlasei_in(format, Orthography::Latin),
+                    "{format:?} {orthography:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2045,6 +2212,7 @@ mod tests {
             show_compounds,
             decompose_lujvo: false,
             indent: None,
+            orthography: Default::default(),
         }
     }
 
@@ -2497,6 +2665,7 @@ mod cancellation_tests {
             show_compounds: false,
             decompose_lujvo: false,
             indent: None,
+            orthography: Default::default(),
         }
     }
 

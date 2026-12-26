@@ -379,6 +379,21 @@ impl PreparedDelivery {
     }
 }
 
+/// The boundary text for one multipart body.
+///
+/// Every field has a fixed width, so every boundary has the same length. The
+/// body size then does not depend on the counter or the clock, and a body
+/// that fits a limit once fits it again. RFC 2046 allows at most 70
+/// characters.
+#[requires(true)]
+#[ensures(ret.len() == MULTIPART_BOUNDARY_LEN && ret.len() <= 70 && ret.is_ascii())]
+fn multipart_boundary(process: u32, counter: u64, nanos: u64, attempt: u32) -> String {
+    format!("----jbotci{process:08x}{counter:016x}{nanos:016x}{attempt:08x}")
+}
+
+/// The length of every boundary from [`multipart_boundary`].
+const MULTIPART_BOUNDARY_LEN: usize = "----jbotci".len() + 8 + 16 + 16 + 8;
+
 impl MultipartBody {
     /// Build the body. The boundary is regenerated until it occurs in no part,
     /// so arbitrary upload bytes can never terminate the form early.
@@ -394,15 +409,9 @@ impl MultipartBody {
             let counter = MULTIPART_COUNTER.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
+                .map(|elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
                 .unwrap_or(0);
-            let boundary = format!(
-                "----jbotci{:x}{:x}{:x}{:x}",
-                std::process::id(),
-                counter,
-                nanos,
-                attempt
-            );
+            let boundary = multipart_boundary(std::process::id(), counter, nanos, attempt);
             let collides = payload_json
                 .windows(boundary.len())
                 .any(|window| window == boundary.as_bytes())
@@ -931,6 +940,30 @@ mod tests {
             first.boundary, second.boundary,
             "boundaries are unique per request"
         );
+    }
+
+    /// The boundary length must not depend on any field value. The test
+    /// `delivery_body_edges_preserve_main_effects` sets a limit to the exact
+    /// size of an earlier body, and it failed when the counter moved from
+    /// `f` to `10` in between.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn multipart_boundary_length_does_not_depend_on_its_fields() {
+        let lengths: std::collections::BTreeSet<usize> = [0u64, 13, 15, 16, 255, 256, u64::MAX]
+            .into_iter()
+            .flat_map(|value| {
+                let narrow = u32::try_from(value).unwrap_or(u32::MAX);
+                [
+                    multipart_boundary(narrow, 0, 0, 0),
+                    multipart_boundary(0, value, 0, 0),
+                    multipart_boundary(0, 0, value, 0),
+                    multipart_boundary(0, 0, 0, narrow),
+                ]
+            })
+            .map(|boundary| boundary.len())
+            .collect();
+        assert_eq!(lengths, std::collections::BTreeSet::from([58]));
     }
 
     #[test]

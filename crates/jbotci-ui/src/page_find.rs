@@ -373,8 +373,23 @@ struct PageFindWork {
 }
 
 #[cfg(test)]
+impl PageFindWork {
+    /// No work. A `thread_local!` initialiser must be `const` (#1335), and
+    /// `Default::default` is not a `const fn`.
+    const ZERO: Self = Self {
+        id_assignments: 0,
+        projections: 0,
+        projected_leaves: 0,
+        indexed_leaves: 0,
+        piece_insertions: 0,
+        matcher_calls: 0,
+    };
+}
+
+#[cfg(test)]
 thread_local! {
-    static PAGE_FIND_WORK: std::cell::Cell<PageFindWork> = std::cell::Cell::new(PageFindWork::default());
+    static PAGE_FIND_WORK: std::cell::Cell<PageFindWork> =
+        const { std::cell::Cell::new(PageFindWork::ZERO) };
 }
 
 /// Read and reset the work counts of this thread.

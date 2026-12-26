@@ -545,6 +545,8 @@ impl ResponseStorage {
         || ServerErrorCode::ALL.iter().any(|code| code.message().as_bytes() == storage.as_bytes())
 }))]
 struct ResponseBytes {
+    // Fields drop in this order: the charged storage is freed before the
+    // context can end the admission and take its final sample.
     storage: ResponseStorage,
     context: Option<AdmittedWorkContext>,
 }
@@ -562,10 +564,10 @@ impl AsRef<[u8]> for ResponseBytes {
 }))]
 #[ensures(true)]
 pub(crate) fn owned_body(bytes: Vec<u8>, context: Option<AdmittedWorkContext>) -> axum::body::Body {
-    axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
+    owned_response_body(new!(ResponseBytes {
         storage: ResponseStorage::Bytes(bytes),
         context,
-    })))
+    }))
 }
 
 #[requires(true)]
@@ -574,10 +576,27 @@ pub(crate) fn owned_output(
     output: jbotci_output::budget::JsonOutput,
     context: Option<AdmittedWorkContext>,
 ) -> axum::body::Body {
-    axum::body::Body::from(axum::body::Bytes::from_owner(new!(ResponseBytes {
+    owned_response_body(new!(ResponseBytes {
         storage: ResponseStorage::Output(output),
         context,
-    })))
+    }))
+}
+
+/// Wrap response bytes in a body. The bytes can own the admission.
+///
+/// `Bytes::from_owner` moves `bytes` into an allocation of its own, and
+/// `Body::from` boxes that value again. Each of these allocations can hold
+/// the last context. It ends the admission when it drops, and only then is it
+/// freed. So both are made outside the request account: the account takes
+/// its final sample when the admission ends, and a finished request must own
+/// no live bytes (#1335). The storage inside stays charged and is freed
+/// before the context.
+#[requires(true)]
+#[ensures(true)]
+fn owned_response_body(bytes: ResponseBytes) -> axum::body::Body {
+    crate::memory::outside_budget_scope(|| {
+        axum::body::Body::from(axum::body::Bytes::from_owner(bytes))
+    })
 }
 
 #[requires(true)]
@@ -1078,15 +1097,73 @@ mod memory_admission_tests {
         });
     }
 
+    /// Memory that a test job charges to its admission's account. It releases
+    /// the charge when it drops, as an owned allocation does under the
+    /// counting allocator. Library tests do not install that allocator.
+    #[cfg(feature = "memory_probe")]
+    #[invariant(true)]
+    #[derive(Debug)]
+    struct ChargedValue {
+        account: Arc<BudgetAccount>,
+        bytes: usize,
+    }
+
+    #[cfg(feature = "memory_probe")]
+    impl ChargedValue {
+        #[requires(bytes > 0)]
+        #[ensures(ret.bytes == bytes)]
+        fn charge(account: Arc<BudgetAccount>, bytes: usize) -> Self {
+            assert!(account.charge_for_test(bytes), "the test charge fits");
+            Self { account, bytes }
+        }
+    }
+
+    #[cfg(feature = "memory_probe")]
+    impl Drop for ChargedValue {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            self.account.release_for_test(self.bytes);
+        }
+    }
+
+    /// Poll `future` once, so that its blocking job is spawned before the
+    /// test moves the paused clock.
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn poll_once<F: std::future::Future + Unpin>(future: &mut F) {
+        use std::{pin::Pin, task::Poll};
+        std::future::poll_fn(|cx| {
+            assert!(Pin::new(&mut *future).poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
+    /// The one final sample of the only admission. It must be finished.
+    #[cfg(feature = "memory_probe")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn finished_usage(probe: &MemoryProbe) -> crate::memory::MemoryUsage {
+        let samples = probe.finish(std::time::Duration::from_secs(1)).await;
+        let [FinalSample::Finished(usage)] = samples.as_slice() else {
+            panic!("expected one finished sample, got {samples:?}");
+        };
+        *usage
+    }
+
+    /// The caller times out and drops its context while the worker runs.
+    /// The worker then returns an owned error. The error drops before the
+    /// admission takes the final sample.
     #[cfg(feature = "memory_probe")]
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn the_final_sample_waits_for_a_timed_out_worker() {
+    fn a_timed_out_worker_drops_its_owned_error_before_the_final_sample() {
         use crate::work::paused_blocking::{
             block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
         };
-        use std::{future::Future, task::Poll};
         block_on_hang_guard(paused_runtime(), async {
             let execution = ServerExecution::new(ServerPolicy::default());
             let probe = MemoryProbe::new(Arc::clone(&execution));
@@ -1094,17 +1171,16 @@ mod memory_admission_tests {
             let account = context.memory_account();
             let (started_tx, started_rx) = tokio::sync::oneshot::channel();
             let (release, wait) = std::sync::mpsc::channel();
-            let mut result = Box::pin(context.run(move || {
-                account.charge_for_test(32);
-                started_tx.send(()).unwrap();
-                wait.recv().unwrap();
-                account.charge_for_test(64);
-            }));
-            std::future::poll_fn(|cx| {
-                assert!(result.as_mut().poll(cx).is_pending());
-                Poll::Ready(())
-            })
-            .await;
+            let mut result = Box::pin(context.run_final_result(
+                move || -> Result<(), ChargedValue> {
+                    let working = ChargedValue::charge(Arc::clone(&account), 32);
+                    started_tx.send(()).unwrap();
+                    wait.recv().unwrap();
+                    drop(working);
+                    Err(ChargedValue::charge(account, 64))
+                },
+            ));
+            poll_once(&mut result).await;
             wait_for_worker("the job to start", started_rx)
                 .await
                 .unwrap();
@@ -1118,11 +1194,123 @@ mod memory_admission_tests {
             release.send(()).unwrap();
             drain_blocking_thread().await;
             drain_blocking_thread().await;
-            let samples = probe.finish(std::time::Duration::from_secs(1)).await;
-            let [FinalSample::Finished(usage)] = samples.as_slice() else {
-                panic!("expected final sample, got {samples:?}");
-            };
-            assert_eq!(usage.peak, 96);
+            let usage = finished_usage(&probe).await;
+            assert_eq!((usage.live, usage.peak), (0, 64));
+        });
+    }
+
+    /// The caller drops its future and its context while the worker runs.
+    /// The worker's successful value drops before the final sample.
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_abandoned_worker_drops_its_value_before_the_final_sample() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let probe = MemoryProbe::new(Arc::clone(&execution));
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let mut result = Box::pin(context.run_final(move || {
+                started_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                ChargedValue::charge(account, 64)
+            }));
+            poll_once(&mut result).await;
+            wait_for_worker("the job to start", started_rx)
+                .await
+                .unwrap();
+            drop(result);
+            drop(context);
+            assert_eq!(
+                probe.finish(std::time::Duration::ZERO).await,
+                [FinalSample::Unfinished]
+            );
+            release.send(()).unwrap();
+            drain_blocking_thread().await;
+            drain_blocking_thread().await;
+            let usage = finished_usage(&probe).await;
+            assert_eq!((usage.live, usage.peak), (0, 64));
+        });
+    }
+
+    /// The deadline passes while the job waits for the only blocking thread.
+    /// The job never runs, and its charged capture drops before the final
+    /// sample.
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_queued_job_drops_its_capture_before_the_final_sample() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime,
+        };
+        use std::sync::atomic::AtomicBool;
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let probe = MemoryProbe::new(Arc::clone(&execution));
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+            // The runtime has one blocking thread, so the job queues behind
+            // this task.
+            let blocker = tokio::task::spawn_blocking(move || blocked.recv().unwrap());
+            let capture = ChargedValue::charge(Arc::clone(&account), 32);
+            let called = Arc::new(AtomicBool::new(false));
+            let job_called = Arc::clone(&called);
+            let mut result = Box::pin(context.run_keeping(None, move || {
+                job_called.store(true, Ordering::SeqCst);
+                drop(capture);
+            }));
+            poll_once(&mut result).await;
+            tokio::time::advance(execution.policy.deadline).await;
+            assert!(matches!(result.await, Err(WorkError::TimedOut { .. })));
+            drop(context);
+            assert_eq!(account.snapshot_for_test().live, 32);
+            assert_eq!(
+                probe.finish(std::time::Duration::ZERO).await,
+                [FinalSample::Unfinished]
+            );
+            unblock.send(()).unwrap();
+            blocker.await.unwrap();
+            drain_blocking_thread().await;
+            drain_blocking_thread().await;
+            assert!(!called.load(Ordering::SeqCst), "the expired job never runs");
+            let usage = finished_usage(&probe).await;
+            assert_eq!((usage.live, usage.peak), (0, 32));
+        });
+    }
+
+    /// The caller takes the value in time. The value keeps its charge until
+    /// the caller drops it, and then the final sample finds nothing live.
+    #[cfg(feature = "memory_probe")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_value_taken_in_time_keeps_its_charge_until_the_caller_drops_it() {
+        use crate::work::paused_blocking::{block_on_hang_guard, paused_runtime};
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let probe = MemoryProbe::new(Arc::clone(&execution));
+            let context = execution.admit(None).await.unwrap();
+            let account = context.memory_account();
+            let job_account = Arc::clone(&account);
+            let value = context
+                .run_final(move || ChargedValue::charge(job_account, 64))
+                .await
+                .expect("the job finishes in time");
+            assert_eq!(value.bytes, 64);
+            assert_eq!(account.snapshot_for_test().live, 64);
+            drop(value);
+            assert_eq!(account.snapshot_for_test().live, 0);
+            drop(context);
+            let usage = finished_usage(&probe).await;
+            assert_eq!((usage.live, usage.peak), (0, 64));
         });
     }
 

@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
-pub enum LojbanScript {
+pub enum LojbanOrthography {
     #[default]
     Latin,
     Cyrillic,
     Zbalermorna,
 }
 
-impl fmt::Display for LojbanScript {
+impl fmt::Display for LojbanOrthography {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -32,25 +32,28 @@ impl fmt::Display for LojbanScript {
 
 #[requires(true)]
 #[ensures(true)]
-pub fn render_loose_latin_text_for_script(script: LojbanScript, text: &str) -> String {
-    match script {
-        LojbanScript::Latin => text.to_owned(),
-        LojbanScript::Cyrillic => latin_surface_to_cyrillic(text),
-        LojbanScript::Zbalermorna => latin_surface_to_zbalermorna(WordKind::Gismu, text),
+pub fn render_loose_latin_text_for_orthography(
+    orthography: LojbanOrthography,
+    text: &str,
+) -> String {
+    match orthography {
+        LojbanOrthography::Latin => text.to_owned(),
+        LojbanOrthography::Cyrillic => latin_surface_to_cyrillic(text),
+        LojbanOrthography::Zbalermorna => latin_surface_to_zbalermorna(WordKind::Gismu, text),
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub fn render_latin_word_surface_for_script(
-    script: LojbanScript,
+pub fn render_latin_word_surface_for_orthography(
+    orthography: LojbanOrthography,
     kind: WordKind,
     latin: &str,
 ) -> String {
-    match script {
-        LojbanScript::Latin => latin.to_owned(),
-        LojbanScript::Cyrillic => latin_surface_to_cyrillic(latin),
-        LojbanScript::Zbalermorna => latin_surface_to_zbalermorna(kind, latin),
+    match orthography {
+        LojbanOrthography::Latin => latin.to_owned(),
+        LojbanOrthography::Cyrillic => latin_surface_to_cyrillic(latin),
+        LojbanOrthography::Zbalermorna => latin_surface_to_zbalermorna(kind, latin),
     }
 }
 
@@ -312,7 +315,11 @@ mod tests {
     #[ensures(true)]
     fn renders_cyrillic_surface() {
         assert_eq!(
-            render_latin_word_surface_for_script(LojbanScript::Cyrillic, WordKind::Gismu, "kláma"),
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Cyrillic,
+                WordKind::Gismu,
+                "kláma"
+            ),
             "кла\u{0301}ма"
         );
     }
@@ -334,8 +341,8 @@ mod tests {
                 .expect(plain);
             let expected_phonemes = expected.canonical_phonemes();
             for latin in spellings {
-                let cyrillic = render_latin_word_surface_for_script(
-                    LojbanScript::Cyrillic,
+                let cyrillic = render_latin_word_surface_for_orthography(
+                    LojbanOrthography::Cyrillic,
                     expected.kind(),
                     latin,
                 );
@@ -362,8 +369,8 @@ mod tests {
     #[ensures(true)]
     fn renders_zbalermorna_surface() {
         assert_eq!(
-            render_latin_word_surface_for_script(
-                LojbanScript::Zbalermorna,
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Zbalermorna,
                 WordKind::Gismu,
                 "kláma"
             ),
@@ -376,16 +383,24 @@ mod tests {
     #[ensures(true)]
     fn renders_zbalermorna_regular_diphthongs() {
         assert_eq!(
-            render_latin_word_surface_for_script(LojbanScript::Zbalermorna, WordKind::Cmavo, "coĭ"),
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Zbalermorna,
+                WordKind::Cmavo,
+                "coĭ"
+            ),
             "\u{ed86}\u{eda8}"
         );
         assert_eq!(
-            render_latin_word_surface_for_script(LojbanScript::Zbalermorna, WordKind::Cmavo, "keĭ"),
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Zbalermorna,
+                WordKind::Cmavo,
+                "keĭ"
+            ),
             "\u{ed82}\u{eda7}"
         );
         assert_eq!(
-            render_latin_word_surface_for_script(
-                LojbanScript::Zbalermorna,
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Zbalermorna,
                 WordKind::Cmavo,
                 "co'i"
             ),
@@ -398,16 +413,16 @@ mod tests {
     #[ensures(true)]
     fn renders_zbalermorna_full_vowel_mode_glides_by_position() {
         assert_eq!(
-            render_latin_word_surface_for_script(
-                LojbanScript::Zbalermorna,
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Zbalermorna,
                 WordKind::Cmevla,
                 "ĭan"
             ),
             "\u{edaa}\u{edb0}\u{ed97}"
         );
         assert_eq!(
-            render_latin_word_surface_for_script(
-                LojbanScript::Zbalermorna,
+            render_latin_word_surface_for_orthography(
+                LojbanOrthography::Zbalermorna,
                 WordKind::Cmevla,
                 "coĭs"
             ),

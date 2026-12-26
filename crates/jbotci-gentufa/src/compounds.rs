@@ -1755,7 +1755,12 @@ mod tests {
             let marker = ReferenceMarker {
                 role: ReferenceMarkerRole::Referent,
                 kind: ReferenceMarkerKind::Reference,
-                label: ReferenceLabel::new("shared", NonZeroUsize::new(node.id.0 + 1), None),
+                label: ReferenceLabel::new(
+                    "shared",
+                    WordKind::Gismu,
+                    NonZeroUsize::new(node.id.0 + 1),
+                    None,
+                ),
                 source: Some(new!(ReferenceMarkerSource::DiscourseEdge {
                     edge: node.id.0,
                     source_node: node.id.0,
@@ -1901,7 +1906,12 @@ mod tests {
             let marker = ReferenceMarker {
                 role: role.unwrap_or(ReferenceMarkerRole::Reference),
                 kind: ReferenceMarkerKind::Reference,
-                label: ReferenceLabel::new("test", NonZeroUsize::new(node.id.0 + 1), None),
+                label: ReferenceLabel::new(
+                    "test",
+                    WordKind::Gismu,
+                    NonZeroUsize::new(node.id.0 + 1),
+                    None,
+                ),
                 source: Some(new!(ReferenceMarkerSource::DiscourseEdge {
                     edge: node.id.0,
                     source_node: node.id.0,

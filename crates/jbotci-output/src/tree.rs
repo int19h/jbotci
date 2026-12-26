@@ -6,7 +6,7 @@ use std::io::Write;
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::{
-    Cmavo, Phonemes, TreeNode as MorphologyTreeNode, Word, WordKind, WordLike,
+    Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, Word, WordKind, WordLike,
 };
 use jbotci_semantics::references::{
     GeneratedReferenceAnalysis, GeneratedSyntaxIndex, RawSyntaxNodeId,
@@ -28,7 +28,8 @@ use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 
 use crate::references::ReferenceDisplayModel;
-use crate::{GlyphStyle, Indentation, OutputError, TreeRenderOptions};
+use crate::{GlyphStyle, Indentation, LojbanOrthography, OutputError, TreeRenderOptions};
+use jbotci_orthography::render_latin_word_surface_for_orthography;
 
 #[cfg(any(test, feature = "fixture-test-support"))]
 pub mod fixture_test_support;
@@ -118,6 +119,7 @@ pub(crate) struct RecoveryTreeError {
 #[invariant(::Verbatim => true)]
 #[invariant(::Error { .. } => true)]
 #[invariant(::Text(..) => true)]
+#[invariant(::Phonemes(..) => true)]
 #[invariant(::Span => true)]
 pub(crate) enum TreeValue {
     Node(TreeNode),
@@ -143,6 +145,9 @@ pub(crate) enum TreeValue {
         provenance_leaf: Option<provenance::ProvenanceLeafId>,
     },
     Text(AccountedString),
+    /// The phonemes of a word or a word part. The word builder reads them
+    /// directly, and other nodes write them with the phoneme options.
+    Phonemes(Phonemes),
     Span {
         byte_start: usize,
         byte_end: usize,
@@ -186,6 +191,7 @@ impl TreeValue {
             | TreeValue::Verbatim { .. }
             | TreeValue::Error { .. }
             | TreeValue::Text(_)
+            | TreeValue::Phonemes(_)
             | TreeValue::Span { .. } => {}
         }
     }
@@ -457,6 +463,7 @@ fn project_text_names_and_fields_step(value: TreeValue) -> TreeValue {
         | TreeValue::Verbatim { .. }
         | TreeValue::Error { .. }
         | TreeValue::Text(..)
+        | TreeValue::Phonemes(_)
         | TreeValue::Span { .. } => value,
     }
 }
@@ -796,6 +803,8 @@ fn render_tree_value_with_budget_and_trace(
     let mut renderer = TreeRenderer {
         color: options.color,
         glyphs: options.glyphs,
+        orthography: options.orthography,
+        phonemes: options.view_phonemes(),
         indent_step: options.indent,
         show_spans: options.show_spans,
         references,
@@ -2545,7 +2554,7 @@ where
         self.recovery_projection.separate();
         self.observe_field_child(FieldContents::TerminalWords);
         let slot = self.current_provenance_slot(true);
-        let rendered_phonemes = elided_cmavo_text(cmavo, self.options.phonemes);
+        let rendered_phonemes = elided_cmavo_text(cmavo, self.options);
         let leaf_id = if let (Some(table), Some(slot)) = (self.provenance.as_deref_mut(), slot) {
             Some(table.push_leaf(
                 slot,
@@ -2758,19 +2767,44 @@ fn elided_cmavo_tree_value_with_leaf(
 ) -> TreeValue {
     TreeValue::Word {
         constructor: "Cmavo",
-        phonemes: elided_cmavo_text(cmavo, options.phonemes),
+        phonemes: elided_cmavo_text(cmavo, options),
         span,
         elided: true,
         provenance_leaf,
     }
 }
 
+/// The leaf text of an elided cmavo, in the tree's orthography.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOptions) -> String {
+fn elided_cmavo_text(cmavo: Cmavo, options: TreeRenderOptions) -> String {
     let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
         .expect("cmavo canonical text is valid phoneme text");
-    crate::surface::render_phonemes(&phonemes, options)
+    word_leaf_in_orthography(
+        WordKind::Cmavo,
+        crate::surface::render_phonemes(&phonemes, options.view_phonemes()),
+        options.orthography,
+    )
+}
+
+/// A word leaf in `orthography`. The renderer builds every leaf in Latin first,
+/// so a Latin tree keeps that text without a copy. The writer trace and the
+/// provenance table record the returned text, which is what the writer emits.
+/// Reference labels use the same text, so a label quotes a word in the
+/// orthography of the tree.
+#[requires(true)]
+#[ensures(true)]
+#[expensive_ensures(orthography == LojbanOrthography::Latin -> ret == old(latin.clone()))]
+pub(crate) fn word_leaf_in_orthography(
+    kind: WordKind,
+    latin: String,
+    orthography: LojbanOrthography,
+) -> String {
+    if orthography == LojbanOrthography::Latin {
+        latin
+    } else {
+        render_latin_word_surface_for_orthography(orthography, kind, &latin)
+    }
 }
 
 #[requires(true)]
@@ -2833,6 +2867,7 @@ struct CollapseFrame {
             | TreeValue::Verbatim { .. }
             | TreeValue::Error { .. }
             | TreeValue::Text(_)
+            | TreeValue::Phonemes(_)
             | TreeValue::Span { .. } => {}
         }
     }
@@ -2861,6 +2896,7 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
             | TreeValue::Verbatim { .. }
             | TreeValue::Error { .. }
             | TreeValue::Text(_)
+            | TreeValue::Phonemes(_)
             | TreeValue::Span { .. } => {}
         }
     }
@@ -2944,6 +2980,7 @@ pub(crate) fn collapse_value_with_provenance(
                 | TreeValue::Verbatim { .. }
                 | TreeValue::Error { .. }
                 | TreeValue::Text(..)
+                | TreeValue::Phonemes(_)
                 | TreeValue::Span { .. } => completed = Some(entry),
             }
         }
@@ -3020,6 +3057,8 @@ pub(crate) fn collapse_value_with_provenance(
 struct TreeRenderer<'references> {
     color: bool,
     glyphs: GlyphStyle,
+    orthography: LojbanOrthography,
+    phonemes: PhonemeRenderOptions,
     indent_step: Indentation,
     show_spans: bool,
     references: Option<&'references ReferenceDisplayModel>,
@@ -3082,6 +3121,10 @@ impl TreeRenderer<'_> {
                 provenance_leaf,
             } => self.render_error(&error.text, error.span, *provenance_leaf, depth),
             TreeValue::Text(text) => self.render_string_literal(text, false, false),
+            TreeValue::Phonemes(phonemes) => {
+                let text = crate::surface::render_phonemes(phonemes, self.phonemes);
+                self.render_string_literal(&text, false, false)
+            }
             TreeValue::Span {
                 char_start,
                 char_end,
@@ -3501,7 +3544,13 @@ impl TreeRenderer<'_> {
         }
         if let Some(slot) = &name.slot {
             output.push_str(&self.punctuation_token(self.glyphs.slot_open()));
-            output.push_str(&self.color_token(&slot.text(), ColorRole::ReferenceSlot));
+            let text = match slot {
+                crate::references::ReferenceSlotName::Fai => {
+                    crate::references::fai_slot_display_text(self.orthography, self.phonemes)
+                }
+                _ => slot.text(),
+            };
+            output.push_str(&self.color_token(&text, ColorRole::ReferenceSlot));
             output.push_str(&self.punctuation_token(self.glyphs.slot_close()));
         }
         output
@@ -3709,7 +3758,7 @@ fn assign_recovered_elided_spans(root: &mut TreeValue) {
                 last_end = span.map(|(_, end)| end).or(last_end);
             }
             TreeValue::Span { char_end, .. } => last_end = Some(*char_end),
-            TreeValue::Text(_) => {}
+            TreeValue::Text(_) | TreeValue::Phonemes(_) => {}
         }
     }
 }
@@ -3723,7 +3772,7 @@ fn value_span(value: &TreeValue) -> Option<(usize, usize)> {
         TreeValue::Syntax { value, .. } => value_span(value),
         TreeValue::Word { span, .. } | TreeValue::Verbatim { span, .. } => *span,
         TreeValue::Error { error, .. } => error.span,
-        TreeValue::Text(_) => None,
+        TreeValue::Text(_) | TreeValue::Phonemes(_) => None,
         TreeValue::Span {
             char_start,
             char_end,
@@ -4158,9 +4207,9 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_, '_> {
             return;
         }
         let value = match atom {
-            jbotci_morphology::AtomRef::Phonemes(phonemes) => TreeValue::Text(
-                crate::surface::render_phonemes(phonemes, self.options.phonemes).into(),
-            ),
+            // The word builder reads the phonemes themselves. Formatted text
+            // cannot be read back: caps and unmarked glides lose information.
+            jbotci_morphology::AtomRef::Phonemes(phonemes) => TreeValue::Phonemes(phonemes.clone()),
             jbotci_morphology::AtomRef::String(text) => match self.copy_quote(text) {
                 Ok(copied) => TreeValue::Text(copied),
                 Err(error) => {
@@ -4207,11 +4256,14 @@ fn word_node_value(
         lujvo_phoneme_text_from_entries(entries, false, options.glyphs)
     } else {
         phonemes_from_labelled_entries(entries)
-            .map(|text| crate::surface::render_phonemes(&text, options.phonemes))
+            .map(|phonemes| crate::surface::render_phonemes(phonemes, options.view_phonemes()))
     };
     let Some(phonemes) = phonemes else {
         return Ok(None);
     };
+    // A decomposed lujvo joins its Latin rafsi with the separator glyph, and
+    // the whole leaf is written in the orthography, as the brackets do.
+    let phonemes = word_leaf_in_orthography(kind, phonemes, options.orthography);
     leaf_budget
         .charge(phonemes.len())
         .map_err(|error| OutputError::Limit { limit: error.limit })?;
@@ -4236,8 +4288,8 @@ fn jvopau_node_value(
     }
     Some(TreeValue::Text(
         crate::surface::render_phonemes(
-            &phonemes_from_labelled_entries(entries)?,
-            options.phonemes,
+            phonemes_from_labelled_entries(entries)?,
+            options.view_phonemes(),
         )
         .into(),
     ))
@@ -4265,13 +4317,13 @@ fn verbatim_node_value(constructor: &'static str, entries: &[TreeEntry]) -> Opti
 
 #[requires(true)]
 #[ensures(true)]
-fn phonemes_from_labelled_entries(entries: &[TreeEntry]) -> Option<Phonemes> {
-    for entry in entries {
-        if let (Some("phonemes") | None, TreeValue::Text(text)) = (entry.label(), &entry.value) {
-            return Phonemes::from_canonical(text.as_str().to_owned()).ok();
-        }
-    }
-    None
+fn phonemes_from_labelled_entries(entries: &[TreeEntry]) -> Option<&Phonemes> {
+    entries
+        .iter()
+        .find_map(|entry| match (entry.label(), &entry.value) {
+            (Some("phonemes") | None, TreeValue::Phonemes(phonemes)) => Some(phonemes),
+            _ => None,
+        })
 }
 
 #[requires(true)]
@@ -4324,7 +4376,7 @@ fn span_from_labelled_entries(entries: &[TreeEntry]) -> Option<(usize, usize)> {
 
 #[requires(true)]
 #[ensures(true)]
-fn word_kind_from_constructor(constructor: &str) -> Option<WordKind> {
+pub(crate) fn word_kind_from_constructor(constructor: &str) -> Option<WordKind> {
     Some(match constructor {
         "Cmavo" => WordKind::Cmavo,
         "Gismu" => WordKind::Gismu,
@@ -4573,9 +4625,11 @@ mod tests {
                 assert!(matches!(result, Err(OutputError::Limit { .. })));
                 assert_eq!(counts.quote_copies, [0, 2, 2, 2][path], "path={path}");
                 assert_eq!(counts.error_copies, 0, "path={path}");
+                // A tree converts the phonemes of each word once, when it
+                // builds the leaf. It keeps the phoneme value until then.
                 assert_eq!(
                     counts.phoneme_conversions,
-                    [55, 150, 150, 150][path],
+                    [55, 75, 75, 75][path],
                     "path={path} body={body_size}"
                 );
                 if path == 0 {
