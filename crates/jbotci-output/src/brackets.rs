@@ -4,16 +4,17 @@ use bityzba::{data, new};
 use bityzba::{ensures, expensive_ensures};
 use bityzba::{invariant, requires};
 use jbotci_morphology::{
-    Cmavo, LeadingPauseContext, Phonemes, ValsiUnit, ValsiUnitData, Word, WordLike, WordLikeData,
+    LeadingPauseContext, ValsiUnit, ValsiUnitData, Word, WordLike, WordLikeData,
 };
 use jbotci_orthography::render_latin_word_surface_for_orthography;
 use jbotci_syntax::generated_model::{
     AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
     TextSyntax as GeneratedTextSyntax, TreeNode as GeneratedSyntaxTreeNode,
 };
-use jbotci_syntax::{Token, WithIndicators, WithIndicatorsData, elidable_terminator_for_field};
+use jbotci_syntax::{Token, WithIndicators, WithIndicatorsData};
 use jbotci_tree::{FieldRef, TreeVisitor};
 
+use crate::supplied::{SuppliedCmavo, supplied_terminator};
 use crate::{
     BracketRenderOptions, BracketSourceConstruct, BracketSourceFragment, BracketSourceRange,
     OutputError, sexpr, surface,
@@ -697,10 +698,10 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBracketVisitor<'_> {
         if !self.source.options.show_elided {
             return;
         }
-        let Some(cmavo) = elidable_terminator_for_field(field) else {
+        let Some(supplied) = supplied_terminator(field) else {
             return;
         };
-        match elided_terminator_leaf_at_byte_end(cmavo, self.last_byte_end, self.source) {
+        match elided_terminator_leaf_at_byte_end(supplied, self.last_byte_end, self.source) {
             Ok(leaf) => {
                 self.record_occurrence(&leaf);
                 let Some(frame) = self.stack.last_mut() else {
@@ -978,15 +979,11 @@ fn word_bracket_source_range(word: &Word) -> BracketSourceRange {
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn elided_terminator_leaf_at_byte_end(
-    cmavo: Cmavo,
+    supplied: &SuppliedCmavo,
     byte_end: Option<usize>,
     source: &BracketContext,
 ) -> Result<sexpr::SExpr, OutputError> {
-    let text = render_latin_word_surface_for_orthography(
-        source.options.orthography,
-        jbotci_morphology::WordKind::Cmavo,
-        &elided_cmavo_text(cmavo, source.options.view_phonemes()),
-    );
+    let text = supplied.text(source.options.orthography, source.options.phonemes);
     source.admit_leaf(&text)?;
     Ok(sexpr::elided_leaf_with_range(
         text,
@@ -997,14 +994,6 @@ pub(crate) fn elided_terminator_leaf_at_byte_end(
             })
         }),
     ))
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn elided_cmavo_text(cmavo: Cmavo, options: jbotci_morphology::PhonemeRenderOptions) -> String {
-    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text");
-    surface::render_phonemes(&phonemes, options)
 }
 
 #[cfg(test)]
@@ -1573,7 +1562,7 @@ mod streaming_tests {
         let quote = WordLike::single_word_quote(
             Word::from_kind(
                 jbotci_morphology::WordKind::Cmavo,
-                Phonemes::from_canonical("zo'oi".to_owned()).unwrap(),
+                jbotci_morphology::Phonemes::from_canonical("zo'oi".to_owned()).unwrap(),
                 jbotci_source::SourceSpan::new(None, 0, 5, 0, 5).unwrap(),
             ),
             jbotci_morphology::Verbatim::new(

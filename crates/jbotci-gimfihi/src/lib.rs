@@ -2727,9 +2727,10 @@ mod tests {
         )
         .expect("output");
         assert_eq!(output.candidate_count, 16_320);
-        // The 2026-10-30 roots block seven more candidates. The delta still
-        // isolates the experimental roots added for #672.
-        assert_eq!(output.filtered_count, 11_696 - collision_delta);
+        // The 35 new experimental gismu of the 2026-12-24 snapshot block 53
+        // more candidates. The delta still isolates the experimental roots
+        // added for #672.
+        assert_eq!(output.filtered_count, 11_643 - collision_delta);
         assert_eq!(output.winner.as_deref(), Some("trado"));
         assert_eq!(
             output
@@ -2856,9 +2857,11 @@ mod tests {
         )
         .expect("#587 reproduction");
         assert_eq!(output.candidate_count, 96_475);
-        // The 2026-10-30 roots block 83 more candidates. The delta still
-        // isolates the experimental roots added for #672.
-        assert_eq!(output.filtered_count, 80_011 - collision_delta);
+        // The 35 new experimental gismu of the 2026-12-24 snapshot block 243
+        // more candidates. The removal of `podji` frees three: `bodji`,
+        // `fodji`, and `podzi`. The delta still isolates the experimental
+        // roots added for #672.
+        assert_eq!(output.filtered_count, 79_771 - collision_delta);
         assert_eq!(output.candidates.len(), 160);
         let top = output
             .candidates

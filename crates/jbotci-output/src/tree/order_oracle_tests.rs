@@ -438,7 +438,7 @@ fn acceptance_and_dialect_cases_satisfy_tree_and_direct_json_oracles() {
         collect_elided_bracket_fragments(&bracket_fragments, &mut elided_leaves);
         assert!(
             elided_leaves.contains(&(
-                "vau".to_owned(),
+                "vaŭ".to_owned(),
                 Some(new!(BracketSourceRange {
                     byte_start: 25,
                     byte_end: 25,
@@ -1784,7 +1784,7 @@ fn renders_bare_tag_ku_in_all_formats() {
                 elided_bracket_opts,
             )
             .expect("strict brackets"),
-            "(mi [kláma {ba ku} vau])"
+            "(mi [kláma {ba ku} vaŭ])"
         );
         assert_eq!(
             crate::pretty_recovered_syntax_brackets_with_options(
@@ -1793,7 +1793,7 @@ fn renders_bare_tag_ku_in_all_formats() {
                 elided_bracket_opts,
             )
             .expect("recovered brackets"),
-            "(mi [kláma {ba ku} vau])"
+            "(mi [kláma {ba ku} vaŭ])"
         );
         let ba_strict_tree = crate::pretty_generated_model_tree_with_options(
             &ba_strict,
@@ -1842,7 +1842,7 @@ fn renders_bare_tag_ku_in_all_formats() {
             elided_bracket_opts,
         )
         .expect("damaged brackets");
-        assert_eq!(damaged_ba_brackets, "(mi [kláma {(ba ‼toi‼) ku} vau])");
+        assert_eq!(damaged_ba_brackets, "(mi [kláma {(ba ‼toi‼) ku} vaŭ])");
         verify_recovered_json_and_tree_elided_leaves(
             &damaged_ba,
             "mi klama ba toi",
@@ -1883,9 +1883,9 @@ fn one_field_products_preserve_elided_terminators() {
             ("mi klama ba", "TaggedElidedSumti", "ku"),
             ("mi klama fa", "TaggedElidedSumti", "ku"),
             ("klama pu", "TaggedElidedSumti", "ku"),
-            ("mi cu naku naku klama", "ExpPrefixedSimpleBridiTail", "vau"),
-            ("li pa", "NumberMekso", "boi"),
-            ("mi broda xi pe'o su'i pa re", "ExpNumberMex", "boi"),
+            ("mi cu naku naku klama", "ExpPrefixedSimpleBridiTail", "vaŭ"),
+            ("li pa", "NumberMekso", "boĭ"),
+            ("mi broda xi pe'o su'i pa re", "ExpNumberMex", "boĭ"),
             ("be lo mlatu", "LinkedSumtiFragment", "be'o"),
             (
                 "mi klama soi do cadzu je .i ti tavla",
@@ -1895,7 +1895,7 @@ fn one_field_products_preserve_elided_terminators() {
             (
                 "mi klama gi'e bajra",
                 "BridiTailWithPossibleTailTerms",
-                "vau",
+                "vaŭ",
             ),
         ];
 

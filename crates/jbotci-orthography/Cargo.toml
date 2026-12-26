@@ -16,6 +16,13 @@ bityzba.workspace = true
 jbotci-morphology.workspace = true
 serde.workspace = true
 
+[dev-dependencies]
+jbotci-budget = { workspace = true, features = ["test_work_counter"] }
+jbotci-dictionary.workspace = true
+jbotci-dictionary-data.workspace = true
+jbotci-interrupt.workspace = true
+jbotci-jvozba.workspace = true
+
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }
 

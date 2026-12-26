@@ -1333,7 +1333,7 @@ mod tests {
                             .iter()
                             .map(|block| block.display_text.as_str())
                             .collect::<Vec<_>>(),
-                        ["la pa da", "boi", "ku"]
+                        ["la pa da", "boĭ", "ku"]
                     );
                     assert!(leaves[1].role.is_elided() && leaves[2].role.is_elided());
                 }

@@ -484,7 +484,7 @@ fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
         GentufaOrthography::Zbalermorna,
     ] {
         for word in ["klama", "bangu", "zmadu"] {
-            let shown = display_lojban_text(orthography, word);
+            let shown = display_lojban_text(orthography, word).into_owned();
             let (html, count) =
                 gimfihi_view_case(&shown, state.clone(), result.clone(), orthography);
             assert_eq!(count, 1, "{orthography:?} {word}: {html}");
@@ -549,7 +549,7 @@ fn vlacku_find_indexes_card_text_without_controls() {
         GentufaOrthography::Cyrillic,
         GentufaOrthography::Zbalermorna,
     ] {
-        let converted = display_lojban_text(orthography, "fa'onai");
+        let converted = display_lojban_text(orthography, "fa'onai").into_owned();
         assert_ne!(converted, "fa'onai", "{orthography:?}");
         let texts = vlacku_view_leaf_texts(&result, orthography);
         assert!(texts.contains(&"fa'onai".to_owned()), "{orthography:?}");
@@ -647,14 +647,14 @@ fn vlacku_marks_every_composition_and_message_label_in_index_order() {
         let zbalermorna = orthography == GentufaOrthography::Zbalermorna;
         for (query, expected) in [
             (
-                display_lojban_text(orthography, "spageti"),
+                display_lojban_text(orthography, "spageti").into_owned(),
                 if zbalermorna { 3 } else { 9 },
             ),
             (
-                display_lojban_text(orthography, "actce"),
+                display_lojban_text(orthography, "actce").into_owned(),
                 if zbalermorna { 1 } else { 3 },
             ),
-            (display_lojban_text(orthography, "kukte"), 2),
+            (display_lojban_text(orthography, "kukte").into_owned(), 2),
             ("Download".to_owned(), 1),
             ("model".to_owned(), 1),
         ] {
@@ -838,6 +838,7 @@ fn cll_test_block_view(block: &CllBlock, orthography: GentufaOrthography) -> Pag
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
         orthography,
+        language: CllLanguageScope::OUTSIDE,
     };
     freeze_page_find_view(cll_block_view(context, block))
 }
@@ -851,6 +852,67 @@ pub(crate) fn cll_test_block_texts(
 ) -> Vec<String> {
     let block = block.clone();
     page_find_view_leaf_texts(move || cll_test_block_view(&block, orthography))
+}
+
+/// The HTML of a CLL block, drawn with no search.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn cll_test_block_html(block: &CllBlock, orthography: GentufaOrthography) -> String {
+    let block = block.clone();
+    render_page_find_view_case("", move || cll_test_block_view(&block, orthography)).0
+}
+
+/// The view of a section page with only a heading, built inside a component.
+#[requires(true)]
+#[ensures(true)]
+fn cll_test_heading_view(
+    heading: &jbotci_web_core::CuktaSectionHeading,
+    orthography: GentufaOrthography,
+) -> PageFindView {
+    let context = CllViewContext {
+        site: None,
+        pending_cukta_scroll: use_signal(|| None),
+        base_path: "",
+        orthography,
+        language: CllLanguageScope::OUTSIDE,
+    };
+    freeze_page_find_view(cukta_section_view(
+        context,
+        heading,
+        None,
+        None,
+        None,
+        &[],
+        &[],
+    ))
+}
+
+/// The HTML and the leaf texts of a section heading, in page order.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn cll_test_heading(
+    heading: &jbotci_web_core::CuktaSectionHeading,
+    orthography: GentufaOrthography,
+) -> (String, Vec<String>) {
+    let heading = heading.clone();
+    let texts_heading = heading.clone();
+    let texts =
+        page_find_view_leaf_texts(move || cll_test_heading_view(&texts_heading, orthography));
+    let html =
+        render_page_find_view_case("", move || cll_test_heading_view(&heading, orthography)).0;
+    (html, texts)
+}
+
+/// The HTML and the result count of a section heading under `query`.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn cll_test_heading_find(
+    query: &str,
+    heading: &jbotci_web_core::CuktaSectionHeading,
+    orthography: GentufaOrthography,
+) -> (String, usize) {
+    let heading = heading.clone();
+    render_page_find_view_case(query, move || cll_test_heading_view(&heading, orthography))
 }
 
 /// The leaf texts of a list of inlines, in page order.
@@ -868,8 +930,13 @@ pub(crate) fn cll_test_inline_texts(
             pending_cukta_scroll: use_signal(|| None),
             base_path: "",
             orthography,
+            language: CllLanguageScope::OUTSIDE,
         };
-        freeze_page_find_view(cll_inlines_view(context, &inlines, lojban_context))
+        freeze_page_find_view(cll_inlines_view(
+            context,
+            &inlines,
+            CllLanguageScope::lojban_if(lojban_context),
+        ))
     })
 }
 
@@ -970,7 +1037,6 @@ fn cukta_find_crosses_inlines_and_skips_the_toc() {
     let page = cukta_test_section(vec![cukta_test_paragraph(vec![
         CllInline::Text("Only ".to_owned()),
         CllInline::Emphasis {
-            language: None,
             inlines: vec![CllInline::Text("describes".to_owned())],
         },
         CllInline::Text(" ".to_owned()),
@@ -1043,13 +1109,22 @@ fn cukta_find_splits_only_the_elidable_terminator() {
 #[ensures(true)]
 fn cukta_find_covers_the_index_search_and_error_pages() {
     let index = cukta_test_page(CuktaPageKind::Index {
-        entries: vec![jbotci_web_core::CuktaIndexEntry {
-            key: "needle".to_owned(),
-            references: vec![jbotci_web_core::CuktaSectionLink {
-                label: "needle".to_owned(),
-                href: "/cukta/needle".to_owned(),
-            }],
-        }],
+        entries: vec![new!(struct jbotci_web_core::CuktaIndexEntry {
+            anchor_id: None,
+            path: new!(struct jbotci_cll::CllIndexPath {
+                terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                    inlines: vec![CllInline::Text("needle".to_owned())],
+                    language: None,
+                    sort_text: "needle".to_owned(),
+                })],
+            }),
+            target: new!(jbotci_web_core::CuktaIndexTarget::References {
+                references: vec![jbotci_web_core::CuktaSectionLink {
+                    label: "needle".to_owned(),
+                    href: "/cukta/needle".to_owned(),
+                }],
+            }),
+        })],
     });
     assert_eq!(cukta_view_case("needle", &index).1, 2);
 

@@ -6,10 +6,9 @@ use std::num::NonZeroUsize;
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{
-    Cmavo, PhonemeRenderOptions, Phonemes, Word, WordKind, WordLike, WordLikeData,
-    canonicalize_text, segment_words_with_modifiers,
+    Cmavo, PhonemeRenderOptions, Word, WordKind, WordLike, WordLikeData, canonicalize_text,
 };
-use jbotci_orthography::{LojbanOrthography, render_latin_word_surface_for_orthography};
+use jbotci_orthography::LojbanOrthography;
 use jbotci_semantics::references::{
     DiscourseReferences, GeneratedReferenceAnalysis, GeneratedSyntaxIndex, PlaceAnalysis,
     PlaceFrameKind, PlaceSlot, RawSyntaxNodeId, ReferenceEdgeId, ReferenceKind, ReferenceTarget,
@@ -24,7 +23,7 @@ use jbotci_tree::TreeVisitor;
 use serde::{Deserialize, Serialize};
 
 use crate::TreeRenderOptions;
-use crate::surface::phoneme_render_options_for_orthography;
+use crate::supplied::supplied_fai;
 use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthography};
 
 /// A reference name. `stem` is the start of the word that the name stands
@@ -84,30 +83,8 @@ pub fn fai_slot_display_text(
     if orthography == LojbanOrthography::Latin {
         return Cmavo::Fai.canonical_text().to_owned();
     }
-    let latin = FAI_PHONEMES.render(phoneme_render_options_for_orthography(
-        orthography,
-        phonemes,
-    ));
-    render_latin_word_surface_for_orthography(orthography, WordKind::Cmavo, &latin)
+    supplied_fai().text(orthography, phonemes)
 }
-
-/// The phonemes of the cmavo `fai`. The canonical text `fai` does not say
-/// that its `i` is a glide. Only morphology knows that, so the phonemes come
-/// from a segmentation of the word. A label render must not run morphology
-/// each time, because the web view renders labels on its UI thread. The
-/// table is built outside every request account (#1335). Its builder reads
-/// only the constant text `fai` and the default morphology options.
-static FAI_PHONEMES: jbotci_process_table::ProcessTable<Phonemes> =
-    jbotci_process_table::ProcessTable::new(|| {
-        let words = segment_words_with_modifiers(Cmavo::Fai.canonical_text())
-            .expect("the cmavo fai is a valid word");
-        let [word] = words.as_slice() else {
-            panic!("the cmavo fai is one word");
-        };
-        word.bare_word()
-            .expect("the cmavo fai is a plain word")
-            .phonemes()
-    });
 
 /// A Lojban word that a reference label quotes, with its kind. A view that
 /// writes the word in another orthography needs the kind.

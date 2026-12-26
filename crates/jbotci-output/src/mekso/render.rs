@@ -1,4 +1,9 @@
+use std::fmt;
 use std::io::{self, Write};
+
+use jbotci_github_markdown::{
+    GithubLinePosition, write_github_display_math, write_github_inline_math, write_github_text,
+};
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
@@ -382,7 +387,12 @@ fn write_tex_literal(
             '&' => Some("\\&"),
             '#' => Some("\\#"),
             '_' => Some("\\_"),
-            '\\' | '^' | '~' => {
+            // A backslash, a caret and a tilde are TeX syntax that text mode
+            // cannot hold. A backtick is an opening quote mark in TeX text
+            // mode, and it would end GitHub's inline math form early. The
+            // projection keeps a word with one of these in source order, so
+            // only a formula built some other way reaches this error.
+            '\\' | '^' | '~' | '`' => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "literal character requires source-order rendering",
@@ -428,18 +438,20 @@ fn write_markdown_math_with_ascii(
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    match placement {
-        MathPlacement::Inline => {
-            output.write_all(b"$")?;
-            write_tex_body_with_ascii(expression, ascii, output)?;
-            output.write_all(b"$")
-        }
-        MathPlacement::Display => {
-            output.write_all(b"$$\n")?;
-            write_tex_body_with_ascii(expression, ascii, output)?;
-            output.write_all(b"\n$$\n\n")
-        }
-    }
+    let mut tex = Vec::new();
+    write_tex_body_with_ascii(expression, ascii, &mut tex)?;
+    let tex = String::from_utf8(tex)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    // The TeX writer writes no backtick: every fixed string it writes has
+    // none, and `write_tex_literal` refuses one in a literal or an operator.
+    let mut markdown = String::new();
+    let written = match placement {
+        MathPlacement::Inline => write_github_inline_math(&mut markdown, &tex),
+        MathPlacement::Display => write_github_display_math(&mut markdown, &tex)
+            .and_then(|()| fmt::Write::write_str(&mut markdown, "\n\n")),
+    };
+    written.map_err(io::Error::other)?;
+    output.write_all(markdown.as_bytes())
 }
 
 /// The widest element, in characters of its compact markup, that an
@@ -1056,8 +1068,7 @@ pub fn append_mekso_markdown_with_ascii(
     output: &mut impl Write,
 ) -> io::Result<()> {
     let mut spacing = PlainSpacing::default();
-    let mut at_line_start = true;
-    let mut previous_has_text = false;
+    let mut position = GithubLinePosition::DOCUMENT_START;
     for run in &document.runs {
         match run.as_data() {
             data!(MeksoRun::Plain { occurrences }) => {
@@ -1065,12 +1076,7 @@ pub fn append_mekso_markdown_with_ascii(
                     if spacing.before_leaf(&leaf.text) {
                         output.write_all(b" ")?;
                     }
-                    write_markdown_prose(
-                        &leaf.text,
-                        output,
-                        &mut at_line_start,
-                        &mut previous_has_text,
-                    )?;
+                    write_markdown_prose(&leaf.text, output, &mut position)?;
                 }
             }
             data!(MeksoRun::Formula {
@@ -1081,255 +1087,80 @@ pub fn append_mekso_markdown_with_ascii(
                     output.write_all(b" ")?;
                 }
                 write_markdown_math_with_ascii(expression, MathPlacement::Inline, ascii, output)?;
-                at_line_start = false;
-                previous_has_text = true;
+                position = GithubLinePosition::AFTER_TEXT;
             }
         }
     }
     Ok(())
 }
 
+/// Writes `text` as literal GitHub text. A C0 control other than a line
+/// ending or a tab is written as `\u{…}` first, as in the other text
+/// outputs, so the GitHub escaper sees the text that the output holds.
 #[requires(true)]
-#[ensures(ret.is_err() || *at_line_start == text.ends_with(['\n', '\r']))]
+#[ensures(ret.is_err() || text.is_empty() || position.at_line_start == text.ends_with(['\n', '\r']))]
 fn write_markdown_prose(
     text: &str,
     output: &mut impl Write,
-    at_line_start: &mut bool,
-    previous_has_text: &mut bool,
+    position: &mut GithubLinePosition,
 ) -> io::Result<()> {
-    for (index, (line, ending)) in commonmark_lines(text).into_iter().enumerate() {
-        let starts_line = *at_line_start || index > 0;
-        let under_text = *previous_has_text;
-        if starts_line
-            && !under_text
-            && let Some(indent) = github_indented_code_byte(line)
-        {
-            output.write_all(if indent == b' ' {
-                &b"&#32;"[..]
-            } else {
-                &b"&#9;"[..]
-            })?;
-            push_github_inline(output, &line[1..])?;
-        } else {
-            let mut rest = line;
-            if starts_line {
-                let bytes = line.as_bytes();
-                let mut indent = 0;
-                while indent < bytes.len() && indent < 3 && bytes[indent] == b' ' {
-                    indent += 1;
-                }
-                if bytes.get(indent) != Some(&b' ') {
-                    let tail = &line[indent..];
-                    let skip = github_line_marker_bytes(tail).or_else(|| {
-                        (under_text
-                            && (github_setext_underline(tail) || github_one_column_delimiter(tail)))
-                        .then_some(1)
-                    });
-                    if let Some(skip) = skip {
-                        output.write_all(&bytes[..indent])?;
-                        push_github_marker(output, &tail[..skip])?;
-                        rest = &tail[skip..];
-                    }
-                }
-            }
-            push_github_inline(output, rest)?;
-        }
-        output.write_all(ending.as_bytes())?;
-        *previous_has_text = (index == 0 && !*at_line_start) || commonmark_line_has_text(line);
-    }
-    *at_line_start = text.ends_with(['\n', '\r']);
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty() && ret.iter().map(|(line, ending)| line.len() + ending.len()).sum::<usize>() == text.len())]
-fn commonmark_lines(text: &str) -> Vec<(&str, &str)> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\n' {
-            lines.push((&text[start..index], "\n"));
-            index += 1;
-            start = index;
-        } else if bytes[index] == b'\r' {
-            let width = if bytes.get(index + 1) == Some(&b'\n') {
-                2
-            } else {
-                1
-            };
-            let ending = if width == 2 { "\r\n" } else { "\r" };
-            lines.push((&text[start..index], ending));
-            index += width;
-            start = index;
-        } else {
-            index += 1;
-        }
-    }
-    lines.push((&text[start..], ""));
-    lines
-}
-
-#[requires(true)]
-#[ensures(ret -> !line.is_empty())]
-fn commonmark_line_has_text(line: &str) -> bool {
-    line.bytes().any(|byte| byte != b' ' && byte != b'\t')
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn push_github_inline(output: &mut impl Write, text: &str) -> io::Result<()> {
     let text = crate::styled::escape_terminal_controls(text);
-    for character in text.chars() {
-        if matches!(
-            character,
-            '\\' | '`'
-                | '*'
-                | '_'
-                | '['
-                | ']'
-                | '('
-                | ')'
-                | '<'
-                | '>'
-                | '~'
-                | '$'
-                | '^'
-                | '&'
-                | '|'
-        ) {
-            output.write_all(b"\\")?;
-        }
-        write!(output, "{character}")?;
-    }
-    Ok(())
-}
-
-#[requires(marker.len() == 1 || marker.strip_suffix('.').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())))]
-#[ensures(true)]
-fn push_github_marker(output: &mut impl Write, marker: &str) -> io::Result<()> {
-    if let Some(digits) = marker.strip_suffix('.') {
-        output.write_all(digits.as_bytes())?;
-        output.write_all(b"\\.")?;
-    } else {
-        output.write_all(b"\\")?;
-        write!(
-            output,
-            "{}",
-            marker.chars().next().expect("nonempty marker")
-        )?;
-    }
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|skip| skip > 0 && skip <= tail.len()))]
-fn github_line_marker_bytes(tail: &str) -> Option<usize> {
-    let bytes = tail.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    let hashes = bytes.iter().take_while(|byte| **byte == b'#').count();
-    if (1..=6).contains(&hashes)
-        && bytes
-            .get(hashes)
-            .is_none_or(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        return Some(1);
-    }
-    if matches!(bytes[0], b'-' | b'+')
-        && bytes.get(1).is_none_or(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        return Some(1);
-    }
-    let digits = bytes
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if (1..=9).contains(&digits)
-        && bytes.get(digits) == Some(&b'.')
-        && bytes
-            .get(digits + 1)
-            .is_none_or(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        return Some(digits + 1);
-    }
-    github_thematic_break_bytes(tail)
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|skip| skip == 1))]
-fn github_thematic_break_bytes(tail: &str) -> Option<usize> {
-    let bytes = tail.as_bytes();
-    let &marker = bytes.first()?;
-    if !matches!(marker, b'-' | b'*' | b'_') {
-        return None;
-    }
-    let count = bytes.iter().filter(|byte| **byte == marker).count();
-    let valid = bytes
-        .iter()
-        .all(|byte| *byte == marker || matches!(*byte, b' ' | b'\t'));
-    (valid && count >= 3).then_some(1)
-}
-
-#[requires(true)]
-#[ensures(ret -> tail.starts_with(['=', '-']))]
-fn github_setext_underline(tail: &str) -> bool {
-    let bytes = tail.as_bytes();
-    let Some(&marker) = bytes.first() else {
-        return false;
-    };
-    if !matches!(marker, b'=' | b'-') {
-        return false;
-    }
-    let count = bytes.iter().take_while(|byte| **byte == marker).count();
-    count >= 1
-        && bytes[count..]
-            .iter()
-            .all(|byte| matches!(*byte, b' ' | b'\t'))
-}
-
-#[requires(true)]
-#[ensures(ret -> tail.starts_with([':', '-']) && tail.contains('-'))]
-fn github_one_column_delimiter(tail: &str) -> bool {
-    tail.as_bytes()
-        .first()
-        .is_some_and(|byte| matches!(byte, b':' | b'-'))
-        && tail.contains('-')
-        && tail
-            .bytes()
-            .all(|byte| matches!(byte, b':' | b'-' | b' ' | b'\t' | b'\x0b' | b'\x0c'))
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|byte| matches!(byte, b' ' | b'\t')))]
-fn github_indented_code_byte(line: &str) -> Option<u8> {
-    let bytes = line.as_bytes();
-    let mut column = 0usize;
-    for (index, byte) in bytes.iter().enumerate() {
-        column = match *byte {
-            b' ' => column + 1,
-            b'\t' => column + 4 - (column % 4),
-            _ => return None,
-        };
-        if column >= 4 {
-            if bytes[index + 1..]
-                .iter()
-                .all(|byte| matches!(*byte, b' ' | b'\t'))
-            {
-                return None;
-            }
-            return Some(bytes[0]);
-        }
-    }
-    None
+    let mut markdown = String::new();
+    write_github_text(&mut markdown, &text, position).map_err(io::Error::other)?;
+    output.write_all(markdown.as_bytes())
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub fn append_mekso_markdown_prose(text: &str, output: &mut impl Write) -> io::Result<()> {
-    write_markdown_prose(text, output, &mut true, &mut false)
+    let mut position = GithubLinePosition::DOCUMENT_START;
+    write_markdown_prose(text, output, &mut position)
+}
+
+/// Writes `document` as an HTML fragment: the words as text and each formula
+/// as one `<math>` element, laid out with `indent` as `write_inline_mathml`
+/// lays it out. The spaces between words and formulas are those of the
+/// Markdown output.
+#[requires(true)]
+#[ensures(true)]
+pub fn append_mekso_mathml(
+    document: &MeksoDocument,
+    indent: Indentation,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let mut spacing = PlainSpacing::default();
+    for run in &document.runs {
+        match run.as_data() {
+            data!(MeksoRun::Plain { occurrences }) => {
+                for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
+                    if spacing.before_leaf(&leaf.text) {
+                        output.write_all(b" ")?;
+                    }
+                    append_mekso_html_prose(&leaf.text, output)?;
+                }
+            }
+            data!(MeksoRun::Formula {
+                original,
+                expression
+            }) => {
+                if spacing.before_formula(original) {
+                    output.write_all(b" ")?;
+                }
+                write_inline_mathml(expression, indent, output)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes `text` as HTML text. A C0 control other than a line ending or a
+/// tab is written as `\u{…}` first, as in the other text outputs. Then `&`,
+/// `<` and `>` become character references, so the text can stand next to
+/// MathML markup in one HTML fragment.
+#[requires(true)]
+#[ensures(true)]
+pub fn append_mekso_html_prose(text: &str, output: &mut impl Write) -> io::Result<()> {
+    write_xml_text(&crate::styled::escape_terminal_controls(text), output)
 }
 
 #[requires(true)]
@@ -1734,6 +1565,41 @@ pub(super) mod tests {
         assert_eq!(output, b"$$\n\\frac{2}{7}\n$$\n\n");
     }
 
+    /// Markdown prose goes through the shared GitHub escaper. A terminal
+    /// control is written as `\u{…}` first, so the escaper also protects
+    /// the backslash of that form.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn markdown_prose_escapes_controls_and_markup() {
+        let mut output = Vec::new();
+        append_mekso_markdown_prose("a\u{1b}[31m <b> & c\n# d", &mut output).expect("prose");
+        assert_eq!(
+            String::from_utf8(output).expect("UTF-8"),
+            "a\\\\u{1b}\\[31m \\<b\\> \\& c\n\\# d"
+        );
+    }
+
+    /// Inline math takes GitHub's backtick form. A literal with a backtick
+    /// cannot use that form, so the writer reports an error and writes
+    /// nothing, not a broken formula.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn writes_inline_math_in_the_backtick_form_or_refuses_a_backtick() {
+        let expression = fraction(numeral("2", 0), numeral("7", 2));
+        let mut output = Vec::new();
+        write_markdown_math(&expression, MathPlacement::Inline, &mut output).expect("inline");
+        assert_eq!(output, b"$`\\frac{2}{7}`$");
+        for placement in [MathPlacement::Inline, MathPlacement::Display] {
+            let mut output = Vec::new();
+            let error = write_markdown_math(&literal(&["a`b"], 0), placement, &mut output)
+                .expect_err("a backtick in a literal is an error");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(output.is_empty());
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -1938,7 +1804,7 @@ pub(super) mod tests {
         append_mekso_markdown(&document, &mut markdown).expect("Markdown");
         assert_eq!(
             String::from_utf8(markdown).expect("UTF-8"),
-            "mi ni'o\n$2$\nmi du $2$ $3$"
+            "mi ni'o\n$`2`$\nmi du $`2`$ $`3`$"
         );
         let mut linear = Vec::new();
         append_mekso_linear(&document, &mut linear).expect("linear");

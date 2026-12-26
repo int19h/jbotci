@@ -35,9 +35,9 @@ pub use jbotci_morphology::WordKind;
 #[cfg(test)]
 use jbotci_morphology::segment_words_with_modifiers;
 use jbotci_morphology::{
-    Cmavo, LeadingPauseContext, LeadingPauseVowelMode, NodeRef as MorphologyNodeRef,
-    PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, Verbatim, Word, WordKey,
-    WordLike, word_needs_leading_pause_in_context,
+    LeadingPauseContext, LeadingPauseVowelMode, NodeRef as MorphologyNodeRef, PhonemeRenderOptions,
+    TreeNode as MorphologyTreeNode, Verbatim, Word, WordKey, WordLike,
+    word_needs_leading_pause_in_context,
 };
 pub use jbotci_orthography::{
     LojbanOrthography as GentufaOrthography, render_latin_word_surface_for_orthography,
@@ -51,6 +51,7 @@ use jbotci_output::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceDisplayModel,
     ReferenceName as OutputReferenceName, ReferenceSlotName as OutputReferenceSlotName,
     RichReferenceAnnotation, fai_slot_display_text, phoneme_render_options_for_orthography,
+    supplied_terminator,
 };
 use jbotci_semantics::references::{GeneratedSyntaxIndex, RawSyntaxNodeId};
 use jbotci_source::SourceSpan;
@@ -63,7 +64,7 @@ use jbotci_syntax::generated_model::{
     TextSyntax as GeneratedTextSyntax, TreeNode as GeneratedSyntaxTreeNode,
 };
 use jbotci_syntax::tree::Token;
-use jbotci_syntax::{WithIndicators, WithIndicatorsData, elidable_terminator_for_field};
+use jbotci_syntax::{WithIndicators, WithIndicatorsData};
 use jbotci_tree::{RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::{Deserialize, Serialize};
 
@@ -328,7 +329,8 @@ pub struct GentufaBlocksLayout<Tooltip = (), ReferenceTooltip = ()> {
     parent_block_id.as_ref().is_none_or(|parent| parent != block_id),
     "a block is never its own parent"
 )]
-#[invariant(word_key.as_ref().is_none_or(|key| *is_leaf && role.is_normal() && *token_kind == Some(key.kind)))]
+#[invariant(word_key.as_ref().is_none_or(|key| *is_leaf && !role.is_error() && *token_kind == Some(key.kind)))]
+#[invariant(!role.is_elided() || word_key.as_ref().is_none_or(|key| key.kind == WordKind::Cmavo))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct GentufaBlock<Tooltip = (), ReferenceTooltip = ()> {
@@ -348,6 +350,9 @@ pub struct GentufaBlock<Tooltip = (), ReferenceTooltip = ()> {
     pub error_index: Option<usize>,
     pub token_kind: Option<WordKind>,
     /// Parsed identity keeps words that share a dialect source range distinct.
+    /// An elided leaf has the identity of the cmavo that the grammar supplies,
+    /// so a dictionary lookup does not depend on `display_text`. The key of an
+    /// elided leaf is absent when the producer already attached its card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_key: Option<WordKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1728,7 +1733,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         if !self.options.show_elided {
             return;
         }
-        let Some(cmavo) = elidable_terminator_for_field(field) else {
+        let Some(supplied) = supplied_terminator(field) else {
             return;
         };
         self.recovery_projection.separate();
@@ -1739,9 +1744,9 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             role: GentufaBlockRole::Elided,
             error_index: None,
             token_kind: Some(WordKind::Cmavo),
-            word_key: None,
+            word_key: Some(supplied.key.clone()),
             raw_text: String::new(),
-            display_text: render_elided_cmavo(cmavo, self.options),
+            display_text: supplied.text(self.options.orthography, self.options.phonemes),
             origin: new!(BlockLeafOrigin::Elided),
             columns: NonZeroUsize::MIN,
         }));
@@ -2540,7 +2545,11 @@ pub(crate) struct BlockTreeNode {
 #[invariant(role.is_error() == matches!(origin.as_data(), data!(BlockLeafOrigin::Error)))]
 #[invariant(role.is_elided() == matches!(origin.as_data(), data!(BlockLeafOrigin::Elided)))]
 #[invariant(match origin.as_data() {data!(BlockLeafOrigin::Compound {..}) => columns.get() >= 2, _ => columns.get() == 1})]
-#[invariant(word_key.as_ref().is_none_or(|key| role.is_normal() && *token_kind == Some(key.kind)))]
+#[invariant(word_key.as_ref().is_none_or(|key| !role.is_error() && *token_kind == Some(key.kind)))]
+#[invariant(
+    !role.is_elided() || word_key.as_ref().is_some_and(|key| key.kind == WordKind::Cmavo),
+    "an elided leaf part must carry the identity of its supplied cmavo"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BlockLeafPart {
     id: RawSyntaxNodeId,
@@ -3786,18 +3795,6 @@ fn render_word_in_context(
 ) -> String {
     let latin = visible_latin_word_surface(word, options.view_phonemes(), context);
     render_latin_word_surface_for_orthography(options.orthography, word.kind(), &latin)
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn render_elided_cmavo(cmavo: Cmavo, options: &GentufaBlockOptions) -> String {
-    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text");
-    render_latin_word_surface_for_orthography(
-        options.orthography,
-        WordKind::Cmavo,
-        &phonemes.render(options.view_phonemes()),
-    )
 }
 
 #[requires(true)]

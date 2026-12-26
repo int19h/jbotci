@@ -4160,7 +4160,15 @@ mod tests {
             gentufa_schema,
             "format",
             &[
-                "tree", "brackets", "plain", "mekso", "raw", "json", "svg", "png",
+                "tree",
+                "brackets",
+                "plain",
+                "mekso/gfm",
+                "mekso/mathml",
+                "raw",
+                "json",
+                "svg",
+                "png",
             ],
         );
         assert_boolean_default_property(gentufa_schema, "show-refs", true);
@@ -4384,6 +4392,86 @@ mod tests {
             }
         });
         std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
+    }
+
+    /// HTTP clients reach the gentufa tool formats through `/mcp`; the REST
+    /// `/api/gentufa` endpoint serves the web view and has no tool format.
+    /// Both mekso formats work there, `indent` lays out the MathML, and bare
+    /// `mekso` is not a format.
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_gentufa_writes_both_mekso_formats_over_http() {
+        let app = router(test_config(test_static_dir()));
+        let math = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">";
+        for (format, indent, expected) in [
+            ("mekso/gfm", None, "go'i li $`12`$\n".to_owned()),
+            (
+                "mekso/mathml",
+                None,
+                format!("go'i li {math}\n  <mn>12</mn>\n</math>\n"),
+            ),
+            (
+                "mekso/mathml",
+                Some(0),
+                format!("go'i li {math}<mn>12</mn></math>\n"),
+            ),
+            (
+                "mekso/mathml",
+                Some(3),
+                format!("go'i li {math}\n   <mn>12</mn>\n</math>\n"),
+            ),
+        ] {
+            let mut arguments = serde_json::json!({
+                "text": "go'i li pa re",
+                "format": format,
+                "show-defs": false,
+            });
+            if let Some(indent) = indent {
+                arguments["indent"] = indent.into();
+            }
+            let response = post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": "mekso",
+                    "method": "tools/call",
+                    "params": { "name": "gentufa", "arguments": arguments }
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let json = response_json(response).await;
+            assert_ne!(
+                json["result"]["isError"], true,
+                "{format} {indent:?}: {json}"
+            );
+            assert_eq!(
+                json["result"]["content"][0]["text"], expected,
+                "{format} {indent:?}"
+            );
+        }
+        let bare = post_json(
+            app,
+            "/mcp",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "bare",
+                "method": "tools/call",
+                "params": {
+                    "name": "gentufa",
+                    "arguments": { "text": "li pa re", "format": "mekso" }
+                }
+            }),
+        )
+        .await;
+        let bare = response_json(bare).await.to_string();
+        assert!(bare.contains("unknown variant `mekso`"), "{bare}");
+        assert!(
+            bare.contains("mekso/gfm") && bare.contains("mekso/mathml"),
+            "{bare}"
+        );
     }
 
     #[tokio::test]

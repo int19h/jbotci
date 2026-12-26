@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use bityzba::{invariant, new, requires};
+use bityzba::{data, invariant, new, requires};
 use jbotci_dictionary::import::{
     ImportedDictionary, ImportedDictionaryEntry, ImportedDictionaryUser, ImportedKeyword,
     ImportedRafsi, parse_lensisku_json,
@@ -806,7 +806,7 @@ fn merge_extracted_rafsi(
 
         // Extracted forms are proposals made in prose, never official
         // assignments, so they enter with experimental standing.
-        dictionary.entries[index].rafsi = forms
+        let rafsi = forms
             .iter()
             .map(|form| {
                 new!(ImportedRafsi {
@@ -815,6 +815,7 @@ fn merge_extracted_rafsi(
                 })
             })
             .collect();
+        dictionary.entries[index] = entry.clone().with_data(data! { rafsi: rafsi });
     }
     Ok(())
 }

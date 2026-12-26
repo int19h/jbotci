@@ -336,7 +336,10 @@ fn render_gentufa(
     if input.show_defs {
         let definitions = render_dictionary_definitions_with_limits(
             words.as_slice(),
-            if input.format == GentufaFormat::Mekso {
+            if matches!(
+                input.format,
+                GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml
+            ) {
                 false
             } else {
                 color_policy.stdout
@@ -344,13 +347,19 @@ fn render_gentufa(
             glyphs,
             limits,
         )?;
-        if input.format == GentufaFormat::Mekso {
-            if !definitions.is_empty() {
+        match input.format {
+            // The definitions are text of the same document as the sentence,
+            // so they take the same escaping as its words.
+            GentufaFormat::MeksoGfm if !definitions.is_empty() => {
                 jbotci_output::mekso::append_mekso_markdown_prose(&definitions, &mut stdout)?;
                 writeln!(stdout)?;
             }
-        } else {
-            stdout.write_all(definitions.as_bytes())?;
+            GentufaFormat::MeksoMathml if !definitions.is_empty() => {
+                jbotci_output::mekso::append_mekso_html_prose(&definitions, &mut stdout)?;
+                writeln!(stdout)?;
+            }
+            GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {}
+            _ => stdout.write_all(definitions.as_bytes())?,
         }
     }
     match input.format {
@@ -389,7 +398,7 @@ fn render_gentufa(
                 stderr,
             }));
         }
-        GentufaFormat::Mekso => {
+        GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {
             let options = gentufa_bracket_render_options(&input, false, glyphs, phoneme_options);
             let document = jbotci_output::mekso::project_mekso(
                 &generated_model,
@@ -400,11 +409,7 @@ fn render_gentufa(
             )
             .map_err(interruptible_output_error)?;
             let empty = document.runs.is_empty();
-            jbotci_output::mekso::append_mekso_markdown_with_ascii(
-                &document,
-                input.ascii,
-                &mut stdout,
-            )?;
+            append_mekso_document(&document, &input, &mut stdout)?;
             if empty {
                 write!(stdout, "{EMPTY_TEXT_RENDERING}")?;
             }
@@ -481,6 +486,25 @@ fn render_gentufa(
     }))
 }
 
+/// Writes the mekso document in the notation that the format names.
+#[requires(matches!(input.format, GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml))]
+#[ensures(true)]
+fn append_mekso_document(
+    document: &jbotci_output::mekso::MeksoDocument,
+    input: &GentufaInput,
+    output: &mut impl Write,
+) -> std::io::Result<()> {
+    if input.format == GentufaFormat::MeksoMathml {
+        jbotci_output::mekso::append_mekso_mathml(
+            document,
+            input.indent.unwrap_or_default(),
+            output,
+        )
+    } else {
+        jbotci_output::mekso::append_mekso_markdown_with_ascii(document, input.ascii, output)
+    }
+}
+
 #[requires(!recovered.errors.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_recovered_gentufa_output(
@@ -515,7 +539,7 @@ fn render_recovered_gentufa_output(
                 cancellation,
             );
         }
-        GentufaFormat::Mekso => {
+        GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {
             let options = gentufa_bracket_render_options(input, false, glyphs, phonemes);
             let document = jbotci_output::mekso::project_recovered_mekso(
                 recovered,
@@ -527,11 +551,7 @@ fn render_recovered_gentufa_output(
             .map_err(interruptible_output_error)?;
             let empty = document.runs.is_empty();
             let mut output = OutputBudget::new(render_limits.text).writer();
-            jbotci_output::mekso::append_mekso_markdown_with_ascii(
-                &document,
-                input.ascii,
-                &mut output,
-            )?;
+            append_mekso_document(&document, input, &mut output)?;
             if empty {
                 write!(output, "{EMPTY_TEXT_RENDERING}")?;
             }

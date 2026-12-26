@@ -794,7 +794,7 @@ pub(super) fn diagnostic_display_text_part_for_orthography(
     orthography: GentufaOrthography,
 ) -> String {
     if part.role == DiagnosticTextRole::SpecificWord {
-        display_lojban_text(orthography, &part.text)
+        display_lojban_text(orthography, &part.text).into_owned()
     } else {
         part.text.clone()
     }

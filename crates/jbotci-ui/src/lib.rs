@@ -2,11 +2,13 @@ use dioxus::core::Task;
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use jbotci_cll::{
-    CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllInline,
-    CllInterlinearRow, CllLanguageSpanKind, CllLineComment, CllLinkKind, CllPhraseRole,
-    CllSimpleListOrientation, CllTableCell, cll_language_span_classes, cll_link_href,
-    embedded_cll_site, wrap_ebnf_choice_lines,
+    CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllIndexPath, CllInline,
+    CllInterlinearLine, CllInterlinearNoteKind, CllLanguage, CllLanguageScope, CllLineComment,
+    CllLinkKind, CllSimpleListOrientation, CllTableCell, cll_language_span_classes, cll_link_href,
+    display_cmavo_word, embedded_cll_site, wrap_ebnf_choice_lines,
 };
+#[cfg(test)]
+use jbotci_cll::{CllLanguageSpanKind, CllPhraseRole};
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextLink,
     DiagnosticTextRole, DiagnosticTextSegment, diagnostic_text_segments_text,
@@ -19,10 +21,9 @@ use jbotci_dialect::{
 };
 #[cfg(test)]
 use jbotci_gentufa::ReferenceMarkerKind;
-use jbotci_gentufa::render_loose_latin_text_for_orthography;
 use jbotci_output::{
-    GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark,
-    render_lojban_text_for_orthography, render_lujvo_fragment_for_orthography,
+    GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark, display_lojban_text,
+    display_lojban_text_if, display_lujvo_fragment,
 };
 use jbotci_source::{IndexedSource, LineColumn, ScalarOffset};
 use jbotci_web_core::CollisionScope;
@@ -190,7 +191,15 @@ const NOTO_SANS_ITALIC: Asset = asset!("/assets/fonts/noto-sans-italic-variable.
 const STIX_TWO_MATH: Asset = asset!("/assets/fonts/stix-two-math-regular.ttf");
 const STIX_TWO_TEXT: Asset = asset!("/assets/fonts/stix-two-text-regular.ttf");
 const STIX_TWO_TEXT_BOLD: Asset = asset!("/assets/fonts/stix-two-text-bold.ttf");
-const CRISA: Asset = asset!("/assets/fonts/crisa-regular.otf");
+// The CLL book's build of Crisa ("Crisa CLL", vendor/cll/assets/fonts/crisa-cll.otf).
+// It is the upstream Crisa with one added glyph: a dotted circle (U+25CC) that
+// the bare Zbalermorna vowel marks of CLL section 3.12 attach to. All other
+// glyphs, metrics and layout rules are the same as upstream, so other text
+// renders as before. The @font-face rule in shell.rs keeps the family name
+// "Crisa" that the font stacks in main.css use. Gentufa exports keep
+// embedding the upstream crisa-regular.otf, because their text never holds
+// U+25CC.
+const CRISA: Asset = asset!("/assets/fonts/crisa-cll.otf");
 const CLL_MEDIA_CHAPTER_2_DIAGRAM: Asset = asset!("/assets/cll/media/chapter-2-diagram.svg.png");
 const CLL_MEDIA_CHAPTER_ABOUT: Asset = asset!("/assets/cll/media/chapter-about.png");
 const CLL_MEDIA_CHAPTER_ABSTRACTIONS: Asset = asset!("/assets/cll/media/chapter-abstractions.png");

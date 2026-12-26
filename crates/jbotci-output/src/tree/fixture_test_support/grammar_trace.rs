@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_morphology::{Cmavo, Phonemes, Verbatim, Word, WordLike, WordLikeData};
+use jbotci_morphology::{
+    Cmavo, Phonemes, Verbatim, Word, WordLike, WordLikeData, segment_words_with_modifiers,
+};
 use jbotci_syntax::generated_model::{
     GENERATED_MODEL_FIELD_SCHEMAS, GeneratedModelConstructorSchema, GeneratedModelFieldSchema,
     TextSyntax as StrictTextSyntax, TreeNode as StrictSyntaxTreeNode, recovered,
@@ -48,6 +50,22 @@ fn lex_field(
         primary,
         is_sequence,
     })
+}
+
+/// The phonemes that `cmavo` has as a typed word. The order oracles read the
+/// word with the ordinary segmentation, so that they do not depend on the
+/// table that the writers use for a supplied word.
+#[requires(true)]
+#[ensures(Cmavo::from_text(ret.as_str()) == Some(cmavo))]
+pub(super) fn typed_cmavo_phonemes(cmavo: Cmavo) -> Phonemes {
+    let words =
+        segment_words_with_modifiers(cmavo.canonical_text()).expect("a cmavo is a valid word");
+    let [word] = words.as_slice() else {
+        panic!("the cmavo {cmavo} is one word");
+    };
+    word.bare_word()
+        .expect("a cmavo is a plain word")
+        .phonemes()
 }
 
 #[requires(!constructor.is_empty())]
@@ -1349,16 +1367,14 @@ impl<'a> IndependentTraceVisitor<'a> {
             ));
             return;
         };
-        let canonical = cmavo.canonical_text().to_owned();
-        let rendered_phonemes = Phonemes::from_canonical(canonical.clone())
-            .expect("cmavo canonical text is valid phoneme text")
-            .render(self.options.phonemes);
+        let phonemes = typed_cmavo_phonemes(cmavo);
+        let rendered_phonemes = phonemes.render(self.options.phonemes);
         self.leaves.borrow_mut().push(new!(TraceLeafRecord {
             owner_raw_constructor,
             position,
             kind: new!(TraceLeafKind::Elided {
                 cmavo,
-                canonical_phonemes: canonical,
+                canonical_phonemes: phonemes.as_str().to_owned(),
                 rendered_phonemes,
             }),
         }));

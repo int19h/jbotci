@@ -152,8 +152,10 @@ impl CllStatusCondition {
                     })
                 }
                 "src" => source = Some(value.to_owned()),
-                // The upstream format reserves unknown keys for later extensions.
-                _ => {}
+                // Every key the edition writes is known. A key that is not
+                // would be a new kind of status statement, and skipping it
+                // would hide that statement, so it is an error.
+                _ => return Err(format!("unknown status key `{key}`")),
             }
         }
         let status = status.ok_or_else(|| "status condition has no primary status".to_owned())?;
@@ -189,7 +191,10 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn status_conditions_preserve_authority_and_calendar_dates() {
-        let condition = CllStatusCondition::parse("status:bpfk-approved;date:2016-03-15;also:historical,editorial;src:tag-binding;future:value").unwrap();
+        let condition = CllStatusCondition::parse(
+            "status:bpfk-approved;date:2016-03-15;also:historical,editorial;src:tag-binding",
+        )
+        .unwrap();
         assert_eq!(condition.status, CllRuleStatus::BpfkApproved);
         assert_eq!(condition.governing_body(), Some(CllStatusBody::Bpfk));
         assert_eq!(condition.date.as_ref().unwrap().day, Some(15));
@@ -228,6 +233,9 @@ mod tests {
             "status:editorial;body:owner",
             "status:editorial;src:-bad",
             "status:editorial;src:Bad",
+            // An unknown key would be a new kind of statement, so it is an
+            // error rather than skipped.
+            "status:editorial;future:value",
         ] {
             assert!(CllStatusCondition::parse(condition).is_err(), "{condition}");
         }
