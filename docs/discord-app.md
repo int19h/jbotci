@@ -70,7 +70,7 @@ It shows those fixed rafsi after the words, for example as `-kla-`.
 ### Reading a parse
 
 The tree view writes an elided terminator between slashes, as `/ku/` and
-`/vau/`, the way the reference grammar writes it. A parse that dropped input
+`/vaŭ/`, the way the reference grammar writes it. A parse that dropped input
 during recovery still says so.
 
 ## Configuration

@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
-use jbotci_morphology::{LeadingPauseContext, TreeNode as MorphologyTreeNode, WordKind};
+use jbotci_morphology::{
+    Cmavo, LeadingPauseContext, TreeNode as MorphologyTreeNode, Word, WordKind,
+    segment_words_with_modifiers,
+};
 use jbotci_output::ReferenceDisplayModel;
 use jbotci_semantics::references::{GeneratedSyntaxIndex, RawSyntaxNodeId};
 use jbotci_syntax::generated_model::recovered::{
@@ -26,7 +29,7 @@ use super::{
     GentufaBlockAnnotation, GentufaBlockOptions, GentufaBlockRole, GentufaBlocksLayout,
     GentufaCompoundLayout, GentufaCompoundSpec, MorphologyBlockLeafCollector,
     MorphologyBlockLeafData, WebSourceRange, finish_blocks_layout_with_trace, range_from_span,
-    range_from_spans, render_elided_cmavo, render_word_in_context, source_text_for_range,
+    range_from_spans, render_word_in_context, source_text_for_range,
 };
 
 /// Deterministic work counters across collection, compound ownership, collapse, positioning,
@@ -231,9 +234,13 @@ fn canonical_identity_for_part(part: &BlockLeafPart) -> String {
             .unwrap_or_else(|| jbotci_morphology::canonicalize_text(&part.display_text)),
         data!(BlockLeafOrigin::Verbatim) => format!("verbatim:{:?}", part.raw_text),
         data!(BlockLeafOrigin::Elided) => {
+            let key = part
+                .word_key
+                .as_ref()
+                .expect("an elided leaf part carries its word key");
             format!(
                 "~{}",
-                jbotci_morphology::canonicalize_text(&part.display_text)
+                jbotci_morphology::canonicalize_text(key.phonemes.as_str())
             )
         }
         data!(BlockLeafOrigin::Error) => format!("!{{{}}}", part.raw_text),
@@ -244,6 +251,20 @@ fn canonical_identity_for_part(part: &BlockLeafPart) -> String {
             )
         }
     }
+}
+
+/// The word that `cmavo` gives as typed text. The independent walk reads it
+/// with the ordinary segmentation, so that the walk does not depend on the
+/// table that the block collector uses for a supplied word.
+#[requires(true)]
+#[ensures(ret.cmavo() == Some(cmavo))]
+fn typed_cmavo_word(cmavo: Cmavo) -> Word {
+    let words =
+        segment_words_with_modifiers(cmavo.canonical_text()).expect("a cmavo is a valid word");
+    let [word] = words.as_slice() else {
+        panic!("the cmavo {cmavo} is one word");
+    };
+    word.bare_word().expect("a cmavo is a plain word").clone()
 }
 
 /// Traced strict blocks layout + compound projection.
@@ -445,6 +466,7 @@ impl<'a> IndependentBlockLeafVisitor<'a> {
         let Some(cmavo) = elidable_terminator_for_field(field) else {
             return;
         };
+        let word = typed_cmavo_word(cmavo);
         self.recovery_projection.borrow_mut().separate();
         self.leaves
             .borrow_mut()
@@ -453,9 +475,13 @@ impl<'a> IndependentBlockLeafVisitor<'a> {
                 error_index: None,
                 intrinsic_range: None,
                 token_kind: Some(WordKind::Cmavo),
-                word_key: None,
+                word_key: Some(word.key()),
                 raw_text: String::new(),
-                display_text: render_elided_cmavo(cmavo, self.options),
+                display_text: render_word_in_context(
+                    &word,
+                    self.options,
+                    LeadingPauseContext::IndependentWord,
+                ),
                 is_verbatim: false,
             }));
     }
@@ -1298,7 +1324,7 @@ mod linearity_tests {
 
     #[allow(unused_imports)]
     use bityzba::{data, ensures, invariant, new, requires};
-    use jbotci_morphology::{WordKind, segment_words_with_modifiers};
+    use jbotci_morphology::{Cmavo, WordKind, segment_words_with_modifiers};
     use jbotci_semantics::references::RawSyntaxNodeId;
     use jbotci_syntax::{ParseOptions, parse_syntax_tree_generated_model_with_source_and_options};
 
@@ -1307,6 +1333,7 @@ mod linearity_tests {
         GentufaCompoundExpectationData, GentufaCompoundKind, GentufaCompoundMember,
         GentufaCompoundSpec,
     };
+    use crate::fixture_test_support::typed_cmavo_word;
     use crate::fixture_test_support::{
         generated_model_blocks_layout_with_compounds_traced, verify_blocks_layout_grammar_order,
     };
@@ -1366,9 +1393,10 @@ mod linearity_tests {
         })
     }
 
-    #[requires(!display.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
-    fn elided_leaf_item(id: usize, display: &str) -> BlockChildItem {
+    fn elided_leaf_item(id: usize, cmavo: Cmavo) -> BlockChildItem {
+        let word = typed_cmavo_word(cmavo);
         new!(BlockChildItem::Leaf {
             field_label: None,
             field_index: None,
@@ -1378,9 +1406,9 @@ mod linearity_tests {
                 role: GentufaBlockRole::Elided,
                 error_index: None,
                 token_kind: Some(WordKind::Cmavo),
-                word_key: None,
+                word_key: Some(word.key()),
                 raw_text: String::new(),
-                display_text: display.to_owned(),
+                display_text: word.phonemes().as_str().to_owned(),
                 origin: new!(BlockLeafOrigin::Elided),
                 columns: NonZeroUsize::MIN,
             }),
@@ -1435,7 +1463,10 @@ mod linearity_tests {
                 10,
                 "Quantifier",
                 Some("quantifier"),
-                vec![cmavo_leaf_item(1, "ro", r_ro), elided_leaf_item(2, "boi")],
+                vec![
+                    cmavo_leaf_item(1, "ro", r_ro),
+                    elided_leaf_item(2, Cmavo::Boi),
+                ],
                 source_1,
             )
             .with_data(data! { keep_structural_host: true });
@@ -1622,7 +1653,10 @@ mod linearity_tests {
                 11,
                 "Quantifier",
                 Some("inner_sumti"),
-                vec![cmavo_leaf_item(3, "re", r_re), elided_leaf_item(4, "boi")],
+                vec![
+                    cmavo_leaf_item(3, "re", r_re),
+                    elided_leaf_item(4, Cmavo::Boi),
+                ],
                 source_2,
             );
             let mut qual = synthetic_node(
@@ -1633,7 +1667,7 @@ mod linearity_tests {
                     cmavo_leaf_item(1, "na'e", r_nahe),
                     cmavo_leaf_item(2, "bo", r_bo),
                     new!(BlockChildItem::Node(quant)),
-                    elided_leaf_item(5, "lu'u"),
+                    elided_leaf_item(5, Cmavo::Luhu),
                 ],
                 source_2,
             )

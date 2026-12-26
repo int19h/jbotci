@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use crate::budget::ByteLimit;
 #[cfg(test)]
 use crate::json;
+use crate::supplied::supplied_terminator;
 use crate::tree::{self, RecoveryTreeError, TreeValue};
 use crate::{
     BracketRenderOptions, BracketSourceConstruct, BracketSourceRange, Indentation,
@@ -1078,12 +1079,15 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
         if self.render_error.is_some() || !self.context.options.show_elided {
             return;
         }
-        let Some(cmavo) = jbotci_syntax::elidable_terminator_for_field(field) else {
+        let Some(supplied) = supplied_terminator(field) else {
             return;
         };
         self.recovery_projection.separate();
-        match brackets::elided_terminator_leaf_at_byte_end(cmavo, self.last_byte_end, &self.context)
-        {
+        match brackets::elided_terminator_leaf_at_byte_end(
+            supplied,
+            self.last_byte_end,
+            &self.context,
+        ) {
             Ok(value) => {
                 self.record_occurrence(&value);
                 self.push(value);
@@ -2769,14 +2773,14 @@ mod tests {
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("brackets");
-        assert_eq!(brackets, "(mi [kláma {lo zárci ku} vau])");
+        assert_eq!(brackets, "(mi [kláma {lo zárci ku} vaŭ])");
         assert_eq!(
             plain_with_options(source, options),
-            "mi kláma lo zárci ku vau"
+            "mi kláma lo zárci ku vaŭ"
         );
         assert_eq!(
             plain_with_options("mi klama lo nu do klama", options),
-            "mi kláma lo nu do kláma vau kei ku vau"
+            "mi kláma lo nu do kláma vaŭ keĭ ku vaŭ"
         );
 
         let (_, fragments) =
@@ -2788,7 +2792,7 @@ mod tests {
                 .map(fragment_text)
                 .collect::<Vec<_>>()
                 .join(""),
-            "mi kláma lo zárci ku vau"
+            "mi kláma lo zárci ku vaŭ"
         );
         assert!(fragments.iter().any(|fragment| matches!(
             fragment,
@@ -3808,7 +3812,7 @@ mod tests {
             .replace("\x1b[9m", "\x1b[3m")
             .replace("\x1b[29m", "\x1b[23m");
         assert_eq!(mechanically_restyled, current);
-        assert!(current.contains("\x1b[3mtoi\x1b[23m"), "{current:?}");
+        assert!(current.contains("\x1b[3mtoĭ\x1b[23m"), "{current:?}");
         assert!(!current.contains("\x1b[9m"), "{current:?}");
     }
 
