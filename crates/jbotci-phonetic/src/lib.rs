@@ -1,9 +1,9 @@
 //! IPA rendering and ALINE-style sound similarity.
 
+use jbotci_process_table::ProcessTable;
 #[cfg(feature = "aline_work_counter")]
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::sync::LazyLock;
 
 use bityzba::{data, invariant, new, requires};
 #[allow(unused_imports)]
@@ -1653,21 +1653,21 @@ const VOWEL_RELEVANT_FEATURES: &[AlineFeature] = &[
     AlineFeature::Long,
 ];
 
-static IPA_SEGMENT_FEATURES: LazyLock<Vec<AlineFeatures>> = LazyLock::new(|| {
+static IPA_SEGMENT_FEATURES: ProcessTable<Vec<AlineFeatures>> = ProcessTable::new(|| {
     IPA_SEGMENT_SYMBOLS
         .iter()
         .map(|symbol| derive_aline_features(symbol))
         .collect()
 });
 
-static IPA_SEGMENT_NORMALIZED_SYMBOLS: LazyLock<Vec<String>> = LazyLock::new(|| {
+static IPA_SEGMENT_NORMALIZED_SYMBOLS: ProcessTable<Vec<String>> = ProcessTable::new(|| {
     IPA_SEGMENT_SYMBOLS
         .iter()
         .map(|symbol| normalize_ipa_query(symbol))
         .collect()
 });
 
-static ALINE_PAIR_FEATURE_DIFFERENCES: LazyLock<Vec<f64>> = LazyLock::new(|| {
+static ALINE_PAIR_FEATURE_DIFFERENCES: ProcessTable<Vec<f64>> = ProcessTable::new(|| {
     let segment_count = IPA_SEGMENT_SYMBOLS.len();
     let mut differences = Vec::with_capacity(segment_count * segment_count);
     for left in IPA_SEGMENT_FEATURES.iter().copied() {
@@ -1678,7 +1678,7 @@ static ALINE_PAIR_FEATURE_DIFFERENCES: LazyLock<Vec<f64>> = LazyLock::new(|| {
     differences
 });
 
-static ALINE_VOWEL_PENALTIES: LazyLock<Vec<f64>> = LazyLock::new(|| {
+static ALINE_VOWEL_PENALTIES: ProcessTable<Vec<f64>> = ProcessTable::new(|| {
     IPA_SEGMENT_FEATURES
         .iter()
         .map(|features| {
@@ -1691,7 +1691,7 @@ static ALINE_VOWEL_PENALTIES: LazyLock<Vec<f64>> = LazyLock::new(|| {
         .collect()
 });
 
-static LOJBAN_R_REALIZATIONS: LazyLock<[IpaSegmentId; 7]> = LazyLock::new(|| {
+static LOJBAN_R_REALIZATIONS: ProcessTable<[IpaSegmentId; 7]> = ProcessTable::new(|| {
     ["r", "ɾ", "ɹ", "ʀ", "ɻ", "ʁ", "ɽ"].map(|symbol| {
         let index = IPA_SEGMENT_SYMBOLS
             .iter()
@@ -1701,24 +1701,25 @@ static LOJBAN_R_REALIZATIONS: LazyLock<[IpaSegmentId; 7]> = LazyLock::new(|| {
     })
 });
 
-static LOJBAN_GISMU_LETTER_SEGMENTS: LazyLock<[Option<IpaSegmentId>; 128]> = LazyLock::new(|| {
-    let mut segments = [None; 128];
-    for letter in "bcdfgjklmnprstvxzaeiou".chars() {
-        let index = IPA_SEGMENT_SYMBOLS
-            .iter()
-            .position(|symbol| match letter {
-                'c' => *symbol == "ʃ",
-                'j' => *symbol == "ʒ",
-                _ => symbol.chars().eq([letter]),
-            })
-            .expect("every Lojban gismu letter has an IPA segment");
-        segments[letter as usize] = Some(IpaSegmentId::from_static_index(index as u16));
-    }
-    segments
-});
+static LOJBAN_GISMU_LETTER_SEGMENTS: ProcessTable<[Option<IpaSegmentId>; 128]> =
+    ProcessTable::new(|| {
+        let mut segments = [None; 128];
+        for letter in "bcdfgjklmnprstvxzaeiou".chars() {
+            let index = IPA_SEGMENT_SYMBOLS
+                .iter()
+                .position(|symbol| match letter {
+                    'c' => *symbol == "ʃ",
+                    'j' => *symbol == "ʒ",
+                    _ => symbol.chars().eq([letter]),
+                })
+                .expect("every Lojban gismu letter has an IPA segment");
+            segments[letter as usize] = Some(IpaSegmentId::from_static_index(index as u16));
+        }
+        segments
+    });
 
-static LOJBAN_GISMU_LETTER_TARGETS: LazyLock<[Option<PronunciationTargetId>; 128]> =
-    LazyLock::new(|| {
+static LOJBAN_GISMU_LETTER_TARGETS: ProcessTable<[Option<PronunciationTargetId>; 128]> =
+    ProcessTable::new(|| {
         let mut targets = [None; 128];
         for letter in "bcdfgjklmnprstvxzaeiou".chars() {
             targets[letter as usize] = Some(if letter == 'r' {

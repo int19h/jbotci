@@ -191,9 +191,9 @@ impl StringEnumMetadata for Selmaho {
 }
 
 /// Recorded morphology labels and the entry points that emit them.
-pub static MORPHOLOGY_TRACE_FILTERS: std::sync::LazyLock<
+pub static MORPHOLOGY_TRACE_FILTERS: jbotci_process_table::ProcessTable<
     Vec<jbotci_diagnostics::TraceFilterRegistration>,
-> = std::sync::LazyLock::new(trace::registry);
+> = jbotci_process_table::ProcessTable::new(trace::registry);
 
 /// Latin letters and marks that stand for the Lojban apostrophe.
 ///

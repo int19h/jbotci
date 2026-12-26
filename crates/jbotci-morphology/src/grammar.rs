@@ -5733,15 +5733,16 @@ fn previous_non_comma(chars: &[char], mut index: usize) -> Option<(usize, char)>
 #[requires(true)]
 #[ensures(ret > 0)]
 fn indicator_word_max_length() -> usize {
-    static MAX_LENGTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *MAX_LENGTH.get_or_init(|| {
-        Cmavo::ALL
-            .iter()
-            .filter(|cmavo| cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai))
-            .map(|cmavo| crate::canonical_text_chars(cmavo.canonical_text()).count())
-            .max()
-            .expect("the cmavo table contains indicators")
-    })
+    static MAX_LENGTH: jbotci_process_table::ProcessTable<usize> =
+        jbotci_process_table::ProcessTable::new(|| {
+            Cmavo::ALL
+                .iter()
+                .filter(|cmavo| cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai))
+                .map(|cmavo| crate::canonical_text_chars(cmavo.canonical_text()).count())
+                .max()
+                .expect("the cmavo table contains indicators")
+        });
+    *MAX_LENGTH
 }
 
 #[requires(true)]

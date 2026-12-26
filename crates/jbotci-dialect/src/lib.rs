@@ -1,8 +1,8 @@
 //! Lojban dialect formula model and parser.
 
+use jbotci_process_table::ProcessTable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::LazyLock;
 
 use bityzba::{data, invariant, new, requires};
 use serde::{Deserialize, Serialize};
@@ -993,7 +993,7 @@ fn lookup_builtin_dialect_reference_in_stack(
     })
 }
 
-static BUILTIN_DIALECTS: LazyLock<Vec<BuiltinDialect>> = LazyLock::new(|| {
+static BUILTIN_DIALECTS: ProcessTable<Vec<BuiltinDialect>> = ProcessTable::new(|| {
     builtin_dialect_sources()
         .into_iter()
         .map(|(name, definition)| BuiltinDialect {
@@ -1004,8 +1004,8 @@ static BUILTIN_DIALECTS: LazyLock<Vec<BuiltinDialect>> = LazyLock::new(|| {
         .collect()
 });
 
-static BUILTIN_DIALECT_BY_NAME: LazyLock<BTreeMap<&'static str, &'static BuiltinDialect>> =
-    LazyLock::new(|| {
+static BUILTIN_DIALECT_BY_NAME: ProcessTable<BTreeMap<&'static str, &'static BuiltinDialect>> =
+    ProcessTable::new(|| {
         BUILTIN_DIALECTS
             .iter()
             .map(|dialect| (dialect.name, dialect))

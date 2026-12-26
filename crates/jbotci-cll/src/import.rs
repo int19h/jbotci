@@ -1,8 +1,8 @@
+use jbotci_process_table::ProcessTable;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::OnceLock;
 
 use bzip2::read::BzDecoder;
 use jbotci_morphology::{normalize_latin_apostrophe, normalize_lojban_input_text};
@@ -44,10 +44,38 @@ pub(crate) struct EmbeddedCllEditionAncestor {
     pub(crate) version: &'static str,
 }
 
-static EMBEDDED_SITE: OnceLock<Result<CllSite, CllError>> = OnceLock::new();
-static EDITION: OnceLock<CllEdition> = OnceLock::new();
-static CLL_IMPORT_METADATA: OnceLock<Result<CllImportMetadata, String>> = OnceLock::new();
-static CHRESTOMATHY_METADATA: OnceLock<Result<CllChrestomathyMetadata, String>> = OnceLock::new();
+static EMBEDDED_SITE: ProcessTable<Result<CllSite, CllError>> =
+    ProcessTable::new(load_embedded_cll_site);
+static EDITION: ProcessTable<CllEdition> = ProcessTable::new(|| {
+    new!(CllEdition {
+        title: EMBEDDED_CLL_EDITION.title.to_owned(),
+        version: EMBEDDED_CLL_EDITION.version.to_owned(),
+        publisher: EMBEDDED_CLL_EDITION.publisher.to_owned(),
+        ancestry: EMBEDDED_CLL_EDITION
+            .ancestry
+            .iter()
+            .map(|ancestor| {
+                new!(CllEditionAncestor {
+                    title: ancestor.title.to_owned(),
+                    version: ancestor.version.to_owned(),
+                })
+            })
+            .collect(),
+        upstream_url: EMBEDDED_CLL_EDITION.upstream_url.to_owned(),
+        release_tag: EMBEDDED_CLL_EDITION.release_tag.to_owned(),
+        commit: EMBEDDED_CLL_EDITION.commit.to_owned(),
+    })
+});
+static CLL_IMPORT_METADATA: ProcessTable<Result<CllImportMetadata, String>> =
+    ProcessTable::new(|| {
+        toml::from_str::<CllImportMetadata>(CLL_IMPORT_METADATA_TOML)
+            .map_err(|error| error.to_string())
+    });
+static CHRESTOMATHY_METADATA: ProcessTable<Result<CllChrestomathyMetadata, String>> =
+    ProcessTable::new(|| {
+        toml::from_str::<CllChrestomathyMetadata>(CHRESTOMATHY_METADATA_TOML)
+            .map_err(|error| error.to_string())
+    });
 
 const CLL_IMPORT_METADATA_TOML: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -92,35 +120,13 @@ pub(crate) struct BlockParseState {
 #[requires(true)]
 #[ensures(ret.version == EMBEDDED_CLL_EDITION.version)]
 pub fn cll_edition() -> &'static CllEdition {
-    EDITION.get_or_init(|| {
-        new!(CllEdition {
-            title: EMBEDDED_CLL_EDITION.title.to_owned(),
-            version: EMBEDDED_CLL_EDITION.version.to_owned(),
-            publisher: EMBEDDED_CLL_EDITION.publisher.to_owned(),
-            ancestry: EMBEDDED_CLL_EDITION
-                .ancestry
-                .iter()
-                .map(|ancestor| {
-                    new!(CllEditionAncestor {
-                        title: ancestor.title.to_owned(),
-                        version: ancestor.version.to_owned(),
-                    })
-                })
-                .collect(),
-            upstream_url: EMBEDDED_CLL_EDITION.upstream_url.to_owned(),
-            release_tag: EMBEDDED_CLL_EDITION.release_tag.to_owned(),
-            commit: EMBEDDED_CLL_EDITION.commit.to_owned(),
-        })
-    })
+    &*EDITION
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|site| !site.chapters.is_empty()) || ret.is_err())]
 pub fn embedded_cll_site() -> Result<&'static CllSite, CllError> {
-    EMBEDDED_SITE
-        .get_or_init(load_embedded_cll_site)
-        .as_ref()
-        .map_err(Clone::clone)
+    EMBEDDED_SITE.as_ref().map_err(Clone::clone)
 }
 
 #[requires(true)]
@@ -1611,10 +1617,6 @@ fn chrestomathy_parse_info(
 #[ensures(!ret.chrestomathy_chapter_id.is_empty())]
 pub(crate) fn cll_import_metadata() -> &'static CllImportMetadata {
     CLL_IMPORT_METADATA
-        .get_or_init(|| {
-            toml::from_str::<CllImportMetadata>(CLL_IMPORT_METADATA_TOML)
-                .map_err(|error| error.to_string())
-        })
         .as_ref()
         .expect("vendor/cll-import-metadata.toml must be valid")
 }
@@ -1623,10 +1625,6 @@ pub(crate) fn cll_import_metadata() -> &'static CllImportMetadata {
 #[ensures(!ret.section.is_empty())]
 pub(crate) fn chrestomathy_metadata() -> &'static CllChrestomathyMetadata {
     CHRESTOMATHY_METADATA
-        .get_or_init(|| {
-            toml::from_str::<CllChrestomathyMetadata>(CHRESTOMATHY_METADATA_TOML)
-                .map_err(|error| error.to_string())
-        })
         .as_ref()
         .expect("vendor/cll-chrestomathy.toml must be valid")
 }
