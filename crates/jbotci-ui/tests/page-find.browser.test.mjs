@@ -1631,10 +1631,10 @@ test(`${engine}: a queued scroll is dropped after a pending view change`, { skip
       change: async (host) => host.page.locator(".gentufa-diagnostics-toggle").click(),
     },
     {
-      name: "script",
+      name: "orthography",
       case: "vlacku-matrix",
       query: "spageti",
-      change: async (host) => host.page.evaluate(() => window.__host.set_script("cyrillic")),
+      change: async (host) => host.page.evaluate(() => window.__host.set_orthography("cyrillic")),
     },
     {
       name: "result output",
@@ -1735,11 +1735,11 @@ test(`${engine}: a step checks a pending view change`, { skip: !hostUrl }, async
     await t.test("same content", async () => {
       await withPage(browser, WIDTHS[0], async (page) => {
         const host = await mountHost(page, "vlacku-matrix");
-        await page.evaluate(() => window.__host.set_script("latin"));
+        await page.evaluate(() => window.__host.set_orthography("latin"));
         await host.settle();
         checkFound(await host.find("spageti"), "spageti", { count: 9 });
         const builds = await page.evaluate(() => window.__host.render_counts()[1]);
-        await page.evaluate(() => window.__host.set_script("latin"));
+        await page.evaluate(() => window.__host.set_orthography("latin"));
         await page.locator(".page-find-input").press("Enter");
         await host.until(() => window.__pageFind.marks().some((mark) => mark.active), null, "Enter on the rebuilt view");
         assert.equal((await host.state()).counter, "1/9");
