@@ -493,13 +493,13 @@ test(`${engine}: page find on the real routes`, { skip: !appUrl }, async (t) => 
           await checkNoObsoleteMarks(findPage, ROUTES.settings, query);
         });
 
-        await t.test(`${width}: script switch and async replacement under find`, async () => {
+        await t.test(`${width}: orthography switch and async replacement under find`, async () => {
           const findPage = await openRoute(page, ROUTES.vlacku);
           await findPage.find("spageti");
           const cyrillic = page.locator('button[aria-label="Cyrillic orthography"]:visible').first();
           if (!(await cyrillic.isVisible())) await page.locator('button[aria-controls="app-topbar-settings-menu"]:visible').first().click();
           await cyrillic.click();
-          await findPage.until(() => !document.querySelector("mark[data-page-find-match-index]") || window.__pageFind.counter() !== "", null, "script switch");
+          await findPage.until(() => !document.querySelector("mark[data-page-find-match-index]") || window.__pageFind.counter() !== "", null, "orthography switch");
           await checkNoObsoleteMarks(findPage, ROUTES.vlacku, "spageti");
           const latin = page.locator('button[aria-label="Latin orthography"]:visible').first();
           if (!(await latin.isVisible())) await page.locator('button[aria-controls="app-topbar-settings-menu"]:visible').first().click();

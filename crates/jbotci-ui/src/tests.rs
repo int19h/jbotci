@@ -1293,14 +1293,14 @@ fn page_find_keeps_a_bracketed_cmavo_word_as_one_entry() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn page_find_scripts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
-    let scripted = [
+fn page_find_converts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
+    let converted = [
         ("pino'o", "\u{ed80}\u{eda2}\u{ed97}\u{eda3}\u{ed8a}\u{eda3}"),
         ("pirau", "\u{ed80}\u{eda2}\u{ed94}\u{eda9}"),
         ("rere'u", "\u{ed94}\u{eda1}\u{ed94}\u{eda1}\u{ed8a}\u{eda4}"),
         ("roinai", "\u{ed94}\u{eda8}\u{ed97}\u{eda6}"),
     ];
-    for (word, expected) in scripted {
+    for (word, expected) in converted {
         let block = cmavo_list_of(vec![vec![
             unlinked_lojban_word_cell(word),
             new!(CllCmavoListCell::Other {

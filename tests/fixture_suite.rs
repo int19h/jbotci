@@ -1637,11 +1637,11 @@ fn writer_keeps_tree_and_output_values() {
 #[requires(true)]
 #[ensures(true)]
 fn writer_round_trips_orthography_brackets_and_show_elided_profile() {
-    let temp_root = temp_root("jbotci-fixtures-script-writer-test");
+    let temp_root = temp_root("jbotci-fixtures-orthography-writer-test");
     fs::create_dir_all(&temp_root).expect("temp root");
     let fixture_path = temp_root.join("fixture.toml");
     let test_case = TestCase {
-        id: "adhoc.script-output".into(),
+        id: "adhoc.orthography-output".into(),
         lojban: "mi klama".into(),
         lojban_filename: None,
         dialect: None,
@@ -1858,7 +1858,7 @@ brackets = "(mi kláma)"
 #[ensures(true)]
 fn available_facets_include_orthography_bracket_expectations() {
     let case = TestCase {
-        id: "adhoc.script-brackets".into(),
+        id: "adhoc.orthography-brackets".into(),
         lojban: "mi klama".into(),
         lojban_filename: None,
         dialect: None,
