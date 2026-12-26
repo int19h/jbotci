@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, invariant, requires};
+use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 
 use super::model::{MeksoExprData, MeksoRunData};
 use super::presentation::{PresentationWriter, Slot, present};
@@ -9,6 +9,7 @@ use super::{
     FractionKind, GroupKind, HorizontalOperator, MathPlacement, MeksoDocument, MeksoExpr,
     MeksoNumberSign, MeksoPrefix, PlainSpacing,
 };
+use crate::Indentation;
 
 #[requires(true)]
 #[ensures(true)]
@@ -441,125 +442,542 @@ fn write_markdown_math_with_ascii(
     }
 }
 
+/// The widest element, in characters of its compact markup, that an
+/// indented layout keeps on one line. The indent does not count.
+const MATHML_LINE_WIDTH: usize = 56;
+
+/// Write `expression` as one `<math>` element. With
+/// `Indentation::compact()` all markup is on one line, for a formula in
+/// running text. Any other width lays the markup out as source for a
+/// reader: one element per line, `indent` spaces per level. An element whose
+/// compact markup fits in `MATHML_LINE_WIDTH` characters stays on one line,
+/// and so does every token and empty element. The `<math>` element always
+/// takes lines of its own. The result differs from the compact markup only
+/// by line breaks and indents between elements, which MathML ignores, so the
+/// text of a token never changes.
 #[requires(true)]
 #[ensures(true)]
-pub fn write_inline_mathml(expression: &MeksoExpr, output: &mut impl Write) -> io::Result<()> {
-    output.write_all(b"<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">")?;
-    present(expression, &mut MathmlWriter { output })?;
-    output.write_all(b"</math>")
+pub fn write_inline_mathml(
+    expression: &MeksoExpr,
+    indent: Indentation,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    if indent == Indentation::compact() {
+        return write_math(expression, &mut CompactMathml { output });
+    }
+    // The layout of an element depends on the width of all its markup, so
+    // the writer collects an outline of the formula and lays it out when the
+    // formula is complete.
+    let mut outline = MathmlOutlineBuilder::default();
+    write_math(expression, &mut outline)?;
+    outline.finish().write_indented(indent, output)
 }
 
-/// The MathML writer. Every element and attribute comes from a fixed
-/// vocabulary, and user text goes through `write_xml_text`.
+#[requires(true)]
+#[ensures(true)]
+fn write_math(expression: &MeksoExpr, sink: &mut impl MathmlSink) -> io::Result<()> {
+    sink.start(MathmlTag::Math)?;
+    present(expression, &mut MathmlWriter { sink: &mut *sink })?;
+    sink.end(MathmlTag::Math)
+}
+
+/// The elements that the MathML writer uses. Each variant fixes the
+/// attributes of its start tag, so the markup vocabulary is closed.
 #[invariant(true)]
-struct MathmlWriter<'o, W: Write> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MathmlTag {
+    Math,
+    Mrow,
+    Mfrac,
+    Msup,
+    Msub,
+    Msqrt,
+    Mroot,
+    Mover,
+    Mi,
+    /// An identifier in upright type.
+    MiUpright,
+    Mn,
+    Mo,
+    /// An operator that stretches over its base.
+    MoStretchy,
+    Mtext,
+    /// A quarter em of space.
+    Mspace,
+}
+
+/// What an element holds.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MathmlContent {
+    /// Child elements.
+    Elements,
+    /// Text: the element is a token.
+    Text,
+    /// Nothing: the element is one empty tag.
+    Empty,
+}
+
+impl MathmlTag {
+    #[requires(true)]
+    #[ensures((ret == MathmlContent::Text) == matches!(
+        self,
+        MathmlTag::Mi | MathmlTag::MiUpright | MathmlTag::Mn | MathmlTag::Mo | MathmlTag::MoStretchy | MathmlTag::Mtext
+    ))]
+    #[ensures((ret == MathmlContent::Empty) == (self == MathmlTag::Mspace))]
+    fn content(self) -> MathmlContent {
+        match self {
+            MathmlTag::Math
+            | MathmlTag::Mrow
+            | MathmlTag::Mfrac
+            | MathmlTag::Msup
+            | MathmlTag::Msub
+            | MathmlTag::Msqrt
+            | MathmlTag::Mroot
+            | MathmlTag::Mover => MathmlContent::Elements,
+            MathmlTag::Mi
+            | MathmlTag::MiUpright
+            | MathmlTag::Mn
+            | MathmlTag::Mo
+            | MathmlTag::MoStretchy
+            | MathmlTag::Mtext => MathmlContent::Text,
+            MathmlTag::Mspace => MathmlContent::Empty,
+        }
+    }
+
+    /// The start tag, or the whole element for an empty element.
+    #[requires(true)]
+    #[ensures(ret.is_ascii() && ret.starts_with('<') && ret.ends_with('>'))]
+    #[ensures((self.content() == MathmlContent::Empty) == ret.ends_with("/>"))]
+    fn start(self) -> &'static str {
+        match self {
+            MathmlTag::Math => {
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">"
+            }
+            MathmlTag::Mrow => "<mrow>",
+            MathmlTag::Mfrac => "<mfrac>",
+            MathmlTag::Msup => "<msup>",
+            MathmlTag::Msub => "<msub>",
+            MathmlTag::Msqrt => "<msqrt>",
+            MathmlTag::Mroot => "<mroot>",
+            MathmlTag::Mover => "<mover accent=\"true\">",
+            MathmlTag::Mi => "<mi>",
+            MathmlTag::MiUpright => "<mi mathvariant=\"normal\">",
+            MathmlTag::Mn => "<mn>",
+            MathmlTag::Mo => "<mo>",
+            MathmlTag::MoStretchy => "<mo stretchy=\"true\">",
+            MathmlTag::Mtext => "<mtext>",
+            MathmlTag::Mspace => "<mspace width=\"0.25em\"/>",
+        }
+    }
+
+    /// The end tag. An empty element has none.
+    #[requires(true)]
+    #[ensures((self.content() == MathmlContent::Empty) == ret.is_empty())]
+    #[ensures(ret.is_empty() || (ret.is_ascii() && ret.starts_with("</") && ret.ends_with('>')))]
+    fn end(self) -> &'static str {
+        match self {
+            MathmlTag::Math => "</math>",
+            MathmlTag::Mrow => "</mrow>",
+            MathmlTag::Mfrac => "</mfrac>",
+            MathmlTag::Msup => "</msup>",
+            MathmlTag::Msub => "</msub>",
+            MathmlTag::Msqrt => "</msqrt>",
+            MathmlTag::Mroot => "</mroot>",
+            MathmlTag::Mover => "</mover>",
+            MathmlTag::Mi | MathmlTag::MiUpright => "</mi>",
+            MathmlTag::Mn => "</mn>",
+            MathmlTag::Mo | MathmlTag::MoStretchy => "</mo>",
+            MathmlTag::Mtext => "</mtext>",
+            MathmlTag::Mspace => "",
+        }
+    }
+}
+
+/// The text of a token element, before escaping.
+#[invariant(::Plain(..) => true)]
+#[invariant(::Words(..) => true)]
+#[derive(Debug, Clone, Copy)]
+enum MathmlText<'t> {
+    Plain(&'t str),
+    /// Words with one space between them, like the parts of a literal.
+    Words(&'t [String]),
+}
+
+/// Write one token element. User text goes through `write_xml_text`.
+#[requires(tag.content() == MathmlContent::Text)]
+#[ensures(true)]
+fn write_mathml_token(
+    tag: MathmlTag,
+    text: MathmlText<'_>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    output.write_all(tag.start().as_bytes())?;
+    match text {
+        MathmlText::Plain(text) => write_xml_text(text, output)?,
+        MathmlText::Words(words) => {
+            for (index, word) in words.iter().enumerate() {
+                if index > 0 {
+                    output.write_all(b" ")?;
+                }
+                write_xml_text(word, output)?;
+            }
+        }
+    }
+    output.write_all(tag.end().as_bytes())
+}
+
+/// Where the MathML writer sends its elements: straight to the output for
+/// the compact layout, or into an outline for an indented layout. A token
+/// or an empty element arrives whole, so no layout can split its text.
+#[contract_trait]
+trait MathmlSink {
+    #[requires(tag.content() == MathmlContent::Elements)]
+    #[ensures(true)]
+    fn start(&mut self, tag: MathmlTag) -> io::Result<()>;
+
+    #[requires(tag.content() == MathmlContent::Elements)]
+    #[ensures(true)]
+    fn end(&mut self, tag: MathmlTag) -> io::Result<()>;
+
+    #[requires(tag.content() == MathmlContent::Text)]
+    #[ensures(true)]
+    fn token(&mut self, tag: MathmlTag, text: MathmlText<'_>) -> io::Result<()>;
+
+    #[requires(tag.content() == MathmlContent::Empty)]
+    #[ensures(true)]
+    fn empty(&mut self, tag: MathmlTag) -> io::Result<()>;
+}
+
+/// The compact layout writes each element as it arrives.
+#[invariant(true)]
+struct CompactMathml<'o, W: Write> {
     output: &'o mut W,
 }
 
-impl<W: Write> MathmlWriter<'_, W> {
-    /// One element with escaped text.
-    #[requires(open.starts_with('<') && open.ends_with('>') && close.starts_with("</") && close.ends_with('>'))]
+#[contract_trait]
+impl<W: Write> MathmlSink for CompactMathml<'_, W> {
+    fn start(&mut self, tag: MathmlTag) -> io::Result<()> {
+        self.output.write_all(tag.start().as_bytes())
+    }
+
+    fn end(&mut self, tag: MathmlTag) -> io::Result<()> {
+        self.output.write_all(tag.end().as_bytes())
+    }
+
+    fn token(&mut self, tag: MathmlTag, text: MathmlText<'_>) -> io::Result<()> {
+        write_mathml_token(tag, text, self.output)
+    }
+
+    fn empty(&mut self, tag: MathmlTag) -> io::Result<()> {
+        self.output.write_all(tag.start().as_bytes())
+    }
+}
+
+/// One step of the outline of a formula, in document order.
+#[invariant(::Start { tag, width, .. } =>
+    tag.content() == MathmlContent::Elements && *width >= tag.start().len() + tag.end().len())]
+#[invariant(::End { tag } => tag.content() == MathmlContent::Elements)]
+#[invariant(::Leaf { markup } => markup.starts_with('<') && markup.ends_with('>'))]
+#[derive(Debug)]
+enum MathmlStep {
+    /// The start of an element with children. `width` is the length of the
+    /// compact markup of the whole element in characters, and `end` is the
+    /// index of its `End` step.
+    Start {
+        tag: MathmlTag,
+        width: usize,
+        end: usize,
+    },
+    End {
+        tag: MathmlTag,
+    },
+    /// A token or an empty element, as compact markup.
+    Leaf {
+        markup: String,
+    },
+}
+
+/// An element that has started and not ended yet: the index of its `Start`
+/// step and the width of its markup so far.
+#[invariant(true)]
+#[derive(Debug)]
+struct OpenMathml {
+    index: usize,
+    width: usize,
+}
+
+/// Collects the outline of a formula for an indented layout. An element
+/// learns its width and the index of its end step when it ends.
+#[invariant(true)]
+#[derive(Debug, Default)]
+struct MathmlOutlineBuilder {
+    steps: Vec<MathmlStep>,
+    /// The elements that started and did not end yet, innermost last.
+    open: Vec<OpenMathml>,
+}
+
+// Each open element starts after the one that holds it, so the cheap check
+// of the innermost element covers the others. The expensive check scans them.
+#[invariant(
+    self.open.last().is_none_or(|open| open.index < self.steps.len()),
+    "the innermost open element started at an existing step"
+)]
+#[expensive_invariant(
+    self.open.windows(2).all(|pair| pair[0].index < pair[1].index)
+        && self.open.iter().all(|open| open.index < self.steps.len()),
+    "the open elements started in order, each at an existing step"
+)]
+impl MathmlOutlineBuilder {
+    /// Add a token or an empty element to the innermost open element.
+    #[requires(!self.open.is_empty(), "the math element holds every leaf")]
+    #[ensures(self.steps.len() == old(self.steps.len()) + 1)]
+    fn leaf(&mut self, markup: Vec<u8>) {
+        let markup = String::from_utf8(markup).expect("MathML markup is UTF-8");
+        self.open
+            .last_mut()
+            .expect("the math element is open")
+            .width += markup.chars().count();
+        self.steps.push(new!(MathmlStep::Leaf { markup }));
+    }
+}
+
+// `finish` consumes the builder, so the invariant of the block above has no
+// value to check after it.
+impl MathmlOutlineBuilder {
+    #[requires(self.open.is_empty(), "every element ends")]
     #[ensures(true)]
-    fn element(&mut self, open: &str, text: &str, close: &str) -> io::Result<()> {
-        self.output.write_all(open.as_bytes())?;
-        write_xml_text(text, self.output)?;
-        self.output.write_all(close.as_bytes())
+    fn finish(self) -> MathmlOutline {
+        new!(MathmlOutline { steps: self.steps })
     }
 }
 
 #[contract_trait]
-impl<W: Write> PresentationWriter for MathmlWriter<'_, W> {
+impl MathmlSink for MathmlOutlineBuilder {
+    fn start(&mut self, tag: MathmlTag) -> io::Result<()> {
+        let index = self.steps.len();
+        // The width and the end are placeholders until the element ends.
+        self.steps.push(new!(MathmlStep::Start {
+            tag,
+            width: tag.start().len() + tag.end().len(),
+            end: index,
+        }));
+        self.open.push(OpenMathml {
+            index,
+            width: tag.start().len(),
+        });
+        Ok(())
+    }
+
+    fn end(&mut self, tag: MathmlTag) -> io::Result<()> {
+        let OpenMathml { index, width } = self.open.pop().expect("an element ends after it starts");
+        assert!(
+            matches!(self.steps[index].as_data(), data!(MathmlStep::Start { tag: started, .. }) if *started == tag),
+            "an element ends with the tag that started it"
+        );
+        let width = width + tag.end().len();
+        self.steps.push(new!(MathmlStep::End { tag }));
+        self.steps[index] = new!(MathmlStep::Start {
+            tag,
+            width,
+            end: self.steps.len() - 1,
+        });
+        if let Some(parent) = self.open.last_mut() {
+            parent.width += width;
+        }
+        Ok(())
+    }
+
+    fn token(&mut self, tag: MathmlTag, text: MathmlText<'_>) -> io::Result<()> {
+        let mut markup = Vec::new();
+        write_mathml_token(tag, text, &mut markup)?;
+        self.leaf(markup);
+        Ok(())
+    }
+
+    fn empty(&mut self, tag: MathmlTag) -> io::Result<()> {
+        self.leaf(tag.start().as_bytes().to_vec());
+        Ok(())
+    }
+}
+
+/// The outline of one whole formula: the `<math>` element and all it holds.
+#[invariant(
+    steps.first().is_some_and(|first| matches!(
+        first.as_data(),
+        data!(MathmlStep::Start { tag: MathmlTag::Math, end, .. }) if *end + 1 == steps.len()
+    )),
+    "the math element holds the whole outline"
+)]
+#[expensive_invariant(
+    steps.iter().enumerate().all(|(at, step)| match step.as_data() {
+        data!(MathmlStep::Start { tag, end, .. }) => *end > at && steps.get(*end).is_some_and(|closing| {
+            matches!(closing.as_data(), data!(MathmlStep::End { tag: closing }) if closing == tag)
+        }),
+        _ => true,
+    }),
+    "each start names the end of its own element"
+)]
+#[derive(Debug)]
+struct MathmlOutline {
+    steps: Vec<MathmlStep>,
+}
+
+impl MathmlOutline {
+    #[requires(indent != Indentation::compact())]
+    #[ensures(true)]
+    fn write_indented(&self, indent: Indentation, output: &mut impl Write) -> io::Result<()> {
+        let mut depth = 0usize;
+        let mut at = 0;
+        while let Some(step) = self.steps.get(at) {
+            if matches!(step.as_data(), data!(MathmlStep::End { .. })) {
+                depth -= 1;
+            }
+            if at > 0 {
+                output.write_all(b"\n")?;
+            }
+            for _ in 0..depth * indent.spaces() {
+                output.write_all(b" ")?;
+            }
+            at = match step.as_data() {
+                // The math element is at 0, and it always breaks.
+                data!(MathmlStep::Start { width, end, .. })
+                    if at > 0 && *width <= MATHML_LINE_WIDTH =>
+                {
+                    self.write_compact(at, *end, output)?;
+                    end + 1
+                }
+                data!(MathmlStep::Start { tag, .. }) => {
+                    output.write_all(tag.start().as_bytes())?;
+                    depth += 1;
+                    at + 1
+                }
+                data!(MathmlStep::End { tag }) => {
+                    output.write_all(tag.end().as_bytes())?;
+                    at + 1
+                }
+                data!(MathmlStep::Leaf { markup }) => {
+                    output.write_all(markup.as_bytes())?;
+                    at + 1
+                }
+            };
+        }
+        Ok(())
+    }
+
+    /// The compact markup of the steps `first..=last`.
+    #[requires(first <= last && last < self.steps.len())]
+    #[ensures(true)]
+    fn write_compact(&self, first: usize, last: usize, output: &mut impl Write) -> io::Result<()> {
+        for step in &self.steps[first..=last] {
+            match step.as_data() {
+                data!(MathmlStep::Start { tag, .. }) => output.write_all(tag.start().as_bytes())?,
+                data!(MathmlStep::End { tag }) => output.write_all(tag.end().as_bytes())?,
+                data!(MathmlStep::Leaf { markup }) => output.write_all(markup.as_bytes())?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The MathML writer. It maps the presentation events to elements of the
+/// closed vocabulary of `MathmlTag`, and its sink decides the layout.
+#[invariant(true)]
+struct MathmlWriter<'s, S: MathmlSink> {
+    sink: &'s mut S,
+}
+
+impl<S: MathmlSink> MathmlWriter<'_, S> {
+    /// Open a row that starts with the fence `open`.
+    #[requires(!open.is_empty())]
+    #[ensures(true)]
+    fn open_fence(&mut self, open: &str) -> io::Result<()> {
+        self.sink.start(MathmlTag::Mrow)?;
+        self.sink.token(MathmlTag::Mo, MathmlText::Plain(open))
+    }
+
+    /// Close a row with the fence `close`.
+    #[requires(!close.is_empty())]
+    #[ensures(true)]
+    fn close_fence(&mut self, close: &str) -> io::Result<()> {
+        self.sink.token(MathmlTag::Mo, MathmlText::Plain(close))?;
+        self.sink.end(MathmlTag::Mrow)
+    }
+}
+
+#[contract_trait]
+impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
     fn root_index_first(&self) -> bool {
         false
     }
 
     fn open(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
         match slot {
-            Slot::Operand(operator) => self.element(
-                "<mo>",
-                match operator {
+            Slot::Operand(operator) => self.sink.token(
+                MathmlTag::Mo,
+                MathmlText::Plain(match operator {
                     HorizontalOperator::Add => "+",
                     HorizontalOperator::Subtract => "−",
                     HorizontalOperator::Multiply => "×",
                     HorizontalOperator::Ratio => "∶",
-                },
-                "</mo>",
+                }),
             )?,
-            Slot::Argument { first: true } | Slot::NamedBody => {
-                self.element("<mrow><mo>", "(", "</mo>")?
-            }
+            Slot::Argument { first: true } | Slot::NamedBody => self.open_fence("(")?,
             Slot::Argument { first: false } | Slot::Element { first: false } => {
-                self.element("<mo>", ",", "</mo>")?
+                self.sink.token(MathmlTag::Mo, MathmlText::Plain(","))?
             }
-            Slot::PostfixRight | Slot::PostfixOperator => {
-                self.output.write_all(b"<mspace width=\"0.25em\"/>")?
-            }
+            Slot::PostfixRight | Slot::PostfixOperator => self.sink.empty(MathmlTag::Mspace)?,
             _ => {}
         }
         match node.as_data() {
-            data!(MeksoExpr::Numeral { text, .. }) => self.element("<mn>", text, "</mn>"),
-            data!(MeksoExpr::Identifier { text, upright, .. }) => {
-                let open = if *upright {
-                    "<mi mathvariant=\"normal\">"
+            data!(MeksoExpr::Numeral { text, .. }) => {
+                self.sink.token(MathmlTag::Mn, MathmlText::Plain(text))
+            }
+            data!(MeksoExpr::Identifier { text, upright, .. }) => self.sink.token(
+                if *upright {
+                    MathmlTag::MiUpright
                 } else {
-                    "<mi>"
-                };
-                self.element(open, text, "</mi>")
-            }
+                    MathmlTag::Mi
+                },
+                MathmlText::Plain(text),
+            ),
             data!(MeksoExpr::Literal { parts, .. }) => {
-                self.output.write_all(b"<mtext>")?;
-                for (index, part) in parts.iter().enumerate() {
-                    if index > 0 {
-                        self.output.write_all(b" ")?;
-                    }
-                    write_xml_text(part, self.output)?;
-                }
-                self.output.write_all(b"</mtext>")
+                self.sink.token(MathmlTag::Mtext, MathmlText::Words(parts))
             }
-            data!(MeksoExpr::Operator { text, .. }) => self.element("<mo>", text, "</mo>"),
-            data!(MeksoExpr::Space) => self.output.write_all(b"<mspace width=\"0.25em\"/>"),
-            data!(MeksoExpr::Group { kind, .. }) => self.element(
-                "<mrow><mo>",
-                match kind {
-                    GroupKind::Parentheses => "(",
-                    GroupKind::Brackets => "[",
-                },
-                "</mo>",
-            ),
-            data!(MeksoExpr::Signed { sign, .. }) => self.element(
-                "<mrow><mo>",
-                match sign {
-                    MeksoNumberSign::Positive => "+",
-                    MeksoNumberSign::Negative => "−",
-                },
-                "</mo>",
-            ),
-            data!(MeksoExpr::Prefix { operator, .. }) => self.element(
-                "<mrow><mo>",
-                match operator {
-                    MeksoPrefix::Approximate => "≈",
-                    MeksoPrefix::AtMost => "≤",
-                    MeksoPrefix::AtLeast => "≥",
-                    MeksoPrefix::LessThan => "<",
-                    MeksoPrefix::GreaterThan => ">",
-                },
-                "</mo>",
-            ),
-            data!(MeksoExpr::Vector { .. }) => self.element("<mrow><mo>", "[", "</mo>"),
-            data!(MeksoExpr::Fraction { .. }) => self.output.write_all(b"<mfrac>"),
-            data!(MeksoExpr::Power { .. }) => self.output.write_all(b"<msup>"),
-            data!(MeksoExpr::Root { index, .. }) => self.output.write_all(if index.is_some() {
-                b"<mroot>".as_slice()
-            } else {
-                b"<msqrt>"
+            data!(MeksoExpr::Operator { text, .. }) => {
+                self.sink.token(MathmlTag::Mo, MathmlText::Plain(text))
+            }
+            data!(MeksoExpr::Space) => self.sink.empty(MathmlTag::Mspace),
+            data!(MeksoExpr::Group { kind, .. }) => self.open_fence(match kind {
+                GroupKind::Parentheses => "(",
+                GroupKind::Brackets => "[",
             }),
-            data!(MeksoExpr::Index { .. }) => self.output.write_all(b"<msub>"),
+            data!(MeksoExpr::Signed { sign, .. }) => self.open_fence(match sign {
+                MeksoNumberSign::Positive => "+",
+                MeksoNumberSign::Negative => "−",
+            }),
+            data!(MeksoExpr::Prefix { operator, .. }) => self.open_fence(match operator {
+                MeksoPrefix::Approximate => "≈",
+                MeksoPrefix::AtMost => "≤",
+                MeksoPrefix::AtLeast => "≥",
+                MeksoPrefix::LessThan => "<",
+                MeksoPrefix::GreaterThan => ">",
+            }),
+            data!(MeksoExpr::Vector { .. }) => self.open_fence("["),
+            data!(MeksoExpr::Fraction { .. }) => self.sink.start(MathmlTag::Mfrac),
+            data!(MeksoExpr::Power { .. }) => self.sink.start(MathmlTag::Msup),
+            data!(MeksoExpr::Root { index, .. }) => self.sink.start(if index.is_some() {
+                MathmlTag::Mroot
+            } else {
+                MathmlTag::Msqrt
+            }),
+            data!(MeksoExpr::Index { .. }) => self.sink.start(MathmlTag::Msub),
             data!(MeksoExpr::Row { .. })
             | data!(MeksoExpr::Chain { .. })
             | data!(MeksoExpr::Repeat { .. })
             | data!(MeksoExpr::Call { .. })
             | data!(MeksoExpr::Postfix { .. })
-            | data!(MeksoExpr::NamedGroup { .. }) => self.output.write_all(b"<mrow>"),
+            | data!(MeksoExpr::NamedGroup { .. }) => self.sink.start(MathmlTag::Mrow),
         }
     }
 
@@ -570,42 +988,41 @@ impl<W: Write> PresentationWriter for MathmlWriter<'_, W> {
             | data!(MeksoExpr::Literal { .. })
             | data!(MeksoExpr::Operator { .. })
             | data!(MeksoExpr::Space) => {}
-            data!(MeksoExpr::Group { kind, .. }) => {
-                self.element(
-                    "<mo>",
-                    match kind {
-                        GroupKind::Parentheses => ")",
-                        GroupKind::Brackets => "]",
-                    },
-                    "</mo>",
-                )?;
-                self.output.write_all(b"</mrow>")?
-            }
-            data!(MeksoExpr::Vector { .. }) => self.element("<mo>", "]", "</mo></mrow>")?,
-            data!(MeksoExpr::Call { .. }) => self.element("<mo>", ")", "</mo></mrow></mrow>")?,
-            data!(MeksoExpr::Fraction { .. }) => self.output.write_all(b"</mfrac>")?,
-            data!(MeksoExpr::Power { .. }) => self.output.write_all(b"</msup>")?,
-            data!(MeksoExpr::Root { index, .. }) => self.output.write_all(if index.is_some() {
-                b"</mroot>".as_slice()
-            } else {
-                b"</msqrt>"
+            data!(MeksoExpr::Group { kind, .. }) => self.close_fence(match kind {
+                GroupKind::Parentheses => ")",
+                GroupKind::Brackets => "]",
             })?,
-            data!(MeksoExpr::Index { .. }) => self.output.write_all(b"</msub>")?,
+            data!(MeksoExpr::Vector { .. }) => self.close_fence("]")?,
+            // The arguments sit in a fenced row inside the row of the call.
+            data!(MeksoExpr::Call { .. }) => {
+                self.close_fence(")")?;
+                self.sink.end(MathmlTag::Mrow)?
+            }
+            data!(MeksoExpr::Fraction { .. }) => self.sink.end(MathmlTag::Mfrac)?,
+            data!(MeksoExpr::Power { .. }) => self.sink.end(MathmlTag::Msup)?,
+            data!(MeksoExpr::Root { index, .. }) => self.sink.end(if index.is_some() {
+                MathmlTag::Mroot
+            } else {
+                MathmlTag::Msqrt
+            })?,
+            data!(MeksoExpr::Index { .. }) => self.sink.end(MathmlTag::Msub)?,
             data!(MeksoExpr::Repeat { period, .. }) => {
-                self.output.write_all(b"<mover accent=\"true\">")?;
-                self.element("<mn>", period, "</mn>")?;
-                self.output
-                    .write_all("<mo stretchy=\"true\">¯</mo></mover></mrow>".as_bytes())?
+                self.sink.start(MathmlTag::Mover)?;
+                self.sink.token(MathmlTag::Mn, MathmlText::Plain(period))?;
+                self.sink
+                    .token(MathmlTag::MoStretchy, MathmlText::Plain("¯"))?;
+                self.sink.end(MathmlTag::Mover)?;
+                self.sink.end(MathmlTag::Mrow)?
             }
             data!(MeksoExpr::Row { .. })
             | data!(MeksoExpr::Signed { .. })
             | data!(MeksoExpr::Prefix { .. })
             | data!(MeksoExpr::Chain { .. })
             | data!(MeksoExpr::Postfix { .. })
-            | data!(MeksoExpr::NamedGroup { .. }) => self.output.write_all(b"</mrow>")?,
+            | data!(MeksoExpr::NamedGroup { .. }) => self.sink.end(MathmlTag::Mrow)?,
         }
         match slot {
-            Slot::NamedBody => self.element("<mo>", ")", "</mo></mrow>"),
+            Slot::NamedBody => self.close_fence(")"),
             _ => Ok(()),
         }
     }
@@ -1136,7 +1553,7 @@ fn is_unsigned_decimal(expression: &MeksoExpr) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #[allow(unused_imports)]
     use bityzba::{ensures, new, requires};
     use roxmltree::Document;
@@ -1302,7 +1719,8 @@ mod tests {
     #[ensures(!ret.is_empty())]
     fn mathml(expression: &MeksoExpr) -> String {
         let mut output = Vec::new();
-        write_inline_mathml(expression, &mut output).expect("MathML writer");
+        write_inline_mathml(expression, Indentation::compact(), &mut output)
+            .expect("MathML writer");
         String::from_utf8(output).expect("UTF-8")
     }
 
@@ -1528,5 +1946,299 @@ mod tests {
             String::from_utf8(linear).expect("UTF-8"),
             "mi ni'o\n2\nmi du 2 3"
         );
+    }
+
+    /// Check the MathML of `expression` with each indentation width against
+    /// its compact MathML. Each line holds whole elements, so its text
+    /// starts and ends a tag: escaped text has no angle brackets, and a
+    /// break inside a token would leave a line that starts or ends with
+    /// text. Without the indents and line breaks the lines are the compact
+    /// markup. A line wider than the limit holds one token or empty element,
+    /// and an element that takes several lines is wider than the limit.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(in crate::mekso) fn assert_indented_mathml(expression: &MeksoExpr) {
+        let compact = mathml_with(expression, Indentation::compact());
+        assert!(!compact.contains('\n'), "{compact}");
+        for spaces in 1..=Indentation::MAX_SPACES {
+            let indent = Indentation::try_from(spaces).expect("bounded indentation");
+            let indented = mathml_with(expression, indent);
+            Document::parse(&indented).expect("valid indented MathML");
+            let lines = indented
+                .split('\n')
+                .map(|line| {
+                    let text = line.trim_start_matches(' ');
+                    let width = line.len() - text.len();
+                    assert_eq!(width % spaces, 0, "{spaces} spaces per level: {indented}");
+                    assert!(
+                        text.starts_with('<') && text.ends_with('>'),
+                        "{text:?} in {indented}"
+                    );
+                    (width / spaces, text)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                lines.first(),
+                Some(&(0, MathmlTag::Math.start())),
+                "{indented}"
+            );
+            assert_eq!(lines.last(), Some(&(0, "</math>")), "{indented}");
+            assert_eq!(
+                lines.iter().map(|(_, text)| *text).collect::<String>(),
+                compact
+            );
+            for (at, (depth, text)) in lines.iter().enumerate() {
+                let tags = text.matches('<').count();
+                if text.chars().count() > MATHML_LINE_WIDTH && at > 0 && at + 1 < lines.len() {
+                    assert!(
+                        tags <= 2 && !text.starts_with("</"),
+                        "{text:?} in {indented}"
+                    );
+                }
+                // A start tag alone on its line: its element ends on the
+                // next line at the same depth, and it is wider than the
+                // limit.
+                if at > 0 && tags == 1 && !text.starts_with("</") && !text.ends_with("/>") {
+                    let end = at
+                        + lines[at..]
+                            .iter()
+                            .position(|(other, closing)| {
+                                other == depth && closing.starts_with("</")
+                            })
+                            .expect("the element ends");
+                    let width = lines[at..=end]
+                        .iter()
+                        .map(|(_, text)| text.chars().count())
+                        .sum::<usize>();
+                    assert!(width > MATHML_LINE_WIDTH, "{text:?} in {indented}");
+                }
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn mathml_with(expression: &MeksoExpr, indent: Indentation) -> String {
+        let mut output = Vec::new();
+        write_inline_mathml(expression, indent, &mut output).expect("MathML writer");
+        String::from_utf8(output).expect("UTF-8")
+    }
+
+    /// The MathML of `expression` with the default indentation, two spaces.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn indented_mathml(expression: &MeksoExpr) -> String {
+        assert_indented_mathml(expression);
+        mathml_with(expression, Indentation::default())
+    }
+
+    /// An element that fits in 56 characters stays on one line, a wider one
+    /// takes a line for each tag and child, and the math element always
+    /// takes lines of its own.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indents_mathml_by_element_width() {
+        let product = chain(
+            identifier("a", 2),
+            HorizontalOperator::Multiply,
+            identifier("b", 4),
+        );
+        let expression = chain(
+            power(identifier("x", 0), numeral("2", 1)),
+            HorizontalOperator::Add,
+            fraction(product, numeral("1234567890", 6)),
+        );
+        assert_eq!(
+            indented_mathml(&expression),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n",
+                "  <mrow>\n",
+                "    <msup><mi>x</mi><mn>2</mn></msup>\n",
+                "    <mo>+</mo>\n",
+                "    <mfrac>\n",
+                "      <mrow><mi>a</mi><mo>×</mo><mi>b</mi></mrow>\n",
+                "      <mn>1234567890</mn>\n",
+                "    </mfrac>\n",
+                "  </mrow>\n",
+                "</math>",
+            )
+        );
+        assert_eq!(
+            indented_mathml(&numeral("12", 0)),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n",
+                "  <mn>12</mn>\n",
+                "</math>",
+            )
+        );
+    }
+
+    /// Width 0 is the compact markup of the formula in the line, and any
+    /// other width only changes the spaces before each line.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indents_mathml_by_the_given_width() {
+        let product = chain(
+            identifier("a", 2),
+            HorizontalOperator::Multiply,
+            identifier("b", 4),
+        );
+        let expression = chain(
+            power(identifier("x", 0), numeral("2", 1)),
+            HorizontalOperator::Add,
+            fraction(product, numeral("1234567890", 6)),
+        );
+        assert_eq!(
+            mathml_with(&expression, Indentation::compact()),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">",
+                "<mrow><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><mfrac>",
+                "<mrow><mi>a</mi><mo>×</mo><mi>b</mi></mrow><mn>1234567890</mn>",
+                "</mfrac></mrow></math>",
+            )
+        );
+        assert_eq!(
+            mathml_with(
+                &expression,
+                Indentation::try_from(3).expect("bounded indentation")
+            ),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n",
+                "   <mrow>\n",
+                "      <msup><mi>x</mi><mn>2</mn></msup>\n",
+                "      <mo>+</mo>\n",
+                "      <mfrac>\n",
+                "         <mrow><mi>a</mi><mo>×</mo><mi>b</mi></mrow>\n",
+                "         <mn>1234567890</mn>\n",
+                "      </mfrac>\n",
+                "   </mrow>\n",
+                "</math>",
+            )
+        );
+    }
+
+    /// The limit counts the characters of the compact markup, escapes
+    /// included: 56 fit, and 57 break.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indents_mathml_at_exactly_the_width_limit() {
+        let over = |second: &str| {
+            fraction(
+                chain(
+                    numeral("1234567", 0),
+                    HorizontalOperator::Add,
+                    numeral(second, 2),
+                ),
+                numeral("2", 4),
+            )
+        };
+        assert_eq!(
+            indented_mathml(&over("12345678")),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n",
+                "  <mfrac>\n",
+                "    <mrow><mn>1234567</mn><mo>+</mo><mn>12345678</mn></mrow>\n",
+                "    <mn>2</mn>\n",
+                "  </mfrac>\n",
+                "</math>",
+            )
+        );
+        assert_eq!(
+            indented_mathml(&over("123456789")),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n",
+                "  <mfrac>\n",
+                "    <mrow>\n",
+                "      <mn>1234567</mn>\n",
+                "      <mo>+</mo>\n",
+                "      <mn>123456789</mn>\n",
+                "    </mrow>\n",
+                "    <mn>2</mn>\n",
+                "  </mfrac>\n",
+                "</math>",
+            )
+        );
+        // `&lt;` takes four characters of markup, so the 22-digit row is 57
+        // characters wide, where its text alone would make 54.
+        let less = |digits: &str| {
+            fraction(
+                new!(MeksoExpr::Prefix {
+                    operator: MeksoPrefix::LessThan,
+                    body: Box::new(numeral(digits, 1)),
+                    words: words(0, 2),
+                }),
+                numeral("2", 3),
+            )
+        };
+        let fits = indented_mathml(&less("123456789012345678901"));
+        assert!(
+            fits.contains("\n    <mrow><mo>&lt;</mo><mn>123456789012345678901</mn></mrow>\n"),
+            "{fits}"
+        );
+        let breaks = indented_mathml(&less("1234567890123456789012"));
+        assert!(
+            breaks.contains(concat!(
+                "\n    <mrow>\n",
+                "      <mo>&lt;</mo>\n",
+                "      <mn>1234567890123456789012</mn>\n",
+                "    </mrow>\n",
+            )),
+            "{breaks}"
+        );
+    }
+
+    /// A token keeps its text whole, however wide it is: no white space goes
+    /// inside `mi`, `mn`, `mo` or `mtext`.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indented_mathml_keeps_tokens_whole() {
+        let words = [
+            "na'e", "bo", "lo", "ka", "ce'u", "barda", "kei", "ku", "zi'o", "xe'e",
+        ];
+        let expression = fraction(literal(&words, 0), identifier("y", 10));
+        let indented = indented_mathml(&expression);
+        assert!(
+            indented.contains("\n    <mtext>na'e bo lo ka ce'u barda kei ku zi'o xe'e</mtext>\n"),
+            "{indented}"
+        );
+        // The same tokens in the compact form of a row that fits.
+        let row = chain(
+            identifier("x", 0),
+            HorizontalOperator::Subtract,
+            literal(&["a b"], 2),
+        );
+        assert_eq!(
+            indented_mathml(&row),
+            concat!(
+                "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">\n",
+                "  <mrow><mi>x</mi><mo>−</mo><mtext>a b</mtext></mrow>\n",
+                "</math>",
+            )
+        );
+        for expression in [
+            group(power(identifier("x", 0), numeral("2", 2))),
+            call(
+                identifier("f", 0),
+                vec![
+                    group(identifier("x", 1)),
+                    fraction(numeral("1", 2), numeral("2", 4)),
+                ],
+            ),
+            vector(vec![
+                root(identifier("x", 1), None),
+                root(identifier("y", 2), Some(numeral("3", 3))),
+            ]),
+            group(repeat("123", 0)),
+            index(
+                identifier("x", 0),
+                index(identifier("b", 2), numeral("4", 4)),
+            ),
+        ] {
+            assert_indented_mathml(&expression);
+        }
     }
 }

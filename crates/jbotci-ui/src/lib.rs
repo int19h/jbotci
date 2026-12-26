@@ -858,6 +858,8 @@ struct GentufaAsyncPageState {
     state: Option<GentufaWebState>,
     source: Option<IndexedSource<'static>>,
     result: GentufaWebResult,
+    /// The name of `result`. Each stored result takes a fresh serial.
+    result_serial: GentufaResultSerial,
     meta: Option<PageMeta>,
     loading: bool,
     error: Option<String>,
@@ -1009,6 +1011,7 @@ impl Default for GentufaAsyncPageState {
             state: None,
             source: None,
             result: GentufaWebResult::Blank,
+            result_serial: GentufaResultSerial::fresh(),
             meta: None,
             loading: false,
             error: None,

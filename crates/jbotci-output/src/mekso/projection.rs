@@ -4525,12 +4525,19 @@ mod tests {
         for run in &document.runs {
             if let data!(MeksoRun::Formula { expression, .. }) = run.as_data() {
                 let mut actual = Vec::new();
-                crate::mekso::write_inline_mathml(expression, &mut actual).expect("MathML");
+                crate::mekso::write_inline_mathml(
+                    expression,
+                    crate::Indentation::compact(),
+                    &mut actual,
+                )
+                .expect("MathML");
                 let actual = String::from_utf8(actual).expect("MathML is UTF-8");
                 let expected = expected_mathml(expression);
                 roxmltree::Document::parse(&actual).expect("valid actual MathML");
                 roxmltree::Document::parse(&expected).expect("valid expected MathML");
                 assert_eq!(actual, expected);
+                // The indented source of the popup is the same markup.
+                crate::mekso::render::tests::assert_indented_mathml(expression);
             }
         }
     }
@@ -6515,7 +6522,13 @@ mod tests {
             .filter_map(|run| match run.as_data() {
                 data!(MeksoRun::Formula { expression, .. }) => {
                     let mut output = Vec::new();
-                    crate::mekso::write_inline_mathml(expression, &mut output).expect("MathML");
+                    crate::mekso::write_inline_mathml(
+                        expression,
+                        crate::Indentation::compact(),
+                        &mut output,
+                    )
+                    .expect("MathML");
+                    crate::mekso::render::tests::assert_indented_mathml(expression);
                     Some(String::from_utf8(output).expect("MathML is UTF-8"))
                 }
                 data!(MeksoRun::Plain { .. }) => None,

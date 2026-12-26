@@ -1891,7 +1891,19 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-output/src/mekso/render.rs:MathmlWriter",
-        "a sink for presentation events that holds only its output",
+        "a sink for presentation events that holds only its MathML element sink",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:CompactMathml",
+        "an element sink that holds only its output",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:OpenMathml",
+        "the builder invariant checks that the index names a step, and the Start step that the entry fills checks its width",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathmlOutlineBuilder",
+        "the builder must stay mutable, so its impl invariant checks that each open element names a step; MathmlOutline checks the finished outline",
     ),
     (
         "crates/jbotci-output/src/mekso/render.rs:LinearWriter",
@@ -3592,6 +3604,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/gentufa.rs:GentufaResultValues",
         "every combination of the current gentufa values is a valid page state",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultSerial",
+        "a result serial is an opaque counter value, and every u64 names a result",
     ),
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuCardSignals",

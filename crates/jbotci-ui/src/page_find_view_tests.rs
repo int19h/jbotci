@@ -175,6 +175,7 @@ pub(crate) fn gentufa_test_values(
             ..GentufaDisplayState::default()
         },
         orthography: GentufaOrthography::Latin,
+        result_serial: GentufaResultSerial::fresh(),
     }
 }
 
