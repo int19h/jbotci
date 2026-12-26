@@ -1563,7 +1563,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:TextMeasureStyleKey",
-        "text measurement cache keys are direct value tuples over closed role/script selectors",
+        "text measurement cache keys are direct value tuples over closed role/orthography selectors",
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:TextMeasurer",
@@ -3583,7 +3583,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/cukta.rs:CllViewContext",
-        "every site, signal, base path and script is a valid context for a CLL view",
+        "every site, signal, base path and orthography is a valid context for a CLL view",
     ),
     (
         "crates/jbotci-ui/src/gentufa.rs:GentufaResultSignals",
@@ -3759,7 +3759,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaWebExportRequest",
-        "web export request combines validated route state with a closed script selector",
+        "web export request combines validated route state with a closed orthography selector",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaWebOptions",
@@ -3902,8 +3902,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "semantic refs expectation payload is checked by fixture runner comparisons",
     ),
     (
-        "xtask-common/src/fixtures/mod.rs:ScriptBracketExpectations",
-        "fixture expectation aggregate permits absent script-specific outputs",
+        "xtask-common/src/fixtures/mod.rs:OrthographyBracketExpectations",
+        "fixture expectation aggregate permits absent orthography-specific outputs",
     ),
     (
         "xtask-common/src/fixtures/mod.rs:SemanticsExpectations",

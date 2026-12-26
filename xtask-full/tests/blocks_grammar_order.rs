@@ -348,7 +348,7 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                 };
                 let surface = jbotci_output::SourceSurface::new_or_latin(
                     source,
-                    proj_opts.blocks.script,
+                    proj_opts.blocks.orthography,
                     &morphology_opts,
                     proj_opts.blocks.phonemes,
                 )

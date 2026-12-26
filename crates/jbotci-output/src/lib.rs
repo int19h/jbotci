@@ -47,7 +47,7 @@ pub use indentation::{Indentation, InvalidIndentation};
 pub use jbotci_diagnostics::DiagnosticDetailMode;
 use jbotci_morphology::WordLike;
 pub use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark};
-pub use jbotci_orthography::LojbanScript;
+pub use jbotci_orthography::LojbanOrthography;
 use jbotci_syntax::TextSyntax;
 pub use json::compact_valsi_words_json_value;
 pub use markdown::{
@@ -91,9 +91,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use sexpr::TextLayout;
 pub use surface::{
-    LujvoFragmentKind, LujvoFragmentRenderError, SourceSurface, phoneme_render_options_for_script,
-    render_lojban_text_for_script, render_lojban_text_for_script_with_options,
-    render_lujvo_fragment_for_script,
+    LujvoFragmentKind, LujvoFragmentRenderError, SourceSurface,
+    phoneme_render_options_for_orthography, render_lojban_text_for_orthography,
+    render_lojban_text_for_orthography_with_options, render_lujvo_fragment_for_orthography,
 };
 use thiserror::Error;
 pub use trace::{TraceRenderOptions, render_trace_report};
@@ -311,7 +311,9 @@ fn subscript_digit(character: char) -> char {
 pub struct BracketRenderOptions {
     pub color: bool,
     pub phonemes: PhonemeRenderOptions,
-    pub script: LojbanScript,
+    // The serialized name stays `script`, so the wire format does not change.
+    #[serde(rename = "script")]
+    pub orthography: LojbanOrthography,
     pub glyphs: GlyphStyle,
     pub decompose_lujvo: bool,
     pub insert_hair_space: bool,
@@ -356,27 +358,28 @@ pub struct TreeRenderOptions {
     pub show_elided: bool,
     /// The orthography of word leaves, including elided words and the rafsi
     /// of a decomposed lujvo. Other tree text stays as it is.
-    #[serde(default)]
-    pub script: LojbanScript,
+    // The serialized name stays `script`, so the wire format does not change.
+    #[serde(default, rename = "script")]
+    pub orthography: LojbanOrthography,
 }
 
 impl TreeRenderOptions {
     /// The phoneme options that the tree writes its words with, in its
-    /// orthography. See [`phoneme_render_options_for_script`].
+    /// orthography. See [`phoneme_render_options_for_orthography`].
     #[requires(true)]
-    #[ensures(ret == phoneme_render_options_for_script(self.script, self.phonemes))]
+    #[ensures(ret == phoneme_render_options_for_orthography(self.orthography, self.phonemes))]
     pub fn view_phonemes(&self) -> PhonemeRenderOptions {
-        phoneme_render_options_for_script(self.script, self.phonemes)
+        phoneme_render_options_for_orthography(self.orthography, self.phonemes)
     }
 }
 
 impl BracketRenderOptions {
     /// The phoneme options that the brackets write their words with, in
-    /// their orthography. See [`phoneme_render_options_for_script`].
+    /// their orthography. See [`phoneme_render_options_for_orthography`].
     #[requires(true)]
-    #[ensures(ret == phoneme_render_options_for_script(self.script, self.phonemes))]
+    #[ensures(ret == phoneme_render_options_for_orthography(self.orthography, self.phonemes))]
     pub fn view_phonemes(&self) -> PhonemeRenderOptions {
-        phoneme_render_options_for_script(self.script, self.phonemes)
+        phoneme_render_options_for_orthography(self.orthography, self.phonemes)
     }
 }
 
@@ -390,7 +393,7 @@ impl Default for TreeRenderOptions {
     #[ensures(!ret.show_refs)]
     #[ensures(!ret.decompose_lujvo)]
     #[ensures(!ret.show_elided)]
-    #[ensures(ret.script == LojbanScript::Latin)]
+    #[ensures(ret.orthography == LojbanOrthography::Latin)]
     fn default() -> Self {
         Self {
             color: false,
@@ -401,7 +404,7 @@ impl Default for TreeRenderOptions {
             show_refs: false,
             decompose_lujvo: false,
             show_elided: false,
-            script: LojbanScript::Latin,
+            orthography: LojbanOrthography::Latin,
         }
     }
 }
@@ -1183,7 +1186,7 @@ mod tests {
     fn y_initial_by_words_render_written_leading_pauses() {
         let source = "y ybu y'y y'y bu";
         assert_eq!(
-            render_morphology_brackets_with_script(source, LojbanScript::Latin),
+            render_morphology_brackets_with_orthography(source, LojbanOrthography::Latin),
             "([.y bu] .y'y [.y'y bu])"
         );
         assert_eq!(render_ipa("mi ybu y'y"), "mi ʔə bu ʔə.hə");
@@ -1676,13 +1679,13 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn bracket_script_option_renders_word_leaves() {
+    fn bracket_orthography_option_renders_word_leaves() {
         assert_eq!(
-            render_morphology_brackets_with_script("mi klama", LojbanScript::Cyrillic),
+            render_morphology_brackets_with_orthography("mi klama", LojbanOrthography::Cyrillic),
             "(ми кла\u{0301}ма)"
         );
         assert_eq!(
-            render_morphology_brackets_with_script("mi klama", LojbanScript::Zbalermorna),
+            render_morphology_brackets_with_orthography("mi klama", LojbanOrthography::Zbalermorna),
             "(\u{ed87}\u{eda2} \u{ed82}\u{ed84}\u{eda0}\u{ed98}\u{ed87}\u{eda0})"
         );
     }
@@ -1690,9 +1693,11 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn bracket_script_option_leaves_quote_payload_text_verbatim() {
-        let cyrillic =
-            render_morphology_brackets_with_script("zoi gy raw_payload gy", LojbanScript::Cyrillic);
+    fn bracket_orthography_option_leaves_quote_payload_text_verbatim() {
+        let cyrillic = render_morphology_brackets_with_orthography(
+            "zoi gy raw_payload gy",
+            LojbanOrthography::Cyrillic,
+        );
         assert!(cyrillic.contains("raw_payload"), "{cyrillic}");
         assert!(cyrillic.contains("зой"), "{cyrillic}");
     }
@@ -1858,13 +1863,16 @@ mod tests {
 
     #[requires(!source.is_empty())]
     #[ensures(!ret.is_empty())]
-    fn render_morphology_brackets_with_script(source: &str, script: LojbanScript) -> String {
+    fn render_morphology_brackets_with_orthography(
+        source: &str,
+        orthography: LojbanOrthography,
+    ) -> String {
         let words = segment_words_with_modifiers(source).expect("valid morphology");
         pretty_morphology_brackets_with_options(
             &words,
             source,
             BracketRenderOptions {
-                script,
+                orthography,
                 ..BracketRenderOptions::default()
             },
         )
@@ -2235,5 +2243,43 @@ mod issue_1145_boundary_tests {
                 ipa_morphology_text_with_limit(&[], "    ", budget::ByteLimit::new(limit).unwrap());
             assert!(matches!(result, Err(OutputError::Limit { .. })));
         }
+    }
+}
+
+#[cfg(test)]
+mod orthography_serde_tests {
+    use super::*;
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    /// The `orthography` fields keep the serialized name `script`, so saved
+    /// options and messages read the same after the rename (#1438).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn render_options_keep_the_serialized_name_script() {
+        let tree = TreeRenderOptions {
+            orthography: LojbanOrthography::Zbalermorna,
+            ..TreeRenderOptions::default()
+        };
+        let value = serde_json::to_value(tree).unwrap();
+        assert_eq!(value["script"], "zbalermorna");
+        assert!(value.get("orthography").is_none(), "{value}");
+        assert_eq!(
+            serde_json::from_value::<TreeRenderOptions>(value).unwrap(),
+            tree
+        );
+
+        let brackets = BracketRenderOptions {
+            orthography: LojbanOrthography::Cyrillic,
+            ..BracketRenderOptions::default()
+        };
+        let value = serde_json::to_value(brackets).unwrap();
+        assert_eq!(value["script"], "cyrillic");
+        assert!(value.get("orthography").is_none(), "{value}");
+        assert_eq!(
+            serde_json::from_value::<BracketRenderOptions>(value).unwrap(),
+            brackets
+        );
     }
 }

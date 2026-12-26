@@ -493,13 +493,13 @@ test(`${engine}: page find on the real routes`, { skip: !appUrl }, async (t) => 
           await checkNoObsoleteMarks(findPage, ROUTES.settings, query);
         });
 
-        await t.test(`${width}: script switch and async replacement under find`, async () => {
+        await t.test(`${width}: orthography switch and async replacement under find`, async () => {
           const findPage = await openRoute(page, ROUTES.vlacku);
           await findPage.find("spageti");
           const cyrillic = page.locator('button[aria-label="Cyrillic orthography"]:visible').first();
           if (!(await cyrillic.isVisible())) await page.locator('button[aria-controls="app-topbar-settings-menu"]:visible').first().click();
           await cyrillic.click();
-          await findPage.until(() => !document.querySelector("mark[data-page-find-match-index]") || window.__pageFind.counter() !== "", null, "script switch");
+          await findPage.until(() => !document.querySelector("mark[data-page-find-match-index]") || window.__pageFind.counter() !== "", null, "orthography switch");
           await checkNoObsoleteMarks(findPage, ROUTES.vlacku, "spageti");
           const latin = page.locator('button[aria-label="Latin orthography"]:visible').first();
           if (!(await latin.isVisible())) await page.locator('button[aria-controls="app-topbar-settings-menu"]:visible').first().click();
@@ -767,11 +767,11 @@ const HOST_CASES = [
   {
     case: "vlacku-matrix",
     run: async (host) => {
-      for (const [script, expected] of [["latin", 9], ["cyrillic", 9], ["zbalermorna", 3]]) {
-        await host.page.evaluate((script) => window.__host.set_script(script), script);
+      for (const [orthography, expected] of [["latin", 9], ["cyrillic", 9], ["zbalermorna", 3]]) {
+        await host.page.evaluate((orthography) => window.__host.set_orthography(orthography), orthography);
         await host.settle();
-        const query = await host.page.evaluate((script) => window.__host.lojban_text(script, "spageti"), script);
-        checkFound(await host.find(query), `${script} spageti`, { count: expected });
+        const query = await host.page.evaluate((orthography) => window.__host.lojban_text(orthography, "spageti"), orthography);
+        checkFound(await host.find(query), `${orthography} spageti`, { count: expected });
         checkFound(await host.find("Download"), "Download", { count: 1 });
       }
     },
@@ -958,12 +958,12 @@ const HOST_CASES = [
     run: async (host) => {
       checkFound(await host.find("bro"), "bro", { count: 2, marks: [0, 1] });
       checkFound(await host.find("none"), "none", { count: 1 });
-      for (const script of ["latin", "cyrillic", "zbalermorna"]) {
-        await host.page.evaluate((script) => window.__host.set_script(script), script);
+      for (const orthography of ["latin", "cyrillic", "zbalermorna"]) {
+        await host.page.evaluate((orthography) => window.__host.set_orthography(orthography), orthography);
         await host.settle();
         for (const word of ["klama", "bangu", "zmadu"]) {
-          const shown = await host.page.evaluate(([script, word]) => window.__host.lojban_text(script, word), [script, word]);
-          checkFound(await host.find(shown), `${script} ${word}`, { count: 1 });
+          const shown = await host.page.evaluate(([orthography, word]) => window.__host.lojban_text(orthography, word), [orthography, word]);
+          checkFound(await host.find(shown), `${orthography} ${word}`, { count: 1 });
         }
       }
     },
@@ -1631,10 +1631,10 @@ test(`${engine}: a queued scroll is dropped after a pending view change`, { skip
       change: async (host) => host.page.locator(".gentufa-diagnostics-toggle").click(),
     },
     {
-      name: "script",
+      name: "orthography",
       case: "vlacku-matrix",
       query: "spageti",
-      change: async (host) => host.page.evaluate(() => window.__host.set_script("cyrillic")),
+      change: async (host) => host.page.evaluate(() => window.__host.set_orthography("cyrillic")),
     },
     {
       name: "result output",
@@ -1735,11 +1735,11 @@ test(`${engine}: a step checks a pending view change`, { skip: !hostUrl }, async
     await t.test("same content", async () => {
       await withPage(browser, WIDTHS[0], async (page) => {
         const host = await mountHost(page, "vlacku-matrix");
-        await page.evaluate(() => window.__host.set_script("latin"));
+        await page.evaluate(() => window.__host.set_orthography("latin"));
         await host.settle();
         checkFound(await host.find("spageti"), "spageti", { count: 9 });
         const builds = await page.evaluate(() => window.__host.render_counts()[1]);
-        await page.evaluate(() => window.__host.set_script("latin"));
+        await page.evaluate(() => window.__host.set_orthography("latin"));
         await page.locator(".page-find-input").press("Enter");
         await host.until(() => window.__pageFind.marks().some((mark) => mark.active), null, "Enter on the rebuilt view");
         assert.equal((await host.state()).counter, "1/9");

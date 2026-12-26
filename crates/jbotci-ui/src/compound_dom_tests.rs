@@ -38,7 +38,7 @@ fn CompoundDomPage() -> Element {
     let export_task = use_signal(|| None);
     rsx! {
         { gentufa::render_compounds_checkbox(display, state.show_compounds, false) }
-        { render_page_find_node(&gentufa::gentufa_blocks_view(&success, true, GentufaScript::Latin, hover, activity, export_task), &PageFindPaint::default()) }
+        { render_page_find_node(&gentufa::gentufa_blocks_view(&success, true, GentufaOrthography::Latin, hover, activity, export_task), &PageFindPaint::default()) }
     }
 }
 

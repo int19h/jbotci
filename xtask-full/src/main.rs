@@ -35,7 +35,7 @@ use jbotci_morphology::{
     segment_words_with_modifiers_with_options_and_source_id_attempt, word_like_syntax_eq,
 };
 use jbotci_output::{
-    BracketRenderOptions, JsonRenderOptions, LojbanScript, TreeRenderOptions,
+    BracketRenderOptions, JsonRenderOptions, LojbanOrthography, TreeRenderOptions,
     compact_generated_model_json_string_with_options, compact_morphology_json_string_with_options,
     pretty_generated_model_brackets_with_options, pretty_generated_model_tree_with_options,
     pretty_morphology_brackets_with_options, pretty_morphology_tree_with_options,
@@ -10277,12 +10277,14 @@ fn regenerate_fixture_facet(
             record_semantics_refs_expectation(&mut fixture.test_case.expectations, result);
             Ok(())
         }
-        Facet::VlaseiBrackets => regenerate_vlasei_brackets_fixture(fixture, LojbanScript::Latin),
+        Facet::VlaseiBrackets => {
+            regenerate_vlasei_brackets_fixture(fixture, LojbanOrthography::Latin)
+        }
         Facet::VlaseiBracketsCyrillic => {
-            regenerate_vlasei_brackets_fixture(fixture, LojbanScript::Cyrillic)
+            regenerate_vlasei_brackets_fixture(fixture, LojbanOrthography::Cyrillic)
         }
         Facet::VlaseiBracketsZbalermorna => {
-            regenerate_vlasei_brackets_fixture(fixture, LojbanScript::Zbalermorna)
+            regenerate_vlasei_brackets_fixture(fixture, LojbanOrthography::Zbalermorna)
         }
         Facet::VlaseiTree => {
             let actual = render_vlasei_tree_fixture(fixture)?;
@@ -10675,10 +10677,10 @@ fn render_vlasei_words_fixture(
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 fn render_vlasei_brackets_fixture(
     fixture: &LoadedTestCase,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
 ) -> std::result::Result<String, String> {
     let words = render_vlasei_words_fixture(fixture)?;
-    render_vlasei_brackets_words_fixture(fixture, &words, script)
+    render_vlasei_brackets_words_fixture(fixture, &words, orthography)
 }
 
 #[requires(fixture.test_case.is_valid_fixture_metadata())]
@@ -10686,14 +10688,14 @@ fn render_vlasei_brackets_fixture(
 fn render_vlasei_brackets_words_fixture(
     fixture: &LoadedTestCase,
     words: &[WordLike],
-    script: LojbanScript,
+    orthography: LojbanOrthography,
 ) -> std::result::Result<String, String> {
     pretty_morphology_brackets_with_options(
         words,
         &fixture.test_case.lojban,
         BracketRenderOptions {
             color: false,
-            script,
+            orthography,
             ..BracketRenderOptions::default()
         },
     )
@@ -10704,9 +10706,9 @@ fn render_vlasei_brackets_words_fixture(
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 fn regenerate_vlasei_brackets_fixture(
     fixture: &mut LoadedTestCase,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
 ) -> std::result::Result<(), String> {
-    let actual = render_vlasei_brackets_fixture(fixture, script)?;
+    let actual = render_vlasei_brackets_fixture(fixture, orthography)?;
     let expectation = fixture
         .test_case
         .expectations
@@ -10714,8 +10716,8 @@ fn regenerate_vlasei_brackets_fixture(
         .as_mut()
         .and_then(|output| output.vlasei.as_mut())
         .and_then(|output| output.brackets.as_mut())
-        .and_then(|brackets| brackets.expectation_for_script_mut(script))
-        .ok_or_else(|| format!("fixture has no vlasei brackets expectation for {script:?}"))?;
+        .and_then(|brackets| brackets.expectation_for_orthography_mut(orthography))
+        .ok_or_else(|| format!("fixture has no vlasei brackets expectation for {orthography:?}"))?;
     refresh_existing_text_expectation(expectation, actual);
     Ok(())
 }
@@ -13987,16 +13989,16 @@ impl FixtureBackend for RuntimeFixtureBackend {
             Facet::Syntax => run_syntax_fixture(fixture),
             Facet::SemanticsRefs => run_semantics_refs_fixture(fixture),
             Facet::VlaseiBrackets => {
-                run_vlasei_brackets_fixture(fixture, LojbanScript::Latin, "vlasei brackets")
+                run_vlasei_brackets_fixture(fixture, LojbanOrthography::Latin, "vlasei brackets")
             }
             Facet::VlaseiBracketsCyrillic => run_vlasei_brackets_fixture(
                 fixture,
-                LojbanScript::Cyrillic,
+                LojbanOrthography::Cyrillic,
                 "vlasei brackets cyrillic",
             ),
             Facet::VlaseiBracketsZbalermorna => run_vlasei_brackets_fixture(
                 fixture,
-                LojbanScript::Zbalermorna,
+                LojbanOrthography::Zbalermorna,
                 "vlasei brackets zbalermorna",
             ),
             Facet::VlaseiTree => run_vlasei_tree_fixture(fixture),
@@ -14015,7 +14017,7 @@ impl FixtureBackend for RuntimeFixtureBackend {
 #[ensures(ret.is_valid())]
 fn run_vlasei_brackets_fixture(
     fixture: &LoadedTestCase,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     label: &str,
 ) -> FacetResult {
     let Some(expectation) = fixture
@@ -14025,7 +14027,7 @@ fn run_vlasei_brackets_fixture(
         .as_ref()
         .and_then(|output| output.vlasei.as_ref())
         .and_then(|output| output.brackets.as_ref())
-        .and_then(|brackets| brackets.expectation_for_script(script))
+        .and_then(|brackets| brackets.expectation_for_orthography(orthography))
     else {
         return FacetResult::skipped(format!("fixture has no {label} expectation"));
     };
@@ -14045,7 +14047,7 @@ fn run_vlasei_brackets_fixture(
         Ok(words) => words,
         Err(error) => return FacetResult::failed(format!("morphology error: {error}")),
     };
-    match render_vlasei_brackets_words_fixture(fixture, &words, script) {
+    match render_vlasei_brackets_words_fixture(fixture, &words, orthography) {
         Ok(actual) if text_expectation_matches(expectation, &actual) => {
             run_vlasei_brackets_round_trip(fixture, &options, &words, &actual)
         }
@@ -15462,21 +15464,23 @@ fn expectation_status(fixture: &LoadedTestCase, facet: Facet) -> Option<Expectat
             .as_ref()
             .and_then(|output| output.vlasei.as_ref())
             .and_then(|output| output.brackets.as_ref())
-            .and_then(|brackets| brackets.expectation_for_script(LojbanScript::Latin))
+            .and_then(|brackets| brackets.expectation_for_orthography(LojbanOrthography::Latin))
             .map(|_| ExpectationStatus::Success),
         Facet::VlaseiBracketsCyrillic => expectations
             .output
             .as_ref()
             .and_then(|output| output.vlasei.as_ref())
             .and_then(|output| output.brackets.as_ref())
-            .and_then(|brackets| brackets.expectation_for_script(LojbanScript::Cyrillic))
+            .and_then(|brackets| brackets.expectation_for_orthography(LojbanOrthography::Cyrillic))
             .map(|_| ExpectationStatus::Success),
         Facet::VlaseiBracketsZbalermorna => expectations
             .output
             .as_ref()
             .and_then(|output| output.vlasei.as_ref())
             .and_then(|output| output.brackets.as_ref())
-            .and_then(|brackets| brackets.expectation_for_script(LojbanScript::Zbalermorna))
+            .and_then(|brackets| {
+                brackets.expectation_for_orthography(LojbanOrthography::Zbalermorna)
+            })
             .map(|_| ExpectationStatus::Success),
         Facet::VlaseiTree => expectations
             .output

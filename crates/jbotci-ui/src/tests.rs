@@ -82,7 +82,7 @@ fn compounds_page_find_and_client_export_use_the_same_wide_leaf() {
     let export_request = WebComputeRequest::GentufaBlocksSvg {
         layout: success.blocks_layout.clone(),
         show_glosses: true,
-        script: GentufaScript::Latin,
+        orthography: GentufaOrthography::Latin,
     };
     let encoded = serde_json::to_value(export_request).unwrap();
     let decoded: WebComputeRequest = serde_json::from_value(encoded).unwrap();
@@ -1134,7 +1134,8 @@ fn page_find_collects_cukta_content_but_not_toc() {
             }],
         },
     };
-    let texts = crate::page_find_view_tests::cukta_test_page_texts(&page, GentufaScript::Latin);
+    let texts =
+        crate::page_find_view_tests::cukta_test_page_texts(&page, GentufaOrthography::Latin);
 
     assert!(texts.contains(&"Section heading".to_owned()));
     assert!(texts.contains(&"Visible CLL body".to_owned()));
@@ -1146,7 +1147,7 @@ fn page_find_collects_cukta_content_but_not_toc() {
 #[ensures(true)]
 fn page_find_indexes_a_cmavo_dictionary_link_in_zbalermorna() {
     let word = "basti";
-    let rendered = display_lojban_text(GentufaScript::Zbalermorna, word);
+    let rendered = display_lojban_text(GentufaOrthography::Zbalermorna, word);
     assert_ne!(rendered, word);
     assert!(rendered.chars().all(|character| !character.is_ascii()));
     let block = CllBlock::CmavoList {
@@ -1163,13 +1164,16 @@ fn page_find_indexes_a_cmavo_dictionary_link_in_zbalermorna() {
         })]],
     };
     let entries =
-        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
-    let entries_script = GentufaScript::Zbalermorna;
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Zbalermorna);
+    let entries_orthography = GentufaOrthography::Zbalermorna;
     assert_eq!(entries.clone(), vec![rendered.clone()]);
     assert!(
-        crate::page_find_view_tests::cll_test_block_count(&rendered, &block, entries_script) > 0
+        crate::page_find_view_tests::cll_test_block_count(&rendered, &block, entries_orthography)
+            > 0
     );
-    assert!(crate::page_find_view_tests::cll_test_block_count(word, &block, entries_script) == 0);
+    assert!(
+        crate::page_find_view_tests::cll_test_block_count(word, &block, entries_orthography) == 0
+    );
 }
 
 #[invariant(::CmavoBracketFindPage => true)]
@@ -1191,7 +1195,7 @@ fn CmavoBracketFindApp() -> Element {
 #[ensures(true)]
 fn CmavoBracketFindPage() -> Element {
     let block = cmavo_list_of(vec![vec![bracketed_dictionary_cell("jundi")]]);
-    crate::page_find_view_tests::render_cll_test_block(&block, "[jundi", GentufaScript::Latin)
+    crate::page_find_view_tests::render_cll_test_block(&block, "[jundi", GentufaOrthography::Latin)
 }
 
 #[requires(true)]
@@ -1260,45 +1264,53 @@ fn cmavo_list_of(rows: Vec<Vec<CllCmavoListCell>>) -> CllBlock {
 #[ensures(true)]
 fn page_find_keeps_a_bracketed_cmavo_word_as_one_entry() {
     let block = cmavo_list_of(vec![vec![bracketed_dictionary_cell("jundi")]]);
-    let latin = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
-    let latin_script = GentufaScript::Latin;
+    let latin =
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Latin);
+    let latin_orthography = GentufaOrthography::Latin;
     assert_eq!(latin.clone(), vec!["[jundi]".to_owned()]);
-    assert!(crate::page_find_view_tests::cll_test_block_count("[jundi", &block, latin_script) > 0);
+    assert!(
+        crate::page_find_view_tests::cll_test_block_count("[jundi", &block, latin_orthography) > 0
+    );
 
-    let shown = display_lojban_text(GentufaScript::Zbalermorna, "jundi");
+    let shown = display_lojban_text(GentufaOrthography::Zbalermorna, "jundi");
     assert_ne!(shown, "jundi");
     let zbalermorna =
-        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
-    let zbalermorna_script = GentufaScript::Zbalermorna;
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Zbalermorna);
+    let zbalermorna_orthography = GentufaOrthography::Zbalermorna;
     let texts = zbalermorna.clone();
     assert_eq!(texts, vec![format!("[{shown}]")]);
     assert!(texts[0].starts_with('['));
     assert!(texts[0].ends_with(']'));
     assert!(
-        crate::page_find_view_tests::cll_test_block_count("[jundi", &block, zbalermorna_script)
-            == 0
+        crate::page_find_view_tests::cll_test_block_count(
+            "[jundi",
+            &block,
+            zbalermorna_orthography
+        ) == 0
     );
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn page_find_scripts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
-    let scripted = [
+fn page_find_converts_an_unlinked_cmavo_word_and_keeps_a_selmaho_in_latin() {
+    let converted = [
         ("pino'o", "\u{ed80}\u{eda2}\u{ed97}\u{eda3}\u{ed8a}\u{eda3}"),
         ("pirau", "\u{ed80}\u{eda2}\u{ed94}\u{eda9}"),
         ("rere'u", "\u{ed94}\u{eda1}\u{ed94}\u{eda1}\u{ed8a}\u{eda4}"),
         ("roinai", "\u{ed94}\u{eda8}\u{ed97}\u{eda6}"),
     ];
-    for (word, expected) in scripted {
+    for (word, expected) in converted {
         let block = cmavo_list_of(vec![vec![
             unlinked_lojban_word_cell(word),
             new!(CllCmavoListCell::Other {
                 inlines: vec![CllInline::Text("COI".to_owned())],
             }),
         ]]);
-        let texts =
-            crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
+        let texts = crate::page_find_view_tests::cll_test_block_texts(
+            &block,
+            GentufaOrthography::Zbalermorna,
+        );
         assert_ne!(expected, word, "{word}");
         assert_eq!(texts, vec![expected.to_owned(), "COI".to_owned()], "{word}");
     }
@@ -1312,26 +1324,33 @@ fn page_find_keeps_adjacent_valsi_parts_as_one_spelling() {
         inlines: vec![dictionary_part("roi"), dictionary_part("nai")],
         valsi_words: Vec::new(),
     })]]);
-    let latin = crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Latin);
-    let latin_script = GentufaScript::Latin;
+    let latin =
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Latin);
+    let latin_orthography = GentufaOrthography::Latin;
     assert_eq!(latin.clone(), vec!["roinai".to_owned()]);
-    assert!(crate::page_find_view_tests::cll_test_block_count("roinai", &block, latin_script) > 0);
+    assert!(
+        crate::page_find_view_tests::cll_test_block_count("roinai", &block, latin_orthography) > 0
+    );
 
-    let roi = display_cmavo_word(GentufaScript::Zbalermorna, "roi");
-    let nai = display_cmavo_word(GentufaScript::Zbalermorna, "nai");
+    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi");
+    let nai = display_cmavo_word(GentufaOrthography::Zbalermorna, "nai");
     let whole = format!("{roi}{nai}");
     assert_ne!(roi, "roi");
     assert_ne!(nai, "nai");
     let zbalermorna =
-        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna);
-    let zbalermorna_script = GentufaScript::Zbalermorna;
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Zbalermorna);
+    let zbalermorna_orthography = GentufaOrthography::Zbalermorna;
     assert_eq!(zbalermorna.clone(), vec![whole.clone()]);
     assert!(
-        crate::page_find_view_tests::cll_test_block_count(&whole, &block, zbalermorna_script) > 0
+        crate::page_find_view_tests::cll_test_block_count(&whole, &block, zbalermorna_orthography)
+            > 0
     );
     assert!(
-        crate::page_find_view_tests::cll_test_block_count("roinai", &block, zbalermorna_script)
-            == 0
+        crate::page_find_view_tests::cll_test_block_count(
+            "roinai",
+            &block,
+            zbalermorna_orthography
+        ) == 0
     );
 }
 
@@ -1394,15 +1413,19 @@ fn page_find_joins_every_rule_twelve_shape_without_a_space() {
             inlines,
             valsi_words: Vec::new(),
         })]]);
-        for script in [GentufaScript::Latin, GentufaScript::Zbalermorna] {
-            let entries = crate::page_find_view_tests::cll_test_block_texts(&block, script);
+        for orthography in [GentufaOrthography::Latin, GentufaOrthography::Zbalermorna] {
+            let entries = crate::page_find_view_tests::cll_test_block_texts(&block, orthography);
             let expected: String = parts
                 .iter()
-                .map(|part| display_cmavo_word(script, part))
+                .map(|part| display_cmavo_word(orthography, part))
                 .collect();
-            assert_eq!(entries.clone(), vec![expected.clone()], "{name} {script:?}");
-            assert!(!expected.contains(' '), "{name} {script:?} {expected}");
-            if script == GentufaScript::Latin {
+            assert_eq!(
+                entries.clone(),
+                vec![expected.clone()],
+                "{name} {orthography:?}"
+            );
+            assert!(!expected.contains(' '), "{name} {orthography:?} {expected}");
+            if orthography == GentufaOrthography::Latin {
                 assert_eq!(expected, latin_text, "{name}");
             }
         }
@@ -1441,12 +1464,12 @@ fn CmavoPartsFindPage() -> Element {
             valsi_words: Vec::new(),
         })],
     ];
-    let roi = display_cmavo_word(GentufaScript::Zbalermorna, "roi");
-    let missing = display_cmavo_word(GentufaScript::Zbalermorna, "zzzz");
+    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi");
+    let missing = display_cmavo_word(GentufaOrthography::Zbalermorna, "zzzz");
     crate::page_find_view_tests::render_cll_test_block(
         &cmavo_list_of(rows),
         &format!("{roi}{missing}"),
-        GentufaScript::Zbalermorna,
+        GentufaOrthography::Zbalermorna,
     )
 }
 
@@ -1457,10 +1480,10 @@ fn adjacent_valsi_parts_render_side_by_side_in_the_reader() {
     let mut dom = VirtualDom::new(CmavoPartsFindApp);
     dom.rebuild_in_place();
     let html = dioxus::ssr::render(&dom);
-    let roi = display_cmavo_word(GentufaScript::Zbalermorna, "roi");
-    let nai = display_cmavo_word(GentufaScript::Zbalermorna, "nai");
-    let missing = display_cmavo_word(GentufaScript::Zbalermorna, "zzzz");
-    let comma = display_cmavo_word(GentufaScript::Zbalermorna, "mi,o");
+    let roi = display_cmavo_word(GentufaOrthography::Zbalermorna, "roi");
+    let nai = display_cmavo_word(GentufaOrthography::Zbalermorna, "nai");
+    let missing = display_cmavo_word(GentufaOrthography::Zbalermorna, "zzzz");
+    let comma = display_cmavo_word(GentufaOrthography::Zbalermorna, "mi,o");
     assert!(html.contains("spa-cll-link-dictionary"), "{html}");
     assert!(html.contains("spa-cll-jbophrase"), "{html}");
     assert!(html.contains(&roi), "{html}");
@@ -1505,7 +1528,7 @@ fn cll_zbalermorna_span() -> CllInline {
 
 #[requires(true)]
 #[ensures(true)]
-fn cll_role_render_probe(script: GentufaScript) -> Element {
+fn cll_role_render_probe(orthography: GentufaOrthography) -> Element {
     let zbalermorna = cll_zbalermorna_span();
     let hangul = CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::Phrase {
@@ -1520,19 +1543,19 @@ fn cll_role_render_probe(script: GentufaScript) -> Element {
         inlines: vec![zbalermorna, hangul],
         text: String::new(),
     };
-    crate::page_find_view_tests::render_cll_test_block(&block, "", script)
+    crate::page_find_view_tests::render_cll_test_block(&block, "", orthography)
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn cll_reader_renders_phrase_role_classes() {
-    for script in [
-        GentufaScript::Latin,
-        GentufaScript::Cyrillic,
-        GentufaScript::Zbalermorna,
+    for orthography in [
+        GentufaOrthography::Latin,
+        GentufaOrthography::Cyrillic,
+        GentufaOrthography::Zbalermorna,
     ] {
-        let mut dom = VirtualDom::new_with_props(cll_role_render_probe, script);
+        let mut dom = VirtualDom::new_with_props(cll_role_render_probe, orthography);
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         assert!(
@@ -1541,7 +1564,7 @@ fn cll_reader_renders_phrase_role_classes() {
         );
         assert!(
             html.contains("\u{eda0}\u{ed86}\u{eda2}"),
-            "{script:?}: {html}"
+            "{orthography:?}: {html}"
         );
         assert!(html.contains("class=\"hangul\" lang=\"ko\""), "{html}");
         assert!(html.contains("자모"), "{html}");
@@ -1555,7 +1578,7 @@ fn cll_find_preserves_zbalermorna_spans_under_cyrillic() {
     assert_eq!(
         crate::page_find_view_tests::cll_test_inline_texts(
             &[cll_zbalermorna_span()],
-            GentufaScript::Cyrillic,
+            GentufaOrthography::Cyrillic,
             true
         ),
         ["\u{eda0}\u{ed86}\u{eda2}"]
@@ -1572,7 +1595,7 @@ fn render_cll_find_probe(props: (Vec<CllInline>, String)) -> Element {
         inlines,
         text: String::new(),
     };
-    crate::page_find_view_tests::render_cll_test_block(&block, &query, GentufaScript::Latin)
+    crate::page_find_view_tests::render_cll_test_block(&block, &query, GentufaOrthography::Latin)
 }
 
 #[requires(true)]
@@ -1681,12 +1704,16 @@ fn cll_find_keeps_inline_boundaries_within_their_block() {
         crate::page_find_view_tests::cll_test_block_count(
             "block another",
             &block,
-            GentufaScript::Latin
+            GentufaOrthography::Latin
         ),
         0
     );
     assert_eq!(
-        crate::page_find_view_tests::cll_test_block_count("block", &block, GentufaScript::Latin),
+        crate::page_find_view_tests::cll_test_block_count(
+            "block",
+            &block,
+            GentufaOrthography::Latin
+        ),
         2
     );
 }
@@ -1715,7 +1742,7 @@ fn cll_find_keeps_aligned_gloss_cells_separate() {
             crate::page_find_view_tests::cll_test_block_count(
                 "miklama",
                 &block,
-                GentufaScript::Latin
+                GentufaOrthography::Latin
             ),
             count,
             "{aligned}"
@@ -1748,7 +1775,7 @@ fn cll_find_keeps_ebnf_choice_lines_separate() {
             source_anchor_ids: Vec::new(),
         })],
     };
-    let latin = GentufaScript::Latin;
+    let latin = GentufaOrthography::Latin;
     assert_eq!(
         crate::page_find_view_tests::cll_test_block_count("mi|", &block, latin),
         1
@@ -1827,12 +1854,16 @@ fn cll_find_does_not_match_a_lone_inline_math() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn cll_span_uses_lojban_script_keeps_zbalermorna_role_text() {
+fn cll_span_uses_lojban_orthography_keeps_zbalermorna_role_text() {
     let zbalermorna = CllLanguageSpanKind::ForeignPhrase {
         role: Some(CllPhraseRole::Zbalermorna),
     };
-    assert!(!cll_span_uses_lojban_script(zbalermorna, Some("jbo"), true));
-    assert!(cll_span_uses_lojban_script(
+    assert!(!cll_span_uses_lojban_orthography(
+        zbalermorna,
+        Some("jbo"),
+        true
+    ));
+    assert!(cll_span_uses_lojban_orthography(
         CllLanguageSpanKind::JboPhrase,
         None,
         false
@@ -1906,7 +1937,7 @@ fn MarkupPartApp() -> Element {
     crate::page_find_view_tests::render_cll_test_block(
         &cmavo_list_of(rows),
         "",
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
     )
 }
 
@@ -1948,7 +1979,7 @@ fn page_find_keeps_an_english_bracket_in_latin() {
         inlines: vec![CllInline::Text("[idiom]".to_owned())],
     })]]);
     assert_eq!(
-        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaScript::Zbalermorna),
+        crate::page_find_view_tests::cll_test_block_texts(&block, GentufaOrthography::Zbalermorna),
         vec!["[idiom]".to_owned()]
     );
 }
@@ -1964,7 +1995,7 @@ fn UnlinkedCmavoBracketApp() -> Element {
     crate::page_find_view_tests::render_cll_test_block(
         &cmavo_list_of(rows),
         "",
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
     )
 }
 
@@ -2011,32 +2042,32 @@ fn page_find_marks_a_bracketed_cmavo_word_outside_the_brackets() {
 #[ensures(true)]
 fn dictionary_tooltip_renders_the_missing_morphology_notice() {
     let card = dictionary_tooltip_for_word("", "fa'onai").expect("fallback tooltip");
-    for script in [
-        GentufaScript::Latin,
-        GentufaScript::Cyrillic,
-        GentufaScript::Zbalermorna,
+    for orthography in [
+        GentufaOrthography::Latin,
+        GentufaOrthography::Cyrillic,
+        GentufaOrthography::Zbalermorna,
     ] {
-        let converted = display_lojban_text(script, "fa'onai");
+        let converted = display_lojban_text(orthography, "fa'onai");
         let mut dom = VirtualDom::new(|| {
             let card = consume_context::<DictionaryTooltipCard>();
-            let script = consume_context::<GentufaScript>();
+            let orthography = consume_context::<GentufaOrthography>();
             render_dictionary_tooltip_card(
                 &card,
                 TooltipHeadwordTrigger::for_link("", &card.href, &card),
                 "",
-                script,
+                orthography,
                 "rich-dictionary-tooltip",
             )
         })
         .with_root_context(card.clone())
-        .with_root_context(script);
+        .with_root_context(orthography);
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         assert!(html.contains(jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE));
-        assert!(html.contains("fa&#39;onai"), "{script:?}: {html}");
-        if script != GentufaScript::Latin {
-            assert_ne!(converted, "fa'onai", "{script:?}");
-            assert!(!html.contains(&converted), "{script:?}: {html}");
+        assert!(html.contains("fa&#39;onai"), "{orthography:?}: {html}");
+        if orthography != GentufaOrthography::Latin {
+            assert_ne!(converted, "fa'onai", "{orthography:?}");
+            assert!(!html.contains(&converted), "{orthography:?}: {html}");
         }
     }
 }
@@ -2607,7 +2638,7 @@ fn recovered_two_error_result_drives_blocks_cards_tooltips_and_overlay_spans() {
             (diagnostic_span.byte_start, diagnostic_span.byte_end)
         );
         assert_eq!(
-            block_native_title(block, &success.diagnostics, GentufaScript::Latin),
+            block_native_title(block, &success.diagnostics, GentufaOrthography::Latin),
             diagnostic.message
         );
         assert!(css_class_contains(&block_class(block), "block-error"));
@@ -3096,30 +3127,33 @@ fn diagnostic_model_segments_style_expectation_terms() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn selected_script_renders_visible_lojban_text_only() {
+fn selected_orthography_renders_visible_lojban_text_only() {
     assert_eq!(
-        display_lojban_text(GentufaScript::Cyrillic, "mi klama le zarci"),
+        display_lojban_text(GentufaOrthography::Cyrillic, "mi klama le zarci"),
         "ми клама ле зарши"
     );
-    assert_eq!(display_lojban_text(GentufaScript::Cyrillic, "coi"), "шой");
     assert_eq!(
-        display_lojban_text(GentufaScript::Zbalermorna, "coi"),
+        display_lojban_text(GentufaOrthography::Cyrillic, "coi"),
+        "шой"
+    );
+    assert_eq!(
+        display_lojban_text(GentufaOrthography::Zbalermorna, "coi"),
         "\u{ed86}\u{eda8}"
     );
     assert_eq!(
-        display_lojban_text(GentufaScript::Cyrillic, "hello!"),
+        display_lojban_text(GentufaOrthography::Cyrillic, "hello!"),
         "hello!"
     );
     assert_eq!(
-        display_lojban_text_if(GentufaScript::Cyrillic, "mi klama", false),
+        display_lojban_text_if(GentufaOrthography::Cyrillic, "mi klama", false),
         "mi klama"
     );
     assert_eq!(
-        cll_display_text_for_kind(GentufaScript::Cyrillic, "jbo", "mi klama"),
+        cll_display_text_for_kind(GentufaOrthography::Cyrillic, "jbo", "mi klama"),
         "ми клама"
     );
     assert_eq!(
-        cll_display_text_for_kind(GentufaScript::Cyrillic, "natlang", "I go"),
+        cll_display_text_for_kind(GentufaOrthography::Cyrillic, "natlang", "I go"),
         "I go"
     );
 }
@@ -3129,7 +3163,7 @@ fn selected_script_renders_visible_lojban_text_only() {
 #[ensures(true)]
 fn fragment_display_surfaces_typed_failure_visibly() {
     let rendered = display_lujvo_fragment(
-        GentufaScript::Cyrillic,
+        GentufaOrthography::Cyrillic,
         "not-a-rafsi",
         LujvoFragmentKind::Rafsi,
     );
@@ -3350,15 +3384,15 @@ fn zbalermorna_block_native_titles_are_suppressed() {
     let block = test_gentufa_block(0, 1, &[]);
 
     assert_eq!(
-        block_native_title(&block, &[], GentufaScript::Latin),
+        block_native_title(&block, &[], GentufaOrthography::Latin),
         "test"
     );
     assert_eq!(
-        block_native_title(&block, &[], GentufaScript::Cyrillic),
+        block_native_title(&block, &[], GentufaOrthography::Cyrillic),
         "test"
     );
     assert_eq!(
-        block_native_title(&block, &[], GentufaScript::Zbalermorna),
+        block_native_title(&block, &[], GentufaOrthography::Zbalermorna),
         ""
     );
 }
@@ -3366,16 +3400,17 @@ fn zbalermorna_block_native_titles_are_suppressed() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn diagnostic_specific_words_render_with_selected_script() {
+fn diagnostic_specific_words_render_with_selected_orthography() {
     let word = diagnostic_test_part(DiagnosticTextRole::SpecificWord, "fe'e");
     let selmaho = diagnostic_test_part(DiagnosticTextRole::Selmaho, "FAhA");
 
-    let rendered_word = diagnostic_display_text_part_for_script(&word, GentufaScript::Cyrillic);
+    let rendered_word =
+        diagnostic_display_text_part_for_orthography(&word, GentufaOrthography::Cyrillic);
 
     assert_ne!(rendered_word, "fe'e");
     assert!(rendered_word.contains('ф'));
     assert_eq!(
-        diagnostic_display_text_part_for_script(&selmaho, GentufaScript::Cyrillic),
+        diagnostic_display_text_part_for_orthography(&selmaho, GentufaOrthography::Cyrillic),
         "FAhA"
     );
 }
@@ -4216,7 +4251,7 @@ fn reference_tooltip_row_view_model_separates_slot_and_target_text() {
         ),
         target_text: "lo mlatu be mi".to_owned(),
     });
-    let view = reference_tooltip_row_view_model(&row, GentufaScript::Latin);
+    let view = reference_tooltip_row_view_model(&row, GentufaOrthography::Latin);
     assert_eq!(view.slot_text.as_deref(), Some("𝟣"));
     assert_eq!(view.target_text, "lo mlatu be mi");
 
@@ -4224,7 +4259,8 @@ fn reference_tooltip_row_view_model_separates_slot_and_target_text() {
         label: ReferenceLabel::new("ko'a", WordKind::Cmavo, occurrence(1), None),
         target_text: "mi".to_owned(),
     });
-    let discourse_view = reference_tooltip_row_view_model(&discourse_row, GentufaScript::Latin);
+    let discourse_view =
+        reference_tooltip_row_view_model(&discourse_row, GentufaOrthography::Latin);
     assert_eq!(discourse_view.slot_text, None);
     assert_eq!(discourse_view.target_text, "mi");
 }

@@ -1,8 +1,8 @@
 use super::super::*;
-use jbotci_orthography::render_latin_word_surface_for_script;
+use jbotci_orthography::render_latin_word_surface_for_orthography;
 use jbotci_output::{
     Indentation, LujvoFragmentKind, compact_valsi_words_json_value,
-    pretty_valsi_brackets_with_limit, render_lujvo_fragment_for_script,
+    pretty_valsi_brackets_with_limit, render_lujvo_fragment_for_orthography,
 };
 
 #[requires(diagnostic_terminal_width > 0)]
@@ -138,7 +138,7 @@ pub(crate) fn render_vlatai_text(
                     BracketRenderOptions {
                         color: color_enabled,
                         phonemes: phoneme_options,
-                        script: orthography.into(),
+                        orthography: orthography.into(),
                         glyphs,
                         decompose_lujvo: true,
                         insert_hair_space: false,
@@ -254,7 +254,7 @@ fn render_vlatai_classification_text(
     phoneme_options: PhonemeRenderOptions,
     orthography: Orthography,
 ) -> Result<()> {
-    let script = LojbanScript::from(orthography);
+    let orthography = LojbanOrthography::from(orthography);
     out.push_str(&format!("category: {}\n", classification.category().name()));
     // A lerfu word and a hesitation are cmavo-like; only fu'ivla and cmevla
     // take the full vowel forms in Zbalermorna.
@@ -265,8 +265,8 @@ fn render_vlatai_classification_text(
     };
     out.push_str(&format!(
         "phonemes: {}\n",
-        render_latin_word_surface_for_script(
-            script,
+        render_latin_word_surface_for_orthography(
+            orthography,
             kind,
             &classification.render_phonemes(phoneme_options)
         )
@@ -282,7 +282,12 @@ fn render_vlatai_classification_text(
             let rafsi = vlatai_possible_rafsi(word)
                 .iter()
                 .map(|rafsi| {
-                    vlatai_lujvo_fragment(rafsi, LujvoFragmentKind::Rafsi, script, phoneme_options)
+                    vlatai_lujvo_fragment(
+                        rafsi,
+                        LujvoFragmentKind::Rafsi,
+                        orthography,
+                        phoneme_options,
+                    )
                 })
                 .collect::<Result<Vec<_>>>()?;
             out.push_str(&format!("possible rafsi: {}\n", rafsi.join(" ")));
@@ -291,7 +296,7 @@ fn render_vlatai_classification_text(
             let parts = word
                 .parts
                 .iter()
-                .map(|part| vlatai_lujvo_part_surface(part, script, phoneme_options))
+                .map(|part| vlatai_lujvo_part_surface(part, orthography, phoneme_options))
                 .collect::<Result<Vec<_>>>()?;
             out.push_str(&format!("split: {}\n", parts.join("-")));
             out.push_str("parts:\n");
@@ -308,29 +313,29 @@ fn render_vlatai_classification_text(
     Ok(())
 }
 
-/// One lujvo piece in `script`. Latin keeps the classifier's text exactly.
+/// One lujvo piece in `orthography`. Latin keeps the classifier's text exactly.
 #[requires(!text.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|surface| !surface.is_empty()) || ret.is_err())]
-#[ensures(script != LojbanScript::Latin || ret.is_ok(), "Latin cannot fail")]
-#[ensures(script != LojbanScript::Latin || ret.as_ref().is_ok_and(|surface| surface == text) || ret.is_err())]
+#[ensures(orthography != LojbanOrthography::Latin || ret.is_ok(), "Latin cannot fail")]
+#[ensures(orthography != LojbanOrthography::Latin || ret.as_ref().is_ok_and(|surface| surface == text) || ret.is_err())]
 fn vlatai_lujvo_fragment(
     text: &str,
     kind: LujvoFragmentKind,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     phoneme_options: PhonemeRenderOptions,
 ) -> Result<String> {
-    if script == LojbanScript::Latin {
+    if orthography == LojbanOrthography::Latin {
         return Ok(text.to_owned());
     }
-    render_lujvo_fragment_for_script(text, kind, script, phoneme_options)
-        .map_err(|error| anyhow!("cannot write lujvo piece `{text}` in {script}: {error}"))
+    render_lujvo_fragment_for_orthography(text, kind, orthography, phoneme_options)
+        .map_err(|error| anyhow!("cannot write lujvo piece `{text}` in {orthography}: {error}"))
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|surface| !surface.is_empty()) || ret.is_err())]
 fn vlatai_lujvo_part_surface(
     part: &ValsiLujvoPart,
-    script: LojbanScript,
+    orthography: LojbanOrthography,
     phoneme_options: PhonemeRenderOptions,
 ) -> Result<String> {
     vlatai_lujvo_fragment(
@@ -339,7 +344,7 @@ fn vlatai_lujvo_part_surface(
             ValsiLujvoPartKind::Rafsi => LujvoFragmentKind::Rafsi,
             ValsiLujvoPartKind::Hyphen => LujvoFragmentKind::BondingHyphen,
         },
-        script,
+        orthography,
         phoneme_options,
     )
 }

@@ -261,7 +261,7 @@ fn analyze_and_verify_projection(
 
             let surface = SourceSurface::new_or_latin(
                 source,
-                proj_opts.blocks.script,
+                proj_opts.blocks.orthography,
                 &morph_opts,
                 proj_opts.blocks.phonemes,
             )
@@ -999,7 +999,7 @@ fn named_corpus_fixtures_dialect_recovery_zoi_blank_and_synthetic_recipients_pas
             let svg = render_gentufa_blocks_web_export(
                 &zoi_proj.bare,
                 true,
-                GentufaScript::Latin,
+                GentufaOrthography::Latin,
                 GentufaExportFormat::Svg,
             )
             .expect("SVG export with empty ZOI leaf");
@@ -1947,7 +1947,7 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
         let options = GentufaWebOptions {
             dialect: None,
             view_mode: GentufaWebViewMode::Blocks,
-            script: GentufaScript::Latin,
+            orthography: GentufaOrthography::Latin,
             show_elided: true,
             show_glosses: true,
             show_compounds: true,
@@ -2017,7 +2017,7 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
             let projection_options = gentufa_blocks_projection_options(&options);
             let surface = SourceSurface::new_or_latin(
                 &text,
-                projection_options.blocks.script,
+                projection_options.blocks.orthography,
                 &MorphologyOptions::default(),
                 projection_options.blocks.phonemes,
             )

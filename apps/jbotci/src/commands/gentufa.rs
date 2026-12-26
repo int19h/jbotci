@@ -359,7 +359,7 @@ fn render_gentufa(
             let options = gentufa_blocks_projection_options(&input, phoneme_options);
             let surface = jbotci_output::SourceSurface::new_or_latin(
                 text,
-                options.blocks.script,
+                options.blocks.orthography,
                 &morphology_options,
                 options.blocks.phonemes,
             )
@@ -445,7 +445,7 @@ fn render_gentufa(
                 show_refs: input.show_refs,
                 decompose_lujvo: input.decompose_lujvo,
                 show_elided: input.show_elided,
-                script: input.orthography.into(),
+                orthography: input.orthography.into(),
             };
             let rendered = pretty_generated_model_tree_with_limit(
                 &generated_model,
@@ -574,7 +574,7 @@ fn render_recovered_gentufa_output(
                     show_refs: input.show_refs,
                     decompose_lujvo: input.decompose_lujvo,
                     show_elided: input.show_elided,
-                    script: input.orthography.into(),
+                    orthography: input.orthography.into(),
                 },
                 render_limits.text,
             )?;
@@ -609,7 +609,7 @@ fn gentufa_bracket_render_options(
     BracketRenderOptions {
         color,
         phonemes,
-        script: input.orthography.into(),
+        orthography: input.orthography.into(),
         glyphs,
         decompose_lujvo: input.decompose_lujvo,
         insert_hair_space: false,
@@ -628,7 +628,7 @@ fn gentufa_blocks_projection_options(
 ) -> GentufaBlocksProjectionOptions {
     GentufaBlocksProjectionOptions {
         blocks: GentufaBlockOptions {
-            script: input.orthography.into(),
+            orthography: input.orthography.into(),
             show_elided: input.show_elided,
             phonemes,
         },
@@ -649,7 +649,7 @@ fn render_gentufa_blocks_output<Tooltip, ReferenceTooltip>(
 ) -> Result<Vec<u8>> {
     let svg_options = GentufaSvgOptions {
         show_glosses,
-        script: orthography.into(),
+        orthography: orthography.into(),
         title: title.to_owned(),
     };
     let fonts = EmbeddedGentufaFonts::get();
@@ -738,7 +738,7 @@ mod tests {
             data!(SyntaxRecoveryParse::Valid { parse }) => {
                 let surface = jbotci_output::SourceSurface::new_or_latin(
                     text,
-                    options.blocks.script,
+                    options.blocks.orthography,
                     &morphology_options,
                     options.blocks.phonemes,
                 )

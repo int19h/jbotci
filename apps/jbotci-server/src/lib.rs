@@ -1970,7 +1970,7 @@ async fn gentufa_export_response(
         .run_final_result(move || {
             jbotci_web_core::render_gentufa_state_web_export_with_limits(
                 &request.state,
-                request.script,
+                request.orthography,
                 format,
                 Some(limits.render),
                 Some(diagram),
