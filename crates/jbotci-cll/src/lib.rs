@@ -5695,6 +5695,295 @@ mod tests {
             .unwrap_or_else(|| panic!("{label} should exist"))
     }
 
+    /// `block` as HTML without link destinations, in `orthography`, outside
+    /// every element.
+    #[requires(true)]
+    #[ensures(true)]
+    fn block_html_in(site: &CllSite, block: &CllBlock, orthography: LojbanOrthography) -> String {
+        let scope = jbotci_budget::TextScope::new(
+            jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        scope
+            .finish(render::render_block_html_in_scope(
+                site,
+                block,
+                CllLinkRenderMode::Plain,
+                CllTextContext::new(orthography),
+                &scope,
+            ))
+            .expect("unrestricted HTML rendering")
+    }
+
+    /// `block` as GitHub Markdown in `orthography`, outside every element.
+    #[requires(true)]
+    #[ensures(true)]
+    fn block_github_in(site: &CllSite, block: &CllBlock, orthography: LojbanOrthography) -> String {
+        let scope = jbotci_budget::TextScope::new(
+            jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        let mut output = scope.buffer();
+        render::render_block_markdown_to(
+            site,
+            block,
+            &mut output,
+            0,
+            CllMarkdownDialect::GitHub,
+            CllTextContext::new(orthography),
+        );
+        scope
+            .finish(output.into_piece())
+            .expect("unrestricted Markdown rendering")
+    }
+
+    /// A section in Cyrillic, as plain HTML and as GitHub Markdown.
+    #[requires(site.sections_by_id.contains_key(section_id))]
+    #[ensures(true)]
+    fn cyrillic_section(site: &CllSite, section_id: &str) -> (String, String) {
+        let section = &site.sections_by_id[section_id];
+        (
+            render_section(
+                site,
+                section,
+                CllRenderTarget::Html(CllLinkRenderMode::Plain),
+                LojbanOrthography::Cyrillic,
+            ),
+            render_section(
+                site,
+                section,
+                CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Cyrillic,
+            ),
+        )
+    }
+
+    /// In 7.2 the heading and the prose are English, with the cited form
+    /// `mi` inside. The cited form takes the orthography, and the English
+    /// around it keeps its letters.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cited_form_in_english_prose_takes_the_orthography() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let (html, markdown) = cyrillic_section(site, "section-mi-series");
+        let cited = "<span class=\"cll-phrase cited-form\" lang=\"jbo\">ми</span>";
+        for expected in [
+            format!("Personal pro-sumti: the {cited}-series</h1>"),
+            "<p id=\"cll-para-0764b88b0bed1573b6d5\" class=\"cll-para\">The following cmavo are discussed in this section:</p>".to_owned(),
+            format!("<td>ми</td><td>KOhA</td><td>{cited}-series</td><td>I, me </td>"),
+            format!("The {cited}-series of pro-sumti refer to the speaker"),
+        ] {
+            assert!(html.contains(&expected), "{expected}\n{html}");
+        }
+        for expected in [
+            "Personal pro-sumti: the ми-series\n",
+            "\nThe following cmavo are discussed in this section:\n",
+            "\nми | KOhA | ми-series | I, me",
+            "\nThe ми-series of pro-sumti refer to the speaker",
+        ] {
+            assert!(markdown.contains(expected), "{expected}\n{markdown}");
+        }
+    }
+
+    /// In Example 6.85 an English phrase sits inside the Lojban row. The
+    /// phrase keeps its letters, and the Lojban around it takes the
+    /// orthography.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_english_phrase_in_a_lojban_row_keeps_its_letters() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let example = book_example(site, "Example 6.85");
+        let html = render_example(
+            site,
+            example,
+            CllRenderTarget::Html(CllLinkRenderMode::Plain),
+            LojbanOrthography::Cyrillic,
+        );
+        for expected in [
+            "<tr class=\"cll-interlinear-row cll-interlinear-row-jbo\"><td>ми</td><td>шуску</td>",
+            "<td>.куот.</td><td><span class=\"cll-phrase\" lang=\"en\">I'm\u{a0}John</span></td><td>.куот.</td></tr>",
+        ] {
+            assert!(html.contains(expected), "{expected}\n{html}");
+        }
+        let markdown = render_example(
+            site,
+            example,
+            CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            LojbanOrthography::Cyrillic,
+        );
+        for expected in ["| ми | шуску |", "| .куот. | I'm John | .куот. |"] {
+            assert!(markdown.contains(expected), "{expected}\n{markdown}");
+        }
+    }
+
+    /// Markdown joins the text on both sides of an ordinary phrase into one
+    /// text. Each piece takes its own context before the join, so a cited
+    /// Lojban form in English converts, and an English phrase in Lojban
+    /// keeps its letters. HTML writes the pieces apart, with the same rule.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn each_piece_of_a_joined_phrase_run_takes_its_own_context() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let paragraph = |language: &str, inlines: Vec<CllInline>| CllBlock::Paragraph {
+            anchor_id: None,
+            role: None,
+            language: CllLanguage::parse(language),
+            inlines,
+            text: String::new(),
+        };
+        let phrase = |language: &str, text: &str| CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { role: None },
+            language: CllLanguage::parse(language),
+            inlines: vec![CllInline::Text(text.to_owned())],
+        };
+        let english = paragraph(
+            "en",
+            vec![
+                CllInline::Text("the ".to_owned()),
+                phrase("jbo", "mi"),
+                CllInline::Text("-series".to_owned()),
+            ],
+        );
+        let lojban = paragraph(
+            "jbo",
+            vec![
+                CllInline::Text("mi cusku ".to_owned()),
+                phrase("en", "John"),
+                CllInline::Text(" cu".to_owned()),
+            ],
+        );
+        assert_eq!(
+            block_github_in(site, &english, LojbanOrthography::Cyrillic),
+            "the ми-series\n\n"
+        );
+        assert_eq!(
+            block_github_in(site, &lojban, LojbanOrthography::Cyrillic),
+            "ми шуску John шу\n\n"
+        );
+        assert_eq!(
+            block_html_in(site, &english, LojbanOrthography::Cyrillic),
+            "<p class=\"cll-para\" lang=\"en\">the <span class=\"cll-phrase\" lang=\"jbo\">ми</span>-series</p>"
+        );
+        assert_eq!(
+            block_html_in(site, &lojban, LojbanOrthography::Cyrillic),
+            "<p class=\"cll-para\" lang=\"jbo\">ми шуску <span class=\"cll-phrase\" lang=\"en\">John</span> шу</p>"
+        );
+        // Latin keeps the book's text.
+        assert_eq!(
+            block_github_in(site, &lojban, LojbanOrthography::Latin),
+            "mi cusku John cu\n\n"
+        );
+    }
+
+    /// A cmavo list writes a `[word]` cell, an unlinked token, a linked
+    /// token and adjacent valsi parts in the orthography, as the web reader
+    /// draws them. Its English cells keep their letters. The book has no
+    /// unlinked token, so a built list covers it.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cmavo_list_words_take_the_orthography() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let (html, markdown) = cyrillic_section(site, "section-vocative-scales");
+        assert!(html.contains("<td>[жунди]</td>"), "{html}");
+        assert!(markdown.contains("жуи | [жунди] | attention"), "{markdown}");
+        let (html, markdown) = cyrillic_section(site, "section-interval-properties");
+        assert!(html.contains("<td>ройнай</td><td>ROI</td>"), "{html}");
+        assert!(markdown.contains("\nройнай | ROI | "), "{markdown}");
+
+        let link = |word: &str| CllInline::Link {
+            target: word.to_owned(),
+            inlines: vec![CllInline::Text(word.to_owned())],
+            kind: CllLinkKind::Dictionary,
+        };
+        let bracket = new!(CllCmavoListCell::Word {
+            inlines: vec![CllInline::Text("[jundi]".to_owned())],
+            valsi_words: Vec::new(),
+        });
+        let token = new!(CllCmavoListCell::Word {
+            inlines: vec![CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::JboPhrase,
+                language: None,
+                inlines: vec![CllInline::Text("coi".to_owned())],
+            }],
+            valsi_words: Vec::new(),
+        });
+        let linked = new!(CllCmavoListCell::Word {
+            inlines: vec![link("do")],
+            valsi_words: Vec::new(),
+        });
+        let parts = new!(CllCmavoListCell::Adjacent {
+            inlines: vec![link("roi"), link("nai")],
+            valsi_words: Vec::new(),
+        });
+        // Premises: each cell has the shape that its name says.
+        assert_eq!(
+            bracket.word_cell().and_then(CllCmavoWordCell::bracket),
+            Some(("jundi", None))
+        );
+        assert_eq!(
+            token.word_cell().and_then(CllCmavoWordCell::unlinked_token),
+            Some("coi")
+        );
+        assert!(
+            linked
+                .word_cell()
+                .is_some_and(|cell| cell.bracket().is_none() && cell.unlinked_token().is_none())
+        );
+        assert!(parts.word_parts().is_some());
+        let block = CllBlock::CmavoList {
+            id: None,
+            titles: Vec::new(),
+            headers: Vec::new(),
+            rows: vec![vec![
+                bracket,
+                token,
+                linked,
+                parts,
+                new!(CllCmavoListCell::Other {
+                    inlines: vec![CllInline::Text("greeting".to_owned())],
+                    language: None,
+                }),
+            ]],
+        };
+        assert_eq!(
+            block_github_in(site, &block, LojbanOrthography::Cyrillic),
+            "[жунди] | шой | до | ройнай | greeting\n\n"
+        );
+        let html = block_html_in(site, &block, LojbanOrthography::Cyrillic);
+        for expected in [
+            "<td>[<span class=\"spa-cll-jbophrase\" lang=\"jbo\">жунди</span>]</td>",
+            ">шой</span></td>",
+            "<td>до</td>",
+            "<td>ройнай</td>",
+            "<td>greeting</td>",
+        ] {
+            assert!(html.contains(expected), "{expected}\n{html}");
+        }
+    }
+
+    /// A Lojban table cell in GitHub Markdown goes through the text
+    /// projection, and it takes the orthography there too. The English cell
+    /// keeps its letters.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_lojban_table_cell_takes_the_orthography() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let (html, markdown) = cyrillic_section(site, "section-north-wind");
+        assert!(
+            markdown.contains("\n| ла берти брифе жоу ла солри | The North Wind and the Sun |\n"),
+            "{markdown}"
+        );
+        assert!(
+            html.contains(
+                "<th lang=\"jbo\"><p class=\"cll-para\">ла берти брифе жоу ла солри</p></th><th><p class=\"cll-para\">The North Wind and the Sun</p></th>"
+            ),
+            "{html}"
+        );
+    }
+
     /// The search chunks of one example: its own chunk and the chunk of its
     /// section. Both must hold the whole text of the example.
     #[requires(true)]

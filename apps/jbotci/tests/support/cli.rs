@@ -717,6 +717,12 @@ fn cukta_orthography_converts_book_lojban_only() {
             .concat(),
             false,
         );
+        // Two failures would also print the same text, so each run must
+        // succeed and print something before the outputs are compared.
+        for run in [&latin, &zbalermorna] {
+            assert_eq!(run.status, CliStatus::Success, "{args:?}: {}", run.stderr);
+            assert!(!run.stdout.is_empty(), "{args:?}");
+        }
         assert_eq!(zbalermorna.stdout, latin.stdout, "{args:?}");
     }
     assert_gentufa_error_contains(
