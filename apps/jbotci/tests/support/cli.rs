@@ -7036,6 +7036,20 @@ fn gentufa_orthography_writes_the_words_of_every_display_format() {
         ]),
         "ли $`1+2`$\n"
     );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "mekso/mathml",
+            "--indent",
+            "0",
+            "li pa su'i re",
+        ]),
+        format!("ли {MATH_START}<mrow><mn>1</mn><mo>+</mo><mn>2</mn></mrow></math>\n")
+    );
     let blocks = orthography_stdout(&[
         "jbotci",
         "gentufa",
