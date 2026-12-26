@@ -2718,6 +2718,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference display slot is projected from validated semantic PlaceSlot values",
     ),
     (
+        "crates/jbotci-output/src/references.rs:ReferenceSlotWord::Word",
+        "the wrapped ReferenceLabelWord carries its own non-empty text invariant",
+    ),
+    (
         "crates/jbotci-output/src/sexpr.rs:LeafRole::Elided",
         "unit leaf role is a closed renderer style selector with no payload",
     ),
@@ -2788,6 +2792,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/tree.rs:TreeValue::Syntax",
         "syntax provenance wrapper delegates rendered value validity to its payload",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:TreeValue::Phonemes",
+        "phoneme payload is a validated Phonemes value with no extra enum-level rule",
     ),
     (
         "crates/jbotci-output/src/tree.rs:TreeValue::Text",
@@ -3844,6 +3852,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:NoteLinkRoute::NoteLinkPage",
         "the note-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:ReferenceLabelRoute::ReferenceLabelPage",
+        "the reference-label DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:TooltipCardsRoute::TooltipCardsPage",

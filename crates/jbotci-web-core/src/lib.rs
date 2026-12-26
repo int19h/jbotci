@@ -46,6 +46,7 @@ pub use jbotci_gentufa::{
     DEFAULT_GENTUFA_PNG_SCALE, GentufaBlockAnnotation, GentufaBlockOptions, GentufaBlockRole,
     GentufaScript, ReferenceLabel, ReferenceMarkerRole, ReferenceMarkerSource,
     ReferenceMarkerSourceData, ReferenceSlotLabel, WebSourceRange, reference_slot_display_text,
+    reference_stem_display_text,
 };
 pub use jbotci_gimfihi::{
     CollisionScope, GIMFIHI_DEFAULT_COUNT, GIMFIHI_MAX_COUNT, GIMFIHI_MAX_WEIGHT,
@@ -70,13 +71,12 @@ use jbotci_morphology::{
 };
 use jbotci_output::{
     BracketRenderOptions, BracketSourceFragment, BracketSourceFragmentRole, BracketSourceRange,
-    DefinitionPlaceMap, GlyphStyle, OutputError, TreeRenderOptions,
+    DefinitionPlaceMap, GlyphStyle, OutputError, SourceSurface, TreeRenderOptions,
     format_definition_line_with_indexed_places, generated_reference_display,
     generated_reference_slot_name_for_place_slot, indexed_place_spans_for_definition_line,
     indexed_place_spans_for_notes_line, ipa_morphology_text, phoneme_render_options_for_script,
     pretty_generated_model_source_fragment_pair_with_options,
     pretty_recovered_syntax_source_fragment_pair_with_options,
-    render_lojban_text_for_script_with_options,
 };
 use jbotci_phonetic::lojban_text_to_ipa;
 use jbotci_search::compounds::{
@@ -937,18 +937,21 @@ fn valid_gentufa_result_for_web(
     cancellation: &CancellationToken,
 ) -> Result<GentufaWebResult, WebComputeError> {
     let render_options = gentufa_render_options(options);
-    let surface_text = render_lojban_text_for_script_with_options(
+    // One surface serves the whole text and every tooltip target, so both
+    // follow the same rule when the display segmentation fails.
+    let surface = SourceSurface::new_or_latin(
         source,
         render_options.script,
         morphology_options,
         render_options.phonemes,
     )
-    .unwrap_or_else(|_| source.to_owned());
+    .map_err(|_| WebComputeError::interrupted())?;
+    let surface_text = surface.render();
     let projection = match generated_model_gentufa_blocks_projection(
         &generated_model,
-        source,
+        &surface,
         words,
-        &gentufa_blocks_projection_options(options),
+        &gentufa_blocks_projection_options(&render_options),
         cancellation,
     ) {
         Ok(projection) => projection,
@@ -1066,13 +1069,14 @@ fn recovered_gentufa_success_for_web(
     cancellation: &CancellationToken,
 ) -> Result<GentufaWebResult, WebComputeError> {
     let render_options = gentufa_render_options(options);
-    let surface_text = render_lojban_text_for_script_with_options(
+    let surface_text = SourceSurface::new_or_latin(
         source,
         render_options.script,
         morphology_options,
         render_options.phonemes,
     )
-    .unwrap_or_else(|_| source.to_owned());
+    .map_err(|_| WebComputeError::interrupted())?
+    .render();
     let bracket_options = bracket_render_options(&render_options);
     let brackets_text = match jbotci_output::pretty_recovered_syntax_brackets_with_limit(
         parse,
@@ -1099,7 +1103,7 @@ fn recovered_gentufa_success_for_web(
         parse,
         source,
         words,
-        &gentufa_blocks_projection_options(options),
+        &gentufa_blocks_projection_options(&render_options),
     );
     let (bracket_fragments, plain_fragments) =
         match pretty_recovered_syntax_source_fragment_pair_with_options(
@@ -1216,6 +1220,29 @@ impl GentufaBlocksProjection {
     }
 }
 
+/// The projection options with the phoneme options of the view's
+/// orthography. Every word of a block view gets them before it is written:
+/// the leaves, the compounds, the Latin reference model, the modal rows and
+/// the tooltip targets.
+#[requires(true)]
+#[ensures(ret.blocks.script == options.blocks.script)]
+#[ensures(ret.blocks.phonemes == phoneme_render_options_for_script(options.blocks.script, options.blocks.phonemes))]
+#[ensures(ret.show_compounds == options.show_compounds)]
+fn view_projection_options(
+    options: &GentufaBlocksProjectionOptions,
+) -> GentufaBlocksProjectionOptions {
+    GentufaBlocksProjectionOptions {
+        blocks: GentufaBlockOptions {
+            phonemes: phoneme_render_options_for_script(
+                options.blocks.script,
+                options.blocks.phonemes,
+            ),
+            ..options.blocks
+        },
+        show_compounds: options.show_compounds,
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.blocks.script == options.script)]
 #[ensures(ret.show_compounds == options.show_compounds)]
@@ -1248,18 +1275,22 @@ fn gentufa_blocks_reference_options(options: &GentufaBlockOptions) -> TreeRender
         show_refs: true,
         decompose_lujvo: false,
         show_elided: options.show_elided,
+        // The reference model keeps Latin word texts in every orthography.
+        script: GentufaScript::Latin,
     }
 }
 
-#[requires(true)]
+#[requires(surface.script() == options.blocks.script || surface.script() == GentufaScript::Latin)]
 #[ensures(ret.as_ref().is_ok_and(|projection| options.show_compounds || projection.coalesced.is_none()) || ret.is_err())]
 pub fn generated_model_gentufa_blocks_projection(
     syntax: &jbotci_syntax::generated_model::TextSyntax,
-    source: &str,
+    surface: &SourceSurface<'_>,
     words: &[WordLike],
     options: &GentufaBlocksProjectionOptions,
     cancellation: &CancellationToken,
 ) -> Result<GentufaBlocksProjection, OutputError> {
+    let options = &view_projection_options(options);
+    let source = surface.source();
     let reference_display = generated_reference_display(
         syntax,
         source,
@@ -1297,7 +1328,7 @@ pub fn generated_model_gentufa_blocks_projection(
             attach_generated_reference_tooltips_to_blocks_layout(
                 layout,
                 &reference_display.analysis,
-                source,
+                surface,
                 &options.blocks,
                 "",
                 annotations,
@@ -1316,6 +1347,7 @@ pub fn recovered_gentufa_blocks_projection(
     words: &[WordLike],
     options: &GentufaBlocksProjectionOptions,
 ) -> GentufaBlocksProjection {
+    let options = &view_projection_options(options);
     gentufa_blocks_projection_with(
         source,
         words,
@@ -1573,7 +1605,7 @@ fn rafsi_breakdown_for_block(block: &GentufaBlock) -> Vec<String> {
 fn attach_generated_reference_tooltips_to_blocks_layout(
     layout: BareGentufaBlocksLayout,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
@@ -1587,7 +1619,7 @@ fn attach_generated_reference_tooltips_to_blocks_layout(
             .zip(recipients)
             .map(|(block, annotation)| {
                 attach_generated_reference_tooltips_to_block(
-                    block, analysis, source, options, base_path, annotation,
+                    block, analysis, surface, options, base_path, annotation,
                 )
             })
             .collect(),
@@ -1601,7 +1633,7 @@ fn attach_generated_reference_tooltips_to_blocks_layout(
 fn attach_generated_reference_tooltips_to_block(
     block: BareGentufaBlock,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
     dictionary_annotation: Option<&GentufaBlockAnnotation<DictionaryTooltipCard>>,
@@ -1621,7 +1653,7 @@ fn attach_generated_reference_tooltips_to_block(
         ref_markers: attach_generated_reference_tooltips_to_markers(
             block.ref_markers,
             analysis,
-            source,
+            surface,
             options,
             base_path,
         ),
@@ -1650,7 +1682,7 @@ fn attach_generated_reference_tooltips_to_block(
 fn attach_generated_reference_tooltips_to_markers(
     markers: Vec<BareReferenceMarker>,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
 ) -> Vec<ReferenceMarker> {
@@ -1658,7 +1690,7 @@ fn attach_generated_reference_tooltips_to_markers(
         .into_iter()
         .map(|marker| {
             let tooltip = generated_reference_tooltip_for_marker(
-                &marker, analysis, source, options, base_path,
+                &marker, analysis, surface, options, base_path,
             );
             generated_reference_marker_with_tooltip(marker, tooltip)
         })
@@ -1692,10 +1724,11 @@ fn generated_reference_marker_with_tooltip(
 fn generated_reference_tooltip_for_marker(
     marker: &BareReferenceMarker,
     analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
+    surface: &SourceSurface<'_>,
     options: &GentufaBlockOptions,
     base_path: &str,
 ) -> Option<ReferenceTooltip> {
+    let source = surface.source();
     let marker_source = marker.source.as_ref()?;
     match (marker.role, marker_source.as_data()) {
         (
@@ -1745,7 +1778,7 @@ fn generated_reference_tooltip_for_marker(
                     target_text: generated_reference_target_text_for_node(
                         analysis,
                         assignment.sumti.0,
-                        source,
+                        surface,
                     ),
                 }));
             }
@@ -1772,7 +1805,7 @@ fn generated_reference_tooltip_for_marker(
                 target_text: generated_reference_target_text_for_node(
                     analysis,
                     RawSyntaxNodeId(*target_node),
-                    source,
+                    surface,
                 ),
             })],
         )),
@@ -1796,33 +1829,24 @@ fn generated_reference_slot_label_for_place_slot(
     ))
 }
 
+/// The source text of `node` in the orthography of the view. Latin keeps
+/// the raw source text, with the spacing of the user.
 #[requires(true)]
 #[ensures(true)]
 fn generated_reference_target_text_for_node(
     analysis: &GeneratedReferenceAnalysis<'_>,
     node: RawSyntaxNodeId,
-    source: &str,
+    surface: &SourceSurface<'_>,
 ) -> String {
     analysis
         .syntax_index
         .metadata(node)
-        .and_then(|metadata| source_text_for_metadata(source, metadata))
+        .and_then(|metadata| {
+            let first = metadata.first_source_span.as_ref()?;
+            let last = metadata.last_source_span.as_ref()?;
+            surface.render_range(first.byte_start, last.byte_end)
+        })
         .unwrap_or_default()
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-fn source_text_for_metadata(
-    source: &str,
-    metadata: &jbotci_semantics::references::SyntaxNodeMetadata,
-) -> Option<String> {
-    let first = metadata.first_source_span.as_ref()?;
-    let last = metadata.last_source_span.as_ref()?;
-    // Tooltips preserve the user's raw spacing between boundary tokens.
-    source
-        .get(first.byte_start..last.byte_end)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
 }
 
 #[requires(true)]
@@ -1850,6 +1874,7 @@ fn tree_render_options(phonemes: PhonemeRenderOptions, show_elided: bool) -> Tre
         show_refs: true,
         decompose_lujvo: false,
         show_elided,
+        script: GentufaScript::Latin,
     }
 }
 
@@ -4279,20 +4304,29 @@ pub fn render_gentufa_state_web_export_with_limits(
         }
     };
     let data!(GentufaSourceAnalysis {
+        morphology_options,
         morphology,
         parse,
         diagnostics,
-        ..
     }) = analysis.into_data();
     let options = gentufa_blocks_projection_options(&options);
     let projection = match parse.as_data() {
-        data!(SyntaxRecoveryParse::Valid { parse }) => generated_model_gentufa_blocks_projection(
-            &parse.parse_tree,
+        data!(SyntaxRecoveryParse::Valid { parse }) => SourceSurface::new_or_latin(
             &state.text,
-            &morphology.words,
-            &options,
-            cancellation,
-        ),
+            options.blocks.script,
+            &morphology_options,
+            options.blocks.phonemes,
+        )
+        .map_err(|_| jbotci_output::OutputError::Interrupted)
+        .and_then(|surface| {
+            generated_model_gentufa_blocks_projection(
+                &parse.parse_tree,
+                &surface,
+                &morphology.words,
+                &options,
+                cancellation,
+            )
+        }),
         data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
             Err(jbotci_output::OutputError::Recovery(error.to_string()))
         }
@@ -6973,7 +7007,7 @@ fn sorted_unique_places(mut places: Vec<usize>) -> Vec<usize> {
 #[requires(true)]
 #[ensures(ret.slot.is_some())]
 fn reference_label_with_slot(label: &ReferenceLabel, slot: ReferenceSlotLabel) -> ReferenceLabel {
-    ReferenceLabel::new(&label.stem, label.occurrence, Some(slot))
+    ReferenceLabel::new(&label.stem, label.stem_kind, label.occurrence, Some(slot))
 }
 
 #[invariant(*prefix_min_len > 0 && *byte_end > 0)]
@@ -10987,6 +11021,243 @@ mod tests {
         let outgoing = outgoing_tooltip_for_block(&success, "klama");
         assert!(row_label_keys(outgoing).contains("k<fai>"));
         assert!(row_target_texts(outgoing).contains("do"));
+    }
+
+    /// The row target quotes Lojban source text, so a view writes it in its
+    /// orthography. The label keys stay Latin, so the rows still resolve.
+    /// Latin keeps the raw text with the spacing of the user, and the other
+    /// orthographies keep that spacing too.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_tooltip_row_targets_use_the_orthography() {
+        for (script, mi_target, do_target, zarci_target) in [
+            (GentufaScript::Latin, "mi", "do", "lo  zarci"),
+            (GentufaScript::Cyrillic, "ми", "до", "ло  за\u{301}рши"),
+            (
+                GentufaScript::Zbalermorna,
+                "\u{ed87}\u{eda2}",
+                "\u{ed91}\u{eda3}",
+                "\u{ed84}\u{eda3}  \u{ed95}\u{eda0}\u{ed98}\u{ed94}\u{ed86}\u{eda2}",
+            ),
+        ] {
+            let options = GentufaWebOptions {
+                script,
+                ..GentufaWebOptions::default()
+            };
+            let success = parse_success_with_options("mi fai do klama", options.clone());
+            let outgoing = outgoing_tooltip_for_block(&success, "klama");
+            assert!(row_label_keys(outgoing).contains("k<fai>"), "{script:?}");
+            assert_eq!(
+                row_target_texts(outgoing),
+                BTreeSet::from([mi_target.to_owned(), do_target.to_owned()]),
+                "{script:?}"
+            );
+
+            let success = parse_success_with_options("mi klama lo  zarci", options);
+            let outgoing = outgoing_tooltip_for_block(&success, "klama");
+            assert!(row_label_keys(outgoing).contains("k<2>"), "{script:?}");
+            assert!(
+                row_target_texts(outgoing).contains(zarci_target),
+                "{script:?}: {:?}",
+                row_target_texts(outgoing)
+            );
+        }
+    }
+
+    /// The slot texts of every reference marker, as the view shows them.
+    #[requires(true)]
+    #[ensures(true)]
+    fn modal_slot_display_texts(
+        success: &GentufaSuccess,
+        script: GentufaScript,
+    ) -> BTreeSet<String> {
+        success
+            .blocks_layout
+            .blocks
+            .iter()
+            .flat_map(|block| block.ref_markers.iter())
+            .filter_map(|marker| marker.label.slot.as_ref())
+            .filter(|slot| matches!(slot, ReferenceSlotLabel::Modal(_)))
+            .map(|slot| reference_slot_display_text(slot, script))
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn other_orthography_block_views_ignore_glide_and_caps_preferences() {
+        let preferences = [
+            (StressMark::Acute, GlideMark::None),
+            (StressMark::Caps, GlideMark::Breve),
+            (StressMark::Caps, GlideMark::None),
+        ];
+        for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
+            for text in ["mi klama bau do", "mi klama fi'o tavla do"] {
+                let options = GentufaWebOptions {
+                    script,
+                    ..GentufaWebOptions::default()
+                };
+                let expected = parse_success_with_options(text, options.clone());
+                for (mark_stress, mark_glides) in preferences {
+                    let success = parse_success_with_options(
+                        text,
+                        GentufaWebOptions {
+                            phonemes: PhonemeRenderOptions {
+                                mark_stress,
+                                mark_glides,
+                            },
+                            ..options.clone()
+                        },
+                    );
+                    let case = format!("{script:?} {text:?} {mark_stress:?} {mark_glides:?}");
+                    assert_eq!(success.blocks_layout, expected.blocks_layout, "{case}");
+                    assert_eq!(success.tree_rows, expected.tree_rows, "{case}");
+                    assert_eq!(success.surface_text, expected.surface_text, "{case}");
+                    assert_eq!(success.brackets_text, expected.brackets_text, "{case}");
+                }
+            }
+        }
+
+        let options = |script, mark_glides| GentufaWebOptions {
+            script,
+            phonemes: PhonemeRenderOptions {
+                mark_stress: StressMark::Acute,
+                mark_glides,
+            },
+            ..GentufaWebOptions::default()
+        };
+        for (script, bau) in [
+            (GentufaScript::Cyrillic, "баў"),
+            (GentufaScript::Zbalermorna, "\u{ED90}\u{EDA9}"),
+        ] {
+            let success =
+                parse_success_with_options("mi klama bau do", options(script, GlideMark::None));
+            assert!(
+                success
+                    .blocks_layout
+                    .blocks
+                    .iter()
+                    .any(|block| block.display_text == bau),
+                "{script:?}: no {bau:?} leaf"
+            );
+            assert_eq!(
+                modal_slot_display_texts(&success, script),
+                BTreeSet::from([bau.to_owned()]),
+                "{script:?}"
+            );
+            let outgoing = outgoing_tooltip_for_block(&success, "klama");
+            let do_text = if script == GentufaScript::Cyrillic {
+                "до"
+            } else {
+                "\u{ED91}\u{EDA3}"
+            };
+            assert!(
+                outgoing
+                    .rows
+                    .iter()
+                    .any(|row| row.label.full_key() == "k<bau>" && row.target_text == do_text),
+                "{script:?}: {:?}",
+                outgoing.rows
+            );
+        }
+
+        let success = parse_success_with_options(
+            "mi klama fi'o tavla do",
+            options(GentufaScript::Cyrillic, GlideMark::Breve),
+        );
+        assert!(
+            success
+                .blocks_layout
+                .blocks
+                .iter()
+                .any(|block| block.display_text == "та\u{301}вла"),
+            "no stressed tavla leaf"
+        );
+        assert_eq!(
+            modal_slot_display_texts(&success, GentufaScript::Cyrillic),
+            BTreeSet::from(["фио тавла".to_owned()])
+        );
+
+        // Latin keeps the preference: no glide mark when glides are off.
+        let latin = parse_success_with_options(
+            "mi klama bau do",
+            options(GentufaScript::Latin, GlideMark::None),
+        );
+        assert!(
+            latin
+                .blocks_layout
+                .blocks
+                .iter()
+                .any(|block| block.display_text == "bau")
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn other_orthography_block_views_write_faho_and_zei_texts() {
+        // The display segmentation must read these texts as morphology does.
+        // Otherwise the view falls back to the typed text, and the surface
+        // text and the tooltip targets stay Latin.
+        let zbalermorna_lo_broda_zei_zoi = "\u{ed84}\u{eda3} \u{ed90}\u{ed94}\u{eda3}\u{ed98}\u{ed91}\u{eda0} \u{ed95}\u{eda7} \u{ed95}\u{eda8}";
+        let zbalermorna_klama = "\u{ed82}\u{ed84}\u{eda0}\u{ed98}\u{ed87}\u{eda0}";
+        let cases = [
+            (
+                "mi klama fa'o hello world!",
+                GentufaScript::Latin,
+                "mi klama fa'o hello world!".to_owned(),
+                "mi".to_owned(),
+            ),
+            (
+                "mi klama fa'o hello world!",
+                GentufaScript::Cyrillic,
+                "ми кла\u{301}ма фао hello world!".to_owned(),
+                "ми".to_owned(),
+            ),
+            (
+                "mi klama fa'o hello world!",
+                GentufaScript::Zbalermorna,
+                format!(
+                    "\u{ed87}\u{eda2} {zbalermorna_klama} \u{ed83}\u{eda0}\u{ed8a}\u{eda3} hello world!"
+                ),
+                "\u{ed87}\u{eda2}".to_owned(),
+            ),
+            (
+                "lo broda zei zoi cu klama",
+                GentufaScript::Latin,
+                "lo broda zei zoi cu klama".to_owned(),
+                "lo broda zei zoi".to_owned(),
+            ),
+            (
+                "lo broda zei zoi cu klama",
+                GentufaScript::Cyrillic,
+                "ло бро\u{301}да зей зой шу кла\u{301}ма".to_owned(),
+                "ло бро\u{301}да зей зой".to_owned(),
+            ),
+            (
+                "lo broda zei zoi cu klama",
+                GentufaScript::Zbalermorna,
+                format!("{zbalermorna_lo_broda_zei_zoi} \u{ed86}\u{eda4} {zbalermorna_klama}"),
+                zbalermorna_lo_broda_zei_zoi.to_owned(),
+            ),
+        ];
+        for (text, script, surface_text, x1_target) in cases {
+            let success = parse_success_with_options(
+                text,
+                GentufaWebOptions {
+                    script,
+                    ..GentufaWebOptions::default()
+                },
+            );
+            assert_eq!(success.surface_text, surface_text, "{script:?} {text:?}");
+            let outgoing = outgoing_tooltip_for_block(&success, "klama");
+            assert!(
+                row_target_texts(outgoing).contains(&x1_target),
+                "{script:?} {text:?}: {:?}",
+                row_target_texts(outgoing)
+            );
+        }
     }
 
     #[test]

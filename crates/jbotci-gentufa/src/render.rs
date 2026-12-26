@@ -14,10 +14,10 @@ use thiserror::Error;
 
 use crate::{
     GentufaBlock, GentufaBlocksLayout, GentufaScript, ReferenceLabel, ReferenceMarker,
-    ReferenceMarkerRole, math_alphanumeric_stem, reference_slot_display_text,
+    ReferenceMarkerRole, reference_slot_display_text, reference_stem_display_text,
 };
 #[cfg(test)]
-use crate::{GentufaBlockRole, ReferenceMarkerKind, ReferenceSlotLabel};
+use crate::{GentufaBlockRole, ReferenceMarkerKind, ReferenceSlotLabel, modal_word};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const OUTER_PADDING: f32 = 12.0;
@@ -600,6 +600,12 @@ impl TextRole {
     fn font_family(self, script: GentufaScript) -> &'static str {
         match (self, script) {
             (Self::LeafLabel | Self::NonleafLabel, GentufaScript::Zbalermorna) => "Crisa",
+            // A Zbalermorna reference label quotes words, so Crisa must come
+            // before the generic family. STIX stays first for the arrows,
+            // the digits and the brackets.
+            (Self::Reference, GentufaScript::Zbalermorna) => {
+                "STIX Two Text, STIX Two Math, Crisa, serif"
+            }
             (Self::Reference, _) => "STIX Two Text, STIX Two Math, serif",
             _ => "Noto Sans, STIX Two Math, sans-serif",
         }
@@ -1042,7 +1048,7 @@ fn reference_stack_bottoms<Tooltip, ReferenceTooltip>(
         .filter(|marker| marker.role == ReferenceMarkerRole::Referent)
     {
         let measured = measurer.measure(
-            &reference_label_text(&marker.label),
+            &reference_label_text(&marker.label, options.script),
             TextRole::Reference,
             options.script,
         )?;
@@ -1159,7 +1165,7 @@ fn required_block_width<Tooltip, ReferenceTooltip>(
         options.script,
     )?;
     width = width.max(referent_width + REF_PAD_X * 2.0);
-    let reference_text = reference_source_text(block.ref_markers.iter());
+    let reference_text = reference_source_text(block.ref_markers.iter(), options.script);
     width = width.max(
         measure_if_not_empty(
             measurer,
@@ -1207,7 +1213,7 @@ fn markers_width<'a, ReferenceTooltip: 'a>(
         width = width.max(
             measurer
                 .measure(
-                    &reference_label_text(&marker.label),
+                    &reference_label_text(&marker.label, script),
                     TextRole::Reference,
                     script,
                 )?
@@ -1233,25 +1239,27 @@ fn block_gloss_text<Tooltip, ReferenceTooltip>(
 #[ensures(true)]
 fn reference_source_text<'a, Tooltip: 'a>(
     markers: impl Iterator<Item = &'a ReferenceMarker<Tooltip>>,
+    script: GentufaScript,
 ) -> String {
     let mut parts = Vec::new();
     for marker in markers.filter(|marker| marker.role == ReferenceMarkerRole::Reference) {
         parts.push("→".to_owned());
-        parts.push(reference_label_text(&marker.label));
+        parts.push(reference_label_text(&marker.label, script));
     }
     parts.join(" ")
 }
 
+/// A label quotes Lojban words, so it uses the orthography of the diagram.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn reference_label_text(label: &ReferenceLabel) -> String {
-    let mut output = math_alphanumeric_stem(&label.stem);
+fn reference_label_text(label: &ReferenceLabel, script: GentufaScript) -> String {
+    let mut output = reference_stem_display_text(label, script);
     if let Some(occurrence) = label.occurrence {
         output.push_str(&subscript_number(occurrence));
     }
     if let Some(slot) = &label.slot {
         output.push('⟨');
-        output.push_str(&reference_slot_display_text(slot));
+        output.push_str(&reference_slot_display_text(slot, script));
         output.push('⟩');
     }
     output
@@ -1466,7 +1474,7 @@ fn add_referent_text<Tooltip, ReferenceTooltip>(
         let mut text = text_element(
             TextRole::Reference,
             options.script,
-            &reference_label_text(&marker.label),
+            &reference_label_text(&marker.label, options.script),
             group.budget.clone(),
         );
         text.attr("x", &format_float(x + REF_PAD_X));
@@ -1496,7 +1504,7 @@ fn add_reference_text<Tooltip, ReferenceTooltip>(
     height: f32,
     measurer: &mut TextMeasurer,
 ) -> Result<(), GentufaExportError> {
-    let text_value = reference_source_text(block.ref_markers.iter());
+    let text_value = reference_source_text(block.ref_markers.iter(), options.script);
     if text_value.is_empty() {
         return Ok(());
     }
@@ -2029,11 +2037,11 @@ mod tests {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Sumti,
             label: ReferenceLabel::new(
-                "b",
+                "b", WordKind::Gismu,
                 occurrence(2),
                 Some(ReferenceSlotLabel::Modal(vec![
-                    "mléca".to_owned(),
-                    "be\u{301}rvi".to_owned(),
+                    modal_word("mléca"),
+                    modal_word("be\u{301}rvi"),
                 ])),
             ),
             source: None,
@@ -2073,7 +2081,7 @@ mod tests {
             ref_markers: vec![ReferenceMarker {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Sumti,
-            label: ReferenceLabel::new("b", occurrence(2), Some(ReferenceSlotLabel::Numbered(1))),
+            label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(2), Some(ReferenceSlotLabel::Numbered(1))),
             source: None,
             tooltip: None,
             }],
@@ -2152,11 +2160,11 @@ mod tests {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Reference,
             label: ReferenceLabel::new(
-                "b",
+                "b", WordKind::Gismu,
                 occurrence(1),
                 Some(ReferenceSlotLabel::Modal(vec![
-                    "mleca".to_owned(),
-                    "bervi".to_owned(),
+                    modal_word("mleca"),
+                    modal_word("bervi"),
                 ])),
             ),
             source: None,
@@ -2411,7 +2419,7 @@ mod tests {
         ReferenceMarker {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Reference,
-            label: ReferenceLabel::new("b", occurrence(index + 1), None),
+            label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(index + 1), None),
             source: None,
             tooltip: None,
         }

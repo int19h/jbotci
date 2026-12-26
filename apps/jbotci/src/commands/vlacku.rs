@@ -748,7 +748,7 @@ fn render_vlacku_decomposition_piece(
     glyphs: GlyphStyle,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
-    let phoneme_options = phoneme_render_options(None, None, glyphs);
+    let phoneme_options = phoneme_render_options(None, None, glyphs, Orthography::Latin);
     let surface = Phonemes::from_canonical(piece.surface.clone())
         .map(|phonemes| phonemes.render(phoneme_options))
         .unwrap_or_else(|_| piece.surface.clone());

@@ -259,9 +259,16 @@ fn analyze_and_verify_projection(
                 .unwrap_or_else(|err| panic!("strict grouped oracle failed on {source:?}: {err}"));
             }
 
+            let surface = SourceSurface::new_or_latin(
+                source,
+                proj_opts.blocks.script,
+                &morph_opts,
+                proj_opts.blocks.phonemes,
+            )
+            .expect("an uncancelled surface");
             let projection = generated_model_gentufa_blocks_projection(
                 valid_tree,
-                source,
+                &surface,
                 &words,
                 &proj_opts,
                 &CancellationToken::never(),
@@ -2007,11 +2014,19 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
                 &ParseOptions::default(),
             )
             .expect("parse");
+            let projection_options = gentufa_blocks_projection_options(&options);
+            let surface = SourceSurface::new_or_latin(
+                &text,
+                projection_options.blocks.script,
+                &MorphologyOptions::default(),
+                projection_options.blocks.phonemes,
+            )
+            .expect("an uncancelled surface");
             let projection = generated_model_gentufa_blocks_projection(
                 &syntax,
-                &text,
+                &surface,
                 &words,
-                &gentufa_blocks_projection_options(&options),
+                &projection_options,
                 &CancellationToken::never(),
             )
             .expect("projection");

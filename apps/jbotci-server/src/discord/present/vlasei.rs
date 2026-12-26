@@ -159,6 +159,7 @@ fn tree_options(phonemes: PhonemeRenderOptions, decompose_lujvo: bool) -> TreeRe
         show_refs: false,
         decompose_lujvo,
         show_elided: false,
+        script: LojbanScript::Latin,
     }
 }
 

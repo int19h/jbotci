@@ -379,6 +379,7 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                     &jbotci_interrupt::CancellationToken::never(),
                 );
                 let data!(GentufaSourceAnalysis {
+                    morphology_options,
                     morphology,
                     parse: recovery,
                     ..
@@ -388,11 +389,19 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                 else {
                     panic!("{source} parses without recovery");
                 };
+                let projection_options = gentufa_blocks_projection_options(&options);
+                let surface = SourceSurface::new_or_latin(
+                    source,
+                    projection_options.blocks.script,
+                    &morphology_options,
+                    projection_options.blocks.phonemes,
+                )
+                .expect("an uncancelled surface");
                 let projection = generated_model_gentufa_blocks_projection(
                     &valid.parse_tree,
-                    source,
+                    &surface,
                     &words,
-                    &gentufa_blocks_projection_options(&options),
+                    &projection_options,
                     &jbotci_interrupt::CancellationToken::never(),
                 )
                 .unwrap();

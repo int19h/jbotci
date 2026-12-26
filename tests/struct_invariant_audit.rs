@@ -2030,10 +2030,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "source metadata is an intermediate projection from syntax ids and rendered words",
     ),
     (
-        "crates/jbotci-output/src/references.rs:TreeWordLabel",
-        "word labels are copied from already rendered tree word values",
-    ),
-    (
         "crates/jbotci-output/src/sexpr.rs:FlattenFrame",
         "private S-expression flatten traversal frame; stack sequencing controls pending and flattened child flow",
     ),

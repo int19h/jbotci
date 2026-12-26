@@ -1828,7 +1828,12 @@ mod linearity_tests {
                 vec![crate::ReferenceMarker {
                     role: crate::ReferenceMarkerRole::Referent,
                     kind: crate::ReferenceMarkerKind::Sumti,
-                    label: crate::ReferenceLabel::new("d", NonZeroUsize::new(10), None),
+                    label: crate::ReferenceLabel::new(
+                        "d",
+                        WordKind::Gismu,
+                        NonZeroUsize::new(10),
+                        None,
+                    ),
                     source: None,
                     tooltip: None,
                 }],
@@ -1851,7 +1856,12 @@ mod linearity_tests {
                     vec![crate::ReferenceMarker {
                         role: crate::ReferenceMarkerRole::Referent,
                         kind: crate::ReferenceMarkerKind::Sumti,
-                        label: crate::ReferenceLabel::new("d", NonZeroUsize::new(raw_id), None),
+                        label: crate::ReferenceLabel::new(
+                            "d",
+                            WordKind::Gismu,
+                            NonZeroUsize::new(raw_id),
+                            None,
+                        ),
                         source: None,
                         tooltip: None,
                     }],
@@ -1978,7 +1988,12 @@ mod linearity_tests {
                 vec![crate::ReferenceMarker {
                     role: crate::ReferenceMarkerRole::Referent,
                     kind: crate::ReferenceMarkerKind::Reference,
-                    label: crate::ReferenceLabel::new("b", NonZeroUsize::new(1), None),
+                    label: crate::ReferenceLabel::new(
+                        "b",
+                        WordKind::Gismu,
+                        NonZeroUsize::new(1),
+                        None,
+                    ),
                     source: None,
                     tooltip: None,
                 }],
@@ -2016,7 +2031,12 @@ mod linearity_tests {
                     vec![crate::ReferenceMarker {
                         role: crate::ReferenceMarkerRole::Referent,
                         kind: crate::ReferenceMarkerKind::Reference,
-                        label: crate::ReferenceLabel::new("b", NonZeroUsize::new(raw_id), None),
+                        label: crate::ReferenceLabel::new(
+                            "b",
+                            WordKind::Gismu,
+                            NonZeroUsize::new(raw_id),
+                            None,
+                        ),
                         source: None,
                         tooltip: None,
                     }],
