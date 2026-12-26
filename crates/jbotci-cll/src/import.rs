@@ -11196,6 +11196,7 @@ mod tests {
             site,
             example,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            crate::LojbanOrthography::Latin,
         );
         assert!(
             github.contains("| jbo | spageti | (Lojbanize) |"),
@@ -11205,6 +11206,7 @@ mod tests {
             site,
             example,
             CllRenderTarget::Markdown(CllMarkdownDialect::Discord),
+            crate::LojbanOrthography::Latin,
         );
         // Discord escapes the parentheses.
         assert!(discord.contains("spageti — \\(Lojbanize\\)\n"), "{discord}");
@@ -11212,7 +11214,8 @@ mod tests {
             CllRenderTarget::Html(CllLinkRenderMode::Web),
             CllRenderTarget::Html(CllLinkRenderMode::Plain),
         ] {
-            let html = crate::render_example(site, example, target);
+            let html =
+                crate::render_example(site, example, target, crate::LojbanOrthography::Latin);
             assert_eq!(html.matches("Lojbanize").count(), 1, "{html}");
         }
         assert_eq!(github.matches("Lojbanize").count(), 1, "{github}");

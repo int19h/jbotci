@@ -484,7 +484,7 @@ fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
         GentufaOrthography::Zbalermorna,
     ] {
         for word in ["klama", "bangu", "zmadu"] {
-            let shown = display_lojban_text(orthography, word);
+            let shown = display_lojban_text(orthography, word).into_owned();
             let (html, count) =
                 gimfihi_view_case(&shown, state.clone(), result.clone(), orthography);
             assert_eq!(count, 1, "{orthography:?} {word}: {html}");
@@ -549,7 +549,7 @@ fn vlacku_find_indexes_card_text_without_controls() {
         GentufaOrthography::Cyrillic,
         GentufaOrthography::Zbalermorna,
     ] {
-        let converted = display_lojban_text(orthography, "fa'onai");
+        let converted = display_lojban_text(orthography, "fa'onai").into_owned();
         assert_ne!(converted, "fa'onai", "{orthography:?}");
         let texts = vlacku_view_leaf_texts(&result, orthography);
         assert!(texts.contains(&"fa'onai".to_owned()), "{orthography:?}");
@@ -647,14 +647,14 @@ fn vlacku_marks_every_composition_and_message_label_in_index_order() {
         let zbalermorna = orthography == GentufaOrthography::Zbalermorna;
         for (query, expected) in [
             (
-                display_lojban_text(orthography, "spageti"),
+                display_lojban_text(orthography, "spageti").into_owned(),
                 if zbalermorna { 3 } else { 9 },
             ),
             (
-                display_lojban_text(orthography, "actce"),
+                display_lojban_text(orthography, "actce").into_owned(),
                 if zbalermorna { 1 } else { 3 },
             ),
-            (display_lojban_text(orthography, "kukte"), 2),
+            (display_lojban_text(orthography, "kukte").into_owned(), 2),
             ("Download".to_owned(), 1),
             ("model".to_owned(), 1),
         ] {
@@ -838,7 +838,7 @@ fn cll_test_block_view(block: &CllBlock, orthography: GentufaOrthography) -> Pag
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
         orthography,
-        language: None,
+        language: CllLanguageScope::OUTSIDE,
     };
     freeze_page_find_view(cll_block_view(context, block))
 }
@@ -874,7 +874,7 @@ fn cll_test_heading_view(
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
         orthography,
-        language: None,
+        language: CllLanguageScope::OUTSIDE,
     };
     freeze_page_find_view(cukta_section_view(
         context,
@@ -930,9 +930,13 @@ pub(crate) fn cll_test_inline_texts(
             pending_cukta_scroll: use_signal(|| None),
             base_path: "",
             orthography,
-            language: None,
+            language: CllLanguageScope::OUTSIDE,
         };
-        freeze_page_find_view(cll_inlines_view(context, &inlines, lojban_context))
+        freeze_page_find_view(cll_inlines_view(
+            context,
+            &inlines,
+            CllLanguageScope::lojban_if(lojban_context),
+        ))
     })
 }
 

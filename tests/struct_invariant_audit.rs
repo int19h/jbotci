@@ -1094,8 +1094,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A test visitor that collects formulas; any list of formulas can occur.",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:BlockPlainTextVisitor",
-        "plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:BlockTextVisitor",
+        "block text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:ChrestomathyGroupVisitor",
@@ -1110,8 +1110,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test counters for one walk of the vendored cmavo tables",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:InlinePlainTextVisitor",
-        "inline plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:InlineTextVisitor",
+        "inline text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:LinkKindCounter",
@@ -1132,6 +1132,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/lib.rs:XmlCmavoCell",
         "test record of one vendored cmavo cell. The tag is the element name and the text is the visible cell text",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllLanguageScope",
+        "text in any scope is either Lojban or not; both values are valid",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllTextContext",
+        "every orthography can write text in every mode",
     ),
     (
         "crates/jbotci-cll/src/math.rs:MoAttributes",

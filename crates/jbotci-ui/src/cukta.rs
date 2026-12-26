@@ -1181,86 +1181,6 @@ pub(super) fn cukta_search_card_meta(card: &CuktaSearchResultCard) -> String {
     )
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn display_lojban_text(orthography: GentufaOrthography, text: &str) -> String {
-    render_lojban_text_for_orthography(text, orthography, display_lojban_phoneme_options())
-        .unwrap_or_else(|_| text.to_owned())
-}
-
-/// The orthography form of one cmavo-table word.
-///
-/// A word the morphology accepts uses that rendering. A word it rejects uses
-/// the loose orthography map, so the selected orthography still applies.
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn display_cmavo_word(orthography: GentufaOrthography, text: &str) -> String {
-    match render_lojban_text_for_orthography(text, orthography, display_lojban_phoneme_options()) {
-        Ok(rendered) => rendered,
-        Err(_) => render_loose_latin_text_for_orthography(orthography, text),
-    }
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn display_lujvo_fragment(
-    orthography: GentufaOrthography,
-    text: &str,
-    kind: LujvoFragmentKind,
-) -> String {
-    render_lujvo_fragment_for_orthography(text, kind, orthography, display_lojban_phoneme_options())
-        .unwrap_or_else(|error| format!("⟨{error}: {text}⟩"))
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn display_lojban_text_if(
-    orthography: GentufaOrthography,
-    text: &str,
-    lojban_context: bool,
-) -> String {
-    if lojban_context {
-        display_lojban_text(orthography, text)
-    } else {
-        text.to_owned()
-    }
-}
-
-#[requires(true)]
-#[ensures(!matches!(ret.mark_stress, StressMark::Acute | StressMark::Caps))]
-#[ensures(ret.mark_glides == GlideMark::Breve)]
-pub(super) fn display_lojban_phoneme_options() -> PhonemeRenderOptions {
-    PhonemeRenderOptions {
-        mark_stress: StressMark::None,
-        mark_glides: GlideMark::Breve,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cll_link_text_is_lojban(kind: CllLinkKind) -> bool {
-    matches!(
-        kind,
-        CllLinkKind::Dictionary | CllLinkKind::Rafsi | CllLinkKind::Parse
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cll_kind_is_lojban(kind: &str) -> bool {
-    matches!(kind, "jbo" | "jbophrase" | "veljvo" | "rafsi")
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cll_display_text_for_kind(
-    orthography: GentufaOrthography,
-    kind: &str,
-    text: &str,
-) -> String {
-    display_lojban_text_if(orthography, text, cll_kind_is_lojban(kind))
-}
-
 /// One dictionary, rafsi or parse link around `child`.
 ///
 /// The caller builds `child`. A bracketed cmavo word uses this so the link
@@ -1424,24 +1344,6 @@ pub(super) fn cll_table_class(classes: &[String]) -> String {
         class_name.push_str(class);
     }
     class_name
-}
-
-/// Whether the reader's Lojban orthography applies to the text of a span.
-///
-/// The span is Lojban by the shared rule (`cll_lojban_context`), so an
-/// English phrase inside a Lojban line keeps its letters. A Zbalermorna
-/// example keeps its own orthography when the reader changes the orthography
-/// used for ordinary Lojban text.
-#[requires(true)]
-#[ensures(kind.role() == Some(CllPhraseRole::Zbalermorna) -> !ret)]
-#[ensures(kind.role() != Some(CllPhraseRole::Zbalermorna) -> ret == cll_lojban_context(lojban_context, kind, language))]
-pub(super) fn cll_span_uses_lojban_orthography(
-    kind: &CllLanguageSpanKind,
-    language: Option<&CllLanguage>,
-    lojban_context: bool,
-) -> bool {
-    kind.role() != Some(CllPhraseRole::Zbalermorna)
-        && cll_lojban_context(lojban_context, kind, language)
 }
 
 #[requires(true)]
@@ -1977,7 +1879,7 @@ mod tests {
 
 /// What every CLL view builder needs: the site for example lookups, the
 /// scroll intent that links set, the base path, the page orthography and the
-/// language that the enclosing elements give.
+/// language scope that the enclosing elements give.
 #[invariant(true)]
 #[derive(Clone, Copy)]
 pub(super) struct CllViewContext<'a> {
@@ -1985,30 +1887,21 @@ pub(super) struct CllViewContext<'a> {
     pub(super) pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     pub(super) base_path: &'a str,
     pub(super) orthography: GentufaOrthography,
-    /// The nearest language of an enclosing element, such as a table cell
-    /// marked `jbo`. Text that has no language of its own has this one.
-    pub(super) language: Option<&'a CllLanguage>,
+    /// The language scope of the enclosing elements, such as a table cell
+    /// marked `jbo`. It decides for text that has no language of its own.
+    pub(super) language: CllLanguageScope,
 }
 
-impl<'a> CllViewContext<'a> {
-    /// The context inside an element whose own language is `language`. An
-    /// element without one keeps the language around it, and an element
-    /// with one overrides it, as `xml:lang` does.
+impl CllViewContext<'_> {
+    /// The context inside an element whose own language is `language`, by
+    /// the shared rule of `CllLanguageScope::within`.
     #[requires(true)]
-    #[ensures(ret.language == language.or(self.language))]
-    pub(super) fn within_language(self, language: Option<&'a CllLanguage>) -> Self {
+    #[ensures(ret.language == self.language.within(language))]
+    pub(super) fn within_language(self, language: Option<&CllLanguage>) -> Self {
         Self {
-            language: language.or(self.language),
+            language: self.language.within(language),
             ..self
         }
-    }
-
-    /// Whether text that has no language of its own is Lojban here, so the
-    /// page draws it in the reader's orthography.
-    #[requires(true)]
-    #[ensures(ret == self.language.is_some_and(CllLanguage::is_lojban))]
-    pub(super) fn text_is_lojban(self) -> bool {
-        self.language.is_some_and(CllLanguage::is_lojban)
     }
 }
 
@@ -2031,7 +1924,7 @@ pub(super) fn cukta_main_view(
         pending_cukta_scroll,
         base_path,
         orthography,
-        language: None,
+        language: CllLanguageScope::OUTSIDE,
     };
     let content = match &page.page_kind {
         CuktaPageKind::Section {
@@ -2164,7 +2057,7 @@ pub(super) fn cukta_section_view(
     heading_inlines.extend(cll_inline_children(
         context,
         &heading.title_inlines,
-        context.text_is_lojban(),
+        context.language,
     ));
     let mut heading_children = vec![page_find_wrap(
         page_find_run(heading_inlines),
@@ -2295,8 +2188,9 @@ fn cukta_index_path_view(context: CllViewContext<'_>, path: &CllIndexPath) -> Pa
         if position > 0 {
             children.push(page_find_text("; "));
         }
-        let lojban = term.language.as_ref().is_some_and(CllLanguage::is_lojban);
-        let view = cll_inlines_view(context, &term.inlines, lojban);
+        // A term is Lojban only by its own language.
+        let scope = CllLanguageScope::OUTSIDE.within(term.language.as_ref());
+        let view = cll_inlines_view(context, &term.inlines, scope);
         children.push(match &term.language {
             Some(language) => {
                 let language = language.as_str().to_owned();
@@ -2496,11 +2390,11 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             inlines,
             text,
         } => {
-            let lojban = context.within_language(language.as_ref()).text_is_lojban();
+            let scope = context.language.within(language.as_ref());
             let content = if inlines.is_empty() {
-                page_find_text(display_lojban_text_if(context.orthography, text, lojban))
+                page_find_text(scope.display_text(context.orthography, text))
             } else {
-                cll_inlines_view(context, inlines, lojban)
+                cll_inlines_view(context, inlines, scope)
             };
             if role
                 .as_ref()
@@ -2572,16 +2466,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                     .iter()
                     .map(|line| {
                         let kind = line.kind.as_str();
-                        let mut text =
-                            cll_display_text_for_kind(context.orthography, kind, &line.text);
-                        // The comment is not Lojban, so it keeps the Latin
-                        // orthography.
-                        if let Some(comment) = &line.comment {
-                            if !text.is_empty() {
-                                text.push(' ');
-                            }
-                            text.push_str(comment);
-                        }
+                        let text = line.display_text_in(context.orthography);
                         page_find_wrap(page_find_text(text), move |children| {
                             rsx! { p { class: "cll-ig-line cll-ig-{kind}", {children} } }
                         })
@@ -2615,7 +2500,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             let mut children = Vec::new();
             if let Some(caption) = caption {
                 children.push(page_find_wrap(
-                    cll_inlines_view(context, caption, context.text_is_lojban()),
+                    cll_inlines_view(context, caption, context.language),
                     |children| {
                         rsx! { caption { {children} } }
                     },
@@ -2662,7 +2547,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                         .map(|cell| {
                             let content = match cell {
                                 Some(inlines) => {
-                                    cll_inlines_view(context, inlines, context.text_is_lojban())
+                                    cll_inlines_view(context, inlines, context.language)
                                 }
                                 None => page_find_empty(),
                             };
@@ -2686,7 +2571,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 .map(|entry| {
                     page_find_seq(vec![
                         page_find_wrap(
-                            cll_inlines_view(context, &entry.term, context.text_is_lojban()),
+                            cll_inlines_view(context, &entry.term, context.language),
                             |children| {
                                 rsx! { dt { {children} } }
                             },
@@ -2725,7 +2610,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             })];
             if let Some(title) = title {
                 children.push(page_find_wrap(
-                    cll_inlines_view(context, title, context.text_is_lojban()),
+                    cll_inlines_view(context, title, context.language),
                     |children| {
                         rsx! { figcaption { {children} } }
                     },
@@ -2766,7 +2651,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
         } => {
             let class_name = format!("cll-heading cll-heading-{level}");
             cll_anchored_view(
-                cll_inlines_view(context, inlines, context.text_is_lojban()),
+                cll_inlines_view(context, inlines, context.language),
                 id.clone(),
                 move |id, children| {
                     rsx! { h2 { id: "{id}", class: "{class_name}", {children} } }
@@ -2781,7 +2666,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             },
         ),
         CllBlock::Definition { id, body } => cll_anchored_view(
-            cll_inlines_view(context, body, context.text_is_lojban()),
+            cll_inlines_view(context, body, context.language),
             id.clone(),
             |id, children| {
                 rsx! { p { id: "{id}", class: "cll-definition", {children} } }
@@ -2825,7 +2710,11 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                         page_find_seq(vec![
                             page_find_wrap(page_find_text(kind), |children| rsx! { th { {children} } }),
                             page_find_wrap(
-                                cll_inlines_view(context, &line.body, line.kind.is_lojban()),
+                                cll_inlines_view(
+                                    context,
+                                    &line.body,
+                                    CllLanguageScope::lojban_if(line.kind.is_lojban()),
+                                ),
                                 |children| rsx! { td { {children} } },
                             ),
                             page_find_wrap(comment, move |children| {
@@ -2861,7 +2750,11 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                             page_find_wrap(page_find_text(kind), |children| {
                                 rsx! { span { class: "cll-lujvo-part-kind", {children} } }
                             }),
-                            cll_inlines_view(context, &part.body, part.kind.is_lojban()),
+                            cll_inlines_view(
+                                context,
+                                &part.body,
+                                CllLanguageScope::lojban_if(part.kind.is_lojban()),
+                            ),
                             match &part.comment {
                                 Some(comment) => {
                                     let language = comment
@@ -2895,7 +2788,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             })
         }
         CllBlock::GrammarTemplate { id, body } => cll_anchored_view(
-            cll_inlines_view(context, body, context.text_is_lojban()),
+            cll_inlines_view(context, body, context.language),
             id.clone(),
             |id, children| {
                 rsx! { p { id: "{id}", class: "cll-grammar-template", {children} } }
@@ -2957,9 +2850,9 @@ fn cll_table_row_view(
 pub(super) fn cll_inlines_view(
     context: CllViewContext<'_>,
     inlines: &[CllInline],
-    lojban_context: bool,
+    scope: CllLanguageScope,
 ) -> PageFindNode {
-    page_find_run(cll_inline_children(context, inlines, lojban_context))
+    page_find_run(cll_inline_children(context, inlines, scope))
 }
 
 /// The view of a lojbanization or lujvo-making line comment.
@@ -2972,10 +2865,7 @@ fn cll_line_comment_view(context: CllViewContext<'_>, comment: &CllLineComment) 
     cll_inlines_view(
         context,
         &comment.inlines,
-        comment
-            .language
-            .as_ref()
-            .is_some_and(CllLanguage::is_lojban),
+        CllLanguageScope::of_line_comment(comment),
     )
 }
 
@@ -2985,11 +2875,11 @@ fn cll_line_comment_view(context: CllViewContext<'_>, comment: &CllLineComment) 
 fn cll_inline_children(
     context: CllViewContext<'_>,
     inlines: &[CllInline],
-    lojban_context: bool,
+    scope: CllLanguageScope,
 ) -> Vec<PageFindNode> {
     inlines
         .iter()
-        .map(|inline| cll_inline_view(context, inline, lojban_context))
+        .map(|inline| cll_inline_view(context, inline, scope))
         .collect()
 }
 
@@ -2998,17 +2888,15 @@ fn cll_inline_children(
 fn cll_inline_view(
     context: CllViewContext<'_>,
     inline: &CllInline,
-    lojban_context: bool,
+    scope: CllLanguageScope,
 ) -> PageFindNode {
     let orthography = context.orthography;
     match inline {
-        CllInline::Text(text) => {
-            page_find_text(display_lojban_text_if(orthography, text, lojban_context))
-        }
+        CllInline::Text(text) => page_find_text(scope.display_text(orthography, text)),
         CllInline::Emphasis { inlines } | CllInline::Quote { inlines } => {
             let quote = matches!(inline, CllInline::Quote { .. });
             page_find_wrap(
-                page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+                page_find_seq(cll_inline_children(context, inlines, scope)),
                 move |children| {
                     if quote {
                         rsx! { q { {children} } }
@@ -3024,42 +2912,38 @@ fn cll_inline_view(
             inlines,
         } => {
             let class_name = cll_language_span_classes(kind);
-            let child_context =
-                cll_span_uses_lojban_orthography(kind, language.as_ref(), lojban_context);
+            let child_scope = scope.in_span(kind, language.as_ref());
             let language = language
                 .as_ref()
                 .map(|language| language.as_str().to_owned())
                 .unwrap_or_default();
             page_find_wrap(
-                page_find_seq(cll_inline_children(context, inlines, child_context)),
+                page_find_seq(cll_inline_children(context, inlines, child_scope)),
                 move |children| rsx! { span { class: "{class_name}", lang: "{language}", {children} } },
             )
         }
         CllInline::CiteTitle { inlines } => page_find_wrap(
-            page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+            page_find_seq(cll_inline_children(context, inlines, scope)),
             |children| rsx! { cite { {children} } },
         ),
         CllInline::Subscript { inlines } => page_find_wrap(
-            page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+            page_find_seq(cll_inline_children(context, inlines, scope)),
             |children| rsx! { sub { {children} } },
         ),
         CllInline::Superscript { inlines } => page_find_wrap(
-            page_find_seq(cll_inline_children(context, inlines, lojban_context)),
+            page_find_seq(cll_inline_children(context, inlines, scope)),
             |children| rsx! { sup { {children} } },
         ),
         CllInline::Link {
             target,
             inlines,
             kind,
-        } => {
-            let child_context = lojban_context || cll_link_text_is_lojban(*kind);
-            cll_link_view(
-                context,
-                target,
-                *kind,
-                page_find_seq(cll_inline_children(context, inlines, child_context)),
-            )
-        }
+        } => cll_link_view(
+            context,
+            target,
+            *kind,
+            page_find_seq(cll_inline_children(context, inlines, scope.in_link(*kind))),
+        ),
         CllInline::Code(text) => page_find_wrap(page_find_text(text.as_str()), |children| {
             rsx! { code { {children} } }
         }),
@@ -3070,9 +2954,9 @@ fn cll_inline_view(
         } => {
             let class_name = class_names("cll-elidable", &[("cll-elidable-forced", *forced)]);
             let content = if inlines.is_empty() {
-                page_find_text(display_lojban_text_if(orthography, shown, lojban_context))
+                page_find_text(scope.display_text(orthography, shown))
             } else {
-                page_find_seq(cll_inline_children(context, inlines, lojban_context))
+                page_find_seq(cll_inline_children(context, inlines, scope))
             };
             page_find_wrap(content, move |children| {
                 rsx! { span { class: "{class_name}", {children} } }
@@ -3177,14 +3061,14 @@ fn cll_interlinear_view(
             .iter()
             .map(|row| {
                 let kind = row.kind.as_str();
-                let row_context = row.kind.is_lojban();
+                let row_scope = CllLanguageScope::lojban_if(row.kind.is_lojban());
                 if aligned && row.kind.is_word_aligned() {
                     // Each aligned cell is its own run.
                     let cells = row
                         .cells
                         .iter()
                         .map(|cell| {
-                            page_find_wrap(cll_inlines_view(context, cell, row_context), |children| {
+                            page_find_wrap(cll_inlines_view(context, cell, row_scope), |children| {
                                 rsx! { td { class: "cll-ig-cell", {children} } }
                             })
                         })
@@ -3201,7 +3085,7 @@ fn cll_interlinear_view(
                     let inlines = row
                         .cells
                         .iter()
-                        .flat_map(|cell| cll_inline_children(context, cell, row_context))
+                        .flat_map(|cell| cll_inline_children(context, cell, row_scope))
                         .collect();
                     if aligned {
                         page_find_wrap(page_find_run(inlines), move |children| {
@@ -3236,7 +3120,8 @@ fn cll_interlinear_view(
             .iter()
             .filter_map(CllInterlinearLine::as_note)
             .map(|note| {
-                let content = cll_inlines_view(context, &note.inlines, false);
+                // A note is not Lojban.
+                let content = cll_inlines_view(context, &note.inlines, CllLanguageScope::OUTSIDE);
                 match note.kind {
                     CllInterlinearNoteKind::Natlang => page_find_wrap(content, |children| {
                         rsx! { p { class: "cll-ig-natlang-text cll-natlang", {children} } }
@@ -3268,7 +3153,7 @@ fn cll_cmavo_list_view(
         .iter()
         .map(|title| {
             page_find_wrap(
-                cll_inlines_view(context, title, context.text_is_lojban()),
+                cll_inlines_view(context, title, context.language),
                 |children| {
                     rsx! { p { class: "cll-cmavo-list-title", {children} } }
                 },
@@ -3281,7 +3166,7 @@ fn cll_cmavo_list_view(
             .iter()
             .map(|header| {
                 page_find_wrap(
-                    cll_inlines_view(context, header, context.text_is_lojban()),
+                    cll_inlines_view(context, header, context.language),
                     |children| {
                         rsx! { th { {children} } }
                     },
@@ -3358,7 +3243,7 @@ fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> 
             return page_find_composite(vec![
                 ("[".to_owned(), None),
                 (
-                    display_cmavo_word(orthography, word),
+                    display_cmavo_word(orthography, word).into_owned(),
                     Some(cll_cmavo_word_wrap(context, target)),
                 ),
                 ("]".to_owned(), None),
@@ -3379,7 +3264,7 @@ fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> 
                 .iter()
                 .map(|part| {
                     (
-                        display_cmavo_word(orthography, part.text),
+                        display_cmavo_word(orthography, part.text).into_owned(),
                         Some(cll_cmavo_word_wrap(context, part.target)),
                     )
                 })
@@ -3389,7 +3274,7 @@ fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> 
     cll_inlines_view(
         context,
         cell.inlines(),
-        context.within_language(cell.language()).text_is_lojban(),
+        context.language.within(cell.language()),
     )
 }
 

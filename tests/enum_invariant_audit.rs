@@ -1874,6 +1874,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "cukta request variants are validated from CLI/web mode parsing before execution",
     ),
     (
+        "crates/jbotci-cll/src/visitor.rs:ShownRunItem::Text",
+        "a run item holds shown text, and any text, empty text included, can be shown",
+    ),
+    (
         "crates/jbotci-source/src/indexed.rs:SourceText::Borrowed",
         "The borrow refers to a valid immutable UTF-8 string.",
     ),
@@ -2782,11 +2786,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "empty render nodes are meaningful intermediate values",
     ),
     (
-        "crates/jbotci-output/src/surface.rs:DisplaySpan::LojbanWord",
+        "crates/jbotci-orthography/src/surface.rs:DisplaySpan::LojbanWord",
         "display spans are private renderer ranges produced from validated word spans before source-bound clipping",
     ),
     (
-        "crates/jbotci-output/src/surface.rs:DisplaySpan::VerbatimText",
+        "crates/jbotci-orthography/src/surface.rs:DisplaySpan::VerbatimText",
         "verbatim display spans are private renderer ranges produced from validated quote spans before source-bound clipping",
     ),
     (

@@ -3,10 +3,12 @@ use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use jbotci_cll::{
     CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllIndexPath, CllInline,
-    CllInterlinearLine, CllInterlinearNoteKind, CllLanguage, CllLanguageSpanKind, CllLineComment,
-    CllLinkKind, CllPhraseRole, CllSimpleListOrientation, CllTableCell, cll_language_span_classes,
-    cll_link_href, cll_lojban_context, embedded_cll_site, wrap_ebnf_choice_lines,
+    CllInterlinearLine, CllInterlinearNoteKind, CllLanguage, CllLanguageScope, CllLineComment,
+    CllLinkKind, CllSimpleListOrientation, CllTableCell, cll_language_span_classes, cll_link_href,
+    display_cmavo_word, embedded_cll_site, wrap_ebnf_choice_lines,
 };
+#[cfg(test)]
+use jbotci_cll::{CllLanguageSpanKind, CllPhraseRole};
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextLink,
     DiagnosticTextRole, DiagnosticTextSegment, diagnostic_text_segments_text,
@@ -19,10 +21,9 @@ use jbotci_dialect::{
 };
 #[cfg(test)]
 use jbotci_gentufa::ReferenceMarkerKind;
-use jbotci_gentufa::render_loose_latin_text_for_orthography;
 use jbotci_output::{
-    GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark,
-    render_lojban_text_for_orthography, render_lujvo_fragment_for_orthography,
+    GlideMark, LujvoFragmentKind, PhonemeRenderOptions, StressMark, display_lojban_text,
+    display_lojban_text_if, display_lujvo_fragment,
 };
 use jbotci_source::{IndexedSource, LineColumn, ScalarOffset};
 use jbotci_web_core::CollisionScope;
