@@ -21,13 +21,14 @@ use crate::segment::{
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
 use crate::trace::MorphologyTraceLabel;
 use crate::{
-    Cmavo, ExpectedWordDetailKind, LexicalSegmentationAttempt, ModifierSegmentation,
-    MorphologyContext, MorphologyContextKind, MorphologyError, MorphologyErrorDetail,
-    MorphologyErrorDetailData, MorphologyErrorKind, MorphologyOptions, MorphologySegmentAttempt,
-    MorphologyWarning, MorphologyWarningKind, Phonemes, RecoveredMorphologySegmentAttempt,
-    RecoveredMorphologySegmentation, ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, ValsiUnit,
-    ValsiUnitData, Verbatim, Word, WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind,
-    canonical_text_eq, canonicalize_text, morphology_error_recovery_start,
+    Cmavo, DisplaySegmentAttempt, DisplaySegmentation, ExpectedWordDetailKind,
+    LexicalSegmentationAttempt, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
+    MorphologyError, MorphologyErrorDetail, MorphologyErrorDetailData, MorphologyErrorKind,
+    MorphologyOptions, MorphologySegmentAttempt, MorphologyWarning, MorphologyWarningKind,
+    Phonemes, RecoveredMorphologySegmentAttempt, RecoveredMorphologySegmentation,
+    ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, ValsiUnit, ValsiUnitData, Verbatim, Word,
+    WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind, canonical_text_eq, canonicalize_text,
+    morphology_error_recovery_start,
 };
 
 mod source_recognition_index;
@@ -283,7 +284,7 @@ pub(crate) fn segment_words_for_display_attempt(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
-) -> MorphologySegmentAttempt {
+) -> DisplaySegmentAttempt {
     let segmenter = Segmenter::new(input, options, source_id);
     segmenter.segment_display_attempt()
 }
@@ -504,12 +505,6 @@ impl SegmentMode {
             Self::Morphology => MorphologyTraceLabel::Segment,
             Self::Display => MorphologyTraceLabel::DisplaySegment,
         }
-    }
-
-    #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Morphology))]
-    fn consumes_faho(self) -> bool {
-        matches!(self, Self::Morphology)
     }
 }
 
@@ -842,14 +837,19 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn segment_display_attempt(mut self) -> MorphologySegmentAttempt {
+    fn segment_display_attempt(mut self) -> DisplaySegmentAttempt {
         self.trace_step(TraceLevel::Top, MorphologyTraceLabel::Display, 0, 0, || {
             None
         });
-        let result = self.segment_display();
+        let result = self.segment_display().map(|words| {
+            new!(DisplaySegmentation {
+                words,
+                faho_terminator: self.faho_terminator.take(),
+            })
+        });
         self.push_ignored_characters_advice();
         let trace = self.trace.finish();
-        new!(MorphologySegmentAttempt {
+        new!(DisplaySegmentAttempt {
             result,
             warnings: self.warnings,
             trace,
@@ -1082,7 +1082,13 @@ impl<'a> Segmenter<'a> {
                 if self.index == self.chars().len() {
                     break;
                 }
-                acc.extend(self.next_segment(SegmentMode::Display)?);
+                let segment = self.next_segment(SegmentMode::Display)?;
+                let reads_zei_operand =
+                    matches!(segment.as_slice(), [word] if word.cmavo() == Some(Cmavo::Zei));
+                acc.extend(segment);
+                if reads_zei_operand {
+                    self.read_display_zei_operand(&mut acc)?;
+                }
             }
         }
         // The loop breaks once the index is at the end, after its own load.
@@ -1092,6 +1098,29 @@ impl<'a> Segmenter<'a> {
             return Err(MorphologyError::Interrupted);
         }
         Ok(acc)
+    }
+
+    /// Read the words after a ZEI word in display mode.
+    ///
+    /// Morphology reads the word after ZEI as a plain word, after any Y
+    /// words (see `handle_zei`). A quote opener or `fa'o` there is only the
+    /// right part of the compound. Display reads the same words, so it reads
+    /// the same text as the parse. Unlike morphology, display keeps the Y
+    /// words, because the view writes them.
+    #[requires(true)]
+    #[ensures(acc.len() >= old(acc.len()))]
+    #[ensures(self.index <= self.chars().len())]
+    fn read_display_zei_operand(&mut self, acc: &mut Vec<WordLike>) -> Result<(), MorphologyError> {
+        self.skip_y_words(Some(acc));
+        let before_operand = self.index;
+        match self.next_plain_word() {
+            Ok(word) => acc.push(word),
+            Err(error) if error.is_interrupted() => return Err(error),
+            // Morphology also finds no operand here, so the parse fails. The
+            // next pass of the display loop reads the text again.
+            Err(_) => self.index = before_operand,
+        }
+        Ok(())
     }
 
     #[requires(true)]
@@ -1308,7 +1337,6 @@ impl<'a> Segmenter<'a> {
             return if pending.words.len() == 1 {
                 self.finish_segment(
                     pending.words.into_iter().next().expect("one raw word"),
-                    mode,
                     pending.start,
                 )
             } else {
@@ -1326,7 +1354,7 @@ impl<'a> Segmenter<'a> {
             1 => {
                 let word = words.pop().expect("one lexical word");
                 let start = word.span().char_start;
-                self.finish_segment(WordLike::bare(word), mode, start)
+                self.finish_segment(WordLike::bare(word), start)
             }
             _ => Ok(words.into_iter().map(WordLike::bare).collect()),
         }
@@ -1385,7 +1413,6 @@ impl<'a> Segmenter<'a> {
     fn finish_segment(
         &mut self,
         word: WordLike,
-        mode: SegmentMode,
         start: usize,
     ) -> Result<Vec<WordLike>, MorphologyError> {
         let word_cmavo = word.cmavo();
@@ -1444,7 +1471,9 @@ impl<'a> Segmenter<'a> {
             });
             return self.parsed_word_quote(word);
         }
-        if mode.consumes_faho() && word_cmavo == Some(Cmavo::Faho) {
+        // Both modes stop at `fa'o`. The text after it is not Lojban, so a
+        // display pass that read on could fail on text that the parse accepts.
+        if word_cmavo == Some(Cmavo::Faho) {
             self.trace_step(
                 TraceLevel::Detailed,
                 MorphologyTraceLabel::Faho,
@@ -1452,9 +1481,7 @@ impl<'a> Segmenter<'a> {
                 self.index,
                 || None,
             );
-            if self.source_spans.is_some() {
-                self.faho_terminator = word.source_spans().into_iter().next().cloned();
-            }
+            self.faho_terminator = word.source_spans().into_iter().next().cloned();
             self.index = self.chars().len();
             return Ok(vec![word]);
         }
@@ -2549,7 +2576,7 @@ impl<'a> Segmenter<'a> {
         marker_word_with_modifiers: WordLike,
     ) -> Result<Vec<WordLike>, MorphologyError> {
         let after_marker = self.index;
-        self.skip_y_words();
+        self.skip_y_words(None);
         let quote_context = word_like_context(
             &marker_word_with_modifiers,
             MorphologyContextKind::QuotedWord,
@@ -3104,7 +3131,7 @@ impl<'a> Segmenter<'a> {
         acc: &mut Vec<StreamUnit>,
         zei_word_with_modifiers: WordLike,
     ) -> Result<(), MorphologyError> {
-        self.skip_y_words();
+        self.skip_y_words(None);
         let (start, marker_end) =
             word_like_char_range(&zei_word_with_modifiers).expect("ZEI has a source span");
         let context = word_like_context(&zei_word_with_modifiers, MorphologyContextKind::Zei);
@@ -3306,9 +3333,10 @@ impl<'a> Segmenter<'a> {
         }
     }
 
+    /// Skip Y words. A display pass passes `kept` to keep the skipped words.
     #[requires(true)]
     #[ensures(self.index <= self.chars().len())]
-    fn skip_y_words(&mut self) {
+    fn skip_y_words(&mut self, mut kept: Option<&mut Vec<WordLike>>) {
         loop {
             self.skip_separators();
             let saved = self.index;
@@ -3316,6 +3344,9 @@ impl<'a> Segmenter<'a> {
             match self.next_plain_word() {
                 Ok(word) if is_y_word(&word) => {
                     self.record_word_like_spans(&word);
+                    if let Some(kept) = kept.as_deref_mut() {
+                        kept.push(word);
+                    }
                 }
                 _ => {
                     self.index = saved;
@@ -5702,15 +5733,16 @@ fn previous_non_comma(chars: &[char], mut index: usize) -> Option<(usize, char)>
 #[requires(true)]
 #[ensures(ret > 0)]
 fn indicator_word_max_length() -> usize {
-    static MAX_LENGTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *MAX_LENGTH.get_or_init(|| {
-        Cmavo::ALL
-            .iter()
-            .filter(|cmavo| cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai))
-            .map(|cmavo| crate::canonical_text_chars(cmavo.canonical_text()).count())
-            .max()
-            .expect("the cmavo table contains indicators")
-    })
+    static MAX_LENGTH: jbotci_process_table::ProcessTable<usize> =
+        jbotci_process_table::ProcessTable::new(|| {
+            Cmavo::ALL
+                .iter()
+                .filter(|cmavo| cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai))
+                .map(|cmavo| crate::canonical_text_chars(cmavo.canonical_text()).count())
+                .max()
+                .expect("the cmavo table contains indicators")
+        });
+    *MAX_LENGTH
 }
 
 #[requires(true)]

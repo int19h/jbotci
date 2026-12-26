@@ -519,17 +519,30 @@ mod memory_tests {
                 });
             }
         });
-        let other_result = other_rx.recv_timeout(std::time::Duration::from_secs(1));
+        // The other allocation either finishes, or enters this account's pause
+        // and waits there for good. Wait for whichever event comes first. The
+        // short timeout only paces the check of the pause count, so load on
+        // the runner cannot change the outcome.
+        let other_finished = loop {
+            match other_rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                Ok(()) => break true,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if pause.entered() == 2 => {}
+                Err(_) => break false,
+            }
+        };
+        let entered = pause.entered();
         let overlapping = account.snapshot();
         pause.release();
         let first = first_thread.join().unwrap();
         let second = second_thread.join().unwrap();
-        other_thread.join().unwrap();
         drop(pause);
+        // A failed check leaves the other thread blocked in the pause, so the
+        // test joins it only after the check.
         assert!(
-            other_result.is_ok(),
+            other_finished && entered == 2,
             "an allocation on another account must not join the pause"
         );
+        other_thread.join().unwrap();
         assert!(overlapping.is_none());
         let usage = account.snapshot().unwrap();
         assert_eq!((usage.live, usage.peak), (80, 112));
@@ -651,6 +664,7 @@ mod memory_tests {
         let [jbotci_server::FinalSample::Finished(usage)] = samples.as_slice() else {
             panic!("expected one final sample, got {samples:?}");
         };
+        assert_eq!(usage.live, 0, "a finished request owns no live bytes");
         (*usage, body)
     }
 
@@ -1152,6 +1166,105 @@ mod memory_tests {
         assert_eq!(stage, "after morphology");
     }
 
+    /// A parse interns its diagnostic payloads on its own thread. Once the
+    /// parse result drops, the account that ran the parse owns no live bytes,
+    /// also for a later parse on the same thread (#1335).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_finished_parse_leaves_no_charged_bytes() {
+        let request = jbotci_web_core::GentufaWebRequest {
+            text: "lu mi klama su do cusku li'u".to_owned(),
+            options: Default::default(),
+        };
+        let source = jbotci_source::IndexedSource::borrowed(&request.text);
+        for parse in ["first", "second"] {
+            let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+            with_budget_scope(Arc::clone(&account), || {
+                let cancellation = account.cancellation_token();
+                let morphology = jbotci_web_core::analyze_gentufa_morphology_indexed(
+                    &source,
+                    &request.options,
+                    &cancellation,
+                )
+                .unwrap();
+                let analysis = jbotci_web_core::complete_gentufa_indexed_analysis(
+                    &source,
+                    &request.options,
+                    morphology,
+                    &cancellation,
+                );
+                drop(analysis);
+            });
+            let usage = account.snapshot_for_test();
+            assert!(usage.peak > 0, "the {parse} parse ran in the scope");
+            assert_eq!(usage.live, 0, "live bytes after the {parse} parse");
+        }
+    }
+
+    /// A process table that a request builds belongs to no request: the
+    /// account that is active while it builds is not charged (#1335).
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_process_table_built_in_a_scope_is_not_charged() {
+        static TABLE: jbotci_process_table::ProcessTable<Vec<u8>> =
+            jbotci_process_table::ProcessTable::new(|| vec![7; 4096]);
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let read = with_budget_scope(Arc::clone(&account), || (TABLE.len(), TABLE[4095]));
+        assert_eq!(read, (4096, 7), "the table is readable");
+        let usage = account.snapshot_for_test();
+        assert_eq!((usage.live, usage.peak), (0, 0));
+    }
+
+    /// The control for the test above: the same table as a raw `LazyLock`
+    /// stays charged to the request that built it. So the test above can
+    /// tell the two apart.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_raw_lazy_static_built_in_a_scope_stays_charged() {
+        static RAW: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| vec![7; 4096]);
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        let read = with_budget_scope(Arc::clone(&account), || (RAW.len(), RAW[4095]));
+        assert_eq!(read, (4096, 7));
+        assert!(account.snapshot_for_test().live >= 4096);
+    }
+
+    /// A block that a request owns keeps its owner when it grows while a
+    /// process table builds, and its bytes come back when it drops.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_request_block_grown_during_a_table_build_stays_charged() {
+        thread_local! {
+            static BLOCK: std::cell::RefCell<Option<Vec<u8>>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        // The first access registers the slot's destructor, which can
+        // allocate. It happens here, outside the account.
+        BLOCK.with(|_| ());
+        let account = Arc::new(BudgetAccount::standalone(NonZeroUsize::MAX));
+        with_budget_scope(Arc::clone(&account), || {
+            BLOCK.with(|block| *block.borrow_mut() = Some(Vec::with_capacity(16)));
+            jbotci_process_table::build_outside_request(|| {
+                BLOCK.with(|block| {
+                    block
+                        .borrow_mut()
+                        .as_mut()
+                        .expect("the block was stored")
+                        .reserve(1 << 16)
+                })
+            });
+        });
+        assert!(
+            account.snapshot_for_test().live >= 1 << 16,
+            "the grown block stays charged to its account"
+        );
+        drop(BLOCK.with(|block| block.borrow_mut().take()));
+        assert_eq!(account.snapshot_for_test().live, 0);
+    }
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
@@ -1456,7 +1569,7 @@ mod memory_measurement_tests {
             "",
             &state,
             format,
-            jbotci_web_core::GentufaScript::Latin,
+            jbotci_web_core::GentufaOrthography::Latin,
         );
         http_probe(
             app,
@@ -1488,11 +1601,9 @@ mod memory_measurement_tests {
         response: ProbeResponse,
     ) {
         let test_case = &loaded.test_case;
-        assert!(
-            response.usage.is_some(),
-            "missing memory measurement for {format} {}",
-            test_case.id
-        );
+        let usage = response
+            .usage
+            .unwrap_or_else(|| panic!("missing memory measurement for {format} {}", test_case.id));
         let row = MeasurementRow {
             id: test_case.id.clone(),
             path: loaded.path.display().to_string(),
@@ -1502,14 +1613,99 @@ mod memory_measurement_tests {
                 .flatten(),
             format,
             utf16_units: text.encode_utf16().count(),
-            peak: response.usage.map(|usage| usage.peak),
-            live: response.usage.map(|usage| usage.live),
+            peak: Some(usage.peak),
+            live: Some(usage.live),
             status: response.status.as_u16(),
             tool_status: response.tool_status,
             error: response.error,
         };
         serde_json::to_writer(&mut *output, &row).unwrap();
         output.write_all(b"\n").unwrap();
+        // A finished request owns no live bytes (#1335). The row is written
+        // first, so the output file shows the failing row.
+        if usage.live != 0 {
+            output.flush().unwrap();
+            panic!(
+                "{} live request bytes after the admission for {format} {}",
+                usage.live, test_case.id
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn representative_sizing_rows_end_with_no_live_request_bytes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("tests/fixtures");
+        let policy = jbotci_server::ServerPolicy::default()
+            .with_request_memory_bytes_for_probe(
+                NonZeroUsize::new((isize::MAX as usize) - 2 * std::mem::size_of::<usize>())
+                    .unwrap(),
+            )
+            .with_source_total_units_for_probe(usize::MAX)
+            .with_deadline_for_probe(std::time::Duration::from_secs(3600));
+        let (app, probe) =
+            jbotci_server::router_with_policy_for_probe(measurement_config(), policy.clone());
+        let mut live = Vec::new();
+        // The first row of the real-text sweep, in every MCP format.
+        let mcp_path = root.join("adhoc/issues/issue-340-su-lu-boundary.toml");
+        let loaded = xtask_common::fixtures::load_fixture_path(&mcp_path).unwrap();
+        let text = cut_to_server_units(&loaded.test_case.lojban);
+        for format in ["tree", "brackets", "plain", "raw", "json", "svg", "png"] {
+            let response = measure_mcp(&app, &probe, text.clone(), None, format).await;
+            live.push((format, response.usage.expect("MCP final sample").live));
+        }
+        // The same text as a Discord publication. The representation text
+        // below is too long to publish, so only this row assembles a message
+        // and holds the admission in it.
+        for (label, diagram) in [
+            ("discord-text-published", false),
+            ("discord-image-published", true),
+        ] {
+            let probe = jbotci_server::measure_gentufa_publication_for_probe(
+                text.clone(),
+                None,
+                diagram,
+                policy.clone(),
+            )
+            .await;
+            assert!(
+                probe.after_encoding.is_some(),
+                "{label} assembles a message: {}",
+                probe.tool_status
+            );
+            live.push((label, probe.usage.expect("Discord final sample").live));
+        }
+        // The first row of the representation sweep, in every other form.
+        let representation_path = root.join("cll/chrestomathy/alice01.toml");
+        let loaded = xtask_common::fixtures::load_fixture_path(&representation_path).unwrap();
+        let text = cut_to_server_units(&loaded.test_case.lojban);
+        let response = measure_rest(&app, &probe, text.clone(), None).await;
+        live.push(("rest", response.usage.expect("REST final sample").live));
+        for (label, format) in [
+            ("export-svg", jbotci_web_core::GentufaExportFormat::Svg),
+            ("export-png", jbotci_web_core::GentufaExportFormat::Png),
+        ] {
+            let response = measure_export(&app, &probe, text.clone(), None, format).await;
+            live.push((label, response.usage.expect("export final sample").live));
+        }
+        for (label, diagram) in [("discord-text", false), ("discord-image", true)] {
+            let probe = jbotci_server::measure_gentufa_publication_for_probe(
+                text.clone(),
+                None,
+                diagram,
+                policy.clone(),
+            )
+            .await;
+            live.push((label, probe.usage.expect("Discord final sample").live));
+        }
+        live.retain(|(_, bytes)| *bytes != 0);
+        assert!(
+            live.is_empty(),
+            "live request bytes after the admission: {live:?}"
+        );
     }
 
     #[tokio::test]

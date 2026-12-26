@@ -20,11 +20,12 @@ use support::fixtures::{
     FixtureExport, FixtureSelector, GentufaOutputExpectation, JvozbaExpectation,
     JvozbaFixtureInput, JvozbaFixtureMode, JvozbaOutputExpectation, JvozbaSegmentExpectation,
     JvozbaSegmentKindExpectation, LoadedTestCase, MorphologyExpectation, MuplisForm,
-    OutputExpectations, Provenance, ProvenanceData, RecoveredExpectation, ReferenceExpectation,
-    ScriptBracketExpectations, SemanticsExpectations, SyntaxExpectation, TestCase, TextExpectation,
-    VlaseiOutputExpectation, XfailExpectation, filter_fixtures, fixture_morphology_options,
-    import_export_file, load_fixture_file, load_fixture_path, load_fixture_tree,
-    run_fixture_facets, run_fixture_facets_parallel, validate_fixture_tree, write_fixture_file,
+    OrthographyBracketExpectations, OutputExpectations, Provenance, ProvenanceData,
+    RecoveredExpectation, ReferenceExpectation, SemanticsExpectations, SyntaxExpectation, TestCase,
+    TextExpectation, VlaseiOutputExpectation, XfailExpectation, filter_fixtures,
+    fixture_morphology_options, import_export_file, load_fixture_file, load_fixture_path,
+    load_fixture_tree, run_fixture_facets, run_fixture_facets_parallel, validate_fixture_tree,
+    write_fixture_file,
 };
 
 #[cfg(any(feature = "expensive_contracts", not(debug_assertions)))]
@@ -1635,12 +1636,12 @@ fn writer_keeps_tree_and_output_values() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn writer_round_trips_script_brackets_and_show_elided_profile() {
-    let temp_root = temp_root("jbotci-fixtures-script-writer-test");
+fn writer_round_trips_orthography_brackets_and_show_elided_profile() {
+    let temp_root = temp_root("jbotci-fixtures-orthography-writer-test");
     fs::create_dir_all(&temp_root).expect("temp root");
     let fixture_path = temp_root.join("fixture.toml");
     let test_case = TestCase {
-        id: "adhoc.script-output".into(),
+        id: "adhoc.orthography-output".into(),
         lojban: "mi klama".into(),
         lojban_filename: None,
         dialect: None,
@@ -1651,20 +1652,22 @@ fn writer_round_trips_script_brackets_and_show_elided_profile() {
         expectations: Expectations {
             output: Some(OutputExpectations {
                 vlasei: Some(VlaseiOutputExpectation {
-                    brackets: Some(BracketExpectations::Scripts(ScriptBracketExpectations {
-                        latin: Some(TextExpectation {
-                            text: "(mi kláma)".into(),
-                            sha256: None,
-                        }),
-                        cyrillic: Some(TextExpectation {
-                            text: "(ми кла́ма)".into(),
-                            sha256: None,
-                        }),
-                        zbalermorna: Some(TextExpectation {
-                            text: "zbal".into(),
-                            sha256: None,
-                        }),
-                    })),
+                    brackets: Some(BracketExpectations::Orthographies(
+                        OrthographyBracketExpectations {
+                            latin: Some(TextExpectation {
+                                text: "(mi kláma)".into(),
+                                sha256: None,
+                            }),
+                            cyrillic: Some(TextExpectation {
+                                text: "(ми кла́ма)".into(),
+                                sha256: None,
+                            }),
+                            zbalermorna: Some(TextExpectation {
+                                text: "zbal".into(),
+                                sha256: None,
+                            }),
+                        },
+                    )),
                     ..VlaseiOutputExpectation::default()
                 }),
                 gentufa: Some(GentufaOutputExpectation {
@@ -1844,7 +1847,7 @@ brackets = "(mi kláma)"
         .expect("brackets expectation");
     assert_eq!(
         brackets
-            .expectation_for_script(jbotci_orthography::LojbanScript::Latin)
+            .expectation_for_orthography(jbotci_orthography::LojbanOrthography::Latin)
             .map(|expectation| expectation.text.as_str()),
         Some("(mi kláma)")
     );
@@ -1853,9 +1856,9 @@ brackets = "(mi kláma)"
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn available_facets_include_script_bracket_expectations() {
+fn available_facets_include_orthography_bracket_expectations() {
     let case = TestCase {
-        id: "adhoc.script-brackets".into(),
+        id: "adhoc.orthography-brackets".into(),
         lojban: "mi klama".into(),
         lojban_filename: None,
         dialect: None,
@@ -1866,20 +1869,22 @@ fn available_facets_include_script_bracket_expectations() {
         expectations: Expectations {
             output: Some(OutputExpectations {
                 vlasei: Some(VlaseiOutputExpectation {
-                    brackets: Some(BracketExpectations::Scripts(ScriptBracketExpectations {
-                        latin: Some(TextExpectation {
-                            text: "(mi kláma)".into(),
-                            sha256: None,
-                        }),
-                        cyrillic: Some(TextExpectation {
-                            text: "(ми кла́ма)".into(),
-                            sha256: None,
-                        }),
-                        zbalermorna: Some(TextExpectation {
-                            text: "zbal".into(),
-                            sha256: None,
-                        }),
-                    })),
+                    brackets: Some(BracketExpectations::Orthographies(
+                        OrthographyBracketExpectations {
+                            latin: Some(TextExpectation {
+                                text: "(mi kláma)".into(),
+                                sha256: None,
+                            }),
+                            cyrillic: Some(TextExpectation {
+                                text: "(ми кла́ма)".into(),
+                                sha256: None,
+                            }),
+                            zbalermorna: Some(TextExpectation {
+                                text: "zbal".into(),
+                                sha256: None,
+                            }),
+                        },
+                    )),
                     ..VlaseiOutputExpectation::default()
                 }),
                 ..OutputExpectations::default()

@@ -5,7 +5,7 @@
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{LujvoPart, PhonemeRenderOptions, WordKind, WordLike, WordLikeData};
 use jbotci_output::{
-    BracketRenderOptions, GlyphStyle, LojbanScript, TreeRenderOptions,
+    BracketRenderOptions, GlyphStyle, LojbanOrthography, TreeRenderOptions,
     pretty_morphology_brackets_with_limit, pretty_morphology_tree_with_limit,
     pretty_recovered_morphology_brackets_with_limit, pretty_recovered_morphology_tree_with_limit,
 };
@@ -139,7 +139,7 @@ fn bracket_options(phonemes: PhonemeRenderOptions, decompose_lujvo: bool) -> Bra
     BracketRenderOptions {
         color: false,
         phonemes,
-        script: LojbanScript::Latin,
+        orthography: LojbanOrthography::Latin,
         glyphs: GlyphStyle::Unicode,
         decompose_lujvo,
         insert_hair_space: false,
@@ -159,6 +159,7 @@ fn tree_options(phonemes: PhonemeRenderOptions, decompose_lujvo: bool) -> TreeRe
         show_refs: false,
         decompose_lujvo,
         show_elided: false,
+        orthography: LojbanOrthography::Latin,
     }
 }
 

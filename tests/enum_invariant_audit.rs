@@ -2726,6 +2726,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference display slot is projected from validated semantic PlaceSlot values",
     ),
     (
+        "crates/jbotci-output/src/references.rs:ReferenceSlotWord::Word",
+        "the wrapped ReferenceLabelWord carries its own non-empty text invariant",
+    ),
+    (
         "crates/jbotci-output/src/sexpr.rs:LeafRole::Elided",
         "unit leaf role is a closed renderer style selector with no payload",
     ),
@@ -2796,6 +2800,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/tree.rs:TreeValue::Syntax",
         "syntax provenance wrapper delegates rendered value validity to its payload",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:TreeValue::Phonemes",
+        "phoneme payload is a validated Phonemes value with no extra enum-level rule",
     ),
     (
         "crates/jbotci-output/src/tree.rs:TreeValue::Text",
@@ -3722,8 +3730,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This test command carries the pass request.",
     ),
     (
-        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Script",
-        "Every script is a valid request.",
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::Orthography",
+        "Every orthography is a valid request.",
     ),
     (
         "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::GentufaView",
@@ -3852,6 +3860,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:NoteLinkRoute::NoteLinkPage",
         "the note-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:ReferenceLabelRoute::ReferenceLabelPage",
+        "the reference-label DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:TooltipCardsRoute::TooltipCardsPage",
@@ -4191,11 +4203,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "xtask-common/src/fixtures/mod.rs:BracketExpectations::Legacy",
-        "fixture bracket expectation wrapper delegates text validity to TextExpectation and restricts script selection through accessors",
+        "fixture bracket expectation wrapper delegates text validity to TextExpectation and restricts orthography selection through accessors",
     ),
     (
-        "xtask-common/src/fixtures/mod.rs:BracketExpectations::Scripts",
-        "fixture bracket expectation wrapper delegates per-script optionality to ScriptBracketExpectations",
+        "xtask-common/src/fixtures/mod.rs:BracketExpectations::Orthographies",
+        "fixture bracket expectation wrapper delegates per-orthography optionality to OrthographyBracketExpectations",
     ),
     (
         "xtask-common/src/fixtures/mod.rs:FixtureError::DuplicateId",

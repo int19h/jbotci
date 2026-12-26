@@ -2,6 +2,7 @@ use dioxus::core::{ElementId, Mutation};
 use dioxus::html::PlatformEventData;
 
 use super::*;
+use jbotci_gentufa::WordKind;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../tests/support/test_child_deadline.rs"]
@@ -34,14 +35,14 @@ fn TooltipCardsPage() -> Element {
         definition: Vec::new(),
         notes: Vec::new(),
         rows: vec![new!(ReferenceTooltipRow {
-            label: ReferenceLabel::new("k", None, None),
+            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
             target_text: "mi".to_owned(),
         })],
     });
     rsx! {
-        div { id: "missing", { render_dictionary_tooltip(&missing, TooltipHeadwordTrigger::for_link("", &missing.href, &missing), "", GentufaScript::Latin) } }
-        div { id: "known", { render_dictionary_tooltip(&known, TooltipHeadwordTrigger::for_link("", &known.href, &known), "", GentufaScript::Latin) } }
-        div { id: "reference", { render_reference_tooltip(&reference, "", GentufaScript::Latin) } }
+        div { id: "missing", { render_dictionary_tooltip(&missing, TooltipHeadwordTrigger::for_link("", &missing.href, &missing), "", GentufaOrthography::Latin) } }
+        div { id: "known", { render_dictionary_tooltip(&known, TooltipHeadwordTrigger::for_link("", &known.href, &known), "", GentufaOrthography::Latin) } }
+        div { id: "reference", { render_reference_tooltip(&reference, "", GentufaOrthography::Latin) } }
     }
 }
 
@@ -88,8 +89,8 @@ fn NoteLinkPage() -> Element {
         rows: Vec::new(),
     });
     rsx! {
-        div { id: "hover-card", { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::for_link("", &card.href, &card), "", GentufaScript::Latin) } }
-        div { id: "reference-card", { render_reference_tooltip(&reference, "", GentufaScript::Latin) } }
+        div { id: "hover-card", { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::for_link("", &card.href, &card), "", GentufaOrthography::Latin) } }
+        div { id: "reference-card", { render_reference_tooltip(&reference, "", GentufaOrthography::Latin) } }
     }
 }
 
@@ -139,7 +140,7 @@ fn CopyBlockPage() -> Element {
         can_add_to_jvozba: false,
     });
     rsx! {
-        { render_page_find_node(&vlacku_card_view(&card, signals, "", GentufaScript::Latin), &PageFindPaint::default()) }
+        { render_page_find_node(&vlacku_card_view(&card, signals, "", GentufaOrthography::Latin), &PageFindPaint::default()) }
     }
 }
 
@@ -337,7 +338,7 @@ fn CardLinkPage() -> Element {
         site: None,
         pending_cukta_scroll,
         base_path: "",
-        script: GentufaScript::Latin,
+        orthography: GentufaOrthography::Latin,
     };
     let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
     let card_signals = VlackuCardSignals {
@@ -347,25 +348,25 @@ fn CardLinkPage() -> Element {
     };
     rsx! {
         div { id: "jbobau-link-trigger",
-            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::for_link("", &jbobau.href, &jbobau), "", GentufaScript::Latin) }
+            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::for_link("", &jbobau.href, &jbobau), "", GentufaOrthography::Latin) }
         }
         div { id: "jbobau-other-trigger",
-            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::not_link_to_headword(), "", GentufaScript::Latin) }
+            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::not_link_to_headword(), "", GentufaOrthography::Latin) }
         }
         div { id: "tavlyzdani",
-            { render_dictionary_tooltip(&tavlyzdani, TooltipHeadwordTrigger::for_link("", &tavlyzdani.href, &tavlyzdani), "", GentufaScript::Latin) }
+            { render_dictionary_tooltip(&tavlyzdani, TooltipHeadwordTrigger::for_link("", &tavlyzdani.href, &tavlyzdani), "", GentufaOrthography::Latin) }
         }
         div { id: "reference-xamgu",
-            { render_reference_tooltip(&reference, "", GentufaScript::Latin) }
+            { render_reference_tooltip(&reference, "", GentufaOrthography::Latin) }
         }
         div { id: "reference-missing",
-            { render_reference_tooltip(&missing_reference, "", GentufaScript::Latin) }
+            { render_reference_tooltip(&missing_reference, "", GentufaOrthography::Latin) }
         }
         div { id: "block-title",
-            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaScript::Latin, hover, activity, export_task), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, hover, activity, export_task), &PageFindPaint::default()) }
         }
         div { id: "rafsi-zma",
-            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "zma" }) }
+            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "zma" }) }
         }
         div { id: "ebnf-rafsi",
             { render_page_find_node(&cll_ebnf_link_view(cll_context, "cll-ebnf-rafsi", page_find_text("kla"), Some("../vlacku?mode=rafsi&q=kla")), &PageFindPaint::default()) }
@@ -374,28 +375,28 @@ fn CardLinkPage() -> Element {
             { render_page_find_node(&cll_ebnf_token_view(cll_context, &CllEbnfToken::ElidableTerminator { body: "kla".to_owned(), href: Some("../vlacku?mode=rafsi&q=kla".to_owned()) }), &PageFindPaint::default()) }
         }
         div { id: "dictionary-aa",
-            { render_cll_link_with_child("a'a", CllLinkKind::Dictionary, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "a'a" }) }
+            { render_cll_link_with_child("a'a", CllLinkKind::Dictionary, pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "a'a" }) }
         }
         div { id: "canonical-ie",
-            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ie", "/vlacku/.ie", "", GentufaScript::Latin), &PageFindPaint::default()) }
+            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ie", "/vlacku/.ie", "", GentufaOrthography::Latin), &PageFindPaint::default()) }
         }
         div { id: "compound-cmavo",
-            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ma'uci'i", "/vlacku/ma'uci'i", "", GentufaScript::Latin), &PageFindPaint::default()) }
+            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ma'uci'i", "/vlacku/ma'uci'i", "", GentufaOrthography::Latin), &PageFindPaint::default()) }
         }
         div { id: "base-vlacku-word",
-            { render_cll_link_with_child("klama", CllLinkKind::Dictionary, pending_cukta_scroll, "/vlacku", GentufaScript::Latin, rsx! { "klama" }) }
+            { render_cll_link_with_child("klama", CllLinkKind::Dictionary, pending_cukta_scroll, "/vlacku", GentufaOrthography::Latin, rsx! { "klama" }) }
         }
         div { id: "base-vlacku-rafsi",
-            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "/vlacku", GentufaScript::Latin, rsx! { "zma" }) }
+            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "/vlacku", GentufaOrthography::Latin, rsx! { "zma" }) }
         }
         div { id: "outside-base",
-            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "klama", "/foo/vlacku/klama", "", GentufaScript::Latin), &PageFindPaint::default()) }
+            { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "klama", "/foo/vlacku/klama", "", GentufaOrthography::Latin), &PageFindPaint::default()) }
         }
         div { id: "gimfihi-klama",
-            { render_page_find_node(&dictionary_word_link_view("dictionary-tooltip-host", "klama", "/vlacku", GentufaScript::Latin), &PageFindPaint::default()) }
+            { render_page_find_node(&dictionary_word_link_view("dictionary-tooltip-host", "klama", "/vlacku", GentufaOrthography::Latin), &PageFindPaint::default()) }
         }
         div { id: "bracket-klama",
-            { render_page_find_node(&gentufa::gentufa_surface_output_view(&success, GentufaTextOutput::Groups, GentufaScript::Latin, gentufa::GentufaResultSerial::fresh(), ""), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_surface_output_view(&success, GentufaTextOutput::Groups, GentufaOrthography::Latin, gentufa::GentufaResultSerial::fresh(), ""), &PageFindPaint::default()) }
         }
         div { id: "card-link-end" }
     }
@@ -808,12 +809,12 @@ fn LabelCardsPage() -> Element {
     rsx! {
         div { id: "label-blocks",
             { gentufa::render_reference_overlay(&hover_state) }
-            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaScript::Latin, state, activity, export_task), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, state, activity, export_task), &PageFindPaint::default()) }
         }
         div { id: "label-tree",
-            { render_page_find_node(&gentufa::gentufa_tree_view(&success, state), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_tree_view(&success, GentufaOrthography::Latin, state), &PageFindPaint::default()) }
         }
-        ReferenceTooltipLayer { state, route: AppRoute::Gentufa, script: GentufaScript::Latin }
+        ReferenceTooltipLayer { state, route: AppRoute::Gentufa, orthography: GentufaOrthography::Latin }
     }
 }
 
@@ -1133,6 +1134,109 @@ fn second_click_without_pointer_and_touch_leave_no_arrows() {
     assert!(!html.contains("ref-highlight"), "{html}");
 }
 
+#[invariant(::ReferenceLabelPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum ReferenceLabelRoute {
+    #[route("/")]
+    ReferenceLabelPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn ReferenceLabelApp() -> Element {
+    rsx! { Router::<ReferenceLabelRoute> {} }
+}
+
+/// The blocks and the tree of `mi klama fi'o tavla do bau la lojban` in
+/// Cyrillic and in Zbalermorna. A label with a tooltip reads the router
+/// base path, so the page runs inside a router.
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn ReferenceLabelPage() -> Element {
+    rsx! {
+        div { id: "probe-cyrillic", { reference_label_probe(GentufaOrthography::Cyrillic) } }
+        div { id: "probe-zbalermorna", { reference_label_probe(GentufaOrthography::Zbalermorna) } }
+        div { id: "probe-done" }
+    }
+}
+
+/// The blocks and the tree of the probe text, parsed and drawn in `orthography`.
+#[requires(true)]
+#[ensures(true)]
+fn reference_label_probe(orthography: GentufaOrthography) -> Element {
+    let options = GentufaWebOptions {
+        orthography,
+        ..GentufaWebOptions::default()
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
+        &jbotci_source::IndexedSource::borrowed("mi klama fi'o tavla do bau la lojban"),
+        &options,
+    ) else {
+        panic!("the probe text parses");
+    };
+    let hover = use_signal(ReferenceInteractionState::default);
+    let activity = use_signal(AsyncActivityState::default);
+    let export_task = use_signal(|| None);
+    rsx! {
+        div { class: "probe-blocks",
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, orthography, hover, activity, export_task), &PageFindPaint::default()) }
+        }
+        div { class: "probe-tree",
+            { render_page_find_node(&gentufa::gentufa_tree_view(&success, orthography, hover), &PageFindPaint::default()) }
+        }
+        div { class: "probe-end" }
+    }
+}
+
+/// The web blocks and tree write the Lojban words of a reference label in
+/// the page orthography: the selbri abbreviation and the words of a modal
+/// tag. Place numbers keep the math digits.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn web_reference_labels_use_the_page_orthography() {
+    let mut dom = VirtualDom::new(ReferenceLabelApp);
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    for (section, next, stem, modal, bau) in [
+        (
+            "id=\"probe-cyrillic\"",
+            "id=\"probe-zbalermorna\"",
+            "к",
+            "⟨фио тавла⟩",
+            "⟨баў⟩",
+        ),
+        (
+            "id=\"probe-zbalermorna\"",
+            "id=\"probe-done\"",
+            "\u{ED82}",
+            "⟨\u{ED83}\u{EDA2}\u{ED8A}\u{EDA3} \u{ED81}\u{EDA0}\u{ED93}\u{ED84}\u{EDA0}⟩",
+            "⟨\u{ED90}\u{EDA9}⟩",
+        ),
+    ] {
+        let section_html = slice_between(&html, section, next);
+        for (start, end) in [
+            ("class=\"probe-blocks\"", "class=\"probe-tree\""),
+            ("class=\"probe-tree\"", "class=\"probe-end\""),
+        ] {
+            let view = slice_between(section_html, start, end);
+            for expected in [format!("<mi>{stem}</mi>"), modal.to_owned(), bau.to_owned()] {
+                assert!(
+                    view.contains(&expected),
+                    "{section} {start}: {expected}: {view}"
+                );
+            }
+            assert!(view.contains("⟨𝟣⟩"), "{section} {start}: {view}");
+            assert!(
+                !view.contains('𝑘') && !view.contains('𝖿'),
+                "{section} {start}: {view}"
+            );
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn card_link_html() -> String {
@@ -1323,7 +1427,7 @@ fn arrow_marker() -> HoveredReference {
     // label `->k` (role Reference, stem "k", no occurrence).
     HoveredReference {
         role: ReferenceMarkerRole::Reference,
-        label: ReferenceLabel::new("k", None, None),
+        label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
     }
 }
 

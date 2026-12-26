@@ -178,7 +178,7 @@ pub(super) fn render_gentufa_diagnostic_input_tooltip(
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let Some(tooltip) = tooltip else {
         return rsx! {};
@@ -200,7 +200,7 @@ pub(super) fn render_gentufa_diagnostic_input_tooltip(
                     active_diagnostic,
                     pending_cukta_scroll,
                     base_path,
-                    script,
+                    orthography,
                 ),
                 &PageFindPaint::default(),
             ) }
@@ -789,12 +789,12 @@ pub(super) fn merge_diagnostic_text_parts(
 
 #[requires(!part.text.is_empty())]
 #[ensures(!ret.is_empty())]
-pub(super) fn diagnostic_display_text_part_for_script(
+pub(super) fn diagnostic_display_text_part_for_orthography(
     part: &DiagnosticTextRenderPart,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> String {
     if part.role == DiagnosticTextRole::SpecificWord {
-        display_lojban_text(script, &part.text)
+        display_lojban_text(orthography, &part.text)
     } else {
         part.text.clone()
     }
@@ -1033,7 +1033,7 @@ pub(super) fn diagnostics_pane_view(
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let fallback_error = fallback_error.filter(|message| !message.is_empty());
     if diagnostics.is_empty() && fallback_error.is_none() {
@@ -1094,7 +1094,7 @@ pub(super) fn diagnostics_pane_view(
                             active_diagnostic,
                             pending_cukta_scroll,
                             base_path,
-                            script,
+                            orthography,
                         )
                     })
                     .collect(),
@@ -1122,7 +1122,7 @@ pub(super) fn diagnostic_card_view(
     active_diagnostic: Signal<Option<ActiveDiagnosticTarget>>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let card_class = diagnostic_card_class(diagnostic);
     let location = diagnostic_label_location(source, diagnostic.primary_label());
@@ -1131,7 +1131,7 @@ pub(super) fn diagnostic_card_view(
         location.line, location.column, diagnostic.message
     );
     let part_view = |part: &DiagnosticTextRenderPart| {
-        diagnostic_text_part_view(part, pending_cukta_scroll, base_path, script)
+        diagnostic_text_part_view(part, pending_cukta_scroll, base_path, orthography)
     };
     let mut children = vec![page_find_wrap(
         page_find_seq(vec![
@@ -1263,10 +1263,13 @@ pub(super) fn diagnostic_text_part_view(
     part: &DiagnosticTextRenderPart,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let class_name = diagnostic_text_role_class(part.role);
-    let label = page_find_text(diagnostic_display_text_part_for_script(part, script));
+    let label = page_find_text(diagnostic_display_text_part_for_orthography(
+        part,
+        orthography,
+    ));
     let Some(href) = diagnostic_text_part_href(part, base_path) else {
         return page_find_wrap(label, move |children| {
             rsx! { span { class: "{class_name}", {children} } }

@@ -59,7 +59,6 @@ pub(crate) struct PreparationProbe {
 #[invariant(admission.is_some() == wire.is_some())]
 #[derive(Debug, Clone)]
 pub(crate) struct AssembledMessage {
-    pub(crate) admission: Option<crate::execution::AdmittedWorkContext>,
     pub(crate) wire: Option<std::sync::Arc<PreparedDelivery>>,
     pub(crate) payload: MessagePayload,
     /// Where the source fields live (inline block or attachment).
@@ -68,6 +67,11 @@ pub(crate) struct AssembledMessage {
     pub(crate) header: RequestHeader,
     /// Whether the message shows an excerpt of the result.
     pub(crate) overflowed: bool,
+    /// The admission that the message was assembled in. It is the last
+    /// field, so it drops last: the fields above it were charged to the
+    /// admission, and they are freed before the admission can end and take
+    /// its final sample (#1335).
+    pub(crate) admission: Option<crate::execution::AdmittedWorkContext>,
 }
 
 /// Why assembly failed. Bounds and payload cases are violations the layout is
@@ -361,12 +365,12 @@ fn assemble_in_scope(
         attachments,
     )?;
     Ok(new!(AssembledMessage {
-        admission: None,
         wire: None,
         payload,
         store,
         header,
         overflowed,
+        admission: None,
     }))
 }
 

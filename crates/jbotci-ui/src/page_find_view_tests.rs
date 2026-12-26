@@ -5,8 +5,8 @@ use crate::page_find_fixtures::*;
 use std::cell::RefCell;
 
 thread_local! {
-    static VIEW_CASE: RefCell<Option<Rc<dyn Fn() -> PageFindView>>> = RefCell::new(None);
-    static VIEW_CASE_QUERY: RefCell<String> = RefCell::new(String::new());
+    static VIEW_CASE: RefCell<Option<Rc<dyn Fn() -> PageFindView>>> = const { RefCell::new(None) };
+    static VIEW_CASE_QUERY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 #[invariant(::ViewCasePage => true)]
@@ -174,7 +174,7 @@ pub(crate) fn gentufa_test_values(
             show_glosses,
             ..GentufaDisplayState::default()
         },
-        script: GentufaScript::Latin,
+        orthography: GentufaOrthography::Latin,
         result_serial: GentufaResultSerial::fresh(),
     }
 }
@@ -369,7 +369,7 @@ fn gimfihi_view_case(
     query: &str,
     committed: GimfihiWebState,
     result_state: GimfihiAsyncResultState,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> (String, usize) {
     render_page_find_view_case(query, move || {
         let draft = use_signal(GimfihiWebState::default);
@@ -382,7 +382,7 @@ fn gimfihi_view_case(
             committed_signal,
             result_signal,
             "",
-            script,
+            orthography,
         )
     })
 }
@@ -398,8 +398,12 @@ fn gimfihi_find_indexes_the_summary_status_and_paging() {
         .collect();
     let result = gimfihi_test_result(&state, 4, candidates);
     for query in ["cacta", "4 candidates, 3 shown", "Load more"] {
-        let (html, count) =
-            gimfihi_view_case(query, state.clone(), result.clone(), GentufaScript::Latin);
+        let (html, count) = gimfihi_view_case(
+            query,
+            state.clone(),
+            result.clone(),
+            GentufaOrthography::Latin,
+        );
         assert_eq!(count, 1, "{query}: {html}");
         assert_marks_follow_index(&html, count);
     }
@@ -409,7 +413,7 @@ fn gimfihi_find_indexes_the_summary_status_and_paging() {
         "No candidates found.",
         state.clone(),
         empty,
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
     );
     assert_eq!(count, 1, "{html}");
     assert_marks_follow_index(&html, count);
@@ -421,7 +425,7 @@ fn gimfihi_find_indexes_the_summary_status_and_paging() {
         "Loading gismu candidates.",
         state.clone(),
         stale,
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
     );
     assert_eq!(count, 1, "{html}");
     assert_marks_follow_index(&html, count);
@@ -432,7 +436,7 @@ fn gimfihi_find_indexes_the_summary_status_and_paging() {
         "the worker failed",
         state.clone(),
         failed,
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
     );
     assert_eq!(count, 1, "{html}");
 
@@ -444,7 +448,7 @@ fn gimfihi_find_indexes_the_summary_status_and_paging() {
         "Loading gismu candidates.",
         blank,
         loading,
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
     );
     assert_eq!(count, 0);
 }
@@ -456,25 +460,34 @@ fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
     let state = gimfihi_test_state(3, true);
     let result = gimfihi_test_result(&state, 2, gimfihi_collision_candidates());
 
-    let (html, count) =
-        gimfihi_view_case("bro", state.clone(), result.clone(), GentufaScript::Latin);
+    let (html, count) = gimfihi_view_case(
+        "bro",
+        state.clone(),
+        result.clone(),
+        GentufaOrthography::Latin,
+    );
     assert_eq!(count, 2, "{html}");
     assert_eq!(page_find_mark_indexes(&html), vec![0, 1]);
-    let (html, count) =
-        gimfihi_view_case("none", state.clone(), result.clone(), GentufaScript::Latin);
+    let (html, count) = gimfihi_view_case(
+        "none",
+        state.clone(),
+        result.clone(),
+        GentufaOrthography::Latin,
+    );
     assert_eq!(count, 1, "{html}");
     assert!(html.contains("gimfihi-rafsi-empty\"><mark"), "{html}");
 
-    // The claimants and the collision link show in the page script.
-    for script in [
-        GentufaScript::Latin,
-        GentufaScript::Cyrillic,
-        GentufaScript::Zbalermorna,
+    // The claimants and the collision link show in the page orthography.
+    for orthography in [
+        GentufaOrthography::Latin,
+        GentufaOrthography::Cyrillic,
+        GentufaOrthography::Zbalermorna,
     ] {
         for word in ["klama", "bangu", "zmadu"] {
-            let shown = display_lojban_text(script, word);
-            let (html, count) = gimfihi_view_case(&shown, state.clone(), result.clone(), script);
-            assert_eq!(count, 1, "{script:?} {word}: {html}");
+            let shown = display_lojban_text(orthography, word);
+            let (html, count) =
+                gimfihi_view_case(&shown, state.clone(), result.clone(), orthography);
+            assert_eq!(count, 1, "{orthography:?} {word}: {html}");
             assert_marks_follow_index(&html, count);
         }
     }
@@ -484,7 +497,7 @@ fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
     let mut hidden_result = result;
     hidden_result.state = Some(hidden.clone());
     hidden_result.result.state = hidden.clone();
-    let (_, count) = gimfihi_view_case("zmadu", hidden, hidden_result, GentufaScript::Latin);
+    let (_, count) = gimfihi_view_case("zmadu", hidden, hidden_result, GentufaOrthography::Latin);
     assert_eq!(count, 0);
 }
 #[test]
@@ -492,7 +505,7 @@ fn gimfihi_find_indexes_each_claimant_pill_and_the_empty_rafsi_cell() {
 #[ensures(true)]
 fn vlacku_find_indexes_card_text_without_controls() {
     let result = vlacku_card_test_result();
-    let texts = vlacku_view_leaf_texts(&result, GentufaScript::Latin);
+    let texts = vlacku_view_leaf_texts(&result, GentufaOrthography::Latin);
 
     for expected in [
         "semantic message",
@@ -532,19 +545,25 @@ fn vlacku_find_indexes_card_text_without_controls() {
     assert!(!texts.contains(&"Dictionary query".to_owned()));
     assert!(!texts.contains(&"jvozba".to_owned()));
 
-    for script in [GentufaScript::Cyrillic, GentufaScript::Zbalermorna] {
-        let converted = display_lojban_text(script, "fa'onai");
-        assert_ne!(converted, "fa'onai", "{script:?}");
-        let texts = vlacku_view_leaf_texts(&result, script);
-        assert!(texts.contains(&"fa'onai".to_owned()), "{script:?}");
-        assert!(!texts.contains(&converted), "{script:?}");
+    for orthography in [
+        GentufaOrthography::Cyrillic,
+        GentufaOrthography::Zbalermorna,
+    ] {
+        let converted = display_lojban_text(orthography, "fa'onai");
+        assert_ne!(converted, "fa'onai", "{orthography:?}");
+        let texts = vlacku_view_leaf_texts(&result, orthography);
+        assert!(texts.contains(&"fa'onai".to_owned()), "{orthography:?}");
+        assert!(!texts.contains(&converted), "{orthography:?}");
     }
 }
 
 /// The leaf texts of the dictionary page for `result`, in page order.
 #[requires(true)]
 #[ensures(true)]
-fn vlacku_view_leaf_texts(result: &VlackuWebResult, script: GentufaScript) -> Vec<String> {
+fn vlacku_view_leaf_texts(
+    result: &VlackuWebResult,
+    orthography: GentufaOrthography,
+) -> Vec<String> {
     let result = result.clone();
     page_find_view_leaf_texts(move || {
         let state = result.state.clone();
@@ -557,7 +576,7 @@ fn vlacku_view_leaf_texts(result: &VlackuWebResult, script: GentufaScript) -> Ve
             use_signal(|| None),
             use_signal(|| None),
             "",
-            script,
+            orthography,
         )
     })
 }
@@ -581,7 +600,7 @@ fn vlacku_test_signals(jvozba_open: bool) -> VlackuCardSignals {
 /// one page view.
 #[requires(true)]
 #[ensures(true)]
-fn composition_find_view(script: GentufaScript) -> PageFindView {
+fn composition_find_view(orthography: GentufaOrthography) -> PageFindView {
     let signals = vlacku_test_signals(false);
     let mut children = vec![semantic_search_message_view(
         "dictionary-empty",
@@ -590,7 +609,7 @@ fn composition_find_view(script: GentufaScript) -> PageFindView {
     children.extend(
         page_find_composition_cards()
             .iter()
-            .map(|card| vlacku_card_view(card, signals, "", script)),
+            .map(|card| vlacku_card_view(card, signals, "", orthography)),
     );
     freeze_page_find_view(page_find_seq(children))
 }
@@ -606,7 +625,7 @@ fn vlacku_marks_every_composition_and_message_label_in_index_order() {
     // whole word that shows one combined label. `actce`: the headword, the
     // pill surface and the source `actce'o`. `kukte`: one headword and one
     // combined label. The setup message renders its link label and the
-    // rest as two texts, in English in every script: `Download` and `model`
+    // rest as two texts, in English in every orthography: `Download` and `model`
     // each match once.
     //
     // Zbalermorna writes a word from its morphology, with stress, so a
@@ -620,32 +639,32 @@ fn vlacku_marks_every_composition_and_message_label_in_index_order() {
         format!("{SEMANTIC_SEARCH_SETUP_LINK_LABEL}{SEMANTIC_SEARCH_SETUP_LINK_SUFFIX}"),
         SEMANTIC_SEARCH_SETUP_MESSAGE
     );
-    for script in [
-        GentufaScript::Latin,
-        GentufaScript::Cyrillic,
-        GentufaScript::Zbalermorna,
+    for orthography in [
+        GentufaOrthography::Latin,
+        GentufaOrthography::Cyrillic,
+        GentufaOrthography::Zbalermorna,
     ] {
-        let zbalermorna = script == GentufaScript::Zbalermorna;
+        let zbalermorna = orthography == GentufaOrthography::Zbalermorna;
         for (query, expected) in [
             (
-                display_lojban_text(script, "spageti"),
+                display_lojban_text(orthography, "spageti"),
                 if zbalermorna { 3 } else { 9 },
             ),
             (
-                display_lojban_text(script, "actce"),
+                display_lojban_text(orthography, "actce"),
                 if zbalermorna { 1 } else { 3 },
             ),
-            (display_lojban_text(script, "kukte"), 2),
+            (display_lojban_text(orthography, "kukte"), 2),
             ("Download".to_owned(), 1),
             ("model".to_owned(), 1),
         ] {
             let (html, count) =
-                render_page_find_view_case(&query, move || composition_find_view(script));
-            assert_eq!(count, expected, "{script:?} {query}: {html}");
+                render_page_find_view_case(&query, move || composition_find_view(orthography));
+            assert_eq!(count, expected, "{orthography:?} {query}: {html}");
             assert_eq!(
                 page_find_mark_indexes(&html),
                 (0..expected).collect::<Vec<_>>(),
-                "{script:?} {query}: {html}"
+                "{orthography:?} {query}: {html}"
             );
         }
     }
@@ -662,7 +681,7 @@ fn rafsi_pills_respect_the_jvozba_guard() {
                 can_add_to_jvozba,
                 "fa'onai",
                 "fa",
-                GentufaScript::Latin,
+                GentufaOrthography::Latin,
             ))
         });
         assert_eq!(
@@ -813,12 +832,12 @@ fn gentufa_mekso_hits_cross_formula_edges() {
 /// The view of a CLL block, built inside a component.
 #[requires(true)]
 #[ensures(true)]
-fn cll_test_block_view(block: &CllBlock, script: GentufaScript) -> PageFindView {
+fn cll_test_block_view(block: &CllBlock, orthography: GentufaOrthography) -> PageFindView {
     let context = CllViewContext {
         site: None,
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
-        script,
+        orthography,
     };
     freeze_page_find_view(cll_block_view(context, block))
 }
@@ -826,9 +845,12 @@ fn cll_test_block_view(block: &CllBlock, script: GentufaScript) -> PageFindView 
 /// The leaf texts of a CLL block, in page order.
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn cll_test_block_texts(block: &CllBlock, script: GentufaScript) -> Vec<String> {
+pub(crate) fn cll_test_block_texts(
+    block: &CllBlock,
+    orthography: GentufaOrthography,
+) -> Vec<String> {
     let block = block.clone();
-    page_find_view_leaf_texts(move || cll_test_block_view(&block, script))
+    page_find_view_leaf_texts(move || cll_test_block_view(&block, orthography))
 }
 
 /// The leaf texts of a list of inlines, in page order.
@@ -836,7 +858,7 @@ pub(crate) fn cll_test_block_texts(block: &CllBlock, script: GentufaScript) -> V
 #[ensures(true)]
 pub(crate) fn cll_test_inline_texts(
     inlines: &[CllInline],
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     lojban_context: bool,
 ) -> Vec<String> {
     let inlines = inlines.to_vec();
@@ -845,7 +867,7 @@ pub(crate) fn cll_test_inline_texts(
             site: None,
             pending_cukta_scroll: use_signal(|| None),
             base_path: "",
-            script,
+            orthography,
         };
         freeze_page_find_view(cll_inlines_view(context, &inlines, lojban_context))
     })
@@ -854,10 +876,14 @@ pub(crate) fn cll_test_inline_texts(
 /// The number of results for `query` in a CLL block.
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn cll_test_block_count(query: &str, block: &CllBlock, script: GentufaScript) -> usize {
+pub(crate) fn cll_test_block_count(
+    query: &str,
+    block: &CllBlock,
+    orthography: GentufaOrthography,
+) -> usize {
     let block = block.clone();
     let (html, count) =
-        render_page_find_view_case(query, move || cll_test_block_view(&block, script));
+        render_page_find_view_case(query, move || cll_test_block_view(&block, orthography));
     assert_marks_follow_index(&html, count);
     count
 }
@@ -869,9 +895,9 @@ pub(crate) fn cll_test_block_count(query: &str, block: &CllBlock, script: Gentuf
 pub(crate) fn render_cll_test_block(
     block: &CllBlock,
     query: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
-    let view = cll_test_block_view(block, script);
+    let view = cll_test_block_view(block, orthography);
     let mut route_state = new!(PageFindRouteState {
         query: query.to_owned(),
         active_index: None,
@@ -902,7 +928,10 @@ pub(crate) fn render_cll_test_block(
 /// The leaf texts of a cukta page, in page order.
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn cukta_test_page_texts(page: &CuktaPageData, script: GentufaScript) -> Vec<String> {
+pub(crate) fn cukta_test_page_texts(
+    page: &CuktaPageData,
+    orthography: GentufaOrthography,
+) -> Vec<String> {
     let page = page.clone();
     page_find_view_leaf_texts(move || {
         cukta_main_view(
@@ -911,7 +940,7 @@ pub(crate) fn cukta_test_page_texts(page: &CuktaPageData, script: GentufaScript)
             use_signal(|| CuktaWebState::default()),
             use_signal(|| None),
             "",
-            script,
+            orthography,
         )
     })
 }
@@ -927,7 +956,7 @@ fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
             use_signal(CuktaWebState::default),
             use_signal(|| None),
             "",
-            GentufaScript::Latin,
+            GentufaOrthography::Latin,
         )
     });
     assert_marks_follow_index(&html, count);
@@ -996,7 +1025,7 @@ fn cukta_find_splits_only_the_elidable_terminator() {
         ],
     };
     assert_eq!(
-        cll_test_block_texts(&block, GentufaScript::Latin),
+        cll_test_block_texts(&block, GentufaOrthography::Latin),
         ["a", "/KU#/", "b", "/KU", "#", "/"]
     );
     let page = cukta_test_section(vec![block]);

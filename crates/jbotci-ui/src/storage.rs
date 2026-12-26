@@ -23,8 +23,10 @@ pub(super) fn load_settings() -> UserSettings {
     if let Some(theme) = storage_get("jbotci.theme").and_then(|value| parse_theme(&value)) {
         settings.theme = theme;
     }
-    if let Some(script) = storage_get("jbotci.script").and_then(|value| parse_script(&value)) {
-        settings.script = script;
+    if let Some(orthography) =
+        storage_get("jbotci.script").and_then(|value| parse_orthography(&value))
+    {
+        settings.orthography = orthography;
     }
     if let Some(stress) =
         storage_get("jbotci.output.stress").and_then(|value| parse_stress_mark(&value))
@@ -131,7 +133,7 @@ pub(super) fn glide_mark_storage_value(mark: GlideMark) -> &'static str {
 #[ensures(true)]
 pub(super) fn save_settings(settings: &UserSettings) {
     storage_set("jbotci.theme", theme_class(settings.theme));
-    storage_set("jbotci.script", script_class(settings.script));
+    storage_set("jbotci.script", orthography_class(settings.orthography));
     storage_set(
         "jbotci.output.stress",
         stress_mark_storage_value(settings.stress),
@@ -308,11 +310,11 @@ pub(super) fn format_vlacku_jvozba_items(items: &[VlackuJvozbaItem]) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn parse_script(value: &str) -> Option<GentufaScript> {
+pub(super) fn parse_orthography(value: &str) -> Option<GentufaOrthography> {
     match value {
-        "latin" => Some(GentufaScript::Latin),
-        "cyrillic" => Some(GentufaScript::Cyrillic),
-        "zbalermorna" => Some(GentufaScript::Zbalermorna),
+        "latin" => Some(GentufaOrthography::Latin),
+        "cyrillic" => Some(GentufaOrthography::Cyrillic),
+        "zbalermorna" => Some(GentufaOrthography::Zbalermorna),
         _ => None,
     }
 }
@@ -391,31 +393,31 @@ pub(super) fn session_storage_set(key: &str, value: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) static NATIVE_SESSION_STORAGE: OnceLock<
+pub(super) static NATIVE_SESSION_STORAGE: jbotci_process_table::ProcessTable<
     Mutex<std::collections::HashMap<String, String>>,
-> = OnceLock::new();
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn native_session_storage() -> &'static Mutex<std::collections::HashMap<String, String>>
 {
-    NATIVE_SESSION_STORAGE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+    &*NATIVE_SESSION_STORAGE
 }
 
 // Test builds keep native settings in memory. No test can read or write
 // the real user settings file, and no test must ask for this isolation.
 #[cfg(all(not(target_arch = "wasm32"), test))]
-pub(super) static NATIVE_SETTINGS_STORAGE: OnceLock<
+pub(super) static NATIVE_SETTINGS_STORAGE: jbotci_process_table::ProcessTable<
     Mutex<std::collections::BTreeMap<String, String>>,
-> = OnceLock::new();
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(std::collections::BTreeMap::new()));
 
 #[cfg(all(not(target_arch = "wasm32"), test))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn native_settings_storage() -> &'static Mutex<std::collections::BTreeMap<String, String>>
 {
-    NATIVE_SETTINGS_STORAGE.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+    &*NATIVE_SETTINGS_STORAGE
 }
 
 #[cfg(not(target_arch = "wasm32"))]
