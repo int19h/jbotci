@@ -98,6 +98,8 @@ fn push_provenance_toml(
             example_number,
             example_id,
             source_path,
+            lojban_divergence,
+            former_cll_example,
         }) => {
             push_optional_field(output, "chapter", chapter)?;
             push_optional_field(output, "appendix", appendix)?;
@@ -106,6 +108,8 @@ fn push_provenance_toml(
             push_optional_field(output, "example-number", example_number)?;
             push_optional_field(output, "example-id", example_id)?;
             push_optional_field(output, "source-path", source_path)?;
+            push_optional_field(output, "lojban-divergence", lojban_divergence)?;
+            push_optional_field(output, "former-cll-example", former_cll_example)?;
         }
         data!(Provenance::Muplis {
             collection_id,
@@ -309,6 +313,108 @@ mod tests {
     use super::format_test_case_toml;
     use crate::fixtures::{TestCase, load_fixture_path};
     use bityzba::requires;
+
+    /// A CLL Lojban divergence survives formatting, and the formatter
+    /// writes it on the line that the fixture file stores.
+    #[test]
+    #[requires(true)]
+    #[bityzba::ensures(true)]
+    fn cll_lojban_divergence_survives_fixture_formatting() {
+        let path = "tests/fixtures/cll/chapter-04/section-4.7/c4e7d3.2.toml";
+        let fixture = load_repo_fixture(path);
+        let stored =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path))
+                .unwrap();
+        let formatted = format_test_case_toml(&fixture).unwrap();
+        let provenance = |text: &str| {
+            text.split("\n\n")
+                .find(|block| block.starts_with("[[provenance]]"))
+                .map(str::to_owned)
+        };
+        assert_eq!(provenance(&formatted), provenance(&stored));
+        let reparsed: TestCase = toml::from_str(&formatted).unwrap();
+        assert_eq!(reparsed.provenance, fixture.provenance);
+        assert!(formatted.contains(
+            r#"lojban-divergence = { book-text = "cid,jr,spageti", reason = "comma-placement" }"#
+        ));
+    }
+
+    /// A former-example record survives formatting, and the formatter
+    /// writes it on the line that the fixture file stores.
+    #[test]
+    #[requires(true)]
+    #[bityzba::ensures(true)]
+    fn cll_former_example_survives_fixture_formatting() {
+        let path = "tests/fixtures/cll/chapter-06/section-6.2/c6e2d2.toml";
+        let fixture = load_repo_fixture(path);
+        let stored =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path))
+                .unwrap();
+        let formatted = format_test_case_toml(&fixture).unwrap();
+        let provenance = |text: &str| {
+            text.split("\n\n")
+                .find(|block| block.starts_with("[[provenance]]"))
+                .map(str::to_owned)
+        };
+        assert_eq!(provenance(&formatted), provenance(&stored));
+        let reparsed: TestCase = toml::from_str(&formatted).unwrap();
+        assert_eq!(reparsed.provenance, fixture.provenance);
+        assert!(formatted.contains(r#"former-cll-example = { id = "c6e2d2", edition = "1.1" }"#));
+    }
+
+    /// The loader rejects a former-example record next to a claim on a
+    /// current example, and a former id that is not an example id.
+    #[test]
+    #[requires(true)]
+    #[bityzba::ensures(true)]
+    fn cll_former_example_claims_no_current_example() {
+        let parse = |extra: &str, id: &str| {
+            toml::from_str::<TestCase>(&format!(
+                r#"
+id = "format.former-example"
+lojban = "le zarci cu barda"
+
+[[provenance]]
+kind = "cll"
+chapter = 6
+section-number = "6.2"
+section-id = "section-basic-descriptors"
+{extra}
+former-cll-example = {{ id = "{id}", edition = "1.1" }}
+"#
+            ))
+        };
+        assert!(parse("", "c6e2d2").is_ok());
+        assert!(parse(r#"example-id = "c6e2d5""#, "c6e2d2").is_err());
+        assert!(parse(r#"example-number = "6.6""#, "c6e2d2").is_err());
+        assert!(parse("", "c6e2").is_err());
+        assert!(parse("", "6e2d2").is_err());
+        assert!(parse("", "c6e2dx").is_err());
+    }
+
+    /// A divergence record must differ from the fixture's text in the way
+    /// that its reason says.
+    #[test]
+    #[requires(true)]
+    #[bityzba::ensures(true)]
+    fn cll_lojban_divergence_must_hold_for_the_fixture_text() {
+        let fixture: TestCase = toml::from_str(
+            r#"
+id = "format.bad-divergence"
+lojban = "cidj,r,spageti"
+
+[[provenance]]
+kind = "cll"
+chapter = 4
+section-number = "4.7"
+section-id = "section-fuhivla"
+lojban-divergence = { book-text = "spageti", reason = "comma-placement" }
+"#,
+        )
+        .unwrap();
+        assert!(!fixture.is_valid_fixture_metadata());
+        assert!(fixture.validate_cll_lojban_divergence().is_err());
+    }
 
     #[test]
     #[requires(true)]

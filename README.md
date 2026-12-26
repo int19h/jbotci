@@ -12,7 +12,7 @@ this README, the license, and the third-party notices.
 Verify the archive before extracting it. On Linux, for example:
 
 ```sh
-version=0.3.0 # replace with the release version you downloaded
+version=0.4.0 # replace with the release version you downloaded
 archive="jbotci-${version}-x86_64-unknown-linux-musl.tar.gz"
 grep -F "  ${archive}" SHA256SUMS | sha256sum --check -
 tar -xzf "${archive}"
@@ -38,7 +38,7 @@ cargo build --release --locked -p jbotci
 The executable is written to `target/release/jbotci` (or
 `target/release/jbotci.exe` on Windows).
 
-The CLI 0.3.0 release workflow uses Rust 1.100.0 for all five targets.
+The CLI 0.4.0 release workflow uses Rust 1.100.0 for all five targets.
 The minimum supported Rust version is 1.96, as required by math-core 0.9.0.
 
 ## Screenshots
@@ -320,6 +320,7 @@ On an Apple-silicon Mac, `build-gguf-embeddings --llama-backend metal` selects t
 Use these backends for local pack builds. Do not distribute binaries compiled with them.
 
 `vendor/cll` tracks the
-[int19h/cll](https://github.com/int19h/cll) upstream at the `v1.3.7` release.
+[int19h/cll](https://github.com/int19h/cll) upstream at the CLL 1.5.0 release
+(edition version `cabjbo-1.5.0`, commit `551cbdfca948b701c50bf534e9b41a7b8078c84b`).
 It is kept as a submodule because CLL examples and references are part of the
 core parser and reference-analysis development loop.

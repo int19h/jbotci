@@ -1074,6 +1074,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "build-time edition ancestor constant is a borrowed carrier revalidated by CllEditionAncestor",
     ),
     (
+        "crates/jbotci-cll/src/import.rs:JoinMarkerDecoder",
+        "The walker has no fields.",
+    ),
+    (
         "crates/jbotci-cll/src/import.rs:PendingIndexEntry",
         "pending index entries are private loader intermediates from DocBook indexterm nodes",
     ),
@@ -1086,8 +1090,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "section parse context is private loader state derived from an already parsed section heading",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:BlockPlainTextVisitor",
-        "plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:BookMathVisitor",
+        "A test visitor that collects formulas; any list of formulas can occur.",
+    ),
+    (
+        "crates/jbotci-cll/src/lib.rs:BlockTextVisitor",
+        "block text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:ChrestomathyGroupVisitor",
@@ -1102,12 +1110,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test counters for one walk of the vendored cmavo tables",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:InlinePlainTextVisitor",
-        "inline plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:InlineTextVisitor",
+        "inline text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:LinkKindCounter",
         "a test visitor that counts one link kind",
+    ),
+    (
+        "crates/jbotci-cll/src/lib.rs:LinkShapeVisitor",
+        "a test visitor that collects nested links and book link targets",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:ModelCmavoList",
@@ -1120,6 +1132,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/lib.rs:XmlCmavoCell",
         "test record of one vendored cmavo cell. The tag is the element name and the text is the visible cell text",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllLanguageScope",
+        "text in any scope is either Lojban or not; both values are valid",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllTextContext",
+        "every orthography can write text in every mode",
+    ),
+    (
+        "crates/jbotci-cll/src/math.rs:MoAttributes",
+        "Each attribute is optional and independent; any combination of the known values is valid.",
+    ),
+    (
+        "crates/jbotci-cll/src/quote.rs:QuoteDepth",
+        "Any number of enclosing quotations is a valid depth.",
     ),
     (
         "crates/jbotci-cll/src/links.rs:LinkResolution",
@@ -1208,10 +1236,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-dictionary/src/import.rs:ImportedDictionary",
         "raw Lensisku import shape is validated at parse and fixture-import boundaries",
-    ),
-    (
-        "crates/jbotci-dictionary/src/import.rs:ImportedDictionaryEntry",
-        "raw Lensisku entry shape is normalized before becoming dictionary model data",
     ),
     (
         "crates/jbotci-dictionary/src/import.rs:ImportedDictionaryUser",
@@ -1532,6 +1556,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-gentufa/src/lib.rs:ReferenceMarker",
         "reference markers are renderer annotations derived from semantic reference analysis",
+    ),
+    (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",
+        "two independent facts about the text written before; a text can start a line under a line with text, or continue a line with no text yet, so every combination is valid",
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:EmbeddedGentufaFonts",
@@ -3704,10 +3732,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuDraftState",
         "draft stores independent text inputs and shared search choices. Every field combination is valid, including empty inputs and unnormalized URL values",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:CuktaIndexEntry",
-        "web Cukta index entries are presentation DTOs projected from validated CLL site data",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaModeOption",

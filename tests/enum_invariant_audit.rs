@@ -10,6 +10,22 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-cll/src/render/markdown.rs:BlockStartLiteral::Measured",
+        "Any length of literal text can come before the first markup.",
+    ),
+    (
+        "crates/jbotci-cll/src/render/markdown.rs:BlockStartLiteral::Measuring",
+        "Any length of literal text can start a block.",
+    ),
+    (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubBlockStartEscape::Backslash",
+        "The offset is relative to a line that the type does not hold.",
+    ),
+    (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubBlockStartEscape::IndentEntity",
+        "The offset is relative to a line that the type does not hold.",
+    ),
+    (
         "crates/jbotci-jvozba/src/failure.rs:CandidateFailure::Recognition",
         "The plan rejection is a validated morphology type.",
     ),
@@ -1410,7 +1426,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
-        "apps/jbotci/src/tool.rs:ToolGentufaFormat::Mekso",
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::MeksoGfm",
+        "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
+    ),
+    (
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::MeksoMathml",
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
@@ -1782,6 +1802,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
     (
+        "crates/jbotci-cll/src/model.rs:CllInline::Place",
+        "The place is a validated CllPlace.",
+    ),
+    (
         "crates/jbotci-cll/src/model.rs:CllInline::Quote",
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
@@ -1796,6 +1820,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/model.rs:CllInline::Text",
         "CLL inline variants are generated from normalized DocBook inline nodes",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllInterlinearLine::Note",
+        "The note is a validated CllInterlinearNote.",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllInterlinearLine::Row",
+        "The row is a validated CllInterlinearRow.",
     ),
     (
         "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::ForeignPhrase",
@@ -1840,6 +1872,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/search.rs:CuktaRequest::Section",
         "cukta request variants are validated from CLI/web mode parsing before execution",
+    ),
+    (
+        "crates/jbotci-cll/src/visitor.rs:ShownRunItem::Text",
+        "a run item holds shown text, and any text, empty text included, can be shown",
     ),
     (
         "crates/jbotci-source/src/indexed.rs:SourceText::Borrowed",
@@ -1900,10 +1936,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-dictionary/src/import.rs:LensiskuImportError::NonWordRowWithWordData",
         "error report echoes the offending upstream row's word and id verbatim, whatever they are",
-    ),
-    (
-        "crates/jbotci-dictionary/src/import.rs:LensiskuImportError::RafsiListedTwice",
-        "error report echoes the offending row; its form comes from whitespace splitting, so it is never empty",
     ),
     (
         "crates/jbotci-dictionary/src/import.rs:LensiskuImportError::RafsiStandingMismatch",
@@ -2750,11 +2782,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "empty render nodes are meaningful intermediate values",
     ),
     (
-        "crates/jbotci-output/src/surface.rs:DisplaySpan::LojbanWord",
+        "crates/jbotci-orthography/src/surface.rs:DisplaySpan::LojbanWord",
         "display spans are private renderer ranges produced from validated word spans before source-bound clipping",
     ),
     (
-        "crates/jbotci-output/src/surface.rs:DisplaySpan::VerbatimText",
+        "crates/jbotci-orthography/src/surface.rs:DisplaySpan::VerbatimText",
         "verbatim display spans are private renderer ranges produced from validated quote spans before source-bound clipping",
     ),
     (
@@ -4216,6 +4248,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "xtask-common/src/fixtures/mod.rs:FixtureError::EncodeToml",
         "fixture error wrapper carries TOML encoder diagnostics",
+    ),
+    (
+        "xtask-common/src/fixtures/mod.rs:FixtureError::InvalidCllDivergence",
+        "fixture error wrapper carries CLL Lojban divergence diagnostics",
     ),
     (
         "xtask-common/src/fixtures/mod.rs:FixtureError::InvalidDialect",

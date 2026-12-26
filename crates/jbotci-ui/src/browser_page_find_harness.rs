@@ -190,7 +190,7 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
 #[ensures(true)]
 #[wasm_bindgen]
 pub fn lojban_text(orthography: String, text: String) -> String {
-    display_lojban_text(parse_orthography(&orthography), &text)
+    display_lojban_text(parse_orthography(&orthography), &text).into_owned()
 }
 
 /// The warning text of a card for a word that is not valid Lojban.
@@ -352,7 +352,6 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 cukta_test_section(vec![cukta_test_paragraph(vec![
                     CllInline::Text("Only ".to_owned()),
                     CllInline::Emphasis {
-                        language: None,
                         inlines: vec![CllInline::Text("describes".to_owned())],
                     },
                     CllInline::Text(" ".to_owned()),
@@ -402,13 +401,22 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             inject_cukta(
                 pages,
                 cukta_test_page(CuktaPageKind::Index {
-                    entries: vec![jbotci_web_core::CuktaIndexEntry {
-                        key: "needle".to_owned(),
-                        references: vec![jbotci_web_core::CuktaSectionLink {
-                            label: "needle".to_owned(),
-                            href: "/cukta/needle".to_owned(),
-                        }],
-                    }],
+                    entries: vec![new!(struct jbotci_web_core::CuktaIndexEntry {
+                        anchor_id: None,
+                        path: new!(struct jbotci_cll::CllIndexPath {
+                            terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                                inlines: vec![CllInline::Text("needle".to_owned())],
+                                language: None,
+                                sort_text: "needle".to_owned(),
+                            })],
+                        }),
+                        target: new!(jbotci_web_core::CuktaIndexTarget::References {
+                            references: vec![jbotci_web_core::CuktaSectionLink {
+                                label: "needle".to_owned(),
+                                href: "/cukta/needle".to_owned(),
+                            }],
+                        }),
+                    })],
                 }),
             );
             AppRoute::Cukta

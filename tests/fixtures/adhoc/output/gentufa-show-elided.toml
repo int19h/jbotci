@@ -7,7 +7,7 @@ kind = "adhoc"
 description = "Gentufa output profile with elided terminators rendered explicitly."
 
 [expectations.output.gentufa.show-elided]
-brackets = "(mi [kláma vau])"
+brackets = "(mi [kláma vaŭ])"
 tree = """
 BridiWithLeadingTerms @[0‥8) {
   leading_terms: [
@@ -15,7 +15,7 @@ BridiWithLeadingTerms @[0‥8) {
   ],
   bridi_tail: SelbriSimpleBridiTail @[3‥8) {
     selbri: Gismu @[3‥8) "kláma",
-    vau: Cmavo @[8‥8) "vau",
+    vau: Cmavo @[8‥8) "vaŭ",
   },
 }"""
-json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[0,2]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kláma\",\"span\":[3,8]}}}}}}}}}}}}}}}},\"vau\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vau\",\"span\":[8,8],\"elided\":true}}}}}}}}}}}}}}}}}}}"
+json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[0,2]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kláma\",\"span\":[3,8]}}}}}}}}}}}}}}}},\"vau\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vaŭ\",\"span\":[8,8],\"elided\":true}}}}}}}}}}}}}}}}}}}"

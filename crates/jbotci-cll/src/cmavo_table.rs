@@ -484,12 +484,12 @@ pub(crate) fn dictionary_word_link(target: &str, shown: &str) -> CllInline {
         kind: CllLanguageSpanKind::JboPhrase,
         language: Some(language),
         inlines,
-    } if language == "jbo" && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
+    } if language.as_str() == "jbo" && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
 ))]
 fn lojban_phrase_span(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
-        language: Some("jbo".to_owned()),
+        language: Some(CllLanguage::lojban()),
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }
@@ -517,12 +517,12 @@ fn lojban_word_span(text: &str) -> CllInline {
         kind: CllLanguageSpanKind::MarkedValsi,
         language: Some(language),
         inlines,
-    } if language == "jbo" && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
+    } if language.as_str() == "jbo" && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
 ))]
 pub(crate) fn marked_valsi_span(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::MarkedValsi,
-        language: Some("jbo".to_owned()),
+        language: Some(CllLanguage::lojban()),
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }

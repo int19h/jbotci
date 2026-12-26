@@ -293,8 +293,9 @@ fn mcp_tools() -> Vec<Value> {
              sentence is structured and which word fills each role. For word-level analysis only use \
              `vlasei`. Recoverable errors return a marked partial tree plus diagnostics. Defaults \
              to a readable tree with place references. Use `plain` for normalized words without \
-             structural brackets. Use `mekso` for normalized words with TeX math in Markdown. Set \
-             `orthography` to write the words in Cyrillic or Zbalermorna.",
+             structural brackets. Use `mekso/gfm` for normalized words with TeX math in \
+             GitHub-flavored Markdown, or `mekso/mathml` for normalized words with MathML formulas \
+             in an HTML fragment. Set `orthography` to write the words in Cyrillic or Zbalermorna.",
             tool_request_schema::<ToolGentufaRequest>(),
         ),
         tool_definition(
@@ -1745,9 +1746,17 @@ mod budget_integration_tests {
             for text in texts {
                 assert!((3986..=4000).contains(&text.len()));
                 for format in [
-                    "json", "tree", "brackets", "plain", "mekso", "raw", "svg", "png",
+                    "json",
+                    "tree",
+                    "brackets",
+                    "plain",
+                    "mekso/gfm",
+                    "mekso/mathml",
+                    "raw",
+                    "svg",
+                    "png",
                 ] {
-                    let arguments = if matches!(format, "json" | "tree" | "raw") {
+                    let arguments = if matches!(format, "json" | "tree" | "raw" | "mekso/mathml") {
                         json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
                     } else {
                         json!({ "text": &text, "format": format, "show-defs": false })
@@ -1814,6 +1823,55 @@ mod budget_integration_tests {
                 "{format} lost the Zbalermorna letters"
             );
         }
+    }
+
+    /// A section with no Zbalermorna of its own, read in the Zbalermorna
+    /// orthography, reaches the client escaped. The raw format stays Latin.
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cukta_zbalermorna_orthography_reaches_mcp_escaped() {
+        let tools = services(crate::ServerPolicy::default());
+        let run = |arguments: &Value| {
+            jbotci_cli::run_tool_cukta(serde_json::from_value(arguments.clone()).unwrap()).unwrap()
+        };
+        for format in ["markdown", "html"] {
+            let latin = json!({ "mode": "section", "query": "2.1", "format": format });
+            assert!(
+                !has_private_use(run(&latin).stdout_text().unwrap()),
+                "{format}"
+            );
+            let arguments = json!({
+                "mode": "section",
+                "query": "2.1",
+                "format": format,
+                "orthography": "zbalermorna",
+            });
+            // The tool layer itself keeps the raw letters, as the CLI does.
+            assert!(
+                has_private_use(run(&arguments).stdout_text().unwrap()),
+                "{format}"
+            );
+            let result = call_tool(params("cukta", arguments), tools.clone()).await;
+            let texts = content_texts(&result);
+            assert!(!texts.is_empty(), "{format}");
+            assert!(
+                texts.iter().all(|text| !has_private_use(text)),
+                "{format} sent raw PUA"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("\\u{ED")),
+                "{format} lost the Zbalermorna letters"
+            );
+        }
+        let raw = json!({ "mode": "section", "query": "2.1", "format": "raw" });
+        let raw_zbalermorna = json!({
+            "mode": "section",
+            "query": "2.1",
+            "format": "raw",
+            "orthography": "zbalermorna",
+        });
+        assert_eq!(run(&raw_zbalermorna), run(&raw));
     }
 
     /// A Zbalermorna letter and a plane-15 character inside a `zoi` quote.

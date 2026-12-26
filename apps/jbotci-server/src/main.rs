@@ -1735,7 +1735,15 @@ mod memory_measurement_tests {
         let (app, probe) =
             jbotci_server::router_with_policy_for_probe(measurement_config(), policy);
         let formats = [
-            "tree", "brackets", "plain", "mekso", "raw", "json", "svg", "png",
+            "tree",
+            "brackets",
+            "plain",
+            "mekso/gfm",
+            "mekso/mathml",
+            "raw",
+            "json",
+            "svg",
+            "png",
         ];
         let shard = measurement_shard();
         for (path_index, path) in xtask_common::fixtures::fixture_paths(&root)

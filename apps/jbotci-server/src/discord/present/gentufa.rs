@@ -386,7 +386,7 @@ mod tests {
         let elided = success("mi klama lo zarci", true);
         let markdown = brackets_markdown(&elided.bracket_fragments);
         assert!(
-            markdown.contains("~~vau~~") || markdown.contains("~~ku~~"),
+            markdown.contains("~~vaŭ~~") && markdown.contains("~~ku~~"),
             "{markdown}"
         );
         // Markdown in the source is escaped, never interpreted.
@@ -413,7 +413,7 @@ mod tests {
                 "  │ ├ lo",
                 "  │ ├ zárci",
                 "  │ └ /ku/",
-                "  └ /vau/",
+                "  └ /vaŭ/",
             ]
             .join("\n")
         );

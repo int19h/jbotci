@@ -39,7 +39,17 @@ Version 1.1**. The copyright notices for the bundled families are:
   Copyright © 2022 Google LLC.
 - **Crisa** — a Modified Version of **Lato** —
   Copyright © 2011–2015 tyPoland Łukasz Dziedzic (<http://www.typoland.com/>),
-  with Reserved Font Name "Lato".
+  with Reserved Font Name "Lato". Jack Humbert made Lato into Crisa for
+  Lojban Zbalermorna in 2019. Gentufa exports embed this upstream file,
+  `crates/jbotci-ui/assets/fonts/crisa-regular.otf`.
+- **Crisa CLL** — a Modified Version of **Crisa** —
+  the same copyright notice and Reserved Font Name "Lato". The CLL project
+  (<https://github.com/int19h/cll>) added a dotted circle glyph (U+25CC) with
+  mark anchors for the bare Zbalermorna vowel marks, and renamed the font. The
+  UI uses this font. `crates/jbotci-ui/assets/fonts/crisa-cll.otf` is a
+  byte-for-byte copy of `vendor/cll/assets/fonts/crisa-cll.otf` (SHA-256
+  `123f53d65c3fb870e714cb7e7a2c22e6ca17e1aeafba7b1968d28a9b0ab491d9`), which
+  the book's `scripts/make-crisa-cll.py` makes from the upstream Crisa file.
 
 The full text of the license follows.
 
@@ -136,11 +146,13 @@ DEALINGS IN THE FONT SOFTWARE.
 ### The Contemporary Lojban Language (CLL)
 
 jbotci embeds text, examples, and the formal grammar from
-[colojban 1.3.7](https://github.com/int19h/cll/tree/v1.3.7), a modified fork of
-*The Complete Lojban Language* by John Woldemar Cowan. This material powers the
-grammar reference (the `cukta` tool) and drives parser and reference-analysis
-development. Its lineage is the official CLL 1.1, followed by the UnCLL
-`geklojban-1.2.16` revision, followed by the colojban 1.3.7 fork vendored here.
+[CLL 1.5.0](https://github.com/int19h/cll/tree/551cbdfca948b701c50bf534e9b41a7b8078c84b) (edition version
+`cabjbo-1.5.0`), an updated edition of *The Complete Lojban Language* by John
+Woldemar Cowan. This material powers the grammar reference (the `cukta` tool)
+and drives parser and reference-analysis development. Its lineage is the
+official CLL 1.1, followed by the UnCLL `geklojban-1.2.16` revision, followed by
+this edition. The edition published its releases up to 1.3.7 as colojban and
+from 1.5.0 as cabjbo.
 The book carries the following notice, which its license requires us to
 preserve on all copies:
 
@@ -167,7 +179,7 @@ Fairfax VA 22031-1303 USA. Web Address: http://www.lojban.org
 
 The formal grammar (the machine-parseable EBNF) and certain other contents of
 the book are placed in the public domain by that same notice. The exception is
-the PEG word-form grammar (section 21.2 of colojban 1.3.7), which reproduces
+the PEG word-form grammar (section 21.2 of CLL 1.5.0), which reproduces
 rules from the grammar file of the camxes parser (`camxes.peg` in the
 ilmentufa project). That file is under the MIT License, and the book prints its
 copyright and permission notices, which also cover those rules:
@@ -215,7 +227,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-Except for separately sourced components, the colojban source repository applies the
+Except for separately sourced components, the CLL source repository applies the
 book's permission notice to its sources and associated scripts as well. The
 source maintainers consider that notice equivalent to the
 [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)

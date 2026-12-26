@@ -8,12 +8,14 @@ pub(crate) fn render_block_html_in_scope(
     site: &CllSite,
     block: &CllBlock,
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     match block {
         CllBlock::Paragraph {
             anchor_id,
             role,
+            language,
             inlines,
             text,
         } => {
@@ -23,10 +25,11 @@ pub(crate) fn render_block_html_in_scope(
                     scope.format(format_args!(" id=\"{}\"", escape_html_in_scope(id, &scope)))
                 })
                 .unwrap_or_default();
+            let context = context.within(language.as_ref());
             let body = if inlines.is_empty() {
-                escape_html_in_scope(text, &scope)
+                escape_html_in_scope(&context.display(text), &scope)
             } else {
-                render_inlines_html(site, inlines, link_mode, scope)
+                render_inlines_html(site, inlines, link_mode, context, scope)
             };
             if role.as_ref().is_some_and(CllParagraphRole::is_status_note) {
                 return render_status_note_html(&id, CLL_STATUS_NOTE_BLOCK_CLASSES, &body, scope);
@@ -41,7 +44,8 @@ pub(crate) fn render_block_html_in_scope(
                     ))
                 })
                 .unwrap_or_else(|| " class=\"cll-para\"".to_owned());
-            scope.format(format_args!("<p{id}{class}>{body}</p>"))
+            let lang = render_optional_lang(language.as_ref(), scope);
+            scope.format(format_args!("<p{id}{class}{lang}>{body}</p>"))
         }
         CllBlock::List { ordered, items } => {
             let tag = if *ordered { "ol" } else { "ul" };
@@ -50,7 +54,9 @@ pub(crate) fn render_block_html_in_scope(
             for item in items {
                 output.push_str("<li>");
                 for block in item {
-                    output.push_str(&render_block_html_in_scope(site, block, link_mode, &scope));
+                    output.push_str(&render_block_html_in_scope(
+                        site, block, link_mode, context, &scope,
+                    ));
                 }
                 output.push_str("</li>");
             }
@@ -59,7 +65,13 @@ pub(crate) fn render_block_html_in_scope(
         }
         CllBlock::Example { example_id } => cll_lookup_example(site, example_id)
             .map(|example| {
-                render_example_in_scope(site, example, CllRenderTarget::Html(link_mode), scope)
+                render_example_in_context(
+                    site,
+                    example,
+                    CllRenderTarget::Html(link_mode),
+                    context,
+                    scope,
+                )
             })
             .unwrap_or_default(),
         CllBlock::Table {
@@ -78,16 +90,18 @@ pub(crate) fn render_block_html_in_scope(
             );
             if let Some(caption) = caption {
                 output.push_str("<caption>");
-                output.push_str(&render_inlines_html(site, caption, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site, caption, link_mode, context, scope,
+                ));
                 output.push_str("</caption>");
             }
             if !header_rows.is_empty() {
                 output.push_str("<thead>");
-                render_table_rows_html(site, "th", header_rows, &mut output, link_mode);
+                render_table_rows_html(site, "th", header_rows, &mut output, link_mode, context);
                 output.push_str("</thead>");
             }
             output.push_str("<tbody>");
-            render_table_rows_html(site, "td", body_rows, &mut output, link_mode);
+            render_table_rows_html(site, "td", body_rows, &mut output, link_mode, context);
             output.push_str("</tbody>");
             output.push_str("</table>");
             output.into_piece()
@@ -96,9 +110,15 @@ pub(crate) fn render_block_html_in_scope(
             id,
             orientation,
             rows,
-        } => {
-            render_simple_list_table_html(site, id.as_deref(), *orientation, rows, link_mode, scope)
-        }
+        } => render_simple_list_table_html(
+            site,
+            id.as_deref(),
+            *orientation,
+            rows,
+            link_mode,
+            context,
+            scope,
+        ),
         CllBlock::VariableList { id, entries } => {
             let mut output = scope.buffer_with(
                 &(scope.format(format_args!(
@@ -108,10 +128,18 @@ pub(crate) fn render_block_html_in_scope(
             );
             for entry in entries {
                 output.push_str("<dt>");
-                output.push_str(&render_inlines_html(site, &entry.term, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site,
+                    &entry.term,
+                    link_mode,
+                    context,
+                    scope,
+                ));
                 output.push_str("</dt><dd>");
                 for block in &entry.blocks {
-                    output.push_str(&render_block_html_in_scope(site, block, link_mode, &scope));
+                    output.push_str(&render_block_html_in_scope(
+                        site, block, link_mode, context, &scope,
+                    ));
                 }
                 output.push_str("</dd>");
             }
@@ -123,6 +151,7 @@ pub(crate) fn render_block_html_in_scope(
             title,
             src,
             alt,
+            text_diagram,
         } => {
             let mut output = scope.buffer_with(
                 &(scope.format(format_args!(
@@ -136,16 +165,25 @@ pub(crate) fn render_block_html_in_scope(
                     escape_html_in_scope(src, &scope),
                     escape_html_in_scope(alt, &scope)
                 ))),
-                CllLinkRenderMode::Plain if !alt.is_empty() => {
-                    output.push_str("<p class=\"cll-media-alt\">");
-                    output.push_str(&escape_html_in_scope(alt, &scope));
-                    output.push_str("</p>");
+                // Plain HTML shows no image, so it gives the alternative
+                // text and the text diagram, which is the only picture its
+                // reader gets.
+                CllLinkRenderMode::Plain => {
+                    if !alt.is_empty() {
+                        output.push_str("<p class=\"cll-media-alt\">");
+                        output.push_str(&escape_html_in_scope(alt, scope));
+                        output.push_str("</p>");
+                    }
+                    if let Some(diagram) = text_diagram {
+                        output.push_str("<pre class=\"cll-media-text-diagram\">");
+                        output.push_str(&escape_html_in_scope(diagram, scope));
+                        output.push_str("</pre>");
+                    }
                 }
-                CllLinkRenderMode::Plain => {}
             }
             if let Some(title) = title {
                 output.push_str("<figcaption>");
-                output.push_str(&render_inlines_html(site, title, link_mode, scope));
+                output.push_str(&render_inlines_html(site, title, link_mode, context, scope));
                 output.push_str("</figcaption>");
             }
             output.push_str("</figure>");
@@ -160,7 +198,9 @@ pub(crate) fn render_block_html_in_scope(
                 ))),
             );
             for block in body {
-                output.push_str(&render_block_html_in_scope(site, block, link_mode, &scope));
+                output.push_str(&render_block_html_in_scope(
+                    site, block, link_mode, context, &scope,
+                ));
             }
             output.push_str("</dd></div>");
             output.into_piece()
@@ -181,7 +221,7 @@ pub(crate) fn render_block_html_in_scope(
             scope.format(format_args!(
                 "<h{level}{}>{}</h{level}>",
                 render_optional_id(id.as_deref(), scope),
-                render_inlines_html(site, inlines, link_mode, scope)
+                render_inlines_html(site, inlines, link_mode, context, scope)
             ))
         }
         CllBlock::BlockQuote { id, blocks } => {
@@ -192,7 +232,9 @@ pub(crate) fn render_block_html_in_scope(
                 ))),
             );
             for block in blocks {
-                output.push_str(&render_block_html_in_scope(site, block, link_mode, &scope));
+                output.push_str(&render_block_html_in_scope(
+                    site, block, link_mode, context, &scope,
+                ));
             }
             output.push_str("</blockquote>");
             output.into_piece()
@@ -200,26 +242,23 @@ pub(crate) fn render_block_html_in_scope(
         CllBlock::Definition { id, body } => scope.format(format_args!(
             "<p{} class=\"cll-definition\">{}</p>",
             render_optional_id(id.as_deref(), scope),
-            render_inlines_html(site, body, link_mode, scope)
+            render_inlines_html(site, body, link_mode, context, scope)
         )),
         CllBlock::InterlinearGloss {
             id,
             aligned,
             itemized,
             parse_href,
-            rows,
-            natlang,
-            comments,
+            lines,
         } => render_interlinear_html(
             site,
             id.as_deref(),
             *aligned,
             *itemized,
             parse_href.as_deref(),
-            rows,
-            natlang,
-            comments,
+            lines,
             link_mode,
+            context,
             scope,
         ),
         CllBlock::CmavoList {
@@ -227,17 +266,26 @@ pub(crate) fn render_block_html_in_scope(
             titles,
             headers,
             rows,
-        } => render_cmavo_list_html(site, id.as_deref(), titles, headers, rows, link_mode, scope),
+        } => render_cmavo_list_html(
+            site,
+            id.as_deref(),
+            titles,
+            headers,
+            rows,
+            link_mode,
+            context,
+            scope,
+        ),
         CllBlock::Lojbanization { id, lines } => {
-            render_lojbanization_html(site, id.as_deref(), lines, link_mode, scope)
+            render_lojbanization_html(site, id.as_deref(), lines, link_mode, context, scope)
         }
         CllBlock::LujvoMaking { id, parts } => {
-            render_lujvo_making_html(site, id.as_deref(), parts, link_mode, scope)
+            render_lujvo_making_html(site, id.as_deref(), parts, link_mode, context, scope)
         }
         CllBlock::GrammarTemplate { id, body } => scope.format(format_args!(
             "<p{} class=\"cll-grammar-template\">{}</p>",
             render_optional_id(id.as_deref(), scope),
-            render_inlines_html(site, body, link_mode, scope)
+            render_inlines_html(site, body, link_mode, context, scope)
         )),
         CllBlock::Ebnf { id, entries } => {
             render_ebnf_html(site, id.as_deref(), entries, link_mode, scope)
@@ -247,28 +295,31 @@ pub(crate) fn render_block_html_in_scope(
 
 #[requires(true)]
 #[ensures(true)]
-fn render_inlines_html(
+pub(crate) fn render_inlines_html(
     site: &CllSite,
     inlines: &[CllInline],
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
     for inline in inlines {
         match inline {
-            CllInline::Text(text) => output.push_str(&escape_html_in_scope(text, &scope)),
-            CllInline::Emphasis { language, inlines } => {
-                output.push_str("<em");
-                output.push_str(&render_optional_lang(language.as_deref(), scope));
-                output.push('>');
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+            CllInline::Text(text) => {
+                output.push_str(&escape_html_in_scope(&context.display(text), &scope))
+            }
+            CllInline::Emphasis { inlines } => {
+                output.push_str("<em>");
+                output.push_str(&render_inlines_html(
+                    site, inlines, link_mode, context, scope,
+                ));
                 output.push_str("</em>");
             }
-            CllInline::Quote { language, inlines } => {
-                output.push_str("<q");
-                output.push_str(&render_optional_lang(language.as_deref(), scope));
-                output.push('>');
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+            CllInline::Quote { inlines } => {
+                output.push_str("<q>");
+                output.push_str(&render_inlines_html(
+                    site, inlines, link_mode, context, scope,
+                ));
                 output.push_str("</q>");
             }
             CllInline::LanguageSpan {
@@ -277,26 +328,38 @@ fn render_inlines_html(
                 inlines,
             } => {
                 output.push_str("<span class=\"");
-                output.push_str(&cll_language_span_classes(*kind));
+                output.push_str(&cll_language_span_classes(kind));
                 output.push('"');
-                output.push_str(&render_optional_lang(language.as_deref(), scope));
+                output.push_str(&render_optional_lang(language.as_ref(), scope));
                 output.push('>');
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site,
+                    inlines,
+                    link_mode,
+                    context.in_span(kind, language.as_ref()),
+                    scope,
+                ));
                 output.push_str("</span>");
             }
             CllInline::CiteTitle { inlines } => {
                 output.push_str("<cite>");
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site, inlines, link_mode, context, scope,
+                ));
                 output.push_str("</cite>");
             }
             CllInline::Subscript { inlines } => {
                 output.push_str("<sub>");
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site, inlines, link_mode, context, scope,
+                ));
                 output.push_str("</sub>");
             }
             CllInline::Superscript { inlines } => {
                 output.push_str("<sup>");
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site, inlines, link_mode, context, scope,
+                ));
                 output.push_str("</sup>");
             }
             CllInline::Link {
@@ -313,12 +376,24 @@ fn render_inlines_html(
                     output.push_str("\" class=\"spa-cll-link ");
                     output.push_str(link_kind_class(*kind));
                     output.push_str("\">");
-                    output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                    output.push_str(&render_inlines_html(
+                        site,
+                        inlines,
+                        link_mode,
+                        context.in_link(*kind),
+                        scope,
+                    ));
                     output.push_str("</a>");
                 }
                 CllLinkRenderMode::Plain => match kind.plain_disposition() {
                     CllPlainLinkDisposition::KeepContent => {
-                        output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                        output.push_str(&render_inlines_html(
+                            site,
+                            inlines,
+                            link_mode,
+                            context.in_link(*kind),
+                            scope,
+                        ));
                     }
                     CllPlainLinkDisposition::Drop => {}
                 },
@@ -342,9 +417,11 @@ fn render_inlines_html(
                 output.push_str(class);
                 output.push_str("\">");
                 if inlines.is_empty() {
-                    output.push_str(&escape_html_in_scope(shown, &scope));
+                    output.push_str(&escape_html_in_scope(&context.display(shown), &scope));
                 } else {
-                    output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                    output.push_str(&render_inlines_html(
+                        site, inlines, link_mode, context, scope,
+                    ));
                 }
                 output.push_str("</span>");
             }
@@ -357,6 +434,12 @@ fn render_inlines_html(
                 output.push_str("<span id=\"");
                 output.push_str(&escape_html_in_scope(id, &scope));
                 output.push_str("\"></span>");
+            }
+            CllInline::Place { place } => {
+                output.push_str(&scope.format(format_args!(
+                    "<span class=\"cll-place\">{}<sub>{}</sub></span>",
+                    place.variable, place.index
+                )));
             }
         }
     }
@@ -377,12 +460,15 @@ fn render_optional_id(id: Option<&str>, scope: &jbotci_budget::TextScope) -> Str
 
 #[requires(true)]
 #[ensures(true)]
-fn render_optional_lang(language: Option<&str>, scope: &jbotci_budget::TextScope) -> String {
+pub(crate) fn render_optional_lang(
+    language: Option<&CllLanguage>,
+    scope: &jbotci_budget::TextScope,
+) -> String {
     language
         .map(|value| {
             scope.format(format_args!(
                 " lang=\"{}\"",
-                escape_html_in_scope(value, &scope)
+                escape_html_in_scope(value.as_str(), scope)
             ))
         })
         .unwrap_or_default()
@@ -408,6 +494,7 @@ fn render_table_rows_html(
     rows: &[Vec<CllTableCell>],
     output: &mut jbotci_budget::TextBuffer,
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
 ) {
     let scope = output.scope();
     for row in rows {
@@ -423,6 +510,7 @@ fn render_table_rows_html(
             if let Some(row_span) = cell.row_span {
                 output.push_str(&scope.format(format_args!(" rowspan=\"{row_span}\"")));
             }
+            output.push_str(&render_optional_lang(cell.language.as_ref(), &scope));
             output.push('>');
             if link_mode == CllLinkRenderMode::Web
                 && let Some(parse_href) = &cell.parse_href
@@ -436,8 +524,12 @@ fn render_table_rows_html(
                 output.push_str(&escape_html_in_scope(parse_href, &scope));
                 output.push_str("\">Parse</a>");
             }
+            // A cell's own language decides for its text, as on the web.
+            let context = context.within(cell.language.as_ref());
             for block in &cell.blocks {
-                output.push_str(&render_block_html_in_scope(site, block, link_mode, &scope));
+                output.push_str(&render_block_html_in_scope(
+                    site, block, link_mode, context, &scope,
+                ));
             }
             output.push_str("</");
             output.push_str(tag_name);
@@ -502,6 +594,7 @@ fn render_simple_list_table_html(
     orientation: CllSimpleListOrientation,
     rows: &[Vec<Option<Vec<CllInline>>>],
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let orientation_class = match orientation {
@@ -519,7 +612,9 @@ fn render_simple_list_table_html(
         for cell in row {
             output.push_str("<td>");
             if let Some(inlines) = cell {
-                output.push_str(&render_inlines_html(site, inlines, link_mode, scope));
+                output.push_str(&render_inlines_html(
+                    site, inlines, link_mode, context, scope,
+                ));
             }
             output.push_str("</td>");
         }
@@ -529,6 +624,11 @@ fn render_simple_list_table_html(
     output.into_piece()
 }
 
+/// HTML for an interlinear gloss, laid out the way the book's HTML build
+/// lays it out: the rows form one table, and the notes follow it in source
+/// order (`table_split` in `scripts/xml_preprocess.rb`). In an aligned
+/// table, a full-width row spans every column. The import already joined
+/// each continuation line to the row that it continues.
 #[requires(true)]
 #[ensures(true)]
 fn render_interlinear_html(
@@ -537,17 +637,20 @@ fn render_interlinear_html(
     aligned: bool,
     itemized: bool,
     parse_href: Option<&str>,
-    rows: &[CllInterlinearRow],
-    natlang: &[Vec<CllInline>],
-    comments: &[Vec<CllInline>],
+    lines: &[CllInterlinearLine],
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    // A row is Lojban by its kind, and a note is not Lojban, as on the web.
+    let row_context = |row: &CllInterlinearRow| {
+        context.with_scope(CllLanguageScope::lojban_if(row.kind.is_lojban()))
+    };
     let mut output = scope.buffer_with(
         &(scope.format(format_args!(
             "<div{} class=\"cll-interlinear{}\">",
             render_optional_id(id, scope),
-            if aligned || itemized {
+            if aligned {
                 " cll-interlinear-aligned"
             } else {
                 ""
@@ -561,20 +664,50 @@ fn render_interlinear_html(
         output.push_str(&escape_html_in_scope(parse_href, &scope));
         output.push_str("\">Parse</a>");
     }
+    let rows = lines
+        .iter()
+        .filter_map(CllInterlinearLine::as_row)
+        .collect::<Vec<_>>();
     if !rows.is_empty() {
         if aligned {
+            let width = rows
+                .iter()
+                .filter(|row| row.kind.is_word_aligned())
+                .map(|row| row.cells.len())
+                .max()
+                .unwrap_or(1);
             output.push_str("<table class=\"cll-interlinear-table");
             if !itemized {
                 output.push_str(" cll-interlinear-table-plain");
             }
             output.push_str("\"><tbody>");
-            for row in rows {
+            for row in &rows {
                 output.push_str("<tr class=\"cll-interlinear-row cll-interlinear-row-");
-                output.push_str(&escape_html_in_scope(row.kind.as_str(), &scope));
+                output.push_str(row.kind.as_str());
                 output.push_str("\">");
-                for cell in &row.cells {
-                    output.push_str("<td>");
-                    output.push_str(&render_inlines_html(site, cell, link_mode, scope));
+                if row.kind.is_word_aligned() {
+                    for cell in &row.cells {
+                        output.push_str("<td>");
+                        output.push_str(&render_inlines_html(
+                            site,
+                            cell,
+                            link_mode,
+                            row_context(row),
+                            scope,
+                        ));
+                        output.push_str("</td>");
+                    }
+                } else {
+                    output.push_str(&scope.format(format_args!("<td colspan=\"{width}\">")));
+                    for cell in &row.cells {
+                        output.push_str(&render_inlines_html(
+                            site,
+                            cell,
+                            link_mode,
+                            row_context(row),
+                            scope,
+                        ));
+                    }
                     output.push_str("</td>");
                 }
                 output.push_str("</tr>");
@@ -582,28 +715,39 @@ fn render_interlinear_html(
             output.push_str("</tbody></table>");
         } else {
             output.push_str("<div class=\"cll-interlinear-itemized\">");
-            for row in rows {
+            for row in &rows {
                 output.push_str(
                     "<div class=\"cll-ig-line-wrap\"><p class=\"cll-ig-line cll-ig-inline cll-ig-",
                 );
-                output.push_str(&escape_html_in_scope(row.kind.as_str(), &scope));
+                output.push_str(row.kind.as_str());
                 output.push_str("\">");
                 for cell in &row.cells {
-                    output.push_str(&render_inlines_html(site, cell, link_mode, scope));
+                    output.push_str(&render_inlines_html(
+                        site,
+                        cell,
+                        link_mode,
+                        row_context(row),
+                        scope,
+                    ));
                 }
                 output.push_str("</p></div>");
             }
             output.push_str("</div>");
         }
     }
-    for line in comments {
-        output.push_str("<p class=\"cll-interlinear-comment\">");
-        output.push_str(&render_inlines_html(site, line, link_mode, scope));
-        output.push_str("</p>");
-    }
-    for line in natlang {
-        output.push_str("<p class=\"cll-natlang\">");
-        output.push_str(&render_inlines_html(site, line, link_mode, scope));
+    for note in lines.iter().filter_map(CllInterlinearLine::as_note) {
+        output.push_str(match note.kind {
+            CllInterlinearNoteKind::Natlang => "<p class=\"cll-natlang\">",
+            CllInterlinearNoteKind::Comment => "<p class=\"cll-interlinear-comment\">",
+            CllInterlinearNoteKind::Para => "<p class=\"cll-interlinear-para\">",
+        });
+        output.push_str(&render_inlines_html(
+            site,
+            &note.inlines,
+            link_mode,
+            context.with_scope(CllLanguageScope::OUTSIDE),
+            scope,
+        ));
         output.push_str("</p>");
     }
     output.push_str("</div>");
@@ -619,6 +763,7 @@ fn render_cmavo_list_html(
     headers: &[Vec<CllInline>],
     rows: &[Vec<CllCmavoListCell>],
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer_with(
@@ -629,7 +774,7 @@ fn render_cmavo_list_html(
     );
     for title in titles {
         output.push_str("<p class=\"cll-cmavo-list-title\">");
-        output.push_str(&render_inlines_html(site, title, link_mode, scope));
+        output.push_str(&render_inlines_html(site, title, link_mode, context, scope));
         output.push_str("</p>");
     }
     output.push_str("<table><tbody>");
@@ -637,7 +782,9 @@ fn render_cmavo_list_html(
         output.push_str("<tr>");
         for header in headers {
             output.push_str("<th>");
-            output.push_str(&render_inlines_html(site, header, link_mode, scope));
+            output.push_str(&render_inlines_html(
+                site, header, link_mode, context, scope,
+            ));
             output.push_str("</th>");
         }
         output.push_str("</tr>");
@@ -645,8 +792,12 @@ fn render_cmavo_list_html(
     for row in rows {
         output.push_str("<tr>");
         for cell in row {
-            output.push_str("<td>");
-            output.push_str(&render_cmavo_list_cell_html(site, cell, link_mode, scope));
+            output.push_str("<td");
+            output.push_str(&render_optional_lang(cell.language(), scope));
+            output.push('>');
+            output.push_str(&render_cmavo_list_cell_html(
+                site, cell, link_mode, context, scope,
+            ));
             output.push_str("</td>");
         }
         output.push_str("</tr>");
@@ -665,17 +816,24 @@ fn render_cmavo_list_cell_html(
     site: &CllSite,
     cell: &CllCmavoListCell,
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     if let Some((word, None)) = cell.word_cell().and_then(CllCmavoWordCell::bracket) {
         let mut output = scope.buffer();
         output.push('[');
         output.push_str("<span class=\"spa-cll-jbophrase\" lang=\"jbo\">");
-        output.push_str(&escape_html_in_scope(word, scope));
+        output.push_str(&escape_html_in_scope(&context.cmavo_word(word), scope));
         output.push_str("</span>]");
         return output.into_piece();
     }
-    render_inlines_html(site, cell.inlines(), link_mode, scope)
+    render_inlines_html(
+        site,
+        cell.inlines(),
+        link_mode,
+        context.cmavo_cell(cell),
+        scope,
+    )
 }
 
 #[requires(true)]
@@ -685,6 +843,7 @@ fn render_lojbanization_html(
     id: Option<&str>,
     lines: &[CllLojbanizationLine],
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer_with(
@@ -699,15 +858,22 @@ fn render_lojbanization_html(
         output.push_str("\"><th>");
         output.push_str(&escape_html_in_scope(line.kind.as_str(), &scope));
         output.push_str("</th><td>");
-        output.push_str(&render_inlines_html(site, &line.body, link_mode, scope));
+        output.push_str(&render_inlines_html(
+            site,
+            &line.body,
+            link_mode,
+            context.with_scope(CllLanguageScope::lojban_if(line.kind.is_lojban())),
+            scope,
+        ));
         output.push_str("</td><td");
         if let Some(comment) = &line.comment {
-            output.push_str(&render_optional_lang(comment.language.as_deref(), scope));
+            output.push_str(&render_optional_lang(comment.language.as_ref(), scope));
             output.push('>');
             output.push_str(&render_inlines_html(
                 site,
                 &comment.inlines,
                 link_mode,
+                context.with_scope(CllLanguageScope::of_line_comment(comment)),
                 scope,
             ));
         } else {
@@ -726,6 +892,7 @@ fn render_lujvo_making_html(
     id: Option<&str>,
     parts: &[CllLujvoPart],
     link_mode: CllLinkRenderMode,
+    context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer_with(
@@ -740,15 +907,22 @@ fn render_lujvo_making_html(
         output.push_str("\"><span class=\"cll-lujvo-part-kind\">");
         output.push_str(&escape_html_in_scope(part.kind.as_str(), &scope));
         output.push_str("</span> ");
-        output.push_str(&render_inlines_html(site, &part.body, link_mode, scope));
+        output.push_str(&render_inlines_html(
+            site,
+            &part.body,
+            link_mode,
+            context.with_scope(CllLanguageScope::lojban_if(part.kind.is_lojban())),
+            scope,
+        ));
         if let Some(comment) = &part.comment {
             output.push_str(" <span class=\"cll-lujvo-part-comment\"");
-            output.push_str(&render_optional_lang(comment.language.as_deref(), scope));
+            output.push_str(&render_optional_lang(comment.language.as_ref(), scope));
             output.push('>');
             output.push_str(&render_inlines_html(
                 site,
                 &comment.inlines,
                 link_mode,
+                context.with_scope(CllLanguageScope::of_line_comment(comment)),
                 scope,
             ));
             output.push_str("</span>");
@@ -970,13 +1144,20 @@ fn render_ebnf_link_body_html(
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 #[ensures(kind.role().is_none_or(|role| ret.split(' ').filter(|class| *class == role.as_str()).count() == 1))]
-pub fn cll_language_span_classes(kind: CllLanguageSpanKind) -> Cow<'static, str> {
+pub fn cll_language_span_classes(kind: &CllLanguageSpanKind) -> Cow<'static, str> {
     match kind {
         CllLanguageSpanKind::ForeignPhrase { role: Some(role) } => {
             Cow::Owned(format!("spa-cll-foreignphrase {}", role.as_str()))
         }
         CllLanguageSpanKind::ForeignPhrase { role: None } => Cow::Borrowed("spa-cll-foreignphrase"),
-        CllLanguageSpanKind::Phrase { role } => Cow::Borrowed(role.as_str()),
+        // Every `<phrase>` span has the class `cll-phrase`, and its role, if
+        // any, as a second class. A phrase without a role only names its
+        // language, which the `lang` attribute carries.
+        CllLanguageSpanKind::Phrase { role: Some(role) } => {
+            Cow::Owned(format!("cll-phrase {}", role.as_str()))
+        }
+        CllLanguageSpanKind::Phrase { role: None } => Cow::Borrowed("cll-phrase"),
+        CllLanguageSpanKind::StatusMark { .. } => Cow::Borrowed("cll-phrase status-mark"),
         CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => {
             Cow::Borrowed("spa-cll-jbophrase")
         }
@@ -1009,6 +1190,12 @@ pub(crate) fn render_block_html(
         jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
     );
     scope
-        .finish(render_block_html_in_scope(site, block, link_mode, &scope))
+        .finish(render_block_html_in_scope(
+            site,
+            block,
+            link_mode,
+            CllTextContext::latin(),
+            &scope,
+        ))
         .expect("unrestricted HTML rendering")
 }
